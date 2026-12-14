@@ -21,13 +21,6 @@ final class MirrorPictureSurface: UIView {
 
   override class var layerClass: AnyClass { CALayer.self }
 
-  func applyPictureRect(_ rect: MirrorGeometry.Rect) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    pictureLayer.frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
-    CATransaction.commit()
-  }
-
   private func setPictureContents(_ image: Any?) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -52,15 +45,12 @@ final class MirrorPictureSurface: UIView {
       return
     }
     view.prepareLiveHost(self, session: session)
-    // The drawing surface never receives touches: the mirror view above it
-    // owns the gesture, including multiple contacts.
+    // The drawing surface never receives touches: the zoom scroll view above
+    // it (and the mirror view above that) owns the gesture, including multiple
+    // contacts.
     isUserInteractionEnabled = false
-    if superview !== view {
-      frame = view.bounds
-      autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      view.insertSubview(self, at: 0)
-    }
-    view.syncLivePictureGeometry()
+    view.mountSurface(self)
+    view.syncZoomSurface()
     reevaluateReady()
   }
 
@@ -111,6 +101,12 @@ final class MirrorPictureSurface: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // The surface is the scroll view's zooming view: its bounds are the base
+    // content rect and the scroll view scales everything inside by zoomScale.
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.frame = bounds
+    CATransaction.commit()
     reevaluateReady()
   }
 
@@ -137,7 +133,7 @@ final class MirrorPictureSurface: UIView {
 
   @objc private func presentationChanged(_ note: Notification) {
     guard let window, let host = intendedHost, let session, session.liveViewHost === host,
-          superview === host, host.window === window,
+          host.hostsSurface(self), host.window === window,
           (note.object as? UIWindow) === window ||
             (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
     else { return }
@@ -149,7 +145,7 @@ final class MirrorPictureSurface: UIView {
   }
 
   func canAcceptControl(for host: AppShareMirrorView) -> Bool {
-    guard intendedHost === host, superview === host, let window,
+    guard intendedHost === host, host.hostsSurface(self), let window,
           host.window === window, window.isKeyWindow,
           window.windowScene?.activationState == .foregroundActive,
           bounds.width > 0, bounds.height > 0, host.bounds.width > 0, host.bounds.height > 0,
@@ -169,7 +165,7 @@ final class MirrorPictureSurface: UIView {
        !canAcceptControl(for: host), session.canPresentControl != nil {
       session.controlViewDetached(session.viewCallbackOwner, layoutCheck: true)
     }
-    guard let intendedHost, superview === intendedHost, let window,
+    guard let intendedHost, intendedHost.hostsSurface(self), let window,
       intendedHost.window === window, let liveAck,
       bounds.width > 0, bounds.height > 0,
       intendedHost.bounds.width > 0, intendedHost.bounds.height > 0

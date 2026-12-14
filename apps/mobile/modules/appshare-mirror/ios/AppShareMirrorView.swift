@@ -2,8 +2,11 @@ import ExpoModulesCore
 import UIKit
 
 /// The native view that draws the picture and takes touches (§4.4). Its
-/// bounds are the pane. The native side owns the pinch: JavaScript is not in
-/// the gesture loop, it hears the result in `onViewportChange`.
+/// bounds are the pane. A zoom scroll view between this view and the picture
+/// owns the two-finger pinch: the base scale (Fit/Fill) is the zooming view's
+/// size and the gesture factor is its `zoomScale`, so a pinch can never
+/// change the mode. JavaScript is not in the gesture loop, it hears the
+/// result in `onViewportChange`.
 ///
 /// Touches: one finger is the Mac's (tap, hold, drag). Two fingers are a
 /// pinch when their spacing changes, and the Mac's scroll when their midpoint
@@ -13,14 +16,9 @@ import UIKit
 /// back where the stroke found it, and stay latched until every finger lifts.
 /// Every touch that goes to the Mac is mapped back through the zoom and pan
 /// first.
-final class AppShareMirrorView: ExpoView {
+final class AppShareMirrorView: ExpoView, UIScrollViewDelegate {
   enum ShareTarget: String {
     case screen, window
-  }
-
-  struct Stroke {
-    var zoom: Double
-    var pan: MirrorGeometry.Point
   }
 
   let onViewportChange = EventDispatcher()
@@ -29,15 +27,18 @@ final class AppShareMirrorView: ExpoView {
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
   }
-  var pinchEnabled = true
+  var pinchEnabled = true {
+    didSet { updatePinchRecognizer() }
+  }
   /// The wanted frame-rate cap; zero follows the display.
   var maxFrameRate = 0
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
   private var target: ShareTarget = .screen
-  private var zoom = MirrorGeometry.minZoom
-  private var pan = MirrorGeometry.Point.zero
+  /// The base scale is a mode, never a reading of the zoom. It is the size of
+  /// the scroll view's zooming view, so the gesture factor cannot change it.
+  private var base: BaseScale = .fit
   private var gesture = "idle"
 
   private var didDeliverInitial = false
@@ -54,17 +55,13 @@ final class AppShareMirrorView: ExpoView {
   private var lastDrawable: LastDrawable?
   private var activeTouches: [UITouch: CGPoint] = [:]
   private var strokeMode: StrokeMode = .none
-  private var strokeStart = Stroke(zoom: MirrorGeometry.minZoom, pan: .zero)
-  private var strokeSpacing: Double = 0
   private var strokeMidpoint: MirrorGeometry.Point = .zero
   private var lastMidpoint: MirrorGeometry.Point = .zero
-  /// The scroll stroke's previous sample; the pinch keeps its own in `pinch`.
+  /// The scroll stroke's previous sample.
   private var lastSpacing: Double = 0
-  /// The classified pinch's arithmetic; nil outside one.
-  private var pinch: MirrorPinchStroke?
   /// The two-finger classification of the current stroke; nil outside one.
   private var twoFinger: MirrorTwoFingerGesture?
-  /// The JS event cadence only: the native transform is never behind it.
+  /// The JS event cadence only: the scroll view applies the transform.
   private let emitCadence = MirrorEmitCadence()
   private var holdTimer: Timer?
   private var holdFired = false
@@ -95,6 +92,8 @@ final class AppShareMirrorView: ExpoView {
   private var keyboardGeneration: UInt64 = 0
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
+  /// The base scale: 1 (Fit) or the cover (Fill).
+  private enum BaseScale { case fit, fill }
 
   /// UIKit exposes no scaled touch slop. 8 pt is what the pointer path already
   /// used for its drag test, and it matches Android's one slop (8 dp).
@@ -103,6 +102,24 @@ final class AppShareMirrorView: ExpoView {
   private weak var liveSurface: MirrorPictureSurface?
   private weak var liveSession: MirrorSession?
   private var callbackRegistration: UUID?
+
+  /// The pinch's owner and the carrier of the gesture scale and the pan. The
+  /// picture surface is its zooming view.
+  private lazy var zoomScroll: MirrorZoomScrollView = {
+    let scroll = MirrorZoomScrollView()
+    scroll.delegate = self
+    scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    return scroll
+  }()
+  /// Programmatic geometry writes must never re-enter the gesture path.
+  private var suppressZoomCallbacks = false
+  /// The scroll view is zooming: the stroke is the pinch's until it ends.
+  private var zoomActive = false
+  /// Where the stroke found the scroll view, for the three-finger rollback.
+  private var zoomBaseline: (scale: CGFloat, offset: CGPoint)?
+  /// The pinch recognizer was switched off for this stroke and may only be
+  /// restored when every finger lifts.
+  private var pinchHeldDisabled = false
 
   func prepareLiveHost(_ surface: MirrorPictureSurface, session: MirrorSession) {
     if liveSession !== session { detach() }
@@ -127,12 +144,11 @@ final class AppShareMirrorView: ExpoView {
     return MirrorGeometry.coverZoom(pane: pane, picture: picture)
   }
 
-  private var ceilingZoom: Double { MirrorGeometry.maxZoom(coverZoom: coverZoom) }
-
   // MARK: - Attach
 
   func attach() {
     MainActor.assumeIsolated {
+      ensureZoomScroll()
       guard canAttachToSession else { return }
       // Two contacts must both reach this view so a second finger can
       // cancel a pending tap instead of being swallowed by UIKit.
@@ -185,6 +201,9 @@ final class AppShareMirrorView: ExpoView {
       activeTouches.removeAll()
       strokeMode = .none
       trackpad = MirrorTrackpadInterpreter()
+      // The drawing itself survives a detach: a view leaving the window and
+      // coming back keeps its mode, zoom and pan, as it always has.
+      restorePinchRecognizer()
       if owned {
         hideKeyboard()
         // Clear the shared callbacks only while this view still owns them: a
@@ -236,16 +255,13 @@ final class AppShareMirrorView: ExpoView {
       appliedFrameId = id
       self.picture = size
       self.target = target
+      let cover = MirrorGeometry.coverZoom(pane: pane, picture: size)
       // A window share always starts at fit and ignores `startAt`; a screen
       // share starts at `startAt`. Read once here, never on rotation (§5.5).
-      if target == .window || startAt == "fit" {
-        zoom = MirrorGeometry.minZoom
-      } else {
-        zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
-      }
-      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
-      pan = .zero
+      base = target == .window || startAt == "fit" ? .fit : .fill
+      lastDrawable = LastDrawable(pane: pane, cover: cover)
       gesture = "idle"
+      configureZoom(zoom: base == .fill ? cover : MirrorGeometry.minZoom, pan: .zero)
       sendViewportChange()
       onPictureReady(["picture": ["width": size.width, "height": size.height]])
     }
@@ -268,7 +284,8 @@ final class AppShareMirrorView: ExpoView {
       let oldCover = MirrorGeometry.isDrawable(pane: pane, picture: current)
         ? MirrorGeometry.coverZoom(pane: pane, picture: current)
         : lastDrawable?.cover
-      updateViewportGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
+      updateViewportGeometry(
+        pane: pane, picture: size, oldCover: oldCover, oldPane: pane, oldPicture: current)
       if !activeTouches.isEmpty {
         cancelLiveStroke()
       } else {
@@ -284,14 +301,13 @@ final class AppShareMirrorView: ExpoView {
     hideKeyboard()
     activeTouches.removeAll()
     strokeMode = .none
-    pinch = nil
     trackpad = MirrorTrackpadInterpreter()
     picture = nil
     appliedFrameId = -1
     lastDrawable = nil
-    zoom = MirrorGeometry.minZoom
-    pan = .zero
     gesture = "idle"
+    resetZoomScroll()
+    restorePinchRecognizer()
     sendViewportChange()
   }
 
@@ -332,7 +348,9 @@ final class AppShareMirrorView: ExpoView {
         "height": Swift.min(1, Swift.max(0, (shownBottom - shownTop) / drawnHeight)),
       ],
       "isFit": clamped == MirrorGeometry.minZoom,
-      "isCover": clamped == cover,
+      // The mode, not an equality of numbers: a pinch past the cover is
+      // still Fit unless Fill was chosen (§6).
+      "isCover": base == .fill,
       // No threshold in it: the pan limits at zoom 1 are zero on both axes,
       // so `zoom > 1` covers every moved picture too (§4.4).
       "fitAvailable": clamped > MirrorGeometry.minZoom,
@@ -345,32 +363,39 @@ final class AppShareMirrorView: ExpoView {
   ) {
     let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
     let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
-    let clamped = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
+    // The drawing is two independent factors: the base (a mode) and the
+    // scroll view's gesture scale.
+    let zoom = MirrorGeometry.clampZoom(
+      (base == .fill ? cover : 1) * Double(zoomScroll.zoomScale), maxZoom: ceiling)
     let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let settledPan = clamped == MirrorGeometry.minZoom
+    let width = fitted.width * zoom
+    let height = fitted.height * zoom
+    let settledPan = zoom == MirrorGeometry.minZoom
       ? MirrorGeometry.Point.zero
       : MirrorGeometry.clampPan(
-        pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: clamped))
-    let width = fitted.width * clamped
-    let height = fitted.height * clamped
+        MirrorZoomMapping.pan(
+          contentOffset: MirrorGeometry.Point(
+            x: Double(zoomScroll.contentOffset.x), y: Double(zoomScroll.contentOffset.y)),
+          drawn: MirrorGeometry.Size(width: width, height: height), pane: pane),
+        limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: zoom))
     let rect = MirrorGeometry.Rect(
       x: (pane.width - width) / 2 + settledPan.x,
       y: (pane.height - height) / 2 + settledPan.y,
       width: width, height: height)
-    return (cover, ceiling, clamped, fitted, settledPan, rect)
+    return (cover, ceiling, zoom, fitted, settledPan, rect)
   }
 
-  func syncLivePictureGeometry() {
-    guard let liveSurface, liveSurface.isIntendedHost(self) else { return }
-    let rect = picture.flatMap {
-      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
+  /// Re-read the scroll view into the mirror's drawing. Used when the surface
+  /// mounts: during a pinch the scroll view is mid-transform and must not be
+  /// written from here.
+  func syncZoomSurface() {
+    guard !zoomActive else { return }
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else {
+      layoutEmptyZoomScroll()
+      return
     }
-    liveSurface.applyPictureRect(rect ?? .zero)
-  }
-
-  /// The native matrix alone: the picture follows the fingers with no JS roundtrip.
-  private func applyTransform() {
-    syncLivePictureGeometry()
+    let drawing = pictureDrawing(picture)
+    configureZoom(zoom: drawing.zoom, pan: drawing.pan)
   }
 
   private func emitViewportChange() {
@@ -378,19 +403,17 @@ final class AppShareMirrorView: ExpoView {
   }
 
   private func sendViewportChange() {
-    applyTransform()
     emitViewportChange()
   }
 
-  /// Intermediate pinch and pan moves: the native transform applies on every
-  /// sample, so the surface shows the newest one on the next frame. Only the
-  /// JavaScript viewport event goes out at most 30 times a second (§4.4), with
-  /// one trailing delivery of the latest state so the newest move is never
-  /// dropped. Classification and settle events stay immediate.
+  /// Intermediate pinch and pan moves: the scroll view applies its own
+  /// transform every frame, so only the JavaScript viewport event goes out at
+  /// most 30 times a second (§4.4), with one trailing delivery of the latest
+  /// state so the newest move is never dropped. Classification and settle
+  /// events stay immediate.
   private var trailingWork: DispatchWorkItem?
 
   private func sendViewportChangeThrottled() {
-    applyTransform()
     switch emitCadence.offer(now: Self.monotonicMillis()) {
     case .emitNow:
       // The pending delivery would only repeat this state: drop it.
@@ -436,9 +459,9 @@ final class AppShareMirrorView: ExpoView {
   func fit(animated: Bool) -> [String: Any] {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
-    zoom = MirrorGeometry.minZoom
-    pan = .zero
+    base = .fit
     gesture = "idle"
+    configureZoom(zoom: MirrorGeometry.minZoom, pan: .zero)
     sendViewportChange()
     return currentViewport()
   }
@@ -450,20 +473,17 @@ final class AppShareMirrorView: ExpoView {
     // The rollback snapshot is live even before classification and during scroll.
     guard activeTouches.isEmpty else { return currentViewport() }
     let ceiling = MirrorGeometry.maxZoom(coverZoom: coverZoom)
-    let next = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
-    if next == MirrorGeometry.minZoom {
-      self.zoom = next
-      pan = .zero
-    } else {
-      let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-      let at = anchor ?? MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2)
-      // A set about an anchor is a pinch whose midpoint never moved (§5.4).
-      let step = MirrorGeometry.pinchStep(
-        zoom: self.zoom, pan: pan, pane: pane, fitted: fitted, maxZoom: ceiling,
-        from: at, to: at, factor: next / self.zoom)
-      self.zoom = next
-      pan = step.pan
-    }
+    let current = pictureDrawing(picture)
+    // The base is the gesture's floor: from Fill a command cannot go under
+    // cover, and Fit is the way back (§6).
+    let target = Swift.max(MirrorGeometry.clampZoom(zoom, maxZoom: ceiling), baseScale(picture))
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let at = anchor ?? MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2)
+    // A set about an anchor is a pinch whose midpoint never moved (§5.4).
+    let step = MirrorGeometry.pinchStep(
+      zoom: current.zoom, pan: current.pan, pane: pane, fitted: fitted, maxZoom: ceiling,
+      from: at, to: at, factor: target / current.zoom)
+    configureZoom(zoom: step.zoom, pan: step.pan)
     sendViewportChange()
     return currentViewport()
   }
@@ -484,16 +504,28 @@ final class AppShareMirrorView: ExpoView {
     // stays ready. Builds with no live surface keep the command usable.
     if let surface = liveSurface {
       guard session.liveViewHost === self, surface.isIntendedHost(self), window != nil,
-        surface.window != nil, surface.superview === self, !surface.isHidden, surface.alpha > 0.01
+        surface.window != nil, hostsSurface(surface), !surface.isHidden, surface.alpha > 0.01
       else { throw MirrorModuleError.noPicture }
     }
     let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
-    return try setZoom(cover, anchor: nil, animated: animated)
+    let current = pictureDrawing(picture)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let at = MirrorGeometry.Point(x: pane.width / 2, y: pane.height / 2)
+    let step = MirrorGeometry.pinchStep(
+      zoom: current.zoom, pan: current.pan, pane: pane, fitted: fitted,
+      maxZoom: MirrorGeometry.maxZoom(coverZoom: cover), from: at, to: at,
+      factor: cover / current.zoom)
+    // The base moves and the gesture restarts at 1: a base change establishes
+    // a new reference, it does not multiply the old gesture (§6).
+    base = .fill
+    configureZoom(zoom: cover, pan: step.pan)
+    sendViewportChange()
+    return currentViewport()
   }
 
   func zoomBy(_ factor: Double, anchor: MirrorGeometry.Point?, animated: Bool) throws -> [String: Any] {
-    guard picture != nil else { throw MirrorModuleError.noPicture }
-    return try setZoom(zoom * factor, anchor: anchor, animated: animated)
+    guard let picture else { throw MirrorModuleError.noPicture }
+    return try setZoom(pictureDrawing(picture).zoom * factor, anchor: anchor, animated: animated)
   }
 
   // MARK: - Layout (§5.5)
@@ -501,6 +533,8 @@ final class AppShareMirrorView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     MainActor.assumeIsolated {
+      ensureZoomScroll()
+      zoomScroll.frame = bounds
       guard canAttachToSession else { return }
       let previous = pane
       syncPane(publishForHost: false)
@@ -548,7 +582,8 @@ final class AppShareMirrorView: ExpoView {
       // No drawable picture: keep the zoom and pan untouched.
       return
     }
-    updateViewportGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: scalePane)
+    updateViewportGeometry(
+      pane: next, picture: picture, oldCover: oldCover, oldPane: scalePane, oldPicture: picture)
   }
 
   /// One emission per layout pass. A pending current frame is consumed first
@@ -581,17 +616,29 @@ final class AppShareMirrorView: ExpoView {
 
   private func updateViewportGeometry(
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
-    oldCover: Double?, oldPane: MirrorGeometry.Size
+    oldCover: Double?, oldPane: MirrorGeometry.Size, oldPicture: MirrorGeometry.Size
   ) {
+    // Read the old drawing under the old pane and picture first: the offset
+    // is the scroll view's, the pan is the model's re-reading of it.
+    let offset = MirrorGeometry.Point(
+      x: Double(zoomScroll.contentOffset.x), y: Double(zoomScroll.contentOffset.y))
+    let gestureScale = Double(zoomScroll.zoomScale)
+    let oldFitted = MirrorGeometry.fittedSize(pane: oldPane, picture: oldPicture)
+    let oldBase = base == .fill ? (oldCover ?? 1) : 1
+    let oldZoom = oldBase * gestureScale
+    let oldDrawn = MirrorGeometry.Size(
+      width: oldFitted.width * oldZoom, height: oldFitted.height * oldZoom)
+    let oldPan = MirrorZoomMapping.pan(contentOffset: offset, drawn: oldDrawn, pane: oldPane)
+    // A live native zoom belongs to the old content: end it before the scroll
+    // view's geometry is rewritten (§5.11).
+    endZoomForReconfiguration()
     let resolved = resolveGeometry(
-      zoom: zoom, pan: pan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
-    zoom = resolved.zoom
-    pan = resolved.pan
+      zoom: oldZoom, pan: oldPan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
+    configureZoom(zoom: resolved.zoom, pan: resolved.pan)
+    // The stroke, if any, is latched now; its rollback point becomes the
+    // re-resolved drawing it would have been restored to.
     if !activeTouches.isEmpty, strokeMode != .cancelled {
-      let rollback = resolveGeometry(
-        zoom: strokeStart.zoom, pan: strokeStart.pan, pane: pane, picture: picture,
-        oldCover: oldCover, oldPane: oldPane)
-      strokeStart = Stroke(zoom: rollback.zoom, pan: rollback.pan)
+      zoomBaseline = (zoomScroll.zoomScale, zoomScroll.contentOffset)
     }
     lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: picture))
   }
@@ -638,6 +685,169 @@ final class AppShareMirrorView: ExpoView {
     return maxFrameRate > 0 ? min(displayMaximum, maxFrameRate) : displayMaximum
   }
 
+  // MARK: - The zoom scroll view (the pinch's owner, the drawing's carrier)
+
+  /// The base scale of the current mode: 1 for Fit, the cover for Fill.
+  private func baseScale(_ picture: MirrorGeometry.Size) -> Double {
+    base == .fill ? MirrorGeometry.coverZoom(pane: pane, picture: picture) : 1
+  }
+
+  private func ensureZoomScroll() {
+    guard zoomScroll.superview !== self else { return }
+    zoomScroll.frame = bounds
+    insertSubview(zoomScroll, at: 0)
+    updatePinchRecognizer()
+  }
+
+  /// Mount the picture surface as the scroll view's zooming view. It is the
+  /// only content view, so the scroll view's content size is the picture's.
+  func mountSurface(_ surface: MirrorPictureSurface) {
+    ensureZoomScroll()
+    if surface.superview !== zoomScroll {
+      surface.frame = zoomScroll.bounds
+      zoomScroll.addSubview(surface)
+    }
+  }
+
+  /// Whether this view's zoom scroll view is the surface's direct ancestor.
+  func hostsSurface(_ surface: MirrorPictureSurface) -> Bool {
+    surface.superview === zoomScroll && zoomScroll.superview === self
+  }
+
+  private func withoutZoomCallbacks(_ work: () -> Void) {
+    let previous = suppressZoomCallbacks
+    suppressZoomCallbacks = true
+    work()
+    suppressZoomCallbacks = previous
+  }
+
+  /// The transactional geometry write (§3.5): the base scale is the zooming
+  /// view's size, the gesture factor is `zoomScale`, and the pan is the
+  /// content offset. Callbacks are suppressed; the caller emits.
+  private func configureZoom(zoom: Double, pan: MirrorGeometry.Point) {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+    let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
+    let baseValue = base == .fill ? cover : 1
+    let gestureScale = min(max(zoom / baseValue, 1), ceiling / baseValue)
+    let drawn = MirrorGeometry.Size(
+      width: fitted.width * baseValue * gestureScale,
+      height: fitted.height * baseValue * gestureScale)
+    let offset = MirrorZoomMapping.contentOffset(pan: pan, drawn: drawn, pane: pane)
+    withoutZoomCallbacks {
+      // Scale first: shrinking the ceiling under a larger current scale is
+      // the one order UIScrollView could clamp against.
+      zoomScroll.zoomScale = 1
+      zoomScroll.maximumZoomScale = ceiling / baseValue
+      zoomScroll.minimumZoomScale = 1
+      // Re-asserted here: the pinch recognizer exists once zooming is
+      // possible, and the mirror must keep its raw touch stream when it runs.
+      zoomScroll.pinchGestureRecognizer?.cancelsTouchesInView = false
+      if let surface = liveSurface {
+        surface.bounds = CGRect(
+          origin: .zero,
+          size: CGSize(width: fitted.width * baseValue, height: fitted.height * baseValue))
+      }
+      zoomScroll.zoomScale = CGFloat(gestureScale)
+      // Explicit: the zoom machinery's own content size is not relied on.
+      zoomScroll.contentSize = CGSize(width: drawn.width, height: drawn.height)
+      zoomScroll.contentOffset = CGPoint(x: offset.x, y: offset.y)
+    }
+    centerZoomContent()
+  }
+
+  /// The center trick (§3.4): the content view is centred in
+  /// `max(contentSize, bounds)`; `contentInset` stays zero because mutating it
+  /// per sample would fight the pinch anchor.
+  private func centerZoomContent() {
+    guard let surface = liveSurface else { return }
+    // Only write when the target differs: when the drawn picture covers the
+    // pane the content view is already where UIScrollView put it, and a
+    // redundant frame write per sample is main-thread work the pinch does not
+    // need (§9 risk 3).
+    let target = CGPoint(
+      x: max(zoomScroll.contentSize.width, zoomScroll.bounds.width) / 2,
+      y: max(zoomScroll.contentSize.height, zoomScroll.bounds.height) / 2)
+    if surface.center != target { surface.center = target }
+  }
+
+  /// No picture: nothing to zoom or pan, but the scroll view still fills the
+  /// pane so touches reach this view.
+  private func layoutEmptyZoomScroll() {
+    withoutZoomCallbacks {
+      zoomScroll.zoomScale = 1
+      zoomScroll.maximumZoomScale = 1
+      zoomScroll.minimumZoomScale = 1
+      zoomScroll.contentSize = zoomScroll.bounds.size
+      zoomScroll.contentOffset = .zero
+    }
+    if let surface = liveSurface {
+      surface.frame = zoomScroll.bounds
+    }
+    centerZoomContent()
+  }
+
+  /// A new share or a detach: the base is Fit and the gesture is gone.
+  private func resetZoomScroll() {
+    base = .fit
+    zoomBaseline = nil
+    layoutEmptyZoomScroll()
+  }
+
+  /// Put the scroll view back where the stroke found it, with callbacks
+  /// suppressed so the restore never looks like a gesture (§5.7).
+  private func restoreZoomBaseline() {
+    guard let baseline = zoomBaseline else { return }
+    withoutZoomCallbacks {
+      zoomScroll.zoomScale = baseline.scale
+      zoomScroll.contentOffset = baseline.offset
+    }
+    centerZoomContent()
+  }
+
+  /// A reconfiguration cannot keep a live native zoom: its transform belongs
+  /// to the old content (§5.11).
+  private func endZoomForReconfiguration() {
+    guard zoomActive else { return }
+    zoomScroll.pinchGestureRecognizer?.isEnabled = false
+    pinchHeldDisabled = true
+    zoomActive = false
+  }
+
+  /// The pinch recognizer is off for this stroke; only the last lift (or a
+  /// detach) restores it.
+  private func restorePinchRecognizer() {
+    pinchHeldDisabled = false
+    updatePinchRecognizer()
+  }
+
+  private func updatePinchRecognizer() {
+    guard !pinchHeldDisabled, !zoomActive else { return }
+    let enabled = pinchEnabled && session.inputMode != .touchpad
+    if zoomScroll.pinchGestureRecognizer?.isEnabled != enabled {
+      zoomScroll.pinchGestureRecognizer?.isEnabled = enabled
+    }
+  }
+
+  /// The pinch's last lift settles the gesture scale: the low band only. The
+  /// cover snap is retired because Fit/Fill is a mode, not a reading of the
+  /// zoom (§6).
+  private func settleGestureScale() {
+    let scale = Double(zoomScroll.zoomScale)
+    let settled = MirrorZoomMapping.settleGesture(scale)
+    guard settled != scale else { return }
+    withoutZoomCallbacks {
+      zoomScroll.zoomScale = CGFloat(settled)
+      // Only Fit's floor is the whole picture. At Fill, g = 1 is the cover:
+      // the pan stays where the scroll view clamped it.
+      if settled == MirrorGeometry.minZoom, base == .fit {
+        zoomScroll.contentOffset = .zero
+      }
+    }
+    centerZoomContent()
+  }
+
   // MARK: - Touches
 
   private func point(_ touch: UITouch) -> MirrorGeometry.Point {
@@ -657,6 +867,16 @@ final class AppShareMirrorView: ExpoView {
   /// set. UIKit has no per-child request like Android's, so this hook is the
   /// supported per-view part.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    // The zoom scroll view's pinch is the mirror's only native zoom. It is
+    // refused when the stroke already belongs to the Mac's scroll, when the
+    // mode forbids it, and in Touchpad mode (§5.2, §5.6).
+    if gestureRecognizer === zoomScroll.pinchGestureRecognizer {
+      guard pinchEnabled, !trackpadActive, session.inputMode != .touchpad else { return false }
+      switch strokeMode {
+      case .scroll, .cancelled: return false
+      case .none, .pointer, .pinch: return true
+      }
+    }
     guard activeTouches.count >= 2 else { return true }
     guard let owner = gestureRecognizer.view, owner !== self, !owner.isDescendant(of: self)
     else { return true }
@@ -683,10 +903,13 @@ final class AppShareMirrorView: ExpoView {
     }
     switch activeTouches.count {
     case 1:
+      if zoomActive {
+        // A finger re-landing during the scroll view's zoom: it owns it.
+        break
+      }
       strokeMode = .pointer
-      pinch = nil
       twoFinger = nil
-      strokeStart = Stroke(zoom: zoom, pan: pan)
+      zoomBaseline = (zoomScroll.zoomScale, zoomScroll.contentOffset)
       if let touch = touches.first {
         beginPointer(at: point(touch))
       }
@@ -708,10 +931,12 @@ final class AppShareMirrorView: ExpoView {
       pendingStroke = nil
       releasePointer(at: nil)
       twoFingerLease?.end()
-      twoFingerLease = firstFingerLocal ? nil : session.beginControlStroke(from: self, registration: callbackRegistration)
+      // A pinch that began before this landing never captures a lease.
+      twoFingerLease = firstFingerLocal || zoomActive
+        ? nil : session.beginControlStroke(from: self, registration: callbackRegistration)
       scrollRemote = false
-      strokeMode = .none // decided on the first decisive move
-      strokeStart = Stroke(zoom: zoom, pan: pan)
+      strokeMode = zoomActive ? .pinch : .none // decided on the first decisive move
+      if !zoomActive { zoomBaseline = (zoomScroll.zoomScale, zoomScroll.contentOffset) }
       twoFinger = MirrorTwoFingerGesture(slop: Self.touchSlop, pinchEnabled: pinchEnabled)
       rebaselineTwoFinger()
       twoFingerTap = (wasCommitted || twoFingerLease == nil) ? nil : strokeMidpoint
@@ -726,6 +951,9 @@ final class AppShareMirrorView: ExpoView {
       trackpadMoved(touches)
       return
     }
+    // The scroll view is zooming this stroke: the mirror latches, sends
+    // nothing, and touchesMoved only keeps the finger map current (§5.2, §7).
+    if zoomActive { return }
     // Any move after a two-finger landing makes the secondary-click
     // candidate no longer a stationary tap.
     if activeTouches.count == 1 { twoFingerTap = nil }
@@ -739,10 +967,9 @@ final class AppShareMirrorView: ExpoView {
       let midNow = midpoint(pts)
       switch classifyTwoFinger() {
       case .pinch:
-        if strokeSpacing > 0 {
-          startPinch()
-          applyPinchSample(spacing: spacingNow, mid: midNow)
-        }
+        // The scroll view's pinch recognizer executes it; there is no
+        // per-sample arithmetic left in the mirror.
+        break
       case .scroll:
         // The first scroll displacement is measured from the landing
         // midpoint, never lost when classification resets the baseline.
@@ -753,7 +980,8 @@ final class AppShareMirrorView: ExpoView {
       lastSpacing = spacingNow
       lastMidpoint = midNow
     case (2, .pinch):
-      applyTwoFingerMove()
+      // The scroll view owns the pinch; nothing per sample.
+      break
     case (2, .scroll):
       let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
       sendTwoFingerScroll(from: lastMidpoint, to: midpoint(pts))
@@ -815,12 +1043,10 @@ final class AppShareMirrorView: ExpoView {
 
   private func rebaselineTwoFinger() {
     let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    strokeSpacing = spacing(pts)
     strokeMidpoint = midpoint(pts)
-    lastSpacing = strokeSpacing
+    lastSpacing = spacing(pts)
     lastMidpoint = strokeMidpoint
-    pinch?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
-    twoFinger?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
+    twoFinger?.rebaseline(spacing: lastSpacing, mid: strokeMidpoint)
   }
 
   private func classifyTwoFinger() -> StrokeMode {
@@ -844,40 +1070,15 @@ final class AppShareMirrorView: ExpoView {
     }
     lastSpacing = spacingNow
     lastMidpoint = midNow
-    if strokeMode == .pinch {
-      gesture = "pinching"
-      sendViewportChange()
-    } else if let picture {
+    if strokeMode == .scroll, let picture {
       // A scroll sends only when its landing midpoint started on the
       // frame. A later re-baseline does not change this.
       let fraction = frameFraction(at: strokeMidpoint, picture: picture)
       scrollInFrame = fraction.map(MirrorGeometry.isInsideFrame) ?? false
-    } else {
+    } else if strokeMode == .scroll {
       scrollInFrame = false
     }
     return strokeMode
-  }
-
-  /// Opens the classified pinch at the landing baseline the first step zooms from.
-  private func startPinch() {
-    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture), strokeSpacing > 0
-    else { return }
-    pinch = MirrorPinchStroke(
-      pane: pane, picture: picture, ceiling: ceilingZoom,
-      startZoom: zoom, startPan: pan, spacing: strokeSpacing, mid: strokeMidpoint)
-  }
-
-  private func applyPinchSample(spacing: Double, mid: MirrorGeometry.Point) {
-    guard let pinch, pinch.sample(spacing: spacing, mid: mid) else { return }
-    zoom = pinch.zoom
-    pan = pinch.pan
-    sendViewportChangeThrottled()
-  }
-
-  private func applyTwoFingerMove() {
-    guard strokeMode == .pinch else { return }
-    let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    applyPinchSample(spacing: spacing(pts), mid: midpoint(pts))
   }
 
   private func sendTwoFingerScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {
@@ -934,21 +1135,23 @@ final class AppShareMirrorView: ExpoView {
     twoFingerLease?.end()
     twoFingerLease = nil
     scrollRemote = false
-    if let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) {
-      let resolved = resolveGeometry(
-        zoom: strokeStart.zoom, pan: strokeStart.pan, pane: pane, picture: picture,
-        oldCover: nil, oldPane: pane)
-      zoom = resolved.zoom
-      pan = resolved.pan
+    if zoomActive {
+      // A third finger: switch off the native zoom, put the scroll view back
+      // where the stroke found it, and keep the pinch off until every finger
+      // lifts (§5.7).
+      zoomScroll.pinchGestureRecognizer?.isEnabled = false
+      pinchHeldDisabled = true
+      zoomActive = false
     }
+    restoreZoomBaseline()
     gesture = "idle"
     strokeMode = .cancelled
-    pinch = nil
     twoFinger = nil
     scrollInFrame = false
     cancelHoldTimer()
     cancelTrailingDelivery()
     sendViewportChange()
+    if activeTouches.isEmpty { restorePinchRecognizer() }
   }
 
   /// Drop everything that belonged to a drawing or lease that is gone. Never
@@ -957,7 +1160,6 @@ final class AppShareMirrorView: ExpoView {
   private func discardGesture(balancePress: Bool) {
     cancelHoldTimer()
     cancelTrailingDelivery()
-    pinch = nil
     twoFinger = nil
     discardTrackpad()
     pendingFraction = nil
@@ -975,13 +1177,19 @@ final class AppShareMirrorView: ExpoView {
       strokeLease = nil
     }
     panAnchor = nil
+    if zoomActive {
+      zoomScroll.pinchGestureRecognizer?.isEnabled = false
+      pinchHeldDisabled = true
+      zoomActive = false
+    }
+    zoomBaseline = nil
+    if activeTouches.isEmpty { restorePinchRecognizer() }
     if !activeTouches.isEmpty { strokeMode = .cancelled }
   }
 
   private func endStroke() {
     let mode = strokeMode
     strokeMode = .none
-    pinch = nil
     twoFinger = nil
     scrollInFrame = false
     twoFingerLease?.end()
@@ -995,25 +1203,12 @@ final class AppShareMirrorView: ExpoView {
       // rectangle the layer never received.
       flushTrailingDelivery()
     }
-    guard mode == .pinch else {
-      if gesture != "idle" {
-        gesture = "idle"
-        sendViewportChange()
-      }
-      return
+    restorePinchRecognizer()
+    zoomBaseline = nil
+    if gesture != "idle" {
+      gesture = "idle"
+      sendViewportChange()
     }
-    // Settle: below 1.02 to fit, 2% above the cover to the cover (§5.4).
-    let settled = MirrorGeometry.settleZoom(zoom, coverZoom: coverZoom)
-    zoom = settled
-    if settled == MirrorGeometry.minZoom {
-      pan = .zero
-    } else if let picture {
-      let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-      pan = MirrorGeometry.clampPan(
-        pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: settled))
-    }
-    gesture = "idle"
-    sendViewportChange()
   }
 
   private func spacing(_ pts: [MirrorGeometry.Point]) -> Double {
@@ -1190,6 +1385,9 @@ final class AppShareMirrorView: ExpoView {
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
       if session.inputMode == .directTouch { trackpad = MirrorTrackpadInterpreter() }
+      // Touchpad mode takes the pinch recognizer away from the zoom view
+      // (§5.6).
+      updatePinchRecognizer()
     }
   }
 
@@ -1313,14 +1511,22 @@ final class AppShareMirrorView: ExpoView {
     if trackpadActive { discardTrackpad() } else { cancelStroke() }
   }
 
-  /// Local pan, clamped to this device's drawing. Never a Mac message.
+  /// Local pan, clamped to this device's drawing. Never a Mac message. The
+  /// pan model is the scroll view's offset re-read, so it is written back
+  /// through the same mapping.
   private func panBy(_ delta: MirrorGeometry.Point) {
     guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let drawing = pictureDrawing(picture)
     let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let drawing = appliedDrawing(picture)
-    pan = MirrorGeometry.clampPan(
+    let target = MirrorGeometry.clampPan(
       MirrorGeometry.Point(x: drawing.pan.x + delta.x, y: drawing.pan.y + delta.y),
       limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: drawing.zoom))
+    let drawn = MirrorGeometry.Size(
+      width: fitted.width * drawing.zoom, height: fitted.height * drawing.zoom)
+    let offset = MirrorZoomMapping.contentOffset(pan: target, drawn: drawn, pane: pane)
+    withoutZoomCallbacks {
+      zoomScroll.contentOffset = CGPoint(x: offset.x, y: offset.y)
+    }
     sendViewportChangeThrottled()
   }
 
@@ -1482,6 +1688,72 @@ final class AppShareMirrorView: ExpoView {
   private func cancelHoldTimer() {
     holdTimer?.invalidate()
     holdTimer = nil
+  }
+}
+
+// MARK: - The pinch's delegate
+
+extension AppShareMirrorView {
+  func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return nil }
+    return liveSurface
+  }
+
+  func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+    guard !suppressZoomCallbacks else { return }
+    let wanted: Bool = {
+      switch strokeMode {
+      case .scroll, .cancelled: return false
+      case .none, .pointer, .pinch: return true
+      }
+    }()
+    let drawable = picture.map { MirrorGeometry.isDrawable(pane: pane, picture: $0) } ?? false
+    guard wanted, drawable, pinchEnabled, !trackpadActive, session.inputMode != .touchpad else {
+      // The stroke is not the pinch's: switch it off until every finger lifts.
+      scrollView.pinchGestureRecognizer?.isEnabled = false
+      pinchHeldDisabled = true
+      return
+    }
+    zoomActive = true
+    twoFingerTap = nil
+    twoFingerLease?.end()
+    twoFingerLease = nil
+    if zoomBaseline == nil {
+      zoomBaseline = (scrollView.zoomScale, scrollView.contentOffset)
+    }
+    gesture = "pinching"
+    sendViewportChange()
+  }
+
+  func scrollViewDidZoom(_ scrollView: UIScrollView) {
+    guard !suppressZoomCallbacks else { return }
+    // The scroll view already applied the transform; this only keeps the
+    // centering and the 30 Hz JS event in step.
+    centerZoomContent()
+    sendViewportChangeThrottled()
+  }
+
+  func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+    guard !suppressZoomCallbacks else { return }
+    // A pinch the mirror refused (the Mac's scroll was decided first, or the
+    // mode forbids it) must not settle or latch that stroke.
+    let wasOurs = zoomActive
+    zoomActive = false
+    guard wasOurs else { return }
+    settleGestureScale()
+    gesture = "idle"
+    flushTrailingDelivery()
+    sendViewportChange()
+    if activeTouches.isEmpty {
+      restorePinchRecognizer()
+    } else {
+      // The pinch is over but fingers remain: ignore them until every one
+      // lifts, exactly like a stroke that stays classified (§7).
+      strokeMode = .cancelled
+      twoFinger = nil
+      twoFingerLease?.end()
+      twoFingerLease = nil
+    }
   }
 }
 

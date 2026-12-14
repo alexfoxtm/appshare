@@ -7,6 +7,10 @@ both. Spec: `t3-mirror-spec/interface.md` (§n below refer to it).
 ## Rules the module holds
 
 - **Zoom 1 is the whole picture, aspect-fitted.** Zoom never goes below 1.
+- **Fit and Fill are modes; the pinch is only a factor.** Fill is the cover as
+  the base scale, Fit is 1, and the gesture scale multiplies the base. A pinch
+  never toggles the mode and, from Fill, never shrinks below the cover: Fit is
+  the way back.
 - **A pinch goes through the cover up to five times the cover.**
   `maxZoom = 5 × coverZoom` on every device, for every share — read it, never
   compute it. A picture whose shape matches the pane still zooms in, to 5.
@@ -20,7 +24,12 @@ both. Spec: `t3-mirror-spec/interface.md` (§n below refer to it).
   `virtualDesktopCustom` — and goes out only when the pane, the wanted rate
   or the pointer flag changes. Never from zoom, pinch, pan or Fit. Kind 15
   is never sent. `WindowList.scopedViewport` is ignored.
-- **The native side owns the pinch.** JavaScript hears the result.
+- **The native side owns the pinch.** JavaScript hears the result. On iOS a
+  `UIScrollView` between the mirror view and the picture owns it: the base
+  scale is the zooming view's size, the gesture is `zoomScale` and the pan is
+  the content offset (`MirrorZoomMapping` is the exact pan correspondence).
+  The mirror classifies the stroke, arbitrates pinch vs Mac scroll, and maps
+  every tap back through the same transform.
 
 ## Layout
 
@@ -33,7 +42,9 @@ src/
   geometry.test.ts §8 vectors + the behaviour checks that are pure geometry
 ios/
   MirrorGeometry.swift   §5 formulas
-  MirrorPinch.swift      pinch arithmetic + two-finger classification + JS emission cadence (pure)
+  MirrorZoomMapping.swift  pan <-> scroll content offset (pure)
+  MirrorZoomScrollView.swift  the iOS pinch owner (UIScrollView)
+  MirrorPinch.swift      two-finger classification + JS emission cadence (pure)
   MirrorTransport.swift  wire kinds (§7.1), kind-9 composer (§6), transport + decoder seams
   MirrorSession.swift    connection/share state machines, kind-9 sender, last-frame cache
   AppShareMirrorModule.swift  module definition: calls, events, view wiring, getters

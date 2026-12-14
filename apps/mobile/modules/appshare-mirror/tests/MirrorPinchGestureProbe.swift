@@ -8,11 +8,12 @@ import Foundation
 //     apps/mobile/modules/appshare-mirror/tests/MirrorPinchGestureProbe.swift \
 //     -o /tmp/MirrorPinchGestureProbe && /tmp/MirrorPinchGestureProbe
 //
-// MirrorTwoFingerGesture is the real production model the view delegates to;
-// MirrorPinchStroke is the real arithmetic it opens once a pinch is decided.
-// Each bug-specific case also runs the exact rule the view had before this
-// change (LegacyTwoFingerClassifier) and asserts the old one locks the stroke
-// where the new one waits, so the regression is proven, not just described.
+// MirrorTwoFingerGesture is the real production model the view delegates to:
+// it arbitrates a two-finger stroke between a local pinch (executed by the
+// zoom scroll view) and the Mac's scroll. Each bug-specific case also runs the
+// exact rule the view had before this change (LegacyTwoFingerClassifier) and
+// asserts the old one locks the stroke where the new one waits, so the
+// regression is proven, not just described.
 //
 // The view is a UIKit/ExpoModulesCore subclass and cannot be instantiated by
 // an offline swiftc probe, so its wiring is audited in the source.
@@ -37,27 +38,18 @@ private struct MirrorPinchGestureProbe {
     aPinchDisabledStrokeIsScroll()
     aFingerReLandingMeasuresFromTheNewFingers()
     reversalAfterClassificationStaysPinch()
-    theAnchorAndBoundsHoldForRandomStrokes()
     theViewClassifiesThroughThePureGesture()
     theViewKeepsItsGestureStreamFromAncestorIntercepts()
     thePinchSendsNoRemoteInputAndChangesNoPermissionOrResolution()
     print(
       "PASS mirror pinch gesture: ambiguity waits, travel decides, decided is final, "
-        + "re-landing re-baselines, anchor/bounds invariants, local only")
+        + "re-landing re-baselines, local only")
   }
 
   // MARK: - Expectations
 
   private static func expect(_ condition: Bool, _ message: @autoclosure () -> String) {
     precondition(condition, message())
-  }
-
-  private static func expectClose(
-    _ actual: Double, _ expected: Double, _ tolerance: Double, _ label: @autoclosure () -> String
-  ) {
-    precondition(
-      abs(actual - expected) <= tolerance,
-      "\(label()): expected \(expected), got \(actual)")
   }
 
   // MARK: - Classification
@@ -241,99 +233,6 @@ private struct MirrorPinchGestureProbe {
       "reversal stays the same pinch")
   }
 
-  // MARK: - Anchor and bounds invariants
-
-  /// A deterministic generator: the probe is reproducible run to run, unlike
-  /// SystemRandomNumberGenerator.
-  private struct LCG {
-    private var state: UInt64
-    init(seed: UInt64) { state = seed }
-    mutating func next() -> Double {
-      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-      return Double(state >> 11) / Double(1 << 53)
-    }
-  }
-
-  private static func fractionUnder(
-    _ point: MirrorGeometry.Point, zoom: Double, pan: MirrorGeometry.Point
-  ) -> MirrorGeometry.Point {
-    guard
-      let fraction = MirrorGeometry.frameFraction(
-        point: point, pane: pane, picture: picture, zoom: zoom, pan: pan)
-    else { preconditionFailure("no fraction for \(point)") }
-    return fraction
-  }
-
-  private static func panePointOf(
-    _ fraction: MirrorGeometry.Point, zoom: Double, pan: MirrorGeometry.Point
-  ) -> MirrorGeometry.Point {
-    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let drawnWidth = fitted.width * zoom
-    let drawnHeight = fitted.height * zoom
-    let left = pane.width / 2 - drawnWidth / 2 + pan.x
-    let top = pane.height / 2 - drawnHeight / 2 + pan.y
-    return MirrorGeometry.Point(
-      x: left + fraction.x * drawnWidth, y: top + fraction.y * drawnHeight)
-  }
-
-  /// At a limit the anchor cannot hold: the picture edge is already at the pane edge.
-  private static func holdsAnchor(
-    zoom: Double, pan: MirrorGeometry.Point, fitted: MirrorGeometry.Size, ceiling: Double
-  ) -> Bool {
-    if zoom <= MirrorGeometry.minZoom + 1e-9 || zoom >= ceiling - 1e-9 { return false }
-    let limit = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: zoom)
-    return abs(pan.x) < limit.x - 1e-9 && abs(pan.y) < limit.y - 1e-9
-  }
-
-  private static func theAnchorAndBoundsHoldForRandomStrokes() {
-    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let ceiling = MirrorGeometry.maxZoom(coverZoom: MirrorGeometry.coverZoom(pane: pane, picture: picture))
-    var random = LCG(seed: 20261214)
-    for _ in 0..<40 {
-      let startZoom = 1 + random.next() * 4
-      let startLimit = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: startZoom)
-      let startPan = MirrorGeometry.Point(
-        x: (random.next() * 2 - 1) * startLimit.x,
-        y: (random.next() * 2 - 1) * startLimit.y)
-      let stroke = MirrorPinchStroke(
-        pane: pane, picture: picture, ceiling: ceiling,
-        startZoom: startZoom, startPan: startPan, spacing: 80,
-        mid: MirrorGeometry.Point(x: 120, y: 300))
-      var spacing = 80.0
-      var at = MirrorGeometry.Point(x: 120, y: 300)
-      var from = at
-      var beforeZoom = stroke.zoom
-      var beforePan = stroke.pan
-      for step in 0..<60 {
-        spacing = min(max(spacing * (1 + (random.next() - 0.5) * 0.08), 10), 900)
-        at = MirrorGeometry.Point(
-          x: min(max(at.x + (random.next() - 0.5) * 30, 0), pane.width),
-          y: min(max(at.y + (random.next() - 0.5) * 30, 0), pane.height))
-        expect(stroke.sample(spacing: spacing, mid: at), "the stroke refused a positive spacing")
-        if holdsAnchor(zoom: beforeZoom, pan: beforePan, fitted: fitted, ceiling: ceiling),
-          holdsAnchor(zoom: stroke.zoom, pan: stroke.pan, fitted: fitted, ceiling: ceiling)
-        {
-          // The step anchors the picture point that was under the previous
-          // midpoint onto the new one.
-          let fraction = fractionUnder(from, zoom: beforeZoom, pan: beforePan)
-          let under = panePointOf(fraction, zoom: stroke.zoom, pan: stroke.pan)
-          expectClose(at.x, under.x, 1e-6, "step \(step) x")
-          expectClose(at.y, under.y, 1e-6, "step \(step) y")
-        }
-        beforeZoom = stroke.zoom
-        beforePan = stroke.pan
-        from = at
-      }
-      // Whatever the path, the state stays inside the documented range.
-      expect(
-        stroke.zoom >= MirrorGeometry.minZoom && stroke.zoom <= ceiling,
-        "the zoom stays in range")
-      let limit = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: stroke.zoom)
-      expect(abs(stroke.pan.x) <= limit.x + 1e-9, "pan x stays in its limit")
-      expect(abs(stroke.pan.y) <= limit.y + 1e-9, "pan y stays in its limit")
-    }
-  }
-
   // MARK: - The view wiring (source audit)
 
   private static func moduleRoot() -> URL {
@@ -414,13 +313,15 @@ private struct MirrorPinchGestureProbe {
 
   private static func thePinchSendsNoRemoteInputAndChangesNoPermissionOrResolution() {
     let view = source("ios/AppShareMirrorView.swift")
+    // The scroll view executes the pinch now: the mirror's pinch entry points
+    // may not touch the wire, the permission or the resolution.
     for signature in [
-      "private func startPinch()", "private func applyPinchSample(spacing: Double, mid: MirrorGeometry.Point)",
-      "private func applyTwoFingerMove()",
+      "func scrollViewWillBeginZooming(",
+      "func scrollViewDidZoom(",
     ] {
       let member = body(view, signature)
       for forbidden in [
-        "MirrorInput", ".send(", "scroll(", "paneDidChange", "beginControlStroke", "session.",
+        "MirrorInput", ".send(", "scroll(", "paneDidChange", "beginControlStroke",
       ] {
         expect(
           !member.contains(forbidden),
@@ -436,5 +337,9 @@ private struct MirrorPinchGestureProbe {
     expect(
       !classify.contains("paneDidChange"),
       "classifying a pinch must never change the stream resolution")
+    // The retired per-sample arithmetic is gone from the view.
+    for retired in ["MirrorPinchStroke", "applyPinchSample", "applyTwoFingerMove", "startPinch"] {
+      expect(!view.contains(retired), "the view must not keep \(retired)")
+    }
   }
 }
