@@ -1107,6 +1107,11 @@ export function useMirrorSession(
       if (current === null) return;
       connectAttemptedRef.current = true;
       if (ownerOf(current) !== undefined) return;
+      // An ownerless Reconnecting is native's retry already running for this
+      // Mac, not a connection to start: opening one would be superseded by
+      // the live retry and its failure would hide the retry line. Adopt it,
+      // fenced by the route this hook serves.
+      if (current.phase === "reconnecting" && current.macId === macId) return;
       // Blur or a newer owner can come and go while Retry waits for its snapshot.
       if (retry !== pendingRetryRef.current) {
         if (current.phase === "idle") {

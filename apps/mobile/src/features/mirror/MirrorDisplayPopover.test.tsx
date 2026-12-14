@@ -93,6 +93,7 @@ const native = vi.hoisted(() => ({
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
+  connectRoute: vi.fn<() => Promise<void>>(),
   addListener: vi.fn(),
 }));
 
@@ -166,12 +167,6 @@ vi.mock("expo", () => {
       ...native,
       prepareHomeRoute: async () => owner,
       releaseRoute: async () => {},
-      connectRoute: async () => {
-        connectCalls += 1;
-        live = true;
-        emitNative("onConnectionStateChanged", connected());
-        emitNative("onSourcesChanged", await native.getSources());
-      },
       beginRouteFocus: () => "fixture-focus",
     }),
   };
@@ -419,6 +414,10 @@ type PopoverEnvironment = {
    * nothing to press there.
    */
   openDisplay?: boolean;
+  /** Initial `getConnectionState` answer; the live session when omitted. */
+  connection?: unknown;
+  /** Rejection for `connectRoute`, e.g. a superseded native refusal. */
+  connectError?: unknown;
   /** Called when the route asks to close, e.g. the recovery panel's Cancel. */
   onClose?: () => void;
 };
@@ -438,8 +437,15 @@ async function openPopover(options: PopoverEnvironment = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
-    live ? connected() : { phase: "idle" },
+    options.connection !== undefined ? options.connection : live ? connected() : { phase: "idle" },
   );
+  native.connectRoute.mockImplementation(async () => {
+    connectCalls += 1;
+    if (options.connectError !== undefined) throw options.connectError;
+    live = true;
+    emitNative("onConnectionStateChanged", connected());
+    emitNative("onSourcesChanged", await native.getSources());
+  });
   let emit!: (sources: Sources) => void;
   let share!: (state: ShareState) => void;
   native.addListener.mockImplementation((event, listener) => {
@@ -637,6 +643,17 @@ it("shows a native reconnect attempt without starting a retry of its own", async
   // No manual Retry while native owns the retry, and no second connect.
   expect(ui.button("Retry")).toBeNull();
   expect(connectCalls).toBe(1);
+});
+
+it("adopts an ownerless native retry instead of opening a competing connection", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    connection: { phase: "reconnecting", macId: "fixture-mac", attempt: 2 },
+    connectError: { code: "superseded", message: "A newer connection took its place." },
+  });
+  expect(ui.container.textContent).toContain("Reconnecting… (attempt 2)");
+  expect(ui.container.textContent).not.toContain("A newer connection took its place.");
+  expect(connectCalls).toBe(0);
 });
 
 it("shows a retrying close as reconnecting rather than a terminal reason", async () => {
