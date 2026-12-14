@@ -48,7 +48,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var lastSequence: Long? = null
   private var attachedOnce = false
   private var everFocused = false
-  private var phase: String? = null
+  @Volatile private var phase: String? = null
   private var modifier = Modifier.NONE
   private var protectedWindow: Window? = null
 
@@ -243,13 +243,16 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun loseForeground() {
     if (deviceLocked()) return terminate("closed")
     if (suspension.isSuspended) return
-    if (active == null || !bound || phase != "ready") return terminate("closed")
+    val session = active ?: return terminate("closed")
+    if (!bound || phase != "ready") return terminate("closed")
     val now = SystemClock.elapsedRealtime()
+    session.suspendInput()
     if (!suspension.suspend(now)) return
+    modifier = Modifier.NONE
     cover.visibility = View.VISIBLE
     terminal.setNativeInputEnabled(false)
     terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-    active?.suspendInput()
+    publishModifier()
     removeCallbacks(suspendExpiry)
     postDelayed(suspendExpiry, suspension.remainingMillis(now))
   }
@@ -269,14 +272,16 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       HomeTerminalSuspension.Resume.EXPIRED -> return terminate("closed")
       HomeTerminalSuspension.Resume.RESUMED -> {
         removeCallbacks(suspendExpiry)
-        if (active == null || !bound || !HomeTerminalAdmission.isHeld(activeClaim)) {
+        val session = active ?: return terminate("closed")
+        if (!bound || phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim) ||
+          !session.resumeInput()
+        ) {
           return terminate("closed")
         }
         cover.visibility = View.GONE
         terminal.descendantFocusability = terminalFocusability
-        terminal.setNativeInputEnabled(phase == "ready")
-        active?.resumeInput()
-        if (phase == "ready") publishModifier()
+        terminal.setNativeInputEnabled(true)
+        publishModifier()
       }
     }
   }
@@ -330,10 +335,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
    * One ordered fixed key for the exact ready owner. Returns false for a stale
    * owner, a non-increasing sequence, an unknown key or a retired session.
    */
-  fun sendKey(owner: String, sequence: Long, key: String): Boolean {
-    if (!bound || owner != activeOwner || phase != "ready" || active == null) return false
+  fun sendKey(owner: String, sequence: Long, key: String, generation: Long?): Boolean {
+    val session = active ?: return false
+    if (!bound || owner != activeOwner || phase != "ready") return false
     if (suspension.isSuspended) return false
     if (!HomeTerminalAdmission.isLive(activeClaim)) return false
+    if (!session.allowsToolbar(generation)) return false
     if (key !in KEYS) return false
     val previous = lastSequence
     if (previous != null && sequence <= previous) return false
@@ -389,6 +396,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       revision = next.revision,
       owner = next.owner,
       current = { isCurrent(claim) },
+      interactive = { isInteractive(claim) },
       columns = size.first,
       rows = size.second,
       onStatus = { status ->
@@ -493,13 +501,20 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   /**
-   * The kept owner stays current while suspended: the Mac keeps writing into
-   * the one attachment, and dropping that output would corrupt the shell it
-   * must preserve. Input and start are separately fenced by [isLive].
+   * An opened holder doesn't depend on the ordering of Android's activity,
+   * focus and visibility callbacks. That keeps its output alive during the
+   * transition; starting or sending user input still requires actual focus.
    */
   private fun isCurrent(claim: HomeTerminalAdmission.Reservation): Boolean =
-    attached && bound && activeClaim === claim && HomeTerminalAdmission.isHeld(claim) &&
-      (suspension.isSuspended || (focused && visible && HomeTerminalRegistry.foreground))
+    attached && bound && activeClaim === claim &&
+      (if (phase == "ready") {
+        HomeTerminalAdmission.isHeld(claim) &&
+          (!suspension.isSuspended || !suspension.expired(SystemClock.elapsedRealtime()))
+      } else isInteractive(claim))
+
+  private fun isInteractive(claim: HomeTerminalAdmission.Reservation): Boolean =
+    attached && bound && activeClaim === claim && focused && visible &&
+      HomeTerminalRegistry.foreground && !suspension.isSuspended && HomeTerminalAdmission.isLive(claim)
 
   private fun applySelection(value: Map<String, Any?>?) {
     val next = parseSelection(value)
@@ -564,11 +579,17 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun publishModifier() {
     val owner = activeOwner ?: return
-    if (phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim)) return
+    val input = active?.inputState() ?: return
+    if (phase != "ready" || !HomeTerminalAdmission.isHeld(activeClaim)) return
+    if (input.active && !HomeTerminalAdmission.isLive(activeClaim)) return
     this@HomeTerminalView.onStatus(
       mapOf(
         "owner" to owner,
         "phase" to "ready",
+        "input" to mapOf(
+          "state" to if (input.active) "active" else "suspended",
+          "generation" to input.generation,
+        ),
         "modifier" to when (modifier) {
           Modifier.NONE -> "none"
           Modifier.CTRL -> "ctrl"
@@ -711,9 +732,9 @@ internal object HomeTerminalRegistry {
     viewsFor(module).forEach { it.onAdmissionChanged() }
   }
 
-  fun sendKey(module: Any, owner: String, sequence: Long, key: String): Boolean {
+  fun sendKey(module: Any, owner: String, sequence: Long, key: String, generation: Long? = null): Boolean {
     for (view in viewsFor(module)) {
-      if (view.sendKey(owner, sequence, key)) return true
+      if (view.sendKey(owner, sequence, key, generation)) return true
     }
     return false
   }

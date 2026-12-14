@@ -89,6 +89,20 @@ class HomeTerminalAdmissionTest {
   }
 
   @Test
+  fun anUntakenReservationCannotStartAfterBackground() {
+    val module = Any()
+    HomeTerminalAdmission.bindModule(module, resumed = true)
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
+    HomeTerminalAdmission.setForeground(module, false)
+    assertFalse(HomeTerminalAdmission.isLive(owner))
+    HomeTerminalAdmission.setForeground(module, true)
+    assertFalse(HomeTerminalAdmission.isLive(owner))
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module) == null)
+    assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
+    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module))
+  }
+
+  @Test
   fun refusesInvalidUninstalledAndLateOwners() {
     assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = false))
     assertFalse(HomeTerminalAdmission.reserve("bad owner!", mac, revision, installed = true))
