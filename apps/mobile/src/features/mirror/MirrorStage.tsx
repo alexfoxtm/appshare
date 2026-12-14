@@ -140,6 +140,11 @@ export function MirrorStage(props: {
   readonly intent?: ViewIntent | undefined;
   /** The app and route are in front; a session connects only then. */
   readonly active: boolean;
+  /**
+   * The route may keep its authorized session mounted. True through a
+   * foreground interruption (`inactive`), false only on a real leave.
+   */
+  readonly foreground: boolean;
   readonly isRouteActive: () => boolean;
   readonly subscribeToRouteInactive: (retire: () => void) => () => void;
   readonly onClose: () => void;
@@ -193,6 +198,7 @@ export function MirrorStage(props: {
     readerEnabled,
     AccessibilityInfo.announceForAccessibility,
     props.intent,
+    props.foreground,
   );
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);
@@ -279,6 +285,14 @@ export function MirrorStage(props: {
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
   const showPicture = showChrome && shareActive;
+  /**
+   * A foreground interruption keeps the native picture mounted even while the
+   * chrome is hidden: the view owns the selected mode and its zoom, and
+   * re-binding a fresh view would reset both to fit. A real background retires
+   * the share, so nothing stays mounted there.
+   */
+  const mountPicture =
+    shareActive && actionable && !session.loading && !foreignMac && props.foreground;
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,
@@ -1269,7 +1283,7 @@ export function MirrorStage(props: {
           height: layout.pictureRect.height,
         }}
       >
-        {showPicture && MirrorView ? (
+        {mountPicture && MirrorView ? (
           <MirrorView
             key={zoom.key}
             ref={zoom.ref}
