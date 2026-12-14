@@ -220,8 +220,6 @@ export function MirrorStage(props: {
   // Measured separately from the row: a column stacks the chips, and sharing
   // one measurement made the right slot oscillate right -> tuck -> right.
   const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  /** The rail slot pinned for the current keyboard session (see the effect below). */
-  const [preferredRail, setPreferredRail] = useState<"bottom" | "top" | null>(null);
   /** The compact sheet opened from a handle that has no room for a column. */
   const [compactOpen, setCompactOpen] = useState(false);
   /** The compact exit surface opened by a long press on the tucked handle. */
@@ -394,19 +392,20 @@ export function MirrorStage(props: {
   // The Keyboard switch folds into the capsule: it exists only while control
   // is active and no other surface owns the slot.
   const keyboardControl =
-    showChrome &&
-    showPicture &&
-    !popoverOpen &&
-    !waitingForWindow &&
-    MirrorView !== null &&
-    zoom.mounted &&
-    session.control.phase === "active"
+    showChrome && !popoverOpen && !waitingForWindow
       ? {
           checked: session.control.keyboardVisible,
-          disabled: !session.control.canToggleKeyboard,
+          // A grant that is not live keeps the chip, disabled: the panel never
+          // changes shape with the control state.
+          disabled:
+            !showPicture ||
+            MirrorView === null ||
+            !zoom.mounted ||
+            session.control.phase !== "active" ||
+            !session.control.canToggleKeyboard,
           onToggle: () => {
             if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-            if (!session.control.canToggleKeyboard) return;
+            if (session.control.phase !== "active" || !session.control.canToggleKeyboard) return;
             // The label and this intent come from one drawn visibility.
             void session.control.setKeyboard(!session.control.keyboardVisible).then((message) => {
               if (message !== null) setNotice(message);
@@ -414,24 +413,24 @@ export function MirrorStage(props: {
           },
         }
       : undefined;
-  // The input-mode switch shares the capsule with Keyboard: it exists only
-  // inside a live grant that admits Touchpad, and a press never asks for
+  // The input-mode switch shares the capsule with Keyboard: one chip in every
+  // state, disabled until a live grant admits Touchpad. A press never asks for
   // control again.
   const inputModeControlState = session.control.inputMode;
   const inputModeControl =
-    showChrome &&
-    showPicture &&
-    !popoverOpen &&
-    !waitingForWindow &&
-    MirrorView !== null &&
-    inputModeControlState !== null
+    showChrome && !popoverOpen && !waitingForWindow
       ? {
-          mode: inputModeControlState.mode,
-          pending: inputModeControlState.pending,
-          disabled: !inputModeControlState.canSelect,
+          // Without a grant the chip still states the native default, disabled.
+          mode: inputModeControlState?.mode ?? "directTouch",
+          pending: inputModeControlState?.pending ?? false,
+          disabled:
+            !showPicture ||
+            MirrorView === null ||
+            inputModeControlState === null ||
+            !inputModeControlState.canSelect,
           onSelect: (mode: MirrorInputMode) => {
             if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-            if (!inputModeControlState.canSelect) return;
+            if (inputModeControlState === null || !inputModeControlState.canSelect) return;
             void inputModeControlState.select(mode).then((message) => {
               if (message !== null) setNotice(message);
             });
@@ -459,9 +458,9 @@ export function MirrorStage(props: {
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
 
-  // One compact controls group, placed by measured space (never by device name):
-  // a right column when a vertical crease leaves one in landscape, the bottom
-  // letterbox band, the top band only when the bottom is occupied, else a tuck.
+  // One compact controls group, placed by one anchor (never by device name or
+  // fold state): the bottom safe row when it fits, else the same right column,
+  // else a tuck.
   const railInput = {
     window: { width, height },
     safeArea: insets,
@@ -472,28 +471,10 @@ export function MirrorStage(props: {
     zoom: zoom.scale,
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
-    preferred: preferredRail,
     // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
     tuckSize: Platform.OS === "android" ? 48 : 44,
   };
   const settledRail = deriveControlRail(railInput);
-  // One stable fallback per keyboard session: the first settled slot sticks
-  // while it still fits, so intermediate IME heights cannot flip the row.
-  // Scalar deps: the rail object is recreated every render.
-  const settledSlot = settledRail.kind === "rail" ? settledRail.slot : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the rail slot for one IME session
-  useEffect(() => {
-    if (!keyboardVisible) {
-      setPreferredRail(null);
-      return;
-    }
-    // Only a real horizontal rail is pinned: an early tuck must not freeze a
-    // choice before the viewport settles, and a column has no ride to damp.
-    setPreferredRail(
-      (current) =>
-        current ?? (settledSlot === "bottom" || settledSlot === "top" ? settledSlot : null),
-    );
-  }, [keyboardVisible, settledSlot]);
   const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
   // A bottom rail rides the keyboard's own animation: its keyboard-free rect
   // plus the animated lift equals the settled rect exactly.
@@ -506,21 +487,10 @@ export function MirrorStage(props: {
   const tucked = settledRail.kind === "tuck";
   // A tuck never draws a bottom row over the Dock: the full controls open as a
   // safe column above the handle, or the person gets only the reachable handle.
-  // The revealed column stays on one side of a vertical crease, like the rail.
+  // The revealed column keeps the rail's one right edge: a fold never moves it.
   const tuckMaxWidth = Math.min(148, Math.max(48, width - insets.left - insets.right - 16));
-  let tuckX = Math.max(insets.left + 8, width - insets.right - 8 - tuckMaxWidth);
-  let tuckWidth = tuckMaxWidth;
-  if (hinge !== null && hinge.orientation === "vertical") {
-    const leftRoom = hinge.rect.x - 8 - (insets.left + 8);
-    const rightRoom = width - insets.right - 8 - (hinge.rect.x + hinge.rect.width + 8);
-    if (rightRoom >= leftRoom) {
-      tuckX = hinge.rect.x + hinge.rect.width + 8;
-      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, rightRoom));
-    } else {
-      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, leftRoom));
-      tuckX = Math.max(insets.left + 8, hinge.rect.x - 8 - tuckWidth);
-    }
-  }
+  const tuckX = Math.max(insets.left + 8, width - insets.right - 8 - tuckMaxWidth);
+  const tuckWidth = tuckMaxWidth;
   const tuckColumn: MirrorRect = clipToInputDeck(
     {
       x: tuckX,
