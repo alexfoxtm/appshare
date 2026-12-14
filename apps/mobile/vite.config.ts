@@ -10,6 +10,7 @@ const reactTests = [
   "src/features/connection/HomeDiscoverySection.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/connection/SavedMacMirrorSection.test.tsx",
+  "src/features/connection/SetupChecklistSection.test.tsx",
   "src/features/mirror/MirrorQualitySection.test.tsx",
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",

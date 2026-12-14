@@ -25,9 +25,15 @@ import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/inde
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { confirm } from "../../components/ui/Dialog";
-import { home, type Row, type Snapshot } from "../../connection/homePairing";
+import {
+  home,
+  readLocalNetworkAccess,
+  type Row,
+  type Snapshot,
+} from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
+import { SetupChecklistSection } from "./SetupChecklistSection";
 import {
   beginView,
   deviceFavoriteKey,
@@ -859,15 +865,34 @@ export function SavedMacMirrorSection({
           }}
         />
       ) : (
-        <View style={{ minHeight: 48, justifyContent: "center", paddingLeft: 4 }}>
-          <Text
-            accessibilityRole="header"
-            style={{ fontSize: 20, fontWeight: "700" }}
-            className="text-foreground"
-          >
-            {gt`Saved Macs`}
-          </Text>
-        </View>
+        <>
+          <View style={{ minHeight: 48, justifyContent: "center", paddingLeft: 4 }}>
+            <Text
+              accessibilityRole="header"
+              style={{ fontSize: 20, fontWeight: "700" }}
+              className="text-foreground"
+            >
+              {gt`Saved Macs`}
+            </Text>
+          </View>
+          {/* Setup guidance only: this screen does not browse Bonjour itself,
+            since starting discovery here could prompt for Local Network
+            access. Discovery-dependent steps stay pending until pairing
+            observes them; the saved-Mac steps below are already known. */}
+          {tab === "devices" && !query.trim() ? (
+            <SetupChecklistSection
+              discovery={null}
+              localAccess={readLocalNetworkAccess()}
+              pairingAvailable={home.isHomePairingAvailable()}
+              savedState={snapshot.status}
+              savedMacCount={rows.length}
+              hasNetworkMac={rows.some((row) => row.source === "network")}
+              onOpenNetworkSettings={() => {
+                if (active()) navigation.navigate("SettingsAppShareNetwork");
+              }}
+            />
+          ) : null}
+        </>
       )}
       {notice ? (
         <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-foreground-muted">

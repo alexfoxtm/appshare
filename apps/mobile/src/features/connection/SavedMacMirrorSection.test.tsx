@@ -87,7 +87,8 @@ vi.mock("../../components/ui/Button", async () => {
   };
 });
 vi.mock("../../connection/homePairing", () => ({
-  home: { forgetHomeMac: vi.fn() },
+  home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => true },
+  readLocalNetworkAccess: () => "unknown",
 }));
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
   isHomeMirrorAvailable: async () => true,
@@ -100,6 +101,27 @@ vi.mock("./savedMacsNative", () => ({
 }));
 vi.mock("./terminalSelection", () => ({ launchTerminal: vi.fn() }));
 vi.mock("./DeviceArtwork", () => ({ DeviceArtwork: () => null }));
+vi.mock("./SetupChecklistSection", async () => {
+  const React = await import("react");
+  return {
+    SetupChecklistSection: (props: {
+      readonly savedState?: string;
+      readonly onOpenNetworkSettings?: () => void;
+    }) =>
+      React.createElement(
+        "div",
+        null,
+        `Setup checklist (${props.savedState ?? "unknown"})`,
+        props.onOpenNetworkSettings
+          ? React.createElement(
+              "button",
+              { onClick: props.onOpenNetworkSettings },
+              "AppShare Network",
+            )
+          : null,
+      ),
+  };
+});
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
@@ -145,6 +167,7 @@ async function setup(
 
 afterEach(() => {
   harness.rows = [];
+  harness.navigation.navigate.mockClear();
 });
 
 it("shows the empty state and the Add Mac action when nothing is saved", async () => {
@@ -155,6 +178,30 @@ it("shows the empty state and the Add Mac action when nothing is saved", async (
 
   using searching = await setup({ query: "Studio" });
   expect(searching.button("Add Mac")).toBeNull();
+});
+
+it("shows the setup checklist on the empty Devices state and keeps Add Mac", async () => {
+  using section = await setup();
+  expect(section.text()).toContain("Setup checklist (ready)");
+  expect(section.button("Add Mac")).not.toBeNull();
+  expect(section.button("AppShare Network")).not.toBeNull();
+});
+
+it("links the checklist only to the existing AppShare Network settings page", async () => {
+  using section = await setup();
+  section.button("AppShare Network")?.click();
+  expect(harness.navigation.navigate).toHaveBeenCalledWith("SettingsAppShareNetwork");
+});
+
+it("hides the checklist once a Mac is saved or while searching", async () => {
+  harness.rows = [studio];
+  using saved = await setup();
+  expect(saved.text()).not.toContain("Setup checklist");
+  expect(saved.text()).toContain("Mac Studio");
+
+  harness.rows = [];
+  using searching = await setup({ query: "Studio" });
+  expect(searching.text()).not.toContain("Setup checklist");
 });
 
 it("keeps a saved Mac visible by its own name and keeps search and favorites unchanged", async () => {
