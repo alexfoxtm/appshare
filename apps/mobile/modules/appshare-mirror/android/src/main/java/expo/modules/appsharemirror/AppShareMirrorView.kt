@@ -140,6 +140,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
     }
   }
+  /** The one keyframe ask after a pinch settles sharper than fit. */
+  private val liftAsk = MirrorLiftAsk()
+  private val liftAskRunnable = Runnable { runLiftAsk() }
   private var holdRunnable: Runnable? = null
   private var holdFired = false
   private var downX = 0.0
@@ -266,6 +269,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // target a detached view. The next attach starts clean.
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelLiftAsk()
     pinch = null
     twoFinger = null
     strokeMode = StrokeMode.NONE
@@ -374,6 +378,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** Clears the shown state the session reads; republishing is deferred. */
   private fun markPictureHidden() {
+    cancelLiftAsk()
     val presentation = controlPresentation() ?: return
     presentation.visible = false
     presentation.displayedFrameId = null
@@ -466,6 +471,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelLiftAsk()
     pinch = null
     twoFinger = null
     scrollLease = null
@@ -543,6 +549,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelHold()
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelLiftAsk()
     surfaceController?.requestHighRefresh(false)
     post { sendViewportChange() }
   }
@@ -916,6 +923,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
         frameStats.reset()
+        // A new contact owns the view: the last pinch's pending ask is stale.
+        cancelLiftAsk()
         strokeMode = StrokeMode.POINTER
         pinch = null
         twoFinger = null
@@ -980,6 +989,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         // System cancellation takes over: release what the press still holds.
         releasePointer(null, null, tap = false)
         liftTransition(remaining = 0, liftedX = null, liftedY = null)
+        // An interrupted stroke is not a settle: no keyframe ask.
+        cancelLiftAsk()
       }
       MotionEvent.ACTION_POINTER_UP -> liftTransition(
         remaining = event.pointerCount - 1,
@@ -1329,6 +1340,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelHold()
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelLiftAsk()
     surfaceController?.requestHighRefresh(false)
     frameStats.emitted()
     sendViewportChange()
@@ -1369,11 +1381,49 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       val fitted = MirrorGeometry.fittedSize(pane, picture)
       pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, settled))
     }
+    // A settled pinch sharper than fit asks for one keyframe after the lift:
+    // the decoder redraws the current encode at full detail.
+    scheduleLiftAsk(settled)
     gesture = "idle"
     frameStats.emitted()
     sendViewportChange()
     reportFrameStats()
     surfaceController?.requestHighRefresh(false)
+  }
+
+  // MARK: - Sharpness after lift
+
+  /**
+   * One keyframe ask after a pinch settled sharper than fit. The delay lets a
+   * continuing pinch-lift-pinch finish; a new stroke, a cancel, a hidden
+   * picture or a teardown drops it through [cancelLiftAsk] before it runs.
+   */
+  private fun scheduleLiftAsk(settledZoom: Double) {
+    cancelLiftAsk()
+    val delay = liftAsk.settled(settledZoom, SystemClock.uptimeMillis()) ?: return
+    mainHandler.postDelayed(liftAskRunnable, delay)
+  }
+
+  /**
+   * The settle's ask is due: send it only while no stroke is active and this
+   * view still shows the picture. The write is the existing kind-44 request;
+   * the grant check there retires it if the picture moved meanwhile.
+   */
+  private fun runLiftAsk() {
+    if (strokeMode != StrokeMode.NONE || zoom <= MirrorGeometry.MIN_ZOOM || !presentationCurrent()) {
+      // A new stroke, a Fit or a hidden picture made the settle's ask stale.
+      liftAsk.cancel()
+      return
+    }
+    if (!liftAsk.take(SystemClock.uptimeMillis())) return
+    val presentation = controlPresentation() ?: return
+    val grant = session.pictureAccess.let { it.ingress ?: it.display } ?: return
+    session.requestPictureKeyframe(grant, presentation)
+  }
+
+  private fun cancelLiftAsk() {
+    liftAsk.cancel()
+    mainHandler.removeCallbacks(liftAskRunnable)
   }
 
   // MARK: - Input (mapped back through zoom and pan, then normalized to

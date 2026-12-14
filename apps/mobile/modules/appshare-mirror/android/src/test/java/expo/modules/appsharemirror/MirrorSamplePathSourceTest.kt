@@ -117,9 +117,47 @@ class MirrorSamplePathSourceTest {
     val request = body(surface, "fun requestHighRefresh(")
     assertTrue(request.contains("texture.setRequestedFrameRate("))
     assertTrue(request.contains("VANILLA_ICE_CREAM"))
-    // The Mac's stream rate stays the kind-9 value the viewport sends.
-    assertTrue(source(androidView).contains("session.paneDidChange(next, fps = 60, localCursor = true)"))
+    // The Mac's stream rate stays the kind-9 value the viewport sends: the
+    // wanted cap, never the panel hint the gesture asks for.
+    assertTrue(source(androidView).contains("session.paneDidChange(next, fps = frameRate, localCursor = true)"))
     // Nothing asks the decoder's Surface for a rate: that would change the stream.
     assertFalse(surface.contains(".setFrameRate("))
+  }
+
+  @Test
+  fun theLiftAskIsOneKind44AndOnlyAfterAPinchAboveFit() {
+    val view = source(androidView)
+    val end = body(view, "private fun endStroke(")
+    val settle = end.indexOf("scheduleLiftAsk(settled)")
+    assertTrue("endStroke must offer the settled zoom to the lift ask", settle >= 0)
+    // Only the pinch branch reaches it: every other mode returns before.
+    val pinchOnly = end.indexOf("if (mode != StrokeMode.PINCH)")
+    assertTrue("the lift ask must sit after the pinch-only early return", pinchOnly >= 0 && pinchOnly < settle)
+
+    // The ask is the existing kind-44 write and nothing else.
+    val run = body(view, "private fun runLiftAsk(")
+    assertTrue(run.contains("session.requestPictureKeyframe(grant, presentation)"))
+    for (forbidden in listOf("paneDidChange", "changeQuality", "sendViewportChange", "sendInput")) {
+      assertFalse("the lift ask must not send $forbidden", run.contains(forbidden))
+    }
+
+    // Every way the settle can go stale drops it before it runs.
+    for (owner in listOf(
+      "private fun cancelStroke(",
+      "private fun markPictureHidden(",
+      "private fun clearPicture(",
+      "fun detach(",
+    )) {
+      assertTrue("$owner must cancel the pending lift ask", body(view, owner).contains("cancelLiftAsk()"))
+    }
+    val down = view.indexOf(
+      "if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts",
+    )
+    assertTrue(down >= 0)
+    assertTrue(
+      "a new contact must cancel the pending lift ask",
+      view.substring(down, view.indexOf("strokeMode = StrokeMode.POINTER", down))
+        .contains("cancelLiftAsk()"),
+    )
   }
 }

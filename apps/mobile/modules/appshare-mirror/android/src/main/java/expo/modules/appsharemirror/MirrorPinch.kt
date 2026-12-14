@@ -138,6 +138,71 @@ internal class MirrorTwoFingerGesture(private val slop: Double, private val pinc
 }
 
 /**
+ * The one keyframe ask after a pinch settles sharper than fit.
+ *
+ * A settle above fit offers one ask a few hundred milliseconds later, so a
+ * continuing pinch-lift-pinch sequence asks once instead of per lift. The
+ * ask is dropped by [cancel] on a new stroke, a three-finger cancel, a hidden
+ * view or a lost route, and it never repeats inside [MIN_INTERVAL_MS] - the
+ * same one-a-second floor the decoder's recovery asks keep.
+ *
+ * It carries no timers and no wire: the view owns the handler, and the
+ * existing kind-44 write is what a true [take] authorizes.
+ */
+internal class MirrorLiftAsk(
+  private val settleDelayMs: Long = SETTLE_DELAY_MS,
+  private val minIntervalMs: Long = MIN_INTERVAL_MS,
+) {
+  private var pendingAt: Long? = null
+  private var lastAskAt: Long? = null
+
+  /**
+   * A pinch settled at [settledZoom]: the delay to the one ask, or null for
+   * no ask. At fit there is nothing to sharpen, and that settle also drops an
+   * ask still pending from an earlier one. While an ask is pending a second
+   * settle keeps the first: one ask covers both.
+   */
+  fun settled(settledZoom: Double, now: Long): Long? {
+    if (!(settledZoom > MirrorGeometry.MIN_ZOOM)) {
+      pendingAt = null
+      return null
+    }
+    if (pendingAt != null) return null
+    val floor = lastAskAt?.let { it + minIntervalMs } ?: Long.MIN_VALUE
+    val at = maxOf(now + settleDelayMs, floor)
+    pendingAt = at
+    return at - now
+  }
+
+  /**
+   * The scheduled ask ran at [now]: true when it may go out. The pending ask
+   * is consumed either way - a throttled or early one is dropped, never
+   * re-armed, because the next settle offers a fresh one.
+   */
+  fun take(now: Long): Boolean {
+    val at = pendingAt ?: return false
+    pendingAt = null
+    if (now < at) return false
+    val last = lastAskAt
+    if (last != null && now - last < minIntervalMs) return false
+    lastAskAt = now
+    return true
+  }
+
+  /** The settle's ask is stale: a new stroke, a cancel, a hidden view or a lost route. */
+  fun cancel() {
+    pendingAt = null
+  }
+
+  companion object {
+    /** Let a continuing pinch-lift-pinch finish before asking. */
+    const val SETTLE_DELAY_MS = 400L
+    /** The kind-44 path keeps at most one ask a second. */
+    const val MIN_INTERVAL_MS = 1_000L
+  }
+}
+
+/**
  * The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
  *
  * It never gates the native transform: the view applies that on every sample
