@@ -6,14 +6,16 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  ConnectionState,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import { describeCloseReason } from "./mirrorCopy.ts";
 import {
   mirrorStatusModel,
   pendingShareStatus,
   type MirrorStatusInput,
   type MirrorStatusKind,
-  type MirrorWaitingCause,
 } from "./mirrorStatusModel.ts";
 
 const MAC = "mac-a";
@@ -24,6 +26,12 @@ const connected: ConnectionState = {
   route: "network",
 };
 
+const emptyCatalog: Sources = {
+  screen: { offered: false, displays: [], canControl: false },
+  window: { offered: false },
+  siblings: [],
+};
+
 const base: MirrorStatusInput = {
   loading: false,
   connection: connected,
@@ -32,6 +40,7 @@ const base: MirrorStatusInput = {
   foreignMac: false,
   closedReason: null,
   shareEndedReason: null,
+  sources: null,
 };
 
 const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = [
@@ -71,36 +80,53 @@ describe("mirrorStatusModel", () => {
     );
   });
 
-  test("a waiting route names the reason the session already holds", () => {
-    const causes: ReadonlyArray<readonly [MirrorWaitingCause, string]> = [
-      ["macLocked", "The Mac is locked."],
-      ["otherUser", "Another user is on screen"],
-      ["notOffered", "The Mac is not offering a mirror right now."],
+  test("a waiting route names the reason from the publication it holds", () => {
+    const causes: ReadonlyArray<readonly [Sources, string]> = [
+      [{ ...emptyCatalog, unavailable: "macLocked" }, "The Mac is locked."],
+      [{ ...emptyCatalog, unavailable: "otherUserOnScreen" }, "Another user is on screen"],
+      [emptyCatalog, "The Mac is not offering a mirror right now."],
     ];
-    for (const [cause, title] of causes) {
-      expect(mirrorStatusModel({ ...base, waitingCause: cause }).title).toBe(title);
+    for (const [sources, title] of causes) {
+      expect(mirrorStatusModel({ ...base, sources }).title).toBe(title);
       expect(
         mirrorStatusModel({
           ...base,
           connection: { phase: "connecting", macId: MAC },
-          waitingCause: cause,
+          sources,
         }).title,
       ).toBe(title);
     }
-    // No cause keeps the generic lines, and an admitted start is in flight,
-    // not a wait, so it never takes the cause.
-    expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
+    // No publication — pre-offer getters, or a reconnect that cleared it —
+    // never names a reason: a held empty catalog says "not offering", but
+    // the substituted empty one says nothing.
+    for (const connection of [
+      { phase: "connecting", macId: MAC },
+      { phase: "reconnecting", macId: MAC, attempt: 2 },
+    ] as const) {
+      const model = mirrorStatusModel({ ...base, connection, sources: null });
+      expect(model.title).not.toBe("The Mac is not offering a mirror right now.");
+    }
     expect(
       mirrorStatusModel({
         ...base,
         connection: { phase: "connecting", macId: MAC },
+        sources: null,
       }).title,
     ).toBe("Connecting to the Mac…");
     expect(
       mirrorStatusModel({
         ...base,
+        connection: { phase: "reconnecting", macId: MAC, attempt: 2 },
+        sources: null,
+      }).title,
+    ).toBe("Waiting for the Mac to share…");
+    expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
+    // An admitted start is in flight, not a wait, so it never takes the cause.
+    expect(
+      mirrorStatusModel({
+        ...base,
         share: { phase: "starting", target: "screen" },
-        waitingCause: "macLocked",
+        sources: { ...emptyCatalog, unavailable: "macLocked" },
       }).title,
     ).toBe("Starting the share…");
   });

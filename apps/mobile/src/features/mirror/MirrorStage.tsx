@@ -292,19 +292,12 @@ export function MirrorStage(props: {
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
     !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
-  // A live route that still waits names the reason the sources already hold:
-  // a locked or borrowed Mac, or a Mac offering nothing to watch. A start
-  // already admitted keeps its generic line in the model.
-  const waitingCause =
-    session.sources.unavailable === "macLocked"
-      ? ("macLocked" as const)
-      : session.sources.unavailable === "otherUserOnScreen"
-        ? ("otherUser" as const)
-        : !session.sources.screen.offered &&
-            !session.sources.window.offered &&
-            session.sources.window.devicePicker !== true
-          ? ("notOffered" as const)
-          : null;
+  // A live route that still waits names the reason from the sources
+  // publication the session holds — a locked or borrowed Mac, or a held
+  // catalog offering nothing to watch. No publication (pre-offer getters,
+  // a reconnect that cleared it) waits generically; a start already
+  // admitted keeps its generic line in the model.
+  const waitingSources = session.sourcePublication;
   const shareActive =
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
@@ -574,7 +567,7 @@ export function MirrorStage(props: {
     foreignMac,
     closedReason: closedReasonText,
     shareEndedReason,
-    waitingCause,
+    sources: waitingSources,
   });
 
   // Latest session for the removal guard below (the guard must not go stale).

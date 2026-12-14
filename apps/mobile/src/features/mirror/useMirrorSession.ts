@@ -2141,6 +2141,10 @@ export function useMirrorSession(
   const sources = snapshot.sources ?? emptySources;
   return {
     ...snapshot,
+    // The publication the session actually holds, null when it holds none
+    // (pre-offer getters, a reconnect that cleared it). Status copy may name
+    // a reason only from this — never from the substituted emptySources.
+    sourcePublication: snapshot.sources,
     error:
       snapshot.error ??
       startLine ??
