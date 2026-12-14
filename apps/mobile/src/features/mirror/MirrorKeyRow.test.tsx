@@ -97,7 +97,7 @@ test("draws seven named 44/48 targets that report their exact HID usage", async 
       expect(button.getAttribute("data-target")).toContain("android:min-h-[48px]");
       expect(button.getAttribute("data-target")).toContain("android:min-w-[48px]");
       // Neon spec §6.1: the tonal key fill with the 12 dp radius, never a pill.
-      expect(button.getAttribute("data-target")).toContain("rounded-xl");
+      expect(button.getAttribute("data-target")).toContain("rounded-[12px]");
       expect(button.getAttribute("data-target")).toContain("bg-[#26272B]");
       expect(button.getAttribute("data-target")).not.toContain("rounded-full");
       act(() => button.click());

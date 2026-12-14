@@ -28,7 +28,7 @@ export type MirrorChromeInput = {
   readonly keyboardReservedHeight: number;
   /** The measured notice/error banner height; 0 when none is drawn. */
   readonly bannerHeight?: number;
-  /** The measured Duo rail stack height (nominal 274 for 5 buttons + 2 dividers). */
+  /** The measured Duo rail stack height; defaults to the full 5-button stack. */
   readonly railStackHeight?: number;
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
@@ -57,6 +57,12 @@ export type MirrorChrome = {
   readonly keysStrip: MirrorRect | null;
   /** The Duo's 56 pt right rail under the status pill, or null elsewhere. */
   readonly duoRail: MirrorRect | null;
+  /**
+   * Whether the Duo rail budget holds the full five-button stack (X, divider,
+   * Display, overflow, Help, divider, Keyboard). The stage folds Help into
+   * the overflow menu only when this is false — never by default.
+   */
+  readonly duoRailFitsHelp: boolean;
   /** The mirror picture slot: the remainder after every reserved band. */
   readonly content: MirrorRect;
 };
@@ -66,6 +72,12 @@ const CHROME_GAP = 4;
 const BANNER_GAP = 8;
 const DUO_STATUS_PILL_ROW = 32;
 const DUO_RAIL_WIDTH = 56;
+/**
+ * The Duo rail's full five-button stack in pt: 6 pt capsule padding on each
+ * side + 5 round 44 pt targets + 2 one-pt dividers + 6 four-pt gaps. Help
+ * renders only when the rail budget holds exactly this.
+ */
+const DUO_FULL_STACK = 6 + 6 + 5 * 44 + 2 * 1 + 6 * 4;
 
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -102,8 +114,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     const railX = Math.max(safe.left, w - safe.right - 8 - DUO_RAIL_WIDTH);
     const railTop = safe.top + DUO_STATUS_PILL_ROW + 8;
     const railLimit = Math.min(h - safe.bottom, h - keyboard) - 8 - railTop;
-    const stack = clampNonNegative(input.railStackHeight ?? 274);
+    const stack = clampNonNegative(input.railStackHeight ?? DUO_FULL_STACK);
     const railHeight = Math.max(0, Math.min(stack, railLimit));
+    // The full stack fits exactly when the budget holds it: only then Help
+    // stays on the rail instead of folding into the overflow menu.
+    const duoRailFitsHelp = railLimit >= DUO_FULL_STACK;
     const banner: MirrorRect | null =
       bannerHeight > 0
         ? {
@@ -114,6 +129,14 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           }
         : null;
     const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
+    // An open IME docks the single-row accessory strip above it, exactly like
+    // the horizontal grammars; the picture ends above the strip.
+    const stripHeight = 44;
+    const stripY = keyboard > 0 ? Math.max(0, keyboardTop - stripHeight) : -1;
+    const keysStrip: MirrorRect | null =
+      keyboard > 0 && stripY >= contentTop
+        ? { x: safe.left, y: stripY, width: Math.max(0, w - safe.left - safe.right), height: stripHeight }
+        : null;
     return {
       device,
       vertical: true,
@@ -123,13 +146,18 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keyboardButton: null,
       keyboardInTopBar: false,
       clipboardButton: null,
-      keysStrip: null,
+      keysStrip,
       duoRail: { x: railX, y: railTop, width: DUO_RAIL_WIDTH, height: railHeight },
+      duoRailFitsHelp,
       content: {
         x: safe.left,
         y: contentTop,
         width: Math.max(0, creaseLeft - safe.left),
-        height: Math.max(0, Math.min(h - safe.bottom, h - keyboard) - contentTop),
+        height: Math.max(
+          0,
+          (keysStrip === null ? Math.min(h - safe.bottom, h - keyboard) : stripY - CHROME_GAP) -
+            contentTop,
+        ),
       },
     };
   }
@@ -178,7 +206,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
 
   let bottomCeiling: number;
   let keysStrip: MirrorRect | null = null;
-  let keyboardButton: MirrorRect;
+  // The strip's pinned hide button is the one keyboard control while it is
+  // drawn: the corner button is null so the two never overlap or duplicate.
+  let keyboardButton: MirrorRect | null;
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
@@ -192,12 +222,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      keyboardButton = {
-        x: w - safe.right - edgeInset - round,
-        y: stripY + (keyStripHeight - round) / 2,
-        width: round,
-        height: round,
-      };
+      keyboardButton = null;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
       keyboardButton = {
@@ -210,12 +235,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   } else if (input.keysOpen === true) {
     keysStrip = bottomBand;
     bottomCeiling = bottomBand.y - CHROME_GAP;
-    keyboardButton = {
-      x: w - safe.right - edgeInset - round,
-      y: bottomBand.y + (bottomBand.height - round) / 2,
-      width: round,
-      height: round,
-    };
+    keyboardButton = null;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
     // Ultra-short landscape folds the button into the top bar's right group.
@@ -246,10 +266,13 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     banner,
     bottomBand,
     keyboardButton,
-    keyboardInTopBar: cornerBand === 0,
+    // In ultra-short landscape the resting toggle folds into the top bar —
+    // but never while the strip is drawn: its pinned hide is the one control.
+    keyboardInTopBar: cornerBand === 0 && keysStrip === null,
     clipboardButton: null,
     keysStrip,
     duoRail: null,
+    duoRailFitsHelp: false,
     content: {
       x: safe.left,
       y: topFloor,

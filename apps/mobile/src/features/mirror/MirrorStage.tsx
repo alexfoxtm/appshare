@@ -554,21 +554,49 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
-  const overflowRect: MirrorRect = {
-    x: Math.max(
-      insets.left + 12,
-      Math.min(
-        overflowAnchor.x + overflowAnchor.width - menuWidth,
-        width - insets.right - 12 - menuWidth,
-      ),
-    ),
-    y: overflowAnchor.y + overflowAnchor.height + 8,
-    width: menuWidth,
-    height: Math.max(
-      0,
-      Math.min(440, height - overflowAnchor.y - overflowAnchor.height - 8 - insets.bottom - 16),
-    ),
-  };
+  // On the Duo the menu anchors LEFT of the rail trigger, wholly on the right
+  // screen and clear of the crease — never below the trigger.
+  const overflowRect: MirrorRect =
+    railChrome.vertical && railChrome.duoRail !== null ? (
+      (() => {
+        const creaseRight =
+          hinge !== null && hinge.orientation === "vertical"
+            ? hinge.rect.x + hinge.rect.width + 8
+            : insets.left;
+        const menuHeight = Math.max(
+          0,
+          Math.min(440, height - insets.top - insets.bottom - 16),
+        );
+        return {
+          x: Math.min(
+            Math.max(creaseRight + 8, railChrome.duoRail.x - 8 - menuWidth),
+            Math.max(creaseRight + 8, width - insets.right - 8 - menuWidth),
+          ),
+          y: Math.min(
+            Math.max(overflowAnchor.y, insets.top + 8),
+            Math.max(insets.top + 8, height - insets.bottom - 8 - menuHeight),
+          ),
+          width: menuWidth,
+          height: menuHeight,
+        };
+      })()
+    ) : (
+      {
+        x: Math.max(
+          insets.left + 12,
+          Math.min(
+            overflowAnchor.x + overflowAnchor.width - menuWidth,
+            width - insets.right - 12 - menuWidth,
+          ),
+        ),
+        y: overflowAnchor.y + overflowAnchor.height + 8,
+        width: menuWidth,
+        height: Math.max(
+          0,
+          Math.min(440, height - overflowAnchor.y - overflowAnchor.height - 8 - insets.bottom - 16),
+        ),
+      }
+    );
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
@@ -1234,7 +1262,10 @@ export function MirrorStage(props: {
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
               onOverflow={() => setOverflowOpen(true)}
-              helpVisible={railChrome.duoRail.height >= 280}
+              displayOpen={popoverOpen && showChrome && panelReachable && opening !== null}
+              helpOpen={helpOpen}
+              overflowOpen={overflowOpen}
+              helpVisible={railChrome.duoRailFitsHelp}
               keyboard={keyboardControl ?? null}
             />
           ) : railChrome.topBar !== null ? (
@@ -1247,6 +1278,9 @@ export function MirrorStage(props: {
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
               onOverflow={() => setOverflowOpen(true)}
+              displayOpen={popoverOpen && showChrome && panelReachable && opening !== null}
+              helpOpen={helpOpen}
+              overflowOpen={overflowOpen}
               helpVisible={width >= 360}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
             />

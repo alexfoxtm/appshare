@@ -137,7 +137,9 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.device).toBe("duo");
     expect(chrome.vertical).toBe(true);
     expect(chrome.topBar).toBeNull();
-    expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+    expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 258 });
+    // The unrestricted budget holds the full five-button stack, Help included.
+    expect(chrome.duoRailFitsHelp).toBe(true);
     expect(chrome.content).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
@@ -151,7 +153,8 @@ describe("reserved bands and picture slot", () => {
         hinge: verticalHinge(671, 900),
       }),
     );
-    expect(chrome.duoRail).toEqual({ x: 1286, y: 72, width: 56, height: 274 });
+    expect(chrome.duoRail).toEqual({ x: 1286, y: 72, width: 56, height: 258 });
+    expect(chrome.duoRailFitsHelp).toBe(true);
     expect(chrome.content).toEqual({ x: 0, y: 32, width: 663, height: 848 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
@@ -176,13 +179,73 @@ describe("reserved bands and picture slot", () => {
     const chrome = deriveMirrorChrome(base({ keyboardReservedHeight: 300 }));
     expect(chrome.keysStrip).toEqual({ x: 0, y: 544 - 48, width: 712, height: 48 });
     expect(chrome.content.y + chrome.content.height).toBe(544 - 48 - 4);
-    expect(chrome.keyboardButton).toEqual({ x: 652, y: 496, width: 48, height: 48 });
+    // The strip's pinned hide is the one keyboard control: no corner button
+    // inside the accessory rect, and none folded into the bar either.
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(false);
   });
 
   test("keys toggled on with the IME closed: the strip is the corner band", () => {
     const chrome = deriveMirrorChrome(base({ keysOpen: true }));
     expect(chrome.keysStrip).toEqual(chrome.bottomBand);
     expect(chrome.content.y + chrome.content.height).toBe(chrome.bottomBand.y - 4);
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(false);
+  });
+
+  test("short landscape with room for the strip: exactly one keyboard control", () => {
+    // 470 pt tall, IME 200: the strip fits (222 >= 60), so the bar and the
+    // corner both stand down and the strip's pinned hide is the one control.
+    const chrome = deriveMirrorChrome(
+      base({
+        window: { width: 840, height: 470 },
+        safeArea: { top: 0, bottom: 12, left: 0, right: 0 },
+        keyboardReservedHeight: 200,
+      }),
+    );
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 222, width: 840, height: 48 });
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(false);
+  });
+
+  test("Duo with the IME open: the strip docks above it, Help stays budgeted", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 900, height: 1350 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(446, 1350),
+        keyboardReservedHeight: 300,
+      }),
+    );
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 1006, width: 900, height: 44 });
+    expect(chrome.content.y + chrome.content.height).toBe(1006 - 4);
+    expect(chrome.duoRailFitsHelp).toBe(true);
+    expect(overlap(chrome.content, chrome.keysStrip!)).toBe(false);
+  });
+
+  test("Duo folded short: the rail clamps and Help folds into the overflow", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 673, height: 400 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(336, 400),
+      }),
+    );
+    // The 400 pt fold still budgets 300 pt for the rail: Help fits.
+    expect(chrome.duoRailFitsHelp).toBe(true);
+    const cramped = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 673, height: 330 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(336, 330),
+      }),
+    );
+    // Limit is min(330 - 20, 330) - 8 - 72 = 230: Help cannot fit.
+    expect(cramped.duoRail!.height).toBe(230);
+    expect(cramped.duoRailFitsHelp).toBe(false);
   });
 
   test("ultra-short landscape: the corner band collapses and Keyboard folds into the bar", () => {

@@ -6,7 +6,9 @@
  *
  * Android draws it as the M3 Expressive menu surface, iOS as the same dark
  * native-style platter: the platform difference is the row styling, not a
- * second copy of the tree.
+ * second copy of the tree. (A SwiftUI/UIMenu `.ios` variant lives in another
+ * lane: this API stays the shared contract, and that variant takes precedence
+ * on iOS once it lands — merge it after this one.)
  */
 
 import { useGT } from "gt-react-native";
@@ -113,6 +115,7 @@ export function MirrorOverflowMenu(props: {
                 (props.frameRate ? `${props.frameRate.value} fps` : gt`Auto`)
               }
               chevron
+              busy={props.quality.busy}
               onPress={() => setPage("quality")}
             />
           ) : null}
@@ -204,7 +207,7 @@ export function MirrorOverflowMenu(props: {
       ) : null}
 
       {page === "quality" ? (
-        <View className="px-1 py-2">
+        <View className="px-[4px] py-[8px]">
           {props.quality ? (
             <MirrorQualitySection
               settings={props.quality.settings}
@@ -215,7 +218,7 @@ export function MirrorOverflowMenu(props: {
             />
           ) : null}
           {props.frameRate ? (
-            <View className="mt-2 gap-1">
+            <View className="mt-[8px] gap-[4px]">
               {frameRates.map((value) => (
                 <MirrorMenuRow
                   key={value}
@@ -231,7 +234,7 @@ export function MirrorOverflowMenu(props: {
         </View>
       ) : null}
 
-      {page === "spaces" ? <View className="px-3 py-2">{props.spaces?.row}</View> : null}
+      {page === "spaces" ? <View className="px-[12px] py-[8px]">{props.spaces?.row}</View> : null}
     </MirrorMenuPanel>
   );
 }

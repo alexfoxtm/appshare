@@ -49,7 +49,7 @@ export function MirrorKeyRow(props: {
     <View
       accessibilityRole="toolbar"
       accessibilityLabel={gt`Key row`}
-      className="flex-row flex-wrap items-center gap-2"
+      className="flex-row flex-wrap items-center gap-[8px]"
     >
       {MIRROR_KEY_ROW.map((entry) => (
         <Pressable
@@ -60,12 +60,12 @@ export function MirrorKeyRow(props: {
           disabled={props.disabled}
           onPress={() => props.onPress(entry.usage)}
           className={[
-            "shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3",
+            "shrink-0 items-center justify-center rounded-[12px] bg-[#26272B] px-[12px]",
             HIT_TARGET,
-            props.disabled ? "opacity-60" : "active:opacity-70",
+            props.disabled ? "opacity-[0.38]" : "active:opacity-70",
           ].join(" ")}
         >
-          <AppText numberOfLines={1} className="text-sm font-t3-medium text-secondary-foreground">
+          <AppText numberOfLines={1} className="text-[14px] font-t3-medium text-secondary-foreground">
             {GLYPHS[entry.name]}
           </AppText>
         </Pressable>

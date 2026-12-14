@@ -356,6 +356,8 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     role,
     accessibilityLabel,
     testID,
+    tintColor,
+    fallbackColor,
   }: {
     children: ReactNode;
     style?: unknown;
@@ -363,12 +365,17 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     role?: string;
     accessibilityLabel?: string;
     testID?: string;
+    tintColor?: string;
+    fallbackColor?: string;
   }) => (
     <div
       role={role}
       aria-label={accessibilityLabel}
       data-testid={testID}
+      data-glass=""
       data-class={className}
+      data-tint={tintColor}
+      data-fallback={fallbackColor}
       style={domStyles.toDom(style) as CSSProperties | undefined}
     >
       {children}
@@ -1352,7 +1359,7 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
     height: Number.parseFloat(picture.style.height || "0"),
   };
   // The 56 pt rail on the right screen under the 32 pt pill row plus 8.
-  expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+  expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 258 });
   expect(controlsRect.x).toBeGreaterThanOrEqual(454);
   // The picture keeps the far screen, edge-to-edge, never under the rail.
   expect(pictureRect).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
@@ -1384,7 +1391,7 @@ it("keeps the book rail on the right screen and the Display card on its side", a
   };
   // The 56 pt right rail under the pill row (32 + 8), never a wide card and
   // never a top bar on a vertical division.
-  expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 274 });
+  expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 258 });
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
   const x = Number.parseFloat(card!.style.left || "0");
@@ -1700,7 +1707,13 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   });
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-  expect(labels).toEqual(["Disconnect", "Open display options", "More options", "Show keyboard"]);
+  expect(labels).toEqual([
+    "Disconnect",
+    "Open display options",
+    "More options",
+    "Gestures and help",
+    "Show keyboard",
+  ]);
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
   expect(ui.button("Fill")).toBeNull();
@@ -1767,21 +1780,27 @@ it("holds the picture above the key strip through a keyboard shrink", async () =
   // IME up: the picture ends above the accessory strip (844-300-44-4).
   keyboard.visible = true;
   keyboard.height = 300;
-  await ui.rerender();
-  const raised = pictureBottom();
-  expect(raised).toBe(496);
+  try {
+    await ui.rerender();
+    const raised = pictureBottom();
+    expect(raised).toBe(496);
 
-  // Hide starts: the height is already 0, the reservation is still lifted.
-  keyboard.visible = false;
-  keyboard.height = 0;
-  environment.keyboardReserved = 300;
-  await ui.rerender();
-  expect(pictureBottom()).toBe(raised);
+    // Hide starts: the height is already 0, the reservation is still lifted.
+    keyboard.visible = false;
+    keyboard.height = 0;
+    environment.keyboardReserved = 300;
+    await ui.rerender();
+    expect(pictureBottom()).toBe(raised);
 
-  // The did event settles: the strip is gone and the picture extends.
-  environment.keyboardReserved = null;
-  await ui.rerender();
-  expect(pictureBottom()).toBe(780);
+    // The did event settles: the strip is gone and the picture extends.
+    environment.keyboardReserved = null;
+    await ui.rerender();
+    expect(pictureBottom()).toBe(780);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+    environment.keyboardReserved = null;
+  }
 });
 
 it("paints the one selected mode in the Scaling menu", async () => {
@@ -2200,30 +2219,30 @@ it("labels a window share View only and asks for no control", async () => {
 });
 
 it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async () => {
-  // IME up on a full-height pane: the bar keyboard is the active toggle and
-  // the single-row strip docks above the keyboard.
+  // IME up on a full-height pane: the resting corner button stands down (no
+  // grant), the overflow menu and the key strip draw their dark surfaces.
   keyboard.visible = true;
   keyboard.height = 300;
-  const activeFill =
-    process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "bg-primary" : "bg-[#0A84FF]";
+  const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
   try {
     await using ui = await openPopover({ openDisplay: false });
     // X is the secondary-destructive tonal rose, never a solid red slab.
     const exit = ui.button("Disconnect")!;
-    expect(exit.getAttribute("data-class")).toContain("rounded-full");
-    expect(exit.getAttribute("data-class")).toContain("bg-[#222326]");
-    expect(exit.getAttribute("data-class")).toContain("bg-[#2B1517]");
-    expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
-    // The resting corner toggle is a tonal circle (the active squircle state
-    // is pinned per platform in MirrorChromeSurface.test.tsx).
-    const toggle = ui.button("Show keyboard")!;
-    expect(toggle.getAttribute("aria-selected")).toBe("false");
-    expect(toggle.getAttribute("data-class")).toContain("rounded-full");
-    expect(toggle.getAttribute("data-class")).toContain("bg-[#222326]");
-    expect(toggle.getAttribute("data-class")).not.toContain(activeFill);
-    // The strip pins its own hide action on the same tonal circle.
+    if (android) {
+      expect(exit.getAttribute("data-class")).toContain("rounded-full");
+      expect(exit.getAttribute("data-class")).toContain("bg-[#2B1517]");
+      expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
+      expect(exit.getAttribute("data-class")).not.toContain("bg-[#222326]");
+    } else {
+      // iOS draws the native glass circle with the translucent rose tint.
+      expect(exit.parentElement!.hasAttribute("data-glass")).toBe(true);
+      expect(exit.parentElement!.getAttribute("data-tint")).toBe("rgba(255,69,58,0.16)");
+    }
+    // Exactly one keyboard control while the strip is drawn: the strip's
+    // pinned hide. No corner duplicate inside the accessory rect.
+    expect(ui.container.querySelector('button[aria-label="Show keyboard"]')).toBeNull();
     const hide = ui.button("Hide keyboard")!;
-    expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    if (android) expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
     // The overflow menu is the dark M3 surface with tonal selected rows.
     await ui.press("More options");
     const menu = ui.container.querySelector('[role="menu"]')!;
@@ -2233,16 +2252,22 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     const keysRow = ui.button("Keys")!;
     expect(keysRow.getAttribute("aria-checked")).toBe("true");
     expect(keysRow.getAttribute("data-class")).toContain("bg-[#232B3D]");
-    expect(keysRow.getAttribute("data-class")).toContain("rounded-xl");
-    // The key strip is one dark row of 36-high tonal keys.
+    expect(keysRow.getAttribute("data-class")).toContain("rounded-[12px]");
+    // The key strip is one dark row of 36-high tonal faces.
     const strip = ui.container.querySelector('[aria-label="Key row"]')!;
-    expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");
+    expect(strip.getAttribute("data-class")).toContain(android ? "bg-[#141517]" : "bg-[rgba(24,24,26,0.94)]");
     const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
     expect(keys.length).toBeGreaterThanOrEqual(7);
     for (const key of keys) {
-      expect(key.getAttribute("data-class")).toContain("rounded-xl");
-      expect(key.getAttribute("data-class")).toContain("bg-[#26272B]");
-      expect(key.getAttribute("data-class")).toContain("h-9");
+      expect(key.getAttribute("data-class")).toContain("min-h-[44px]");
+      const face = key.querySelector("div")!;
+      expect(face.getAttribute("data-class")).toContain("h-[36px]");
+      expect(face.getAttribute("data-class")).toContain(
+        android ? "rounded-[12px]" : "rounded-[8px]",
+      );
+      expect(face.getAttribute("data-class")).toContain(
+        android ? "bg-[#26272B]" : "bg-white/[0.14]",
+      );
     }
   } finally {
     keyboard.visible = false;

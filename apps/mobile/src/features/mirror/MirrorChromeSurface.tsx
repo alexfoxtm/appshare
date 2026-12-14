@@ -8,18 +8,23 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { useState } from "react";
+import { ActivityIndicator, Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
+import { useReduceMotion } from "./mirrorReduceMotion.ts";
 
-const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
-
-/** Neon spec §3.1: fixed round target — 48 dp on Android, 44 pt on iOS. */
-const ROUND_SIZE = "size-11 android:size-12";
+/**
+ * The app rem is 14 px, so rem-based utilities do not resolve to the spec's
+ * pt values (size-11 is 38.5 px, not 44). Every chrome size below is an
+ * explicit px value; only truly unitless utilities (flex-1) use rem names.
+ * Round targets keep the 44 pt / 48 dp minimums from the spec §3.1.
+ */
+const TOUCH_MIN = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
 /** Neon spec §6.1: chrome icon optical size — 22 dp Android, 18 pt iOS. */
 const ROUND_ICON_SIZE = Platform.OS === "android" ? 22 : 18;
@@ -27,23 +32,36 @@ const ROUND_ICON_SIZE = Platform.OS === "android" ? 22 : 18;
 /** Neon spec §5.2: overflow row leading icon — 20 dp Android, 16 pt iOS. */
 const MENU_ICON_SIZE = Platform.OS === "android" ? 20 : 16;
 
+/** Always-dark chrome ink: pinned so the light theme stays legible. */
+const CHROME_TEXT = "text-[#F5F5F5]";
+const CHROME_MUTED_TEXT = "text-[#838383]";
+const CHROME_MUTED_TINT = "accent-[#838383]";
+const CHROME_CHECK_TINT = "accent-[#4B7CF3]";
+const CHROME_FOCUS_RING = "#346BF1";
+
 /** Neon spec §6.1: secondary-destructive X icon — rose tint, never solid red. */
 const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
 
-/** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
-const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+/** Neon spec §6.2: active toggle fill — M3 tonal blue Android, iOS blue. */
+const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-[#346BF1]";
+const ACTIVE_ICON_TINT = "accent-[#FFFFFF]";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
-const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
+const BAR_INSET = Platform.OS === "ios" ? "px-[16px]" : "px-[12px]";
 
 /**
- * Neon spec §6.1: the tonal circle both grammars rest on
- * (`#222326` surfaceContainerHigh, no heavy border).
+ * Neon spec §6.1: the iOS glass recipe — explicit dark tint, fallback and
+ * hairline so the chrome never follows the app theme into the light.
  */
-const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full bg-[#222326]`;
+const IOS_GLASS_TINT = "rgba(23,23,25,0.5)";
+const IOS_GLASS_FALLBACK = "rgba(34,35,38,0.88)";
+const IOS_GLASS_BORDER = "border-white/[0.12]";
+
+/** Neon spec §6.2: the disabled tonal wash shared by every chrome surface. */
+const DISABLED_WASH = "opacity-[0.38]";
 
 export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
@@ -53,6 +71,10 @@ export type MirrorChromeActions = {
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
   readonly onOverflow: () => void;
+  /** Persistent open-state styling for the anchored surfaces (default off). */
+  readonly displayOpen?: boolean;
+  readonly helpOpen?: boolean;
+  readonly overflowOpen?: boolean;
   readonly helpVisible: boolean;
 };
 
@@ -69,39 +91,98 @@ function RoundButton(props: {
   readonly onPress: () => void;
   readonly disabled?: boolean;
   readonly active?: boolean;
+  /** The anchored surface this button opened: styled persistently while open. */
+  readonly open?: boolean;
   readonly destructive?: boolean;
 }) {
+  // Unknown counts as reduced motion: no scale, morph or ripple animates
+  // before the platform answers that motion is wanted.
+  const reduceMotion = useReduceMotion();
+  const animated = reduceMotion === false;
+  const [focused, setFocused] = useState(false);
+  const disabled = props.disabled === true;
+  const highlighted = props.active === true || props.open === true;
+  const icon = (
+    <SymbolView
+      name={props.icon}
+      size={ROUND_ICON_SIZE}
+      tintColorClassName={
+        disabled
+          ? DISABLED_ICON_TINT
+          : props.destructive
+            ? DESTRUCTIVE_ICON_TINT
+            : highlighted
+              ? ACTIVE_ICON_TINT
+              : "accent-[#F5F5F5]"
+      }
+    />
+  );
+  // iOS draws the native glass/material circle; the tonal fills stay Android.
+  if (Platform.OS === "ios") {
+    return (
+      <GlassSurface
+        glassEffectStyle="regular"
+        tintColor={props.destructive ? "rgba(255,69,58,0.16)" : IOS_GLASS_TINT}
+        fallbackColor={props.destructive ? "rgba(43,21,23,0.92)" : IOS_GLASS_FALLBACK}
+        style={{ borderRadius: 24, width: 44, height: 44 }}
+        className={`items-center justify-center bg-transparent ${IOS_GLASS_BORDER} ${focused ? "border-[#346BF1]" : ""}`}
+      >
+        <Pressable
+          ref={props.buttonRef}
+          accessibilityRole="button"
+          accessibilityLabel={props.label}
+          accessibilityState={{ disabled, selected: props.active === true }}
+          disabled={disabled}
+          onPress={props.onPress}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          style={{ flex: 1 }}
+          className={[
+            "flex-1 items-center justify-center",
+            highlighted ? `${ACTIVE_FILL} rounded-full` : "",
+            disabled ? DISABLED_WASH : "active:opacity-70",
+            disabled || !animated ? "" : "active:scale-[0.96]",
+          ].join(" ")}
+        >
+          {icon}
+        </Pressable>
+      </GlassSurface>
+    );
+  }
   return (
     <Pressable
       ref={props.buttonRef}
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true, selected: props.active === true }}
-      disabled={props.disabled}
+      accessibilityState={{ disabled, selected: props.active === true }}
+      disabled={disabled}
       onPress={props.onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      android_ripple={
+        disabled || !animated ? undefined : { color: "rgba(255,255,255,0.12)", borderless: false }
+      }
+      style={
+        focused
+          ? { borderWidth: 2, borderColor: CHROME_FOCUS_RING, borderRadius: highlighted ? 16 : 24 }
+          : undefined
+      }
       className={[
-        ROUND_BUTTON,
+        TOUCH_MIN,
+        "h-[44px] w-[44px] items-center justify-center android:h-[48px] android:w-[48px]",
         // M3 Expressive selected shape: the circle morphs to a squircle.
-        props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
+        highlighted ? `rounded-[16px] ${ACTIVE_FILL}` : "rounded-full",
         // Secondary-destructive tonal rose; a press deepens it, never to red.
-        props.destructive ? "bg-[#2B1517] active:bg-[#421B1F]" : "",
-        // Disabled washes to 0.38 with no press feedback at all.
-        props.disabled ? "opacity-[0.38]" : "active:rounded-2xl active:opacity-70 active:scale-[0.95]",
+        !disabled && props.destructive ? "bg-[#2B1517] active:bg-[#421B1F]" : "",
+        !disabled && !highlighted && !props.destructive ? "bg-[#222326]" : "",
+        // Disabled washes to the tonal surface with no press feedback at all.
+        disabled ? `bg-white/[0.06] ${DISABLED_WASH}` : "active:opacity-70",
+        // The press morph and lift run only with motion wanted.
+        disabled || highlighted || !animated ? "" : "active:rounded-[16px]",
+        disabled || !animated ? "" : "active:scale-[0.95]",
       ].join(" ")}
     >
-      <SymbolView
-        name={props.icon}
-        size={ROUND_ICON_SIZE}
-        tintColorClassName={
-          props.disabled
-            ? DISABLED_ICON_TINT
-            : props.destructive
-              ? DESTRUCTIVE_ICON_TINT
-              : props.active
-                ? "accent-primary-foreground"
-                : "accent-secondary-foreground"
-        }
-      />
+      {icon}
     </Pressable>
   );
 }
@@ -124,7 +205,7 @@ export function MirrorTopBar(
         width: props.rect.width,
         height: props.rect.height,
       }}
-      className={`flex-row items-center gap-1 ${BAR_INSET}`}
+      className={`flex-row items-center gap-[4px] ${BAR_INSET}`}
     >
       <RoundButton
         label={gt`Disconnect`}
@@ -136,21 +217,40 @@ export function MirrorTopBar(
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`Open display options`}
+        accessibilityState={{ expanded: props.displayOpen === true }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
-        className="h-11 shrink flex-row items-center gap-1.5 rounded-full px-2 active:bg-[#1F2024] android:h-12"
+        className={`h-[44px] shrink flex-row items-center gap-[6px] rounded-full px-[8px] android:h-[48px] ${
+          props.displayOpen === true ? "bg-[#1F2024]" : "active:bg-[#1F2024]"
+        }`}
       >
-        <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
-          <SymbolView
-            name="desktopcomputer"
-            size={16}
-            tintColorClassName="accent-secondary-foreground"
-          />
-        </View>
-        <AppText numberOfLines={1} className="shrink text-[15px] font-t3-medium text-foreground">
+        {Platform.OS === "ios" ? (
+          <GlassSurface
+            glassEffectStyle="regular"
+            tintColor="rgba(255,255,255,0.12)"
+            fallbackColor="rgba(255,255,255,0.12)"
+            style={{ borderRadius: 14, width: 28, height: 28 }}
+            className={`items-center justify-center bg-transparent ${IOS_GLASS_BORDER}`}
+          >
+            <SymbolView
+              name="desktopcomputer"
+              size={16}
+              tintColorClassName="accent-[#F5F5F5]"
+            />
+          </GlassSurface>
+        ) : (
+          <View className="h-[28px] w-[28px] items-center justify-center rounded-full bg-[#282A2E]">
+            <SymbolView
+              name="desktopcomputer"
+              size={16}
+              tintColorClassName="accent-[#F5F5F5]"
+            />
+          </View>
+        )}
+        <AppText numberOfLines={1} className={`shrink text-[15px] font-t3-medium ${CHROME_TEXT}`}>
           {props.displayName}
         </AppText>
-        <SymbolView name="chevron.down" size={12} tintColorClassName="accent-foreground-muted" />
+        <SymbolView name="chevron.down" size={12} tintColorClassName={CHROME_MUTED_TINT} />
       </Pressable>
       <View className="flex-1" />
       {props.keyboard !== null ? (
@@ -168,12 +268,20 @@ export function MirrorTopBar(
       ) : null}
       {props.helpVisible ? (
         <RoundButton
+          // The Android symbol map has no bare question mark (only the bubble
+          // variant), so both platforms share it until that map gains one.
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
+          open={props.helpOpen}
         />
       ) : null}
-      <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+      <RoundButton
+        label={gt`More options`}
+        icon={"ellipsis"}
+        onPress={props.onOverflow}
+        open={props.overflowOpen}
+      />
     </View>
   );
 }
@@ -190,13 +298,15 @@ export function MirrorDuoRail(
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      className="h-px w-6 self-center bg-border"
+      className="h-px w-[24px] self-center bg-white/[0.12]"
     />
   );
   return (
     <GlassSurface
       testID="mirror-chrome"
       glassEffectStyle="regular"
+      tintColor="rgba(23,23,25,0.5)"
+      fallbackColor="#1C1C1E"
       style={{
         position: "absolute",
         left: props.rect.x,
@@ -205,7 +315,7 @@ export function MirrorDuoRail(
         maxHeight: props.rect.height,
         borderRadius: 28,
       }}
-      className="items-center gap-1 px-1.5 py-1.5"
+      className={`items-center gap-[4px] px-[6px] py-[6px] bg-transparent ${IOS_GLASS_BORDER}`}
     >
       <RoundButton
         label={gt`Disconnect`}
@@ -220,13 +330,22 @@ export function MirrorDuoRail(
         icon="desktopcomputer"
         onPress={props.onOpenDisplay}
         disabled={props.displayDisabled}
+        open={props.displayOpen}
       />
-      <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+      <RoundButton
+        label={gt`More options`}
+        icon={"ellipsis"}
+        onPress={props.onOverflow}
+        open={props.overflowOpen}
+      />
       {props.helpVisible ? (
         <RoundButton
+          // The Android symbol map has no bare question mark (only the bubble
+          // variant), so both platforms share it until that map gains one.
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
+          open={props.helpOpen}
         />
       ) : null}
       {divider}
@@ -321,20 +440,28 @@ export function MirrorMenuPanel(props: {
         maxHeight: props.rect.height,
         elevation: 6,
       }}
-      className="overflow-hidden rounded-[20px] border border-white/[0.08] bg-[#1C1D20] py-1"
+      className="overflow-hidden rounded-[20px] border border-white/[0.08] bg-[#1C1D20] py-[4px]"
     >
       {props.onBack ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Back`}
           onPress={props.onBack}
-          className="min-h-[48px] flex-row items-center gap-2 px-4 active:bg-white/10"
+          className="min-h-[48px] flex-row items-center gap-[8px] px-[16px] active:bg-white/10"
         >
-          <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
-          <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
+          <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_MUTED_TINT} />
+          <AppText className={`text-[14px] font-t3-bold ${CHROME_TEXT}`}>{props.title}</AppText>
         </Pressable>
       ) : null}
-      {props.children}
+      {/* Long menus (Quality, Spaces) scroll inside the bounded panel instead
+          of clipping rows past the fixed height. */}
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator
+        className="flex-1"
+      >
+        {props.children}
+      </ScrollView>
     </View>
   );
 }
@@ -347,43 +474,59 @@ export function MirrorMenuRow(props: {
   readonly checked?: boolean;
   readonly chevron?: boolean;
   readonly disabled?: boolean;
+  /** An in-flight change: the trailing slot shows a 16 pt spinner, no press. */
+  readonly busy?: boolean;
   readonly destructive?: boolean;
   readonly onPress: () => void;
 }) {
+  const busy = props.busy === true;
   return (
     <Pressable
       accessibilityRole="menuitem"
       accessibilityLabel={props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
-      accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
+      accessibilityState={{
+        disabled: props.disabled === true,
+        checked: props.checked,
+        busy,
+      }}
       disabled={props.disabled}
-      onPress={props.onPress}
+      onPress={busy ? undefined : props.onPress}
       className={[
-        "min-h-[48px] flex-row items-center gap-3 px-4",
+        "min-h-[48px] flex-row items-center gap-[12px] px-[16px]",
         // The selected radio/toggle row carries its subtle tonal fill.
-        props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? "opacity-[0.38]" : "active:bg-white/10",
+        props.checked === true ? "bg-[#232B3D] rounded-[12px]" : "",
+        props.disabled ? DISABLED_WASH : "active:bg-white/10",
       ].join(" ")}
     >
       <SymbolView
         name={props.icon}
         size={MENU_ICON_SIZE}
-        tintColorClassName={props.destructive ? "accent-danger" : "accent-foreground-muted"}
+        tintColorClassName={props.destructive ? "accent-[#FF8A8D]" : CHROME_MUTED_TINT}
       />
-      <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
+      <AppText
+        numberOfLines={1}
+        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TEXT}`}
+      >
         {props.title}
       </AppText>
-      {props.value ? (
-        <AppText numberOfLines={1} className="max-w-[40%] text-sm text-foreground-muted">
-          {props.value}
-        </AppText>
-      ) : null}
-      {props.checked === true ? (
-        <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary-text" />
-      ) : null}
-      {props.chevron === true ? (
-        <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
-      ) : null}
+      {busy ? (
+        <ActivityIndicator size={16} color="#4B7CF3" accessibilityLabel="Working" />
+      ) : (
+        <>
+          {props.value ? (
+            <AppText numberOfLines={1} className={`max-w-[40%] text-[14px] ${CHROME_MUTED_TEXT}`}>
+              {props.value}
+            </AppText>
+          ) : null}
+          {props.checked === true ? (
+            <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_CHECK_TINT} />
+          ) : null}
+          {props.chevron === true ? (
+            <SymbolView name="chevron.right" size={14} tintColorClassName={CHROME_MUTED_TINT} />
+          ) : null}
+        </>
+      )}
     </Pressable>
   );
 }
@@ -402,8 +545,9 @@ export function MirrorHelpPopover(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const panelWidth = Platform.OS === "android" ? 272 : 260;
   const width = Math.min(
-    272,
+    panelWidth,
     Math.max(0, props.window.width - props.safeArea.left - props.safeArea.right - 16),
   );
   const height = 232;
@@ -447,13 +591,13 @@ export function MirrorHelpPopover(props: {
       />
       <View
         style={{ position: "absolute", left, top, width, maxHeight: height }}
-        className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
+        className="gap-[4px] rounded-[16px] border border-white/[0.08] bg-[#1C1D20] p-[12px]"
       >
-        <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">
+        <AppText accessibilityRole="header" className={`text-[14px] font-t3-bold ${CHROME_TEXT}`}>
           {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
         </AppText>
         {rows.map((row) => (
-          <AppText key={row} className="text-sm text-foreground-muted">
+          <AppText key={row} className={`text-[14px] ${CHROME_MUTED_TEXT}`}>
             {row}
           </AppText>
         ))}
@@ -476,6 +620,9 @@ const KEY_GLYPHS: Record<MirrorKeyName, string> = {
 /**
  * The single-row key accessory strip: special keys scroll sideways (never a
  * second row, never an orphan return) and the hide button stays pinned right.
+ *
+ * The 36-high face is never the whole touch target: the pressable keeps the
+ * 44 pt / 48 dp minimums with vertical padding, and the face nests inside it.
  */
 export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
@@ -486,6 +633,7 @@ export function MirrorKeyStrip(props: {
   readonly hideIcon: AppSymbolName;
 }) {
   const gt = useGT();
+  const ios = Platform.OS === "ios";
   const labels: Record<MirrorKeyName, string> = {
     escape: gt`Escape key`,
     tab: gt`Tab key`,
@@ -506,7 +654,9 @@ export function MirrorKeyStrip(props: {
         width: props.rect.width,
         height: props.rect.height,
       }}
-      className="flex-row items-center gap-1 border-t border-white/[0.08] bg-[#141517] px-2"
+      className={`flex-row items-center gap-[4px] border-t px-[8px] ${
+        ios ? "border-white/[0.12] bg-[rgba(24,24,26,0.94)]" : "border-white/[0.08] bg-[#141517]"
+      }`}
     >
       <ScrollView
         horizontal
@@ -525,14 +675,24 @@ export function MirrorKeyStrip(props: {
             disabled={props.disabled}
             onPress={() => props.onPress(entry.usage)}
             className={[
-              // Neon spec §4.3: 36-high keys with a 48 min-width inside the strip.
-              "h-9 min-h-[36px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3 android:min-w-[48px]",
-              props.disabled ? "opacity-60" : "active:opacity-70",
+              "shrink-0 items-center justify-center py-[4px] android:py-[6px]",
+              TOUCH_MIN,
+              props.disabled ? DISABLED_WASH : "active:opacity-70",
             ].join(" ")}
           >
-            <AppText numberOfLines={1} className="text-sm font-t3-medium text-foreground">
-              {KEY_GLYPHS[entry.name]}
-            </AppText>
+            <View
+              className={[
+                "h-[36px] min-w-[44px] items-center justify-center px-[12px] android:min-w-[48px]",
+                ios ? "rounded-[8px] bg-white/[0.14]" : "rounded-[12px] bg-[#26272B]",
+              ].join(" ")}
+            >
+              <AppText
+                numberOfLines={1}
+                className={`text-[14px] font-t3-medium ${ios ? "text-[#FFFFFF]" : CHROME_TEXT}`}
+              >
+                {KEY_GLYPHS[entry.name]}
+              </AppText>
+            </View>
           </Pressable>
         ))}
       </ScrollView>
