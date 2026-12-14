@@ -41,7 +41,6 @@ import {
 } from "react-native";
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
@@ -66,7 +65,7 @@ import {
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
-import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
+import { useMirrorKeyboard } from "./useMirrorKeyboard";
 import {
   autoTuckAllowed,
   chromeReducer,
@@ -162,9 +161,11 @@ export function MirrorStage(props: {
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
-  const keyboardLift = useMirrorKeyboardLift(insets.bottom);
+  // One accepted keyboard state feeds the layout and the drawn lift together.
+  const { height: keyboardHeight, lift: keyboardLift } = useMirrorKeyboard(insets.bottom);
+  // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
+  // rail pinned and blocks no tuck, so the accepted height is the visibility.
+  const keyboardVisible = keyboardHeight > 0;
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const navigation = useNavigation();
