@@ -45,7 +45,10 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
-vi.mock("../../connection/homePairing", () => ({ home: {} }));
+vi.mock("../../connection/homePairing", () => ({
+  home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => true },
+  readLocalNetworkAccess: () => "unknown",
+}));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: () => null }));
 vi.mock("./MirrorStage", () => ({ MirrorStage: expo.stage }));
 vi.mock("expo-secure-store", () => ({}));
