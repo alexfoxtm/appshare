@@ -349,6 +349,12 @@ it("switching displays shares the new one: one share replaces the last", async (
   expect(ui.button("Studio, selected")).toBeNull();
   expect(ui.button("Desk, remembered")).toBeNull();
   expect(ui.button("Studio, remembered")).toBeNull();
+  // Labels are derived independently of the selected state: read Studio's
+  // state directly so both rows cannot stay selected.
+  const studio = ui.button("Studio");
+  expect(studio).not.toBeNull();
+  expect(studio?.getAttribute("aria-selected")).toBe("false");
+  expect(studio?.textContent).not.toContain("Remembered");
 });
 
 it("labels the remembered display as remembered, distinct from the current share", async () => {
