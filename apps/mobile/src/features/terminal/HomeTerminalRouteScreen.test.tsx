@@ -380,6 +380,27 @@ it("keeps the same owner across a short background and only covers it", async ()
   }
 });
 
+it("keeps the same native picture instance across a short background, not just a picture", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const picture = screen.container.querySelector("[data-terminal-surface]");
+    expect(picture).not.toBeNull();
+
+    // The cover is a sibling: the native picture must not be remounted (a new
+    // instance would drop the attachment the shell lives in).
+    await screen.appState("background");
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBe(picture);
+    await screen.appState("active");
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBe(picture);
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+  } finally {
+    await screen.dispose();
+  }
+});
+
 it("still retires a backgrounded session that has not opened yet", async () => {
   reset();
   const screen = setup();

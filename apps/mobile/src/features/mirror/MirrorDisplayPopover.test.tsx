@@ -1498,6 +1498,30 @@ it("exposes the tucked handle's More actions accessibility action into the same 
   }
 });
 
+it("moves focus to Disconnect when the exit surface opens", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  const originalFrame = globalThis.requestAnimationFrame;
+  vi.stubGlobal("requestAnimationFrame", frame);
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await ui.longPress("Show controls");
+    // The handle that was focused is gone: focus is scheduled onto the first
+    // action, not left on the picture.
+    expect(captured.focus).not.toHaveBeenCalled();
+    const moveFocus = frame.mock.lastCall![0];
+    await act(async () => moveFocus(0));
+    expect(captured.focus).toHaveBeenCalledExactlyOnceWith(42);
+  } finally {
+    vi.stubGlobal("requestAnimationFrame", originalFrame);
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 it("keeps Disconnect and Back on the exit surface where no capsule fits", async () => {
   keyboard.visible = true;
   keyboard.height = 335;
@@ -2302,6 +2326,34 @@ it("keeps the quality section across a display change without touching the sessi
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(native.changeQuality).not.toHaveBeenCalled();
   expect(native.shareRoute).not.toHaveBeenCalled();
+});
+
+it("keeps the Mac's quality across pinch and rotation viewport events", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  // A pinch changes the zoom; a rotation changes the pane. Both only report a
+  // viewport, and neither is a quality state of its own.
+  await act(async () => ui.emitViewport(viewport));
+  await act(async () =>
+    ui.emitViewport({
+      ...viewport,
+      zoom: 1.5,
+      coverZoom: 1.923,
+      maxZoom: 9.615,
+      pane: { width: 844, height: 390 },
+      isCover: false,
+    }),
+  );
+  const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
+  expect(auto).not.toBeNull();
+  expect(auto!.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("High, 25 Mbps")).not.toBeNull();
+  expect(native.getHostSettings).toHaveBeenCalledTimes(1);
+  expect(native.changeQuality).not.toHaveBeenCalled();
+  expect(native.shareRoute).toHaveBeenCalledTimes(1);
 });
 
 it("lays every quality row out on a book-fold pane, on one side of the crease", async () => {
