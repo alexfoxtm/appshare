@@ -88,6 +88,19 @@ internal object AndroidLanSession {
       }
     }
 
+    override val path: HomePathFacts
+      get() {
+        val evidence = observed ?: return HomePathFacts.UNKNOWN
+        return HomePathFacts.local(
+          HomePathFacts.interfaceKind(if (evidence.wifi) "wifi" else "wiredEthernet"),
+          evidence.sources
+            .mapNotNull { it.address.hostAddress?.substringBefore('%') }
+            .sorted()
+            .firstOrNull(),
+          endpoint.address.hostAddress?.substringBefore('%'),
+        )
+      }
+
     override fun isCurrent(source: InetAddress?): Boolean {
       val original = observed ?: return false
       if (original != readEvidence()) return false

@@ -178,6 +178,16 @@ it("preserves the account on failed removal and never confirms from another gene
     signOutFailure: null,
     generation: 10,
     lastLogout: undefined,
+    path: {
+      kind: "unknown" as const,
+      interface: "unknown" as const,
+      localAddress: null,
+      peerAddress: null,
+      stale: false,
+      rttMs: null,
+      sampleAgeMs: null,
+      transport: "unknown" as const,
+    },
   };
   expect(recoverPendingSignOut(10, { kind: "status", status: waitingStatus }).kind).toBe("waiting");
   expect(
@@ -473,4 +483,182 @@ it("discards a delayed native sign-in reply after cancellation and rejects a URL
   }));
   expect(partial.beginSignIn).toBeUndefined();
   expect(await partial.stop?.()).toMatchObject({ kind: "failed", code: "stop-unconfirmed" });
+});
+
+it("projects only observed path facts and keeps addresses for the local path alone", async () => {
+  const managementFor = (path: unknown) =>
+    createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, state: "running", peers: [], path }),
+    }));
+
+  const local = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20",
+    stale: false,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
+  }).readStatus();
+  if (local.kind !== "status") throw new Error("expected status");
+  expect(local.status.path).toEqual({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20",
+    stale: false,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
+  });
+
+  // The overlay path is managed by AppShare Network: no address is carried,
+  // even if a future native reply tried to attach one. Its measured sample is
+  // kept: that is the honest latency for the path in use.
+  const overlay = await managementFor({
+    kind: "overlay",
+    interface: "cellular",
+    localAddress: "192.168.1.5",
+    peerAddress: "100.64.0.9",
+    rttMs: 31,
+    sampleAgeMs: 5000,
+    transport: "udp",
+  }).readStatus();
+  if (overlay.kind !== "status") throw new Error("expected status");
+  expect(overlay.status.path).toEqual({
+    kind: "overlay",
+    interface: "cellular",
+    localAddress: null,
+    peerAddress: null,
+    stale: false,
+    rttMs: 31,
+    sampleAgeMs: 5000,
+    transport: "udp",
+  });
+
+  // Unknown kinds, non-numeric "addresses" (a token or host name), malformed
+  // metrics and an unnamed transport never reach the UI as facts.
+  for (const path of [
+    {
+      kind: "local",
+      interface: "wifi",
+      localAddress: "token-abc",
+      peerAddress: "mac.local",
+      rttMs: -1,
+      sampleAgeMs: "800",
+      transport: "TCP",
+    },
+    { kind: "local", interface: "wifi", localAddress: "10.0.0.1:7455", rttMs: 1e9 },
+    { kind: "relay", interface: "wifi", localAddress: "10.0.0.1", transport: "quic" },
+    { kind: "local", interface: "wifi", localAddress: "999.0.0.1" },
+    "not-a-record",
+    null,
+  ]) {
+    const read = await managementFor(path).readStatus();
+    if (read.kind !== "status") throw new Error("expected status");
+    expect(["local", "unknown"]).toContain(read.status.path.kind);
+    expect(read.status.path.localAddress).toBeNull();
+    expect(read.status.path.peerAddress).toBeNull();
+    expect(read.status.path.rttMs).toBeNull();
+    expect(read.status.path.sampleAgeMs).toBeNull();
+    expect(read.status.path.transport).toBe("unknown");
+  }
+
+  // A round trip and its age are one sample: a half is never shown.
+  const halfSample = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    rttMs: 24,
+    transport: "tcp",
+  }).readStatus();
+  if (halfSample.kind !== "status") throw new Error("expected status");
+  expect(halfSample.status.path.rttMs).toBeNull();
+  expect(halfSample.status.path.sampleAgeMs).toBeNull();
+  expect(halfSample.status.path.transport).toBe("unknown");
+
+  // A named transport survives only with a complete sample; no name is
+  // bounded to Unknown instead of a guessed TCP or UDP.
+  const noTransport = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    rttMs: 24,
+    sampleAgeMs: 800,
+  }).readStatus();
+  if (noTransport.kind !== "status") throw new Error("expected status");
+  expect(noTransport.status.path.rttMs).toBe(24);
+  expect(noTransport.status.path.sampleAgeMs).toBe(800);
+  expect(noTransport.status.path.transport).toBe("unknown");
+
+  // A record from a retired attempt projects whole to unknown: its kind,
+  // interface, addresses and measured sample never reach Settings as if
+  // they described the current path.
+  const stale = await managementFor({
+    kind: "local",
+    interface: "ethernet",
+    localAddress: "fd00::5",
+    peerAddress: "fd00::20",
+    stale: true,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
+  }).readStatus();
+  if (stale.kind !== "status") throw new Error("expected status");
+  expect(stale.status.path).toEqual({
+    kind: "unknown",
+    interface: "unknown",
+    localAddress: null,
+    peerAddress: null,
+    stale: true,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  });
+
+  // An unrecognized interface name degrades to unknown, never a made-up fact.
+  const oddInterface = await managementFor({
+    kind: "local",
+    interface: "token-abc",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: false,
+  }).readStatus();
+  if (oddInterface.kind !== "status") throw new Error("expected status");
+  expect(oddInterface.status.path).toEqual({
+    kind: "local",
+    interface: "unknown",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: false,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  });
+
+  // Only the literal boolean true marks a record stale; a string is not evidence.
+  const nonBooleanStale = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: "true",
+  }).readStatus();
+  if (nonBooleanStale.kind !== "status") throw new Error("expected status");
+  expect(nonBooleanStale.status.path.stale).toBe(false);
+  expect(nonBooleanStale.status.path.localAddress).toBe("10.0.0.5");
+  expect(nonBooleanStale.status.path.peerAddress).toBe("10.0.0.20");
+
+  // A reply without any path projection is explicitly unknown.
+  const absentPath = await managementFor(undefined).readStatus();
+  if (absentPath.kind !== "status") throw new Error("expected status");
+  expect(absentPath.status.path).toEqual({
+    kind: "unknown",
+    interface: "unknown",
+    localAddress: null,
+    peerAddress: null,
+    stale: false,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  });
 });

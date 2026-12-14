@@ -25,15 +25,19 @@ public final class HomeMirrorConnection: @unchecked Sendable {
     }
     private let source: Source
     private let releaseBrowser: OSAllocatedUnfairLock<(@Sendable () -> Void)?>
+    private let pathToken: UInt64
 
-    fileprivate init(session: LANAuthenticatedSession, releaseBrowser: @escaping @Sendable () -> Void) {
+    fileprivate init(session: LANAuthenticatedSession, pathToken: UInt64,
+                     releaseBrowser: @escaping @Sendable () -> Void) {
         source = .lan(session)
+        self.pathToken = pathToken
         self.releaseBrowser = OSAllocatedUnfairLock(initialState: releaseBrowser)
     }
 
-    fileprivate init(session: SessionDialerSession, generation: UInt64,
+    fileprivate init(session: SessionDialerSession, generation: UInt64, pathToken: UInt64,
                      releaseBrowser: @escaping @Sendable () -> Void) {
         source = .saved(session, generation: generation)
+        self.pathToken = pathToken
         self.releaseBrowser = OSAllocatedUnfairLock(initialState: releaseBrowser)
     }
 
@@ -61,6 +65,7 @@ public final class HomeMirrorConnection: @unchecked Sendable {
         case .lan(let session): session.close()
         case .saved(let session, _): session.release()
         }
+        HomePathStatus.clear(pathToken)
         release()
     }
 
@@ -117,8 +122,12 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                 try Task.checkCancellation()
                 guard keep(), ContinuousClock.now < browseDeadline else { break }
                 if let lease = try Self.exactLease(observations, for: saved) {
+                    let openStarted = DispatchTime.now().uptimeNanoseconds
                     let session = try await LANSessionOpener.open(
                         lease: lease, isCurrent: keep, identityIfPresent: { saved.identity() })
+                    // The session open is the measured round trip to the Mac:
+                    // TCP connect plus the pinned TLS handshake. Not a ping.
+                    let openedMs = Int((DispatchTime.now().uptimeNanoseconds &- openStarted) / 1_000_000)
                     do {
                         guard try await HomePairingStore.shared.capture(macId, revision) === saved else {
                             throw HomeMirrorRouteError.unavailable
@@ -130,7 +139,17 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                         guard keep(), try Self.exactLease(current, for: saved) === lease else {
                             throw HomeMirrorRouteError.unavailable
                         }
-                        return HomeMirrorConnection(session: session, releaseBrowser: { self.release(use) })
+                        let pathToken = HomePathStatus.begin(HomePathObservation(
+                            kind: .local,
+                            interface: session.interfaceKind,
+                            localAddress: session.localAddress,
+                            peerAddress: session.peerAddress,
+                            generation: generation))
+                        // The local LAN session dials the Mac directly over TLS/TCP.
+                        HomePathStatus.noteSample(token: pathToken, rttMs: openedMs, transport: "tcp")
+                        return HomeMirrorConnection(
+                            session: session, pathToken: pathToken,
+                            releaseBrowser: { self.release(use) })
                     } catch {
                         session.close()
                         throw error
@@ -147,7 +166,11 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                 keep: networkCurrent, dialQueue: dialQueue)
             // The LAN window is over; only the saved connection remains.
             release(use)
-            return HomeMirrorConnection(session: session, generation: generation, releaseBrowser: {})
+            let pathToken = HomePathStatus.begin(HomePathObservation(
+                kind: .overlay, interface: "unknown",
+                localAddress: nil, peerAddress: nil, generation: generation))
+            return HomeMirrorConnection(
+                session: session, generation: generation, pathToken: pathToken, releaseBrowser: {})
         } catch let error as LANSessionOpenError {
             release(use)
             throw Self.openFailure(error)

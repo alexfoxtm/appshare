@@ -329,6 +329,9 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       "failure" to facts.failure,
       "generation" to facts.generation,
       "lastLogout" to facts.lastLogout?.toPayload(),
+      // The Home Mirror path in use, exactly as the route decision observed
+      // it. Stale records carry no address; the overlay path carries none.
+      "path" to HomePathStatus.payload(controller.routeGeneration),
     ).filter { (key, value) -> value != null || key == "accountSaved" }
   }
 

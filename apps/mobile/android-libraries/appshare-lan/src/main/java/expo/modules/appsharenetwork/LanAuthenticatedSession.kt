@@ -36,6 +36,9 @@ internal interface LanSessionRoute {
   val endpoint: InetSocketAddress
   fun bind(socket: Socket)
   fun isCurrent(source: InetAddress? = null): Boolean
+
+  /** Observed facts for the Settings projection; no address is ever a name or port. */
+  val path: HomePathFacts get() = HomePathFacts.UNKNOWN
 }
 
 internal class LanSessionOpenError(val reason: Reason) : IOException(reason.name) {
@@ -74,6 +77,9 @@ internal class LanSessionAttempt(
   private var tlsSocket: SSLSocket? = null
   private var ready = false
   private var unobserve: (() -> Unit)? = null
+
+  /** Observed route facts for the path projection; meaningful once the route is bound. */
+  val path: HomePathFacts get() = route.path
 
   fun open(): LanAuthenticatedSession {
     synchronized(lock) {

@@ -14,11 +14,12 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type {
-  AppShareNetworkManagement,
-  AppShareSignInResult,
-  AppShareSignOutResult,
-  AppShareStatusRead,
+import {
+  createAppShareNetworkManagement,
+  type AppShareNetworkManagement,
+  type AppShareSignInResult,
+  type AppShareSignOutResult,
+  type AppShareStatusRead,
 } from "./appshareNetworkManagement";
 
 const mocks = vi.hoisted(() => ({
@@ -59,7 +60,9 @@ vi.mock("../../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../../components/ui/ListRowLayout", () => ({
-  ListRowLayout: ({ label }: { label: string }) => <span>{label}</span>,
+  ListRowLayout: ({ label, detail }: { label: string; detail?: string }) => (
+    <span>{detail ? `${label}: ${detail}` : label}</span>
+  ),
 }));
 vi.mock("../../../components/ui/RowPressable", () => ({
   RowPressable: ({ onPress, children }: { onPress: () => void; children?: ReactNode }) => (
@@ -75,7 +78,21 @@ vi.mock("../components/SettingsScreen", () => ({
   SettingsScreen: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../components/SettingsSection", () => ({
-  SettingsSection: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SettingsSection: ({
+    title,
+    footer,
+    children,
+  }: {
+    title?: string;
+    footer?: string;
+    children?: ReactNode;
+  }) => (
+    <div>
+      {title}
+      {children}
+      {footer}
+    </div>
+  ),
 }));
 vi.mock("./useAppShareNetworkManagement", () => ({
   useAppShareNetworkManagement: () => mocks.management,
@@ -105,6 +122,16 @@ const SIGNED_IN = {
     signOutFailure: null,
     generation: null,
     lastLogout: undefined,
+    path: {
+      kind: "unknown",
+      interface: "unknown",
+      localAddress: null,
+      peerAddress: null,
+      stale: false,
+      rttMs: null,
+      sampleAgeMs: null,
+      transport: "unknown",
+    },
   },
 } as const satisfies AppShareStatusRead;
 
@@ -300,6 +327,240 @@ it("reads the engine after Cancel and ignores the old sign-in completion", async
     expect(page.button("Stop AppShare Network")).not.toBeNull();
     expect(page.hasText("AppShare Network is connected.")).toBe(false);
     expect(page.logoutCalls()).toBe(0);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows the observed path and withholds addresses for overlay or stale observations", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          stale: false,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("Connection path")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Interface: Wi-Fi")).toBe(true);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+    expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
+
+    // The overlay path is managed by AppShare Network: no address rows.
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "overlay",
+          interface: "cellular",
+          localAddress: null,
+          peerAddress: null,
+          stale: false,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("Path: AppShare Network")).toBe(true);
+    expect(page.hasText("Interface: Cellular")).toBe(true);
+    expect(page.hasText("192.168.1.5")).toBe(false);
+
+    // A stale observation says so and stops claiming addresses.
+    await page.focus();
+    await page.deliver(page.reads[2]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "ethernet",
+          localAddress: "10.0.0.5",
+          peerAddress: "10.0.0.20",
+          stale: true,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("10.0.0.5")).toBe(false);
+    expect(page.hasText("10.0.0.20")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states the path as unknown when native reports no observation", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    expect(page.hasText("Path: Not reported")).toBe(true);
+    expect(page.hasText("Interface: Unknown")).toBe(true);
+    expect(page.hasText("AppShare Network hasn't reported a connection path.")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows only native-measured latency and clears it when the engine generation changes", async () => {
+  const page = setup();
+  // A real management model over native-shaped bridge replies: the UI is
+  // asserted on what the native status actually reported, projection included.
+  let reply: Record<string, unknown> = {};
+  mocks.management = createAppShareNetworkManagement(() => ({
+    call: async () =>
+      JSON.stringify({
+        ok: true,
+        state: "running",
+        peers: [],
+        name: null,
+        account: null,
+        remoteRevoked: false,
+        accountSaved: null,
+        autoStartConsent: null,
+        canSignOut: null,
+        failure: null,
+        generation: 4,
+        lastLogout: null,
+        ...reply,
+      }),
+  }));
+  try {
+    await page.mount();
+
+    // Fresh sample from the measured local session open.
+    reply = {
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 24,
+        sampleAgeMs: 800,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 24 ms")).toBe(true);
+    expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(true);
+    expect(page.hasText("Stale")).toBe(false);
+
+    // The engine generation changed. Native marks the old record stale; even
+    // if it still attaches the old sample, nothing from it may survive.
+    reply = {
+      generation: 5,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: true,
+        rttMs: 24,
+        sampleAgeMs: 800,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("24 ms")).toBe(false);
+    expect(page.hasText("800 ms")).toBe(false);
+    expect(page.hasText("Transport:")).toBe(false);
+    expect(page.hasText("Connection quality")).toBe(false);
+
+    // A regressed age is not an ordered sample: the pair is dropped whole.
+    reply = {
+      generation: 6,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 31,
+        sampleAgeMs: -1,
+        transport: "udp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("31 ms")).toBe(false);
+    expect(page.hasText("Transport: UDP")).toBe(false);
+    expect(page.hasText("Transport:")).toBe(false);
+
+    // A live overlay record: the overlay address is never rendered. A sample,
+    // if native ever measured one, is still shown as reported.
+    reply = {
+      generation: 6,
+      path: {
+        kind: "overlay",
+        interface: "cellular",
+        localAddress: "100.64.0.9",
+        peerAddress: "100.64.0.10",
+        stale: false,
+        rttMs: 40,
+        sampleAgeMs: 120_000,
+        transport: "udp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 40 ms")).toBe(true);
+    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
+    expect(page.hasText("Transport: UDP")).toBe(true);
+    expect(page.hasText("100.64.0.9")).toBe(false);
+    expect(page.hasText("100.64.0.10")).toBe(false);
+
+    // No transport reported: Unknown, never a guessed TCP or UDP.
+    reply = {
+      generation: 7,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 18,
+        sampleAgeMs: 400,
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 18 ms")).toBe(true);
+    expect(page.hasText("Transport: Unknown")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(false);
+    expect(page.hasText("Transport: UDP")).toBe(false);
+
+    // A native path with no sample at all stays explicitly unavailable.
+    reply = {
+      generation: 7,
+      path: {
+        kind: "overlay",
+        interface: "cellular",
+        localAddress: null,
+        peerAddress: null,
+        stale: false,
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("Round trip")).toBe(false);
   } finally {
     await page.dispose();
   }

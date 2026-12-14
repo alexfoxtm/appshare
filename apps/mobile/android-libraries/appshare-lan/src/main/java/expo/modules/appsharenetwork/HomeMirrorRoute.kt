@@ -46,6 +46,7 @@ internal class HomeMirrorRoute internal constructor(
             object : Attempt {
               override fun open() = attempt.open()
               override fun close() = attempt.close()
+              override val path get() = attempt.path
             }
           }
         })
@@ -85,6 +86,9 @@ internal class HomeMirrorRoute internal constructor(
 
   internal interface Attempt : AutoCloseable {
     fun open(): LanAuthenticatedSession
+
+    /** Observed path facts; overlay unless a LAN attempt overrides it. */
+    val path: HomePathFacts get() = HomePathFacts.OVERLAY
   }
 
   private val browseLock = Any()
@@ -115,6 +119,24 @@ internal class HomeMirrorRoute internal constructor(
    */
   val requiresRevision get() = store is WifiHomeOwners
 
+  /**
+   * Best-effort admission fact for a retry after a transport loss: the exact
+   * saved row and revision are still current and the overlay path can run.
+   * Reads memory only; a stale true costs at most one bounded attempt.
+   */
+  fun canRetry(macId: String, revision: String?): Boolean {
+    if (!supported()) return false
+    val owner = store.currentOwners().singleOrNull { it.isCurrent && it.macID == macId } ?: return false
+    val owners = store
+    val revisionCurrent = if (owners is WifiHomeOwners) {
+      val captured = revision ?: return false
+      owners.lookup(macId, captured) === owner
+    } else {
+      revision == null
+    }
+    return revisionCurrent && fallback?.running == true
+  }
+
   fun captureTicket(macId: String, deadlineNanos: Long, revision: String? = null, isCurrent: () -> Boolean): Ticket {
     if (deadlineNanos - nowNanos() <= 0) throw OpenError(Reason.TIMEOUT)
     if (!checkOwner(isCurrent)) throw OpenError(Reason.CANCELLED)
@@ -131,9 +153,16 @@ internal class HomeMirrorRoute internal constructor(
   class Link internal constructor(
     private val session: LanAuthenticatedSession,
     private val ticket: Ticket,
+    private val pathToken: Long,
   ) : AutoCloseable {
     fun socketIfCurrent(): Socket? = session.socketIfCurrent()
-    override fun close() = ticket.close()
+    override fun close() {
+      try {
+        ticket.close()
+      } finally {
+        HomePathStatus.clear(pathToken)
+      }
+    }
   }
 
   private enum class Phase { NEW, OPENING, READY, CLOSED }
@@ -248,7 +277,11 @@ internal class HomeMirrorRoute internal constructor(
 
     private fun finish(selected: Attempt, verify: (LanAuthenticatedSession) -> Unit): Link {
       checkOpening()
+      val openStarted = nowNanos()
       val authenticated = selected.open()
+      // The session open is the measured round trip to the Mac: TCP connect
+      // plus the pinned TLS handshake. It is not a ping and is not resampled.
+      val openedMs = ((nowNanos() - openStarted) / 1_000_000).coerceAtLeast(0)
       val sessionAttached = synchronized(lock) {
         if (phase != Phase.OPENING) false else {
           session = authenticated
@@ -268,7 +301,14 @@ internal class HomeMirrorRoute internal constructor(
         if (!owner.isCurrent) throw OpenError(Reason.UNAVAILABLE)
         phase = Phase.READY
       }
-      return Link(authenticated, this)
+      // The decision is final: publish exactly this path until its owner closes.
+      val pathToken = HomePathStatus.begin(selected.path, fallback?.generation ?: 0L)
+      // Only the local path dials the Mac itself over TLS/TCP; the overlay
+      // socket is loopback to the engine, so its open time is not a Mac round trip.
+      if (selected.path.kind == "local") {
+        HomePathStatus.noteSample(pathToken, openedMs, "tcp", nowNanos())
+      }
+      return Link(authenticated, this, pathToken)
     }
 
     private fun fallbackIsCurrent(): Boolean = try {

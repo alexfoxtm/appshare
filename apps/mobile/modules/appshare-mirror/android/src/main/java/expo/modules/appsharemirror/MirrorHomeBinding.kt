@@ -92,6 +92,12 @@ fun interface MirrorHomeRouteSource {
   fun captureTicket(macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket
   fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean) =
     captureTicket(macId, null, deadlineNanos, isCurrent)
+  /**
+   * Best-effort admission fact for a retry after a transport loss: the exact
+   * saved row and revision are still current and the overlay path can run.
+   * A stale true costs at most one bounded attempt.
+   */
+  fun canRetry(macId: String, revision: String?): Boolean = false
   val requiresRevision: Boolean get() = false
 
   interface Ticket {
@@ -140,7 +146,7 @@ internal object MirrorHomeBinding {
     val decoder = makeDecoder()
     val session = MirrorSession(decoder)
     val binding = MirrorPictureBinding(session, decoder)
-    session.homeTransport = MirrorHomeTransport(
+    val homeTransport = MirrorHomeTransport(
       source, MirrorNegotiatedHello(
         version, build.toString(), 1, device,
         // Only a revision-bound Home route can prove the selected Mac; a
@@ -150,6 +156,8 @@ internal object MirrorHomeBinding {
         singleWindow = if (source.requiresRevision) 2 else 1,
       ), binding.pictureSink, openTimeoutMillis,
     )
+    session.homeTransport = homeTransport
+    session.canReconnect = homeTransport::canRetry
     return session
   }
 }
@@ -162,6 +170,9 @@ internal class MirrorHomeTransport(
 ) {
   val requiresRevision get() = source.requiresRevision
   val singleWindowVersion get() = hello.singleWindow
+
+  /** The route's own admission preflight; see [MirrorHomeRouteSource.canRetry]. */
+  fun canRetry(macId: String, revision: String?): Boolean = source.canRetry(macId, revision)
 
   fun capture(macId: String, revision: String?, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
     val deadline = System.nanoTime() + openTimeoutMillis * 1_000_000

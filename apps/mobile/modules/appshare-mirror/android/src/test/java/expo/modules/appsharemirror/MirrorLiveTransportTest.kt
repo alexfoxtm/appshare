@@ -135,7 +135,7 @@ class MirrorLiveTransportTest {
       }, { closed.complete(it) })
       checkHello(peer)
       peer.send(header(2, 0, 1) + byteArrayOf(9))
-      assertEquals(MirrorGoodbye(null, false), withTimeout(2_000) { closed.await() })
+      assertEquals(MirrorGoodbye(null, false, transportLost = true), withTimeout(2_000) { closed.await() })
       peer.expectClosed()
       assertTrue(peer.clientClosed)
       link.close()
