@@ -16,8 +16,12 @@
  * A native that only reports the momentary zoom (`isCover` is an equality
  * with the cover) would flip the switch on the first pinch. So once a pinch
  * has run, its readings are held until the person chooses a mode again: a
- * gesture never decides the base. The hold belongs to one picture; a new
- * share (a different picture, or no picture between shares) starts fresh.
+ * gesture never decides the base.
+ *
+ * The hold belongs to one share. It drops when the viewport goes empty (the
+ * share ended) or the native view remounts; a same-share resize keeps it. A
+ * new share that replaces the frame in place, with no empty reading, cannot
+ * be told apart from a resize here, so the held mode stays until a choice.
  */
 
 export type MirrorZoomMode = "fit" | "fill";
@@ -31,8 +35,8 @@ export type ZoomSwitchReading = {
   readonly isFit: boolean;
   readonly isCover: boolean;
   readonly gesture?: "idle" | "pinching";
-  /** The drawn picture's size; a different one is a different share. */
-  readonly picture?: { readonly width: number; readonly height: number };
+  /** False with no drawn picture, e.g. between shares. */
+  readonly pictureReady?: boolean;
 };
 
 /** The switch's held choice: the base, and whether a pinch has run since it. */
@@ -40,32 +44,17 @@ export type ZoomSwitchState = {
   readonly mode: MirrorZoomMode;
   /** A pinch has run since the last choice: only a choice changes the mode now. */
   readonly held: boolean;
-  /** The picture this state belongs to; a different one drops the hold. */
-  readonly picture: string | null;
 };
 
-export const initialZoomSwitchState: ZoomSwitchState = { mode: "fit", held: false, picture: null };
-
-function pictureKey(viewport: ZoomSwitchReading): string | null {
-  const picture = viewport.picture;
-  if (!picture || !(picture.width > 0) || !(picture.height > 0)) return null;
-  return `${picture.width}x${picture.height}`;
-}
+export const initialZoomSwitchState: ZoomSwitchState = { mode: "fit", held: false };
 
 /** Reads one viewport into the held state. Returns the same state when nothing moved. */
 export function readZoomSwitch(
   state: ZoomSwitchState,
   viewport: ZoomSwitchReading,
 ): ZoomSwitchState {
-  const picture = pictureKey(viewport);
-  let next = state;
-  if (picture === null) {
-    // Between shares: the hold belonged to the picture that is gone.
-    if (state.picture !== null || state.held) next = { ...state, held: false, picture: null };
-  } else if (picture !== state.picture) {
-    // A new picture is a new share: its base is not the old one's hold.
-    next = { ...state, held: false, picture };
-  }
+  // A picture that is gone is a share that ended: the hold goes with it.
+  const next = viewport.pictureReady === false && state.held ? { ...state, held: false } : state;
   if (viewport.gesture === "pinching") {
     return next.held ? next : { ...next, held: true };
   }

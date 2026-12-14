@@ -2178,27 +2178,16 @@ it("holds the switch through a pinch, from either base", async () => {
   const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fit);
   expect(checked(ui, "Fit screen")).toBe("true");
-  // From Fit the pinch passes the cover; the base never moves.
+  // From Fit the pinch passes the cover, then an idle cover reading arrives.
+  // Without the hold that reading would select Fill.
   for (const zoom of [1.4, 2.6]) {
     await act(async () => ui.emitViewport({ ...fit, zoom, isFit: false, gesture: "pinching" }));
   }
-  await act(async () => ui.emitViewport({ ...fit, zoom: 2.6, isFit: false }));
+  await act(async () => ui.emitViewport({ ...fit, zoom: 2.6, isFit: false, isCover: true }));
   expect(checked(ui, "Fit screen")).toBe("true");
   expect(checked(ui, "Fill")).toBe("false");
-  // From Fill it pinches back in; still Fill, because no choice was made.
-  native.fill.mockResolvedValue({ ...fit, zoom: 2, isFit: false, isCover: true });
-  await ui.press("Fill");
-  expect(checked(ui, "Fill")).toBe("true");
-  for (const zoom of [1.6, 1.2]) {
-    await act(async () =>
-      ui.emitViewport({ ...fit, zoom, isFit: false, isCover: false, gesture: "pinching" }),
-    );
-  }
-  await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
-  expect(checked(ui, "Fit screen")).toBe("false");
-  expect(checked(ui, "Fill")).toBe("true");
-  // The share ends and a new screen share starts at the cover: the old hold
-  // must not keep the switch on Fit.
+  // The share ends and a new one starts at the cover: the hold is gone, so
+  // this cover reading does select Fill.
   await act(async () =>
     ui.emitViewport({
       ...fit,
@@ -2217,6 +2206,16 @@ it("holds the switch through a pinch, from either base", async () => {
       isCover: true,
     }),
   );
+  expect(checked(ui, "Fill")).toBe("true");
+  // From Fill it pinches back in, losing the cover reading; still Fill,
+  // because no choice was made.
+  for (const zoom of [1.6, 1.2]) {
+    await act(async () =>
+      ui.emitViewport({ ...fit, zoom, isFit: false, isCover: false, gesture: "pinching" }),
+    );
+  }
+  await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
+  expect(checked(ui, "Fit screen")).toBe("false");
   expect(checked(ui, "Fill")).toBe("true");
 });
 

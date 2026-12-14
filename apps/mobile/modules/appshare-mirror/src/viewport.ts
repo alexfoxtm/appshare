@@ -81,7 +81,23 @@ function baseScaleOf(base: "fit" | "fill", pane: Size, picture: Size | null): nu
   return base === "fill" ? coverZoomFor(pane, picture) : MIRROR_MIN_ZOOM;
 }
 
-/** Holds a zoom, and its pan, at the base floor. */
+/**
+ * The gesture factor a Fill base accepts: the scroll view's `zoomScale` floor
+ * is 1, so a pinch cannot take the drawing under the cover. Clamping the
+ * factor first keeps the anchor math at the accepted scale; clamping the
+ * resulting zoom afterwards would commit the pan of the rejected one.
+ */
+function acceptedFactor(state: MirrorViewState, factor: number): number {
+  if (state.picture === null || state.base === "fit") return factor;
+  const floor = coverZoomFor(state.pane, state.picture);
+  return Math.max(factor, floor / state.zoom);
+}
+
+/**
+ * Holds a geometry-scaled zoom, and its pan, at the base floor. A pinch does
+ * not use this: it clamps its factor first, so its pan is never the rejected
+ * zoom's.
+ */
 function floorAtBase(
   base: "fit" | "fill",
   pane: Size,
@@ -254,10 +270,9 @@ export function applyPinchStep(
     maxZoom,
     from,
     to,
-    factor,
+    factor: acceptedFactor(state, factor),
   });
-  const { zoom, pan } = floorAtBase(state.base, state.pane, state.picture, step.zoom, step.pan);
-  return { ...state, zoom, pan, gesture: "pinching" };
+  return { ...state, zoom: step.zoom, pan: step.pan, gesture: "pinching" };
 }
 
 export type PinchStroke = { zoom: number; pan: Point };
