@@ -86,6 +86,32 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       applyTerminalStyle(value)
     }
 
+  /**
+   * Whether a route currently shows this session. False gates input, IME and
+   * accessibility only: the owner stays reserved, the view stays attached and
+   * the session keeps running while another route covers it.
+   */
+  var viewerActive: Boolean = true
+    set(value) {
+      if (field == value) return
+      field = value
+      applyViewerActive()
+    }
+
+  private fun applyViewerActive() {
+    if (viewerActive) {
+      terminal.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+      val readyNow = phase == "ready" && !suspension.isSuspended
+      terminal.descendantFocusability =
+        if (readyNow) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+      terminal.setNativeInputEnabled(readyNow)
+    } else {
+      terminal.setNativeInputEnabled(false)
+      terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+      terminal.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+  }
+
   init {
     addView(terminal, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     terminal.enterNativeMode(object : TerminalNativeSink {
@@ -279,8 +305,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
           return terminate("closed")
         }
         cover.visibility = View.GONE
-        terminal.descendantFocusability = terminalFocusability
-        terminal.setNativeInputEnabled(true)
+        terminal.descendantFocusability =
+          if (viewerActive) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        terminal.setNativeInputEnabled(viewerActive)
         publishModifier()
       }
     }
@@ -336,6 +363,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
    * owner, a non-increasing sequence, an unknown key or a retired session.
    */
   fun sendKey(owner: String, sequence: Long, key: String, generation: Long?): Boolean {
+    if (!viewerActive) return false
     val session = active ?: return false
     if (!bound || owner != activeOwner || phase != "ready") return false
     if (suspension.isSuspended) return false
@@ -403,8 +431,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         if (activeClaim === claim) {
           phase = status
           terminal.descendantFocusability =
-            if (status == "ready") terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
-          terminal.setNativeInputEnabled(status == "ready")
+            if (status == "ready" && viewerActive) terminalFocusability
+            else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+          terminal.setNativeInputEnabled(status == "ready" && viewerActive)
           if (status == "ready") {
             publishModifier()
           } else {
@@ -586,7 +615,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   fun inputPresentation(owner: String): Map<String, Any>? {
-    if (activeOwner != owner || phase != "ready" || !hasWindowFocus() ||
+    if (!viewerActive || activeOwner != owner || phase != "ready" || !hasWindowFocus() ||
       !isActuallyVisible() || deviceLocked()
     ) return null
     val input = active?.currentInteractiveInput() ?: return null
