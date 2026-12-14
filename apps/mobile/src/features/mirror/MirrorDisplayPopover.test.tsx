@@ -330,7 +330,11 @@ vi.mock("../../lib/useHoverGesture", () => ({
 }));
 vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
 vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string | { ios: string; android: string } }) => (
+    <span data-symbol={typeof name === "string" ? name : name.ios} />
+  ),
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
@@ -348,12 +352,14 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     style,
     role,
     accessibilityLabel,
+    onAccessibilityEscape,
     testID,
   }: {
     children: ReactNode;
     style?: unknown;
     role?: string;
     accessibilityLabel?: string;
+    onAccessibilityEscape?: () => void;
     testID?: string;
   }) => (
     <div
@@ -361,6 +367,9 @@ vi.mock("../../components/ui/GlassSurface", () => ({
       aria-label={accessibilityLabel}
       data-testid={testID}
       style={domStyles.toDom(style) as CSSProperties | undefined}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onAccessibilityEscape?.();
+      }}
     >
       {children}
     </div>
@@ -572,6 +581,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
     card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
+    menu: () => container.querySelector<HTMLElement>('[role="menu"]'),
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
     emitHostSettings: (settings: HostSettings) => hostSettings(settings),
@@ -1416,6 +1426,87 @@ it("anchors the Display picker under the top bar, not the old rail origin", asyn
   }
 });
 
+it("draws the Display picker as an anchored menu, never a centered modal", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("Open display options");
+  const card = ui.card()!;
+  // A dropdown anchored under its trigger: menu semantics, no modal dialog.
+  expect(card.getAttribute("role")).toBe("menu");
+  expect(ui.container.querySelector('section[role="dialog"]')).toBeNull();
+  expect(ui.container.querySelector('[aria-modal="true"]')).toBeNull();
+});
+
+it("lists each Mac screen with a checkmark on the active one", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  const active = ui.button("Studio, selected");
+  expect(active).not.toBeNull();
+  expect(active!.getAttribute("aria-selected")).toBe("true");
+  expect(active!.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+  const inactive = ui.button("1. Desk");
+  expect(inactive).not.toBeNull();
+  expect(inactive!.getAttribute("aria-selected")).toBe("false");
+  expect(inactive!.querySelector('[data-symbol="checkmark"]')).toBeNull();
+});
+
+it("lists window rows only when the Mac offers windows", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit({ ...screens, window: { offered: false }, siblings: [] }));
+  // Nothing window-shaped is offered: no Window header and no orphan rows.
+  expect(ui.card()!.textContent).not.toContain("Window");
+  await act(async () =>
+    ui.emit({
+      ...screens,
+      window: { offered: true },
+      siblings: [{ windowId: 12, app: "Editor", title: "Stale entry" }],
+    }),
+  );
+  expect(ui.card()!.textContent).toContain("Window");
+  expect(ui.button("Share Editor, Stale entry")).not.toBeNull();
+  expect(ui.button("Share a window")).not.toBeNull();
+  // A ready offer lists its choices inline and drops the chooser step.
+  await act(async () =>
+    ui.emit({
+      ...screens,
+      window: { offered: false, offer: offeredWindow },
+      siblings: [],
+    }),
+  );
+  expect(ui.button("Share Editor, Draft")).not.toBeNull();
+  expect(ui.button("Share a window")).toBeNull();
+});
+
+it("lists only Screens and Windows: the settings live in the overflow", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  const card = ui.card()!;
+  expect(card.textContent).toContain("Screens");
+  for (const moved of ["Quality", "Keys", "Spaces", "Split at fold"]) {
+    expect(card.textContent, moved).not.toContain(moved);
+  }
+});
+
+it("dismisses the Display picker on an outside tap", async () => {
+  await using ui = await openPopover();
+  const card = ui.card()!;
+  // The picker itself owns no close button; the scrim is the outside tap.
+  expect(card.querySelector('[aria-label="Close display options"]')).toBeNull();
+  expect(ui.button("Close display options")).not.toBeNull();
+  await ui.press("Close display options");
+  expect(ui.card()).toBeNull();
+});
+
+it("dismisses the Display picker with the Back escape gesture", async () => {
+  await using ui = await openPopover();
+  const card = ui.card()!;
+  await act(async () => {
+    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(ui.card()).toBeNull();
+});
+
 it("keeps the bar buttons when no card or sheet can open", async () => {
   // 200x200 is narrower than the card and sheet minimums.
   await using ui = await openPopover({ window: { width: 200, height: 200 } });
@@ -1924,30 +2015,37 @@ it("draws the key strip disabled until control is active", async () => {
 });
 
 it("sends each key row usage through the HID key path and never asks for control", async () => {
-  await using ui = await openPopover();
-  await startSharedControl(ui);
-  await ui.press("Open display options");
-  const usages: Record<string, number> = {
-    "Escape key": 41,
-    "Tab key": 43,
-    "Arrow left key": 80,
-    "Arrow down key": 81,
-    "Arrow up key": 82,
-    "Arrow right key": 79,
-    "Return key": 40,
-  };
-  for (const [label, usage] of Object.entries(usages)) {
-    await ui.press(label);
-    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
-      "fixture-owner",
-      "fixture-focus",
-      usage,
-      activeControl.screen.controlRevision,
-    );
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    // The compact key row lives in the key strip now, not in the Display picker.
+    const usages: Record<string, number> = {
+      "Escape key": 41,
+      "Tab key": 43,
+      "Arrow left key": 80,
+      "Arrow down key": 81,
+      "Arrow up key": 82,
+      "Arrow right key": 79,
+      "Return key": 40,
+    };
+    for (const [label, usage] of Object.entries(usages)) {
+      await ui.press(label);
+      expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+        "fixture-owner",
+        "fixture-focus",
+        usage,
+        activeControl.screen.controlRevision,
+      );
+    }
+    expect(native.sendRouteKey).toHaveBeenCalledTimes(7);
+    // Keys are input only: no control or permission ask rides a press.
+    expect(native.requestRouteControl).not.toHaveBeenCalled();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
-  expect(native.sendRouteKey).toHaveBeenCalledTimes(7);
-  // Keys are input only: no control or permission ask rides a press.
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
 it("draws the real bar with Keyboard, help and Stop reachable", async () => {
@@ -2031,9 +2129,12 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
   }
 });
 
-it("shows the Mac's quality and sends one preset over the same session", async () => {
-  await using ui = await openPopover();
+it("shows the Mac's quality in the overflow and sends one preset over the same session", async () => {
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  // Quality is an overflow page now; the Display picker never lists it.
+  await ui.press("More options");
+  await ui.press("Quality");
   const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
   expect(auto).not.toBeNull();
   expect(auto!.getAttribute("aria-selected")).toBe("true");
@@ -2048,8 +2149,10 @@ it("shows the Mac's quality and sends one preset over the same session", async (
 });
 
 it("keeps a refused preset unselected and says which one the Mac kept", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  await ui.press("More options");
+  await ui.press("Quality");
   native.changeQuality.mockResolvedValueOnce({
     requested: 150_000_000,
     applied: false,
@@ -2058,19 +2161,21 @@ it("keeps a refused preset unselected and says which one the Mac kept", async ()
   await ui.press("Extreme, 150 Mbps");
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
-  expect(ui.card()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
+  expect(ui.menu()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
 });
 
 it("keeps the quality section across a display change without touching the session", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  await ui.press("More options");
+  await ui.press("Quality");
   await act(async () => ui.emit(screens));
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(native.changeQuality).not.toHaveBeenCalled();
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
-it("lays every quality row out on a book-fold pane, on one side of the crease", async () => {
+it("lays the Display picker out on a book-fold pane, on one side of the crease", async () => {
   await using ui = await openPopover();
   // openPopover starts from a clean environment; the fold is applied like the
   // candidate's own book-crease test: set it, then rerender.
@@ -2081,17 +2186,8 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
   };
   await ui.rerender();
   try {
-    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-    for (const label of [
-      "Auto. The Mac's quality now: Balanced · 15 Mbps",
-      "Low, 4 Mbps",
-      "Efficient, 8 Mbps",
-      "Balanced, 15 Mbps",
-      "High, 25 Mbps",
-      "Pro, 40 Mbps",
-      "Ultra, 80 Mbps",
-      "Extreme, 150 Mbps",
-    ]) {
+    await act(async () => ui.emit(screens));
+    for (const label of ["Studio", "1. Desk", "2. Desk"]) {
       expect(ui.button(label), label).not.toBeNull();
     }
     const card = ui.card()!;
@@ -2124,8 +2220,12 @@ const controlled = (consent: "available" | "active", revision: string): Sources 
 });
 
 /** The one input label drawn in the Display card, by its accessibility name. */
-const controlBadge = (ui: Awaited<ReturnType<typeof openPopover>>) =>
-  ui.card()?.querySelector('[role="text"]')?.getAttribute("aria-label") ?? null;
+const controlBadge = (ui: Awaited<ReturnType<typeof openPopover>>) => {
+  // The picker can carry other text rows (the active window); the input label
+  // is the card's footer, so it is the last one.
+  const labels = [...(ui.card()?.querySelectorAll('[role="text"]') ?? [])];
+  return labels.at(-1)?.getAttribute("aria-label") ?? null;
+};
 
 it("labels a view-only picture with the known reason and never asks for control", async () => {
   await using ui = await openPopover();
