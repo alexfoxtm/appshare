@@ -465,6 +465,10 @@ export function MirrorStage(props: {
     ),
   };
   const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  // What the floating renderer actually draws: the revealed sheet is a real
+  // bounded surface, not just a boolean gate over the 48 pt handle.
+  const drawRect: MirrorRect = drawCompactSheet ? compactSheetRect : controlsRect;
+  const drawColumn = drawCompactSheet ? true : controlsColumn;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
   useEffect(() => {
@@ -1165,11 +1169,11 @@ export function MirrorStage(props: {
             pointerEvents="box-none"
             style={{
               position: "absolute",
-              alignItems: controlsColumn ? "stretch" : "center",
-              left: controlsRect.x,
-              top: controlsRect.y,
-              width: controlsRect.width,
-              maxHeight: controlsRect.height,
+              alignItems: drawColumn ? "stretch" : "center",
+              left: drawRect.x,
+              top: drawRect.y,
+              width: drawRect.width,
+              maxHeight: drawRect.height,
               transform: [{ translateY: controlsLift ? keyboardLift : 0 }],
             }}
           >
@@ -1178,8 +1182,8 @@ export function MirrorStage(props: {
               style={{
                 flexGrow: 0,
                 alignSelf: "center",
-                maxHeight: controlsRect.height,
-                maxWidth: controlsRect.width,
+                maxHeight: drawRect.height,
+                maxWidth: drawRect.width,
               }}
               contentContainerStyle={{
                 alignItems: controlsColumn ? "stretch" : "center",

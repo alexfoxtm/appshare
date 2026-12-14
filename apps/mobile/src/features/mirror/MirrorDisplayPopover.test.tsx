@@ -1182,3 +1182,26 @@ it("keeps the rail slot and the Display card above the software keyboard", async
     keyboard.height = 0;
   }
 });
+
+it("draws a real bounded sheet when the handle has no column", async () => {
+  keyboard.visible = true;
+  keyboard.height = 290;
+  try {
+    // 844x390, IME 290: the strip above the IME is 100 tall, so the tuck
+    // column is 24 (unusable) while a safe sheet still holds 84.
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 0, bottom: 20, left: 0, right: 0 },
+    });
+    await ui.press("Show controls");
+    const controls = ui.controls();
+    expect(controls).not.toBeNull();
+    // The renderer uses the sheet rect, not the 48 pt handle.
+    expect(Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0")).toBe(84);
+    expect(ui.button("Disconnect")).not.toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
