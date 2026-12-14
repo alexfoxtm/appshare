@@ -98,6 +98,8 @@ const native = vi.hoisted(() => ({
 
 const captured = vi.hoisted(() => ({
   presses: new WeakMap<HTMLButtonElement, () => void>(),
+  longPresses: new WeakMap<HTMLButtonElement, () => void>(),
+  confirm: vi.fn(),
   dismiss: vi.fn<(onClose: () => void) => void>(),
   focus: vi.fn(),
   announce: vi.fn(),
@@ -246,6 +248,7 @@ vi.mock("react-native", () => {
       children,
       disabled,
       onPress,
+      onLongPress,
       style,
     }: {
       accessibilityHint?: string;
@@ -261,6 +264,7 @@ vi.mock("react-native", () => {
       children?: ReactNode | (() => ReactNode);
       disabled?: boolean;
       onPress?: () => void;
+      onLongPress?: () => void;
       style?: unknown;
     }) => (
       <button
@@ -268,6 +272,7 @@ vi.mock("react-native", () => {
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
           if (node && onPress) captured.presses.set(node, onPress);
+          if (node && onLongPress) captured.longPresses.set(node, onLongPress);
         }}
         role={accessibilityRole}
         aria-label={accessibilityLabel}
@@ -316,7 +321,7 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: captured.confirm }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({
     children,
@@ -478,10 +483,17 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   const press = (label: string) => act(async () => button(label)!.click());
+  const longPress = (label: string) =>
+    act(async () => {
+      const handler = button(label) ? captured.longPresses.get(button(label)!) : undefined;
+      if (!handler) throw new Error(`No long press on ${label}`);
+      handler();
+    });
   if (options.openDisplay !== false) await press("Open display options");
   return {
     button,
     press,
+    longPress,
     async rerender() {
       await act(async () => root.render(stage()));
     },
@@ -1229,6 +1241,114 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
+  }
+});
+
+it("long-presses the tucked handle into the exit surface and never on a plain tap", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    // Idle: the capsule tucks to the named handle.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.toolbars()).toHaveLength(0);
+
+    // A plain tap restores the rail and opens nothing.
+    await ui.press("Show controls");
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(ui.button("Back")).toBeNull();
+
+    // Tuck again, then long-press: the compact exit surface is presented.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await ui.longPress("Show controls");
+    expect(ui.button("Back")).not.toBeNull();
+    expect(ui.button("Disconnect")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps Disconnect and Back on the exit surface where no capsule fits", async () => {
+  keyboard.visible = true;
+  keyboard.height = 335;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 0, bottom: 0, left: 0, right: 0 },
+    });
+    // The 55 pt strip above the IME leaves no room for one chip: the handle
+    // is the whole capsule, and the long press is the only exit.
+    expect(ui.button("Show controls")).not.toBeNull();
+    await ui.longPress("Show controls");
+    const surface = ui.container.querySelector<HTMLElement>('[role="menu"]');
+    expect(surface).not.toBeNull();
+    expect(ui.button("Disconnect")).not.toBeNull();
+    expect(ui.button("Back")).not.toBeNull();
+    // The surface stays inside the strip the person can actually see.
+    const y = Number.parseFloat(surface!.style.top);
+    const surfaceHeight = Number.parseFloat(surface!.style.height);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y + surfaceHeight).toBeLessThanOrEqual(390 - 335);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("keeps the Disconnect confirmation on the exit surface and tears down only on confirm", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const onClose = vi.fn();
+  try {
+    await using ui = await openPopover({ openDisplay: false, onClose });
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await ui.longPress("Show controls");
+    await ui.press("Disconnect");
+
+    expect(captured.confirm).toHaveBeenCalledOnce();
+    const request = captured.confirm.mock.lastCall![0];
+    expect(request).toMatchObject({
+      title: "Disconnect from this Mac?",
+      confirmText: "Disconnect",
+      destructive: true,
+    });
+    // Opening the confirmation ends nothing by itself.
+    expect(native.stopSharingRoute).not.toHaveBeenCalled();
+    expect(native.disconnectRoute).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => request.onConfirm());
+    expect(native.stopSharingRoute).toHaveBeenCalledWith("fixture-owner");
+    expect(native.disconnectRoute).toHaveBeenCalledWith("fixture-owner");
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("backs out of the exit surface without ending the share", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await ui.longPress("Show controls");
+    await ui.press("Back");
+    // Back returns to the mirror: no confirmation, no teardown.
+    expect(ui.button("Back")).toBeNull();
+    expect(captured.confirm).not.toHaveBeenCalled();
+    expect(native.stopSharingRoute).not.toHaveBeenCalled();
+    expect(native.disconnectRoute).not.toHaveBeenCalled();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
   }
 });
 
