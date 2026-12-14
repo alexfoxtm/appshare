@@ -31,8 +31,10 @@ import {
   type Row,
   type Snapshot,
 } from "../../connection/homePairing";
+import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
+import { OfflineDemoShare } from "./OfflineDemoShare";
 import { SetupChecklistSection } from "./SetupChecklistSection";
 import {
   beginView,
@@ -41,6 +43,12 @@ import {
   type SavedMacsLayout,
   type SavedMacsTab,
 } from "./savedMacs";
+import {
+  countReachableSavedMacs,
+  deriveSeenMacIds,
+  isSavedMacReachable,
+  type SeenMacIdentities,
+} from "./savedMacReachability";
 import { readSavedMacs } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
 import {
@@ -109,6 +117,7 @@ function SavedMacRow(props: {
   readonly canView: boolean;
   readonly canRemove: boolean;
   readonly viewable: boolean | null;
+  readonly reachable: boolean;
   readonly reduceMotion: boolean;
   readonly presentation: object;
   readonly maySwipe: () => boolean;
@@ -243,6 +252,9 @@ function SavedMacRow(props: {
     : props.row.source === "network"
       ? gt`Pair again to view.`
       : gt`Forget the old pairing on this device before pairing again.`;
+  // Honest reachability only: reachable when this exact paired identity was
+  // seen, otherwise "Not seen". A matching name never counts.
+  const reachability = props.reachable ? gt`Reachable` : gt`Not seen`;
   const networkNotice =
     props.row.source === "network" ? gt`Manage this Mac in AppShare Network.` : null;
   const unavailableNotice =
@@ -251,6 +263,7 @@ function SavedMacRow(props: {
   const primaryAction = props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
   const accessibleName = [
     props.canView ? primaryAction + " · " + props.label : props.label,
+    reachability,
     networkNotice,
     unavailableNotice,
   ]
@@ -405,6 +418,9 @@ function SavedMacRow(props: {
                   <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
                     {status}
                   </Text>
+                  <Text numberOfLines={1} style={{ fontSize: 14, color: props.palette.muted }}>
+                    {reachability}
+                  </Text>
                   {networkNotice ? (
                     <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
                       {networkNotice}
@@ -474,6 +490,9 @@ function SavedMacRow(props: {
               <Text numberOfLines={2} style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}>
                 {status}
               </Text>
+              <Text numberOfLines={1} style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}>
+                {reachability}
+              </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
             </View>
             {terminalButton}
@@ -533,6 +552,7 @@ function SavedMacsContent(props: {
   readonly openKey: string | null;
   readonly reduceMotion: boolean;
   readonly viewable: boolean | null;
+  readonly seen: SeenMacIdentities;
   readonly onOpen: (row: Row) => void;
   readonly onClose: (row: Row) => void;
   readonly onDismiss: (row: Row) => void;
@@ -584,6 +604,7 @@ function SavedMacsContent(props: {
         canView={props.viewable === true && row.state === "saved"}
         canRemove={row.source !== "network"}
         viewable={props.viewable}
+        reachable={isSavedMacReachable(row, props.seen)}
         reduceMotion={props.reduceMotion}
         open={props.openKey === key}
         anyOpen={props.openKey !== null}
@@ -646,6 +667,8 @@ export function SavedMacMirrorSection({
   favorites = NO_FAVORITES,
   onToggleFavorite,
   onReconcileFavorites,
+  seenMacIds,
+  discovery = null,
 }: {
   readonly refreshVersion?: number;
   readonly emptyAction?: ReactNode;
@@ -655,6 +678,14 @@ export function SavedMacMirrorSection({
   readonly favorites?: ReadonlySet<string>;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onReconcileFavorites?: (rows: readonly Row[]) => void;
+  /**
+   * Authenticated Mac identities seen on this network. When omitted, the
+   * existing discovery state decides: names alone prove nothing, so every
+   * saved Mac honestly reads "Not seen" until an identity-bearing source
+   * reports its exact `macId`.
+   */
+  readonly seenMacIds?: SeenMacIdentities | undefined;
+  readonly discovery?: HomeDiscoverySnapshot | null | undefined;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -726,6 +757,12 @@ export function SavedMacMirrorSection({
 
   const rows = snapshot?.status === "ready" ? snapshot.rows : [];
   const filteredRows = filterSavedMacRows(rows, { query, tab, favorites });
+  // Identity-bearing sightings only. The existing discovery state carries
+  // unauthenticated names, which deriveSeenMacIds deliberately ignores, so
+  // without an explicit set every row honestly reads "Not seen".
+  const seen = seenMacIds ?? deriveSeenMacIds({ discovery });
+  const reachableCount = countReachableSavedMacs(rows, seen);
+  const showDemoEntry = tab === "devices" && snapshot?.status === "ready" && reachableCount === 0;
   const visibleSignature = collapsed ? "" : filteredRows.map(rowKey).join("|");
 
   // An open confirmation and even a queued callback belong to the visible
@@ -935,6 +972,7 @@ export function SavedMacMirrorSection({
             openKey={openKey}
             reduceMotion={reduceMotion}
             viewable={viewable}
+            seen={seen}
             onOpen={(row) => {
               if (eligible(row) && row.source !== "network") reveal(row);
             }}
@@ -971,6 +1009,7 @@ export function SavedMacMirrorSection({
           </Text>
         </View>
       )}
+      {showDemoEntry && !collapsed ? <OfflineDemoShare /> : null}
       {tab === "devices" &&
       emptyAction &&
       !collapsed &&
