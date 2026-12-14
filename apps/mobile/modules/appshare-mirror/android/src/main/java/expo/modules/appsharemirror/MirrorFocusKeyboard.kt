@@ -287,6 +287,21 @@ internal class MirrorFocusKeyboard(
 internal data class MirrorHostFocusSubscription(val epoch: Int, val scope: MirrorFocusScope)
 
 /**
+ * The one admission point for host focus traffic. Production ships [Closed]:
+ * no live wire may mint a subscription, engage the reducer or deliver a report
+ * until the network lane that owns the wire format supplies its own transport,
+ * and no shipping code can open it today. Tests substitute an open double to
+ * drive the lifecycle. It carries no message content, text or credentials.
+ */
+internal fun interface MirrorHostFocusTransport {
+  fun accepts(): Boolean
+
+  companion object {
+    val Closed: MirrorHostFocusTransport = MirrorHostFocusTransport { false }
+  }
+}
+
+/**
  * Owns the one focus bridge host-focus calls may reach and the subscription
  * that names it. A mount replaces both; retirement latches the old bridge
  * unmounted. A call for any other subscription is refused, never redirected

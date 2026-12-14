@@ -24,6 +24,11 @@ import kotlin.time.Duration.Companion.nanoseconds
 class MirrorSession internal constructor(
   val decoder: MirrorFrameDecoder,
   private val nanoTime: () -> Long,
+  /**
+   * The only way host focus traffic enters. It defaults to the closed
+   * transport: no shipping path can open it, and tests inject an open double.
+   */
+  private val hostFocusTransport: MirrorHostFocusTransport = MirrorHostFocusTransport.Closed,
 ) {
   @JvmOverloads
   constructor(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) : this(decoder, System::nanoTime)
@@ -1729,9 +1734,10 @@ class MirrorSession internal constructor(
    * The exact subscription of the mounted focus bridge under a still-current
    * lease, or null. The future network lane mints it when the host advertises
    * focus metadata and carries it back with every report; a reconnect mints a
-   * new one because its epoch advanced.
+   * new one because its epoch advanced. The closed transport mints none.
    */
   internal suspend fun hostFocusSubscription(): MirrorHostFocusSubscription? = shareMutex.withLock {
+    if (!hostFocusTransport.accepts()) return@withLock null
     if (publishedLease?.let(::leaseCurrentLocked) != true) return@withLock null
     hostFocus.subscription
   }
@@ -1739,11 +1745,13 @@ class MirrorSession internal constructor(
   /**
    * One host focus report. The host capability is negotiated by the network
    * lane that owns the wire format; until it calls [engageHostFocus], this is
-   * inert. The message is `{scope, seq, generation, state}` and carries no
-   * field text. A report from a replaced connection is dropped by its
-   * subscription, never delivered to the replacement.
+   * inert, and the closed transport refuses it outright. The message is
+   * `{scope, seq, generation, state}` and carries no field text. A report from
+   * a replaced connection is dropped by its subscription, never delivered to
+   * the replacement.
    */
   internal fun receiveHostFocus(subscription: MirrorHostFocusSubscription, message: Map<String, Any?>) {
+    if (!hostFocusTransport.accepts()) return
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock { hostFocus.receive(subscription, message) }
     }
@@ -1753,9 +1761,10 @@ class MirrorSession internal constructor(
    * The host advertised focus metadata for the control lifetime named by
    * [subscription]. The call may be queued, so it revalidates the exact lease
    * and connection inside the mutex: a prior lease's engage can never reach a
-   * replacement bridge.
+   * replacement bridge. The closed transport engages nothing.
    */
   internal fun engageHostFocus(subscription: MirrorHostFocusSubscription) {
+    if (!hostFocusTransport.accepts()) return
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (publishedLease?.let(::leaseCurrentLocked) != true) return@withLock

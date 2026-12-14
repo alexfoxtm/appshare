@@ -26,7 +26,7 @@ class MirrorPictureBindingSessionTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
       var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder()) { now })
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
       val link = rig.connect()
       val old = rig.mount("A")
       rig.session.paneDidChange(size, fps = 60, localCursor = true)

@@ -361,13 +361,46 @@ class MirrorFocusKeyboardTest {
     assertNull(MirrorFocusMessageDecoder.decode("not json"))
   }
 
-  /** The host message carries no field text, geometry or content. */
+  /**
+   * The host message carries no field text, geometry or content, and neither
+   * does the subscription or the transport gate: the bridge can only ever see
+   * an opaque scope, an ordering number, an opaque editor token and a kind.
+   */
   @Test
   fun wireShape() {
     val labels = MirrorFocusMessage::class.java.declaredFields.map { it.name }.toSet()
     assertEquals(setOf("scope", "sequence", "generation", "state"), labels)
     val forbidden = listOf("content", "text", "geometry", "field")
     assertFalse(labels.any { label -> forbidden.any { label.lowercase().contains(it) } })
+    assertEquals(
+      setOf("epoch", "scope"),
+      MirrorHostFocusSubscription::class.java.declaredFields.map { it.name }.toSet(),
+    )
+    assertEquals(
+      setOf("session", "lease"),
+      MirrorFocusScope::class.java.declaredFields.map { it.name }.toSet(),
+    )
+    assertEquals(
+      setOf("scope", "sequence", "editor", "kind"),
+      MirrorFocusEvent::class.java.declaredFields.map { it.name }.toSet(),
+    )
+  }
+
+  /**
+   * The transport gate is one closed admission: no payload, no opener and no
+   * credential can pass through it. Production has no way to open it, so a
+   * test double is the only transport that ever admits host focus traffic.
+   */
+  @Test
+  fun transportGateIsClosedAndCarriesNothing() {
+    assertFalse(MirrorHostFocusTransport.Closed.accepts())
+    val methods = MirrorHostFocusTransport::class.java.declaredMethods
+      .filterNot { it.isSynthetic }
+      .map { it.name to it.parameterCount }
+      .toSet()
+    assertEquals(setOf("accepts" to 0), methods)
+    val opened = MirrorHostFocusTransport { true }
+    assertTrue(opened.accepts())
   }
 
   /**

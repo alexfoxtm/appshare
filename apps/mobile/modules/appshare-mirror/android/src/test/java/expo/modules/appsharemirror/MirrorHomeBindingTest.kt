@@ -21,6 +21,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.runBlocking
@@ -28,6 +29,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -776,6 +778,206 @@ class MirrorHomeBindingTest {
     }
   }
 
+  /**
+   * The transport gate is part of the shipping build: a live armed lease
+   * still mints no host-focus subscription unless a test double opens it.
+   */
+  @Test
+  fun hostFocusTransportIsClosedByDefault() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      try {
+        viewer.armWindowControl(peer, packets)
+        assertNotNull("the control lease is armed", viewer.session.controlLease)
+        assertNull("no shipping transport admits host focus", viewer.session.hostFocusSubscription())
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /** One editable report opens the IME; repeats keep it, and notEditable closes it. */
+  @Test
+  fun hostFocusShowsOnceAndNotEditableHides() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(
+        revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+      )
+      try {
+        val lease = viewer.armWindowControl(peer, packets)
+        val subscription = requireNotNull(viewer.session.hostFocusSubscription())
+        assertEquals(MirrorFocusScope(viewer.owner, "${lease.scope}:${lease.generation}"), subscription.scope)
+        viewer.session.engageHostFocus(subscription)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 1, generation = 7))
+        assertTrue(viewer.keyboard.receive())
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 2, generation = 7))
+        settle()
+        assertTrue("the same editor never reopens", viewer.keyboard.tryReceive().isFailure)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("notEditable", seq = 3, generation = 7))
+        assertFalse(viewer.keyboard.receive())
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /** Manual Hide binds to the editor: repeats stay hidden, a distinct epoch reopens. */
+  @Test
+  fun hostFocusManualHideHoldsUntilADistinctEditor() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(
+        revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+      )
+      try {
+        viewer.armWindowControl(peer, packets)
+        val subscription = requireNotNull(viewer.session.hostFocusSubscription())
+        viewer.session.engageHostFocus(subscription)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 1, generation = 7))
+        assertTrue(viewer.keyboard.receive())
+        val revision = requireNotNull(viewer.session.sources.controlRevision)
+        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, false, revision)
+        assertFalse(viewer.keyboard.receive())
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 2, generation = 7))
+        settle()
+        assertTrue("the same field never clears Hide", viewer.keyboard.tryReceive().isFailure)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 3, generation = 8))
+        assertTrue("a distinct editable epoch is a new focus", viewer.keyboard.receive())
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * A subscription belongs to one connection epoch: after reconnect the old
+   * one can neither engage nor deliver, even with an otherwise matching
+   * session scope string.
+   */
+  @Test
+  fun hostFocusSubscriptionFromPriorConnectionIsRefused() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { first ->
+      Peer().use { second ->
+        val viewer = WindowViewer(
+          revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+        )
+        try {
+          viewer.armWindowControl(first, packets)
+          val stale = requireNotNull(viewer.session.hostFocusSubscription())
+          viewer.session.engageHostFocus(stale)
+          viewer.session.receiveHostFocus(stale, viewer.focusReport("editable", seq = 1, generation = 7))
+          assertTrue(viewer.keyboard.receive())
+          viewer.session.disconnect()
+          assertFalse("retirement hides the keyboard", viewer.keyboard.receive())
+          viewer.open(second, packets, offer = packets.v2Offer, hello = packets.v2Hello)
+          assertNull("a reconnect has no armed lease to subscribe", viewer.session.hostFocusSubscription())
+          viewer.session.engageHostFocus(stale)
+          viewer.session.receiveHostFocus(stale, viewer.focusReport("editable", seq = 2, generation = 7))
+          settle()
+          assertTrue("the prior connection's report never reaches the new one", viewer.keyboard.tryReceive().isFailure)
+        } finally {
+          viewer.session.disconnect()
+        }
+      }
+    }
+  }
+
+  /**
+   * Focus traffic is its own lane: it never ends the share, closes the link,
+   * retires the route or the lease, or touches Terminal admission.
+   */
+  @Test
+  fun hostFocusLeavesShareRouteAndTerminalAlone() = onMain {
+    val packets = windowPackets.first()
+    val module = Any()
+    Peer().use { peer ->
+      val viewer = WindowViewer(
+        revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+      )
+      try {
+        viewer.armWindowControl(peer, packets)
+        val share = viewer.session.share
+        val connection = viewer.session.connection
+        val owner = viewer.session.ownerToken
+        val lease = requireNotNull(viewer.session.controlLease)
+        var ended = 0
+        viewer.session.onShareEnded = { ended++ }
+        HomeTerminalRegistry.bindModule(module, true)
+        assertTrue(HomeTerminalRegistry.acceptsStart(module))
+        val subscription = requireNotNull(viewer.session.hostFocusSubscription())
+        viewer.session.engageHostFocus(subscription)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 1, generation = 7))
+        assertTrue(viewer.keyboard.receive())
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("notEditable", seq = 2, generation = 7))
+        assertFalse(viewer.keyboard.receive())
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("unknown", seq = 3, generation = 7))
+        viewer.session.receiveHostFocus(
+          subscription, viewer.focusReport("editable", seq = 4, generation = 7, scope = "other-session"),
+        )
+        settle()
+        assertEquals(share, viewer.session.share)
+        assertSame(connection, viewer.session.connection)
+        assertEquals(owner, viewer.session.ownerToken)
+        assertSame(lease, viewer.session.controlLease)
+        assertEquals("no share ended", 0, ended)
+        assertTrue(viewer.focus.isCurrent)
+        assertTrue("Terminal admission is untouched", HomeTerminalRegistry.acceptsStart(module))
+      } finally {
+        HomeTerminalRegistry.destroy(module)
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * The focus bridge lives exactly as long as its lease and its route: an
+   * explicit Stop retires it with the lease, and ending the route retires it
+   * even when no Stop is placed.
+   */
+  @Test
+  fun hostFocusRetiresWithItsLeaseAndWithItsRoute() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(
+        revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+      )
+      try {
+        viewer.armWindowControl(peer, packets)
+        val subscription = requireNotNull(viewer.session.hostFocusSubscription())
+        viewer.session.engageHostFocus(subscription)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 1, generation = 7))
+        assertTrue(viewer.keyboard.receive())
+        val revision = requireNotNull(viewer.session.sources.controlRevision)
+        viewer.session.stopControlRoute(viewer.owner, viewer.focus, revision)
+        assertNull("the lease is gone", viewer.session.controlLease)
+        assertNull("so is its focus subscription", viewer.session.hostFocusSubscription())
+        assertFalse("and the IME intent is hidden", viewer.keyboard.receive())
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+    Peer().use { peer ->
+      val viewer = WindowViewer(
+        revisionBound = true, helloVersion = 2, focusTransport = MirrorHostFocusTransport { true },
+      )
+      try {
+        viewer.armWindowControl(peer, packets)
+        val subscription = requireNotNull(viewer.session.hostFocusSubscription())
+        viewer.session.engageHostFocus(subscription)
+        viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 1, generation = 7))
+        assertTrue(viewer.keyboard.receive())
+        viewer.session.retireRouteFocus(viewer.focus)
+        assertNull("route retirement retires the focus subscription", viewer.session.hostFocusSubscription())
+        assertFalse(viewer.keyboard.receive())
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
   @Test
   fun v2WindowChoicesAndControlAreStrict() = onMain {
     val packets = windowPackets.first()
@@ -835,15 +1037,17 @@ class MirrorHomeBindingTest {
     private val revisionBound: Boolean = false,
     private val helloVersion: Int = 1,
     private val withdrawOnHide: Boolean = false,
+    focusTransport: MirrorHostFocusTransport = MirrorHostFocusTransport.Closed,
   ) {
     val sink = TestDecoder()
     val now = AtomicLong()
-    val session = MirrorSession(sink, now::get)
+    val session = MirrorSession(sink, now::get, focusTransport)
     val binding = MirrorPictureBinding(session, sink)
     val lifetime = MirrorModuleLifetime {}
     val module = Any()
     val attachment = Any()
-    val notice = CompletableDeferred<MirrorPictureNotice>()
+    val keyboard = Channel<Boolean>(Channel.UNLIMITED)
+    var notice = CompletableDeferred<MirrorPictureNotice>()
     val withdraws = AtomicInteger()
     var shown = false
     lateinit var owner: String
@@ -873,6 +1077,7 @@ class MirrorHomeBindingTest {
       )
       binding.mount(mount)
       binding.borrowChanged(mount, attachment, true)
+      session.onControlKeyboard = { check(keyboard.trySend(it).isSuccess) }
       session.homeTransport = MirrorHomeTransport(
         object : MirrorHomeRouteSource {
           override fun captureTicket(
@@ -896,6 +1101,7 @@ class MirrorHomeBindingTest {
     ) {
       peer = next
       closed = CompletableDeferred()
+      notice = CompletableDeferred()
       val offered = CompletableDeferred<Unit>()
       session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(Unit) }
       session.onSources = {
@@ -925,6 +1131,47 @@ class MirrorHomeBindingTest {
       assertFalse(session.sources.windowOffered)
       assertFalse(session.sources.canControl)
     }
+
+    /**
+     * Drives the version 2 single-window flow to an armed control lease and a
+     * shown frame, exactly as the picker test does. Returns the lease.
+     */
+    suspend fun armWindowControl(peer: Peer, packets: WindowPackets): MirrorControlLease = coroutineScope {
+      open(peer, packets, offer = packets.v2Offer, hello = packets.v2Hello)
+      val start = async { runCatching { session.shareMacWindowRoute(owner, focus) } }
+      withContext(Dispatchers.IO) { peer.read(216) }
+      val choicesReady = CompletableDeferred<Unit>()
+      session.onSources = { if (it.windowOffer != null) choicesReady.complete(Unit) }
+      peer.send(2, packets.v2Waiting.toByteArray())
+      choicesReady.await()
+      val choose = async { session.shareWindowChoiceRoute(owner, focus, packets.requestId, packets.choiceId) }
+      withContext(Dispatchers.IO) { peer.read(202) }
+      peer.send(2, packets.v2Approved.toByteArray())
+      choose.await()
+      peer.send(1, byteArrayOf(9))
+      sink.submitted.receive()
+      val observer = requireNotNull(sink.onRendered)
+      val ack = MirrorRendered(
+        requireNotNull(sink.token), attachment, MirrorGeometry.Size(640.0, 480.0), observer.ingressGeneration(),
+      ) { true }
+      sink.onRendered!!.deliver(ack)
+      start.await().getOrThrow()
+      val notice = notice.await()
+      val active = CompletableDeferred<Unit>()
+      session.onSources = { if (it.controlState == "active") active.complete(Unit) }
+      notice.presentation.visible = true
+      notice.presentation.focused = true
+      notice.presentation.displayedFrameId = notice.frameId
+      notice.presentation.displayedReadiness = notice.readiness
+      session.pictureDisplayed(notice.presentation, notice.frameId)
+      active.await()
+      requireNotNull(session.controlLease)
+    }
+
+    /** One host focus report shaped exactly like the wire payload. */
+    fun focusReport(
+      state: String, seq: Long, generation: Long, scope: String = owner,
+    ): Map<String, Any?> = mapOf("scope" to scope, "seq" to seq, "generation" to generation, "state" to state)
 
     suspend fun approve(peer: Peer, packets: WindowPackets): MirrorRendered {
       peer.send(2, packets.approved.toByteArray())
@@ -1017,6 +1264,11 @@ class MirrorHomeBindingTest {
         Dispatchers.resetMain()
       }
     }
+  }
+
+  /** Runs every Main task queued before the call, so an absent event is absent. */
+  private suspend fun settle() {
+    repeat(8) { yield() }
   }
 
   private class Ticket(
