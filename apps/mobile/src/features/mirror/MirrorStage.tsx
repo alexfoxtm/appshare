@@ -42,6 +42,7 @@ import {
 } from "react-native";
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
+import Constants from "expo-constants";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -585,10 +586,8 @@ export function MirrorStage(props: {
           savedMac: null,
           discovery: null,
           permissions: { localNetwork: localNetworkAccess },
-          // Native decodes the kind 2 catalog's hostVersion and drops it
-          // (MirrorTransport.swift:97), so JS has no Mac version to compare.
-          macVersion: null,
-          clientVersion: null,
+          macVersion: session.sources.hostVersion ?? null,
+          clientVersion: Constants.expoConfig?.version ?? null,
         });
 
   // Latest session for the removal guard below (the guard must not go stale).

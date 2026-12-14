@@ -111,6 +111,8 @@ data class MirrorWindowList(
   val launchID: String? = null,
   /** Null when absent or not one exact known shape: control then never admits it. */
   val active: MirrorActiveSource? = null,
+  /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
+  val hostVersion: String? = null,
 )
 
 sealed interface MirrorSingleWindow {
@@ -236,6 +238,7 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
       (!root.has("offConsole") || root.opt("offConsole") == false) &&
       active == MirrorActiveSource.None,
     active = active,
+    hostVersion = if (root.has("hostVersion")) root.strictString("hostVersion") else null,
   )
 } catch (_: Exception) {
   null

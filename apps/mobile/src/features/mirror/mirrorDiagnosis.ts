@@ -50,9 +50,8 @@ export type MirrorProblemInput = {
   readonly discovery: HomeDiscoverySnapshot | null;
   readonly permissions: MirrorPermissions | null;
   /**
-   * The Mac's CFBundleShortVersionString, when a surface actually has it.
-   * Native decodes it from the kind 2 catalog's `hostVersion` and currently
-   * drops it, so the Mirror route passes null rather than guessing.
+   * The Mac's CFBundleShortVersionString, from the sources payload's
+   * `hostVersion`, when the host advertises one.
    */
   readonly macVersion: string | null;
   /** This app's own version, for the same comparison; null when unreadable. */

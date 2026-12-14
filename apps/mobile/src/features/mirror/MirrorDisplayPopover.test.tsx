@@ -289,6 +289,7 @@ vi.mock("@react-navigation/native", () => {
   const navigation = { addListener: () => () => {} };
   return { useNavigation: () => navigation };
 });
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => environment.insets,
 }));
@@ -589,6 +590,30 @@ it("distinguishes off-console and lets Cancel exit without reconnecting or reque
   expect(native.requestRouteControl).not.toHaveBeenCalled();
   expect(native.stopSharingRoute).not.toHaveBeenCalled();
   expect(native.disconnectRoute).not.toHaveBeenCalled();
+});
+
+it("names an older Mac host from the sources payload instead of the generic line", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit({ ...available, hostVersion: "0.6.2" }));
+  expect(ui.container.textContent).toContain("Relaunch AppShare on your Mac");
+  expect(ui.container.textContent).toContain(
+    "Your Mac runs AppShare 0.6.2, older than 0.7 on this device.",
+  );
+  expect(ui.container.textContent).not.toContain("Waiting for the Mac to share…");
+});
+
+it("keeps the generic line for a current Mac host", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit({ ...available, hostVersion: "0.7.0" }));
+  expect(ui.container.textContent).not.toContain("Relaunch AppShare on your Mac");
+  expect(ui.container.textContent).toContain("Waiting for the Mac to share…");
+});
+
+it("keeps the generic line for a malformed host version", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit({ ...available, hostVersion: "not-a-version" }));
+  expect(ui.container.textContent).not.toContain("Relaunch AppShare on your Mac");
+  expect(ui.container.textContent).toContain("Waiting for the Mac to share…");
 });
 
 it("does not replace this route with another Mac's late close", async () => {

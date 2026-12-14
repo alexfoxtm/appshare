@@ -663,11 +663,14 @@ public final class AppShareMirrorModule: Module {
       ] as [String: Any]
     }
     if sources.devicePicker { window["devicePicker"] = true }
-    return [
+    var payload: [String: Any] = [
       "screen": screen,
       "window": window,
       "siblings": [[String: Any]](),
     ]
+    // Only a real advertised version crosses; absence stays absent.
+    if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
+    return payload
   }
 
   @MainActor

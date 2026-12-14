@@ -71,6 +71,8 @@ class MirrorSession internal constructor(
     val controlRevision: String? = null,
     /** True only with active control and the live keyboard responder. */
     val controlKeyboard: Boolean = false,
+    /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
+    val hostVersion: String? = null,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -854,6 +856,7 @@ class MirrorSession internal constructor(
       controlState = controlStateLocked(),
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
       controlKeyboard = controlKeyboardLocked(),
+      hostVersion = list.hostVersion,
     )
   }
 

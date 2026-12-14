@@ -53,6 +53,9 @@ final class MirrorSession {
     /// True only while control is active and the live current keyboard
     /// responder belongs to this presentation. Independent of IME height.
     var controlKeyboard = false
+    /// The Mac's advertised CFBundleShortVersionString from its window list.
+    /// Nil when the host sends none, so the diagnosis stays generic.
+    var hostVersion: String? = nil
   }
 
   var connection: Connection = .idle {
@@ -736,7 +739,7 @@ final class MirrorSession {
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
-      controlKeyboard: keyboard)
+      controlKeyboard: keyboard, hostVersion: windowList.hostVersion)
   }
 
   /// The dedicated window link publishes no display: only its own pending
@@ -744,6 +747,7 @@ final class MirrorSession {
   /// display uses.
   private func publishWindowSources(_ list: MirrorWindowList) {
     var next = Sources()
+    next.hostVersion = list.hostVersion
     if let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
       let single = list.viewerModes?.singleWindow, single.phase == .pending,
