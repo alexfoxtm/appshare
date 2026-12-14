@@ -823,6 +823,82 @@ it("asks for control once per explicit open or switch and never again on its own
   await harness.dispose();
 });
 
+it("labels a shared picture view only when the Mac allows no control, and asks nothing", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  const noControl = screenSources({});
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", {
+      ...noControl,
+      screen: { ...noControl.screen, canControl: false },
+    }),
+  );
+  // The label names what is known (the Mac allows no input) and nothing more.
+  expect(harness.latest().control.label).toEqual({
+    mode: "viewOnly",
+    reason: "hostNotAllowing",
+  });
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("labels Control only while the grant is active and never re-asks after a revoke", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  const revision1 = controlRevisionOf(1);
+  const revision2 = controlRevisionOf(2);
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  // A control-capable Mac offers input: the explicit open asks exactly once.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: revision1 }),
+    ),
+  );
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  // The Mac grants it: the label reads Control.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: revision1,
+        controlKeyboard: false,
+      }),
+    ),
+  );
+  expect(harness.latest().control.label).toEqual({ mode: "control", reason: null });
+  // The Mac revokes it and offers input again: view only, and no second ask.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: revision2 }),
+    ),
+  );
+  expect(harness.latest().control.label).toEqual({ mode: "viewOnly", reason: null });
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  await harness.dispose();
+});
+
 it("selects the input mode on the live grant and paints only the native answer", async () => {
   const harness = setup();
   await reachActiveControl(harness, controlRevisionOf(1));

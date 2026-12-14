@@ -1209,6 +1209,7 @@ export function MirrorStage(props: {
               key={opening.id}
               cardStyle={popoverCardStyle}
               sources={session.sources}
+              controlLabel={session.control.label}
               windowEpoch={session.windowEpoch}
               getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
