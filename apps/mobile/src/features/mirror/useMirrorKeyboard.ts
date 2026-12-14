@@ -31,9 +31,10 @@ export function useMirrorKeyboard(safeBottom = 0) {
     KeyboardController.isVisible() ? Math.max(0, KeyboardController.state().height) : 0,
   );
   /**
-   * The height the chrome keeps reserved while the lift animates home. A hide
-   * drops `height` to 0 at once, but the native-driven lift is still up until
-   * its did event, so only a settle (or a new show) releases the reservation.
+   * The height the chrome keeps reserved while the lift animates. An animated
+   * decision only keeps or raises it (Math.max): a shorter show or a hide holds
+   * the old lifted slot. Only a did settle lowers it, so a hide stays reserved
+   * until its didHide and a shrink until its didShow.
    */
   const [reservedHeight, setReservedHeight] = useState(height);
   const lift = useRef(
