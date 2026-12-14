@@ -105,6 +105,15 @@ export function failInputModeChange(state: MirrorInputModeState, id: number): Mi
   return state.pending !== null && state.pending.id === id ? { ...state, pending: null } : state;
 }
 
+/**
+ * A retired presentation keeps neither its last answer nor its in-flight call.
+ * Clearing the snapshot, not only fencing it, means no later presentation can
+ * read an older one even if its fence matched.
+ */
+export function retireInputModeChange(state: MirrorInputModeState): MirrorInputModeState {
+  return state.settled === null && state.pending === null ? state : INITIAL_INPUT_MODE_STATE;
+}
+
 /** The one chip's face and whether it may act. */
 export type MirrorInputModeView = {
   /** Effective mode from the last native snapshot, never an optimistic ask. */

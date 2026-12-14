@@ -869,6 +869,44 @@ it("drops an input-mode answer once the control presentation changed", async () 
   await harness.dispose();
 });
 
+it("keeps the first pending input-mode answer when a second select lands in the same tick", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const inputMode = harness.latest().control.inputMode;
+  if (!inputMode) throw new Error("input mode was not offered");
+  await act(async () => {
+    // Both presses read the same render: the second must be a no-op, not a new op.
+    void inputMode.select("touchpad");
+    void inputMode.select("touchpad");
+  });
+  expect(harness.api.setRouteInputMode).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    "touchpad",
+    controlRevisionOf(1),
+  );
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "directTouch",
+    pending: true,
+    canSelect: false,
+  });
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  // The answer to the first call still applies: the refused second call
+  // neither replaced it nor invalidated it.
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "touchpad",
+    pending: false,
+    canSelect: true,
+  });
+  await harness.dispose();
+});
+
 it("cannot close a newer same-Mac viewer from stale cleanup", async () => {
   const harness = setup();
   await harness.ready();
