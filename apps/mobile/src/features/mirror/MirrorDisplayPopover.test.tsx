@@ -237,6 +237,9 @@ vi.mock("react-native", () => {
     findNodeHandle: () => 42,
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => environment.screenReader,
+      // Reduce motion is known off here, so zoom commands animate; the lane's
+      // own tests pin the unknown default separately.
+      isReduceMotionEnabled: async () => false,
       addEventListener: () => ({ remove() {} }),
       setAccessibilityFocus: captured.focus,
       announceForAccessibility: captured.announce,

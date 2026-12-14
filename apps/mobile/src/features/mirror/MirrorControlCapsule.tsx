@@ -37,7 +37,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ElementRef, ReactNode, Ref } from "react";
 
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
-import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
+import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
@@ -518,6 +518,3 @@ export function MirrorControlHandle(props: { readonly onShow: () => void }) {
 
 /** Duration the floating capsule waits before collapsing to a handle. */
 export const MIRROR_CAPSULE_IDLE_MS = 4000;
-
-/** Width animation for show/hide, from the shared motion tokens. */
-export const MIRROR_CAPSULE_ANIMATION_MS = MOBILE_MOTION.adjust;
