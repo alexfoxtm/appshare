@@ -59,6 +59,10 @@ struct MirrorWindowList: Decodable {
 
   let launchID: String?
 
+  /// The Mac's CFBundleShortVersionString, as its window list advertises it.
+  /// Nil from a host without a bundle, so absence is never a version.
+  let hostVersion: String?
+
   private enum ModeKeys: CodingKey { case active, mirror, singleWindow }
   private struct Field: CodingKey {
     let stringValue: String
@@ -82,6 +86,13 @@ struct MirrorWindowList: Decodable {
     scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
     isDesktopActive =
       (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["desktop": [:]]
+    // Read once for every catalog: present must be a string (explicit null is
+    // malformed), absent is simply unknown.
+    if fields.contains(.hostVersion) {
+      hostVersion = try fields.decode(String.self, forKey: .hostVersion)
+    } else {
+      hostVersion = nil
+    }
 
     // Before Hello the host omits viewerModes and encodes StreamSource.none.
     // Explicit nulls and a missing or malformed source are not that catalog.
@@ -94,7 +105,6 @@ struct MirrorWindowList: Decodable {
     {
       if fields.contains(.launchID) { launchID = try fields.decode(String.self, forKey: .launchID) }
       else { launchID = nil }
-      if fields.contains(.hostVersion) { _ = try fields.decode(String.self, forKey: .hostVersion) }
       guard let single = modes.singleWindow, scopedWindow == true,
         !fields.contains(.locked) || locked == false, !fields.contains(.offConsole) || offConsole == false,
         !fields.contains(.protocolVersion) || (try? fields.decode(Int.self, forKey: .protocolVersion)) == 1,

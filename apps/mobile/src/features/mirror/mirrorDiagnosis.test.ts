@@ -47,6 +47,8 @@ const base: MirrorProblemInput = {
     accessibility: "granted",
     localNetwork: "granted",
   },
+  macVersion: null,
+  clientVersion: null,
 };
 
 function classify(patch: Partial<MirrorProblemInput>): MirrorProblem | null {
@@ -172,6 +174,38 @@ describe("one vector per failure class", () => {
   });
 });
 
+describe("an older Mac host is named, never guessed", () => {
+  // No live picture: the state where a stale host actually strands the session.
+  const idle: Partial<MirrorProblemInput> = { share: { phase: "none" } };
+
+  test("a stale Mac version asks for a relaunch and names both versions", () => {
+    const result = problem({ ...idle, macVersion: "0.6.2", clientVersion: "0.7.0" });
+    expect(result.kind).toBe("macOutdated");
+    expect(result.title).toBe("Relaunch AppShare on your Mac");
+    expect(result.detail).toBe("Your Mac runs AppShare 0.6.2, older than 0.7 on this device.");
+    expect(result.action).toBe("retry");
+  });
+
+  test("a current or newer Mac has no class", () => {
+    expect(classify({ ...idle, macVersion: "0.7.0", clientVersion: "0.7.0" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.7.1", clientVersion: "0.7.0" })).toBeNull();
+    // Missing parts compare as zero: v0.7 is 0.7.0.
+    expect(classify({ ...idle, macVersion: "v0.7", clientVersion: "0.7.0" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.10", clientVersion: "0.9" })).toBeNull();
+  });
+
+  test("an unknown or unreadable version keeps the generic line", () => {
+    expect(classify({ ...idle, macVersion: null, clientVersion: "0.7.0" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.6.2", clientVersion: null })).toBeNull();
+    expect(classify({ ...idle, macVersion: "dev", clientVersion: "0.7.0" })).toBeNull();
+    expect(classify({ ...idle, macVersion: "0.6.2", clientVersion: "nightly" })).toBeNull();
+  });
+
+  test("a live picture is never interrupted by a version note", () => {
+    expect(classify({ macVersion: "0.6.2", clientVersion: "0.7.0" })).toBeNull();
+  });
+});
+
 describe("precedence when several apply", () => {
   const everythingWrong: Partial<MirrorProblemInput> = {
     connection: closed("moduleInactive"),
@@ -182,6 +216,25 @@ describe("precedence when several apply", () => {
 
   test("a denied permission outranks an engine stop and every symptom", () => {
     expect(problem(everythingWrong).kind).toBe("permissionDenied");
+  });
+
+  test("a denied permission outranks an outdated Mac", () => {
+    const result = problem({
+      macVersion: "0.6.2",
+      clientVersion: "0.7.0",
+      permissions: { screenRecording: "denied" },
+    });
+    expect(result.kind).toBe("permissionDenied");
+  });
+
+  test("an outdated Mac outranks a stopped engine", () => {
+    const result = problem({
+      macVersion: "0.6.2",
+      clientVersion: "0.7.0",
+      share: { phase: "none" },
+      connection: closed("moduleInactive"),
+    });
+    expect(result.kind).toBe("macOutdated");
   });
 
   test("a stopped engine outranks an unreachable Mac and its symptoms", () => {
@@ -215,6 +268,7 @@ describe("precedence when several apply", () => {
 describe("the action always names an affordance that can exist", () => {
   const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
     ["permissionDenied", { permissions: { accessibility: "denied" } }],
+    ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
     ["macUnreachable", { connection: closed("timeout") }],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
     ["controlNotGranted", { control: "pending" }],
@@ -227,6 +281,7 @@ describe("the action always names an affordance that can exist", () => {
     );
     expect(actions).toEqual({
       permissionDenied: "openPermissions",
+      macOutdated: "retry",
       macUnreachable: "retry",
       windowNotOffered: "openDisplay",
       controlNotGranted: null,

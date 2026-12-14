@@ -157,6 +157,12 @@ export type Sources = {
   };
   window: { offered: boolean; offer?: WindowOffer; devicePicker?: true };
   siblings: Array<{ windowId: number; app: string; title: string }>;
+  /**
+   * The Mac's CFBundleShortVersionString, as its window list advertises it.
+   * Absent from a host that sends none (a bare host without a bundle), so
+   * absence is never a version.
+   */
+  hostVersion?: string;
   unavailable?: "macLocked" | "otherUserOnScreen";
 };
 

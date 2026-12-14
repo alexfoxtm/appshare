@@ -580,30 +580,35 @@ class AppShareMirrorModule : Module() {
       put("controlKeyboard", sources.controlKeyboard)
       sources.displayId?.let { put("currentDisplayId", it) }
     }
-    return mapOf(
-      "screen" to screen,
-      "window" to buildMap {
-        val offer = sources.windowOffer
-        put("offered", false)
-        if (offer != null && session.ownerToken != null) {
-          put(
-            "offer",
-            mapOf<String, Any>(
-              "offerId" to offer.offerId,
-              "phase" to "ready",
-              "catalog" to "running",
-              "page" to 0,
-              "pageCount" to 1,
-              "choices" to offer.choices.map {
-                mapOf<String, Any>("id" to it.id, "app" to it.app, "title" to it.title, "kind" to "window")
-              },
-            ),
-          )
-        } else if (sources.devicePicker && session.ownerToken != null) {
-          put("devicePicker", true)
-        }
-      },
-      "siblings" to emptyList<Map<String, Any>>(),
-    )
+    return buildMap {
+      put("screen", screen)
+      put(
+        "window",
+        buildMap<String, Any?> {
+          val offer = sources.windowOffer
+          put("offered", false)
+          if (offer != null && session.ownerToken != null) {
+            put(
+              "offer",
+              mapOf<String, Any>(
+                "offerId" to offer.offerId,
+                "phase" to "ready",
+                "catalog" to "running",
+                "page" to 0,
+                "pageCount" to 1,
+                "choices" to offer.choices.map {
+                  mapOf<String, Any>("id" to it.id, "app" to it.app, "title" to it.title, "kind" to "window")
+                },
+              ),
+            )
+          } else if (sources.devicePicker && session.ownerToken != null) {
+            put("devicePicker", true)
+          }
+        },
+      )
+      put("siblings", emptyList<Map<String, Any>>())
+      // Only a real advertised version crosses; absence stays absent.
+      sources.hostVersion?.let { put("hostVersion", it) }
+    }
   }
 }

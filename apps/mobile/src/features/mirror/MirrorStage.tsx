@@ -42,6 +42,8 @@ import {
 } from "react-native";
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
+import Constants from "expo-constants";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
@@ -716,6 +718,8 @@ export function MirrorStage(props: {
           savedMac: null,
           discovery: null,
           permissions: { localNetwork: localNetworkAccess },
+          macVersion: session.sources.hostVersion ?? null,
+          clientVersion: Constants.expoConfig?.version ?? null,
         });
 
   // Latest session for the removal guard below (the guard must not go stale).
