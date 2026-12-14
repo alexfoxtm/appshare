@@ -126,6 +126,34 @@ Inspect `.build/ios/Build/Products/Release-iphoneos/AppShare.app`. Verify the re
 - For missing Ghostty headers, check the AppShareMirror dependency on T3TerminalNative and the framework header paths in both Pods configurations. If ExpoModulesJSI reports stale slice paths, regenerate its native output in this checkout. Avoid reusing Pods or DerivedData from another path.
 - If the Pods resource script fails on an unused `xcrun --find actool` lookup, check whether the asset list is empty. In a generated script with that issue, test for a nonempty `XCASSET_FILES` before the lookup. Keep real asset compilation errors fatal.
 
+### iOS icon opacity
+
+`apps/mobile/app.config.ts` keeps `ios.icon` on the Icon Composer
+(`assets/*/app-icon.icon`) projects, while the generic `icon` falls back to
+the `assets/*/appshare-ios-1024.png` exports. If `ios.icon` were ever dropped,
+the asset catalog would validate the fallback PNG, and Apple rejects app
+icons with an alpha channel — so the tracked iOS exports (and their
+byte-identical `appshare-macos-1024.png` / `appshare-universal-1024.png`
+siblings) are stored as opaque 8-bit RGB (PNG color type 2). The
+`export-brand-icons` task re-emits RGBA from Icon Composer, so re-strip alpha
+after regenerating and re-run this check, which needs only the standard
+library:
+
+```sh
+python3 - <<'EOF'
+import glob
+paths = sorted(glob.glob('assets/*/appshare-ios-1024.png'))
+assert len(paths) == 3, paths
+for path in paths:
+    with open(path, 'rb') as handle:
+        header = handle.read(26)
+    color_type = header[25]
+    assert header[:8] == b'\x89PNG\r\n\x1a\n' and header[12:16] == b'IHDR', path
+    assert color_type == 2, f'{path} must be opaque RGB (color type 2), found {color_type}'
+    print(f'{path}: opaque RGB (color type 2)')
+EOF
+```
+
 ## Galaxy arm64
 
 Use JDK 17, Android SDK tools, the NDK selected by the generated Android project, CMake 3.22.1 and the Gradle wrapper. Home sets the effective minimum API to 34. Run from a physical path and keep both Home flags set through Gradle. The [Home plugin](../../apps/mobile/plugins/withAppShareHomeAndroid.cjs) requires an explicit Release task and matching settings.
