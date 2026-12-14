@@ -21,6 +21,40 @@ The runner stages a **local, unsigned** package and basic package receipt under
 Application Support). It never installs, signs, pushes, or launches EAS.
 Independent package inspection and a device pass remain separate.
 
+## Optional version matrix preflight
+
+`--preflight` accepts an optional dry-run version matrix. Set
+`APPSHARE_VERSION_MATRIX` to the absolute path of a release metadata JSON and the
+preflight runs the [matrix checker](../../scripts/check-release-version-matrix.py)
+before it checks the other inputs:
+
+```sh
+APPSHARE_VERSION_MATRIX="$HOME_RELEASE/version-matrix.json" \
+  ./scripts/appshare-home-release.sh ios --preflight "$REVIEWED_COMMIT" "$BUILD_NUMBER"
+```
+
+Without the variable the preflight is unchanged and no metadata is required.
+The checker reads only the metadata file: it never builds, stages, installs,
+signs, pushes, tags, or reserves a version. It prints the whole matrix and then
+the first failure, and the preflight refuses to continue on any failure.
+
+The metadata declares the shipped platforms and one target per shipped target,
+so a partial rollout cannot pass. Every target must share one public version and
+one commit, native counters must be distinct and increase per platform, artifact
+digests must match their expected value and be unique, and each signing identity
+must match its expected value. An optional `previousCounters` object holds the
+last shipped counter per platform.
+
+Start from [the AppShare Home example](../../scripts/fixtures/appshare-home/version-matrix.example.json),
+which lists the real targets `mac`, `ipad`, `iphone` and `galaxy` with synthetic
+values, and replace the version, commit, counters, digests and signing
+identities with the values for the release. Each target carries `platform`,
+`target`, `publicVersion`, `nativeCounter`, `commit`, `artifactDigest`,
+`expectedArtifactDigest`, `signingIdentity` and `expectedSigningIdentity`.
+
+After changing the gate, run `python3 scripts/test-appshare-home-release.py` and
+`python3 scripts/test-check-release-version-matrix.py`.
+
 ## Prepare the source
 
 Create a clean export of the exact reviewed commit for each platform. The export
