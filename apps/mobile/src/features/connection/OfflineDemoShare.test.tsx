@@ -4,12 +4,59 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { OfflineDemoShare } from "./OfflineDemoShare";
 
-const harness = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  prepareHomeRoute: vi.fn(),
-  connectRoute: vi.fn(),
-  connect: vi.fn(),
-}));
+const harness = vi.hoisted(() => {
+  // The actual input path: every native method that can move the Mac, ask
+  // for control, or open a route. The demo must never touch any of them.
+  const inputMethods = [
+    "requestRouteControl",
+    "stopRouteControl",
+    "setRouteKeyboard",
+    "sendRouteKey",
+    "setRouteInputMode",
+  ];
+  // Everything else that could open or steer a session, for completeness.
+  const sessionMethods = [
+    "startDiscovery",
+    "stopDiscovery",
+    "getMacs",
+    "connect",
+    "disconnect",
+    "prepareRoute",
+    "prepareHomeRoute",
+    "connectRoute",
+    "releaseRoute",
+    "beginRouteFocus",
+    "endRouteFocus",
+    "shareRoute",
+    "stopSharingRoute",
+    "disconnectRoute",
+    "getConnectionState",
+    "getSources",
+    "shareScreen",
+    "requestWindowChoices",
+    "shareWindowChoice",
+    "shareWindowId",
+    "stopSharing",
+    "getShareState",
+    "getHostSettings",
+    "changeQuality",
+    "changeQualityField",
+  ];
+  const spies: Record<string, ReturnType<typeof vi.fn>> = {};
+  for (const name of [...inputMethods, ...sessionMethods]) {
+    spies[name] = vi.fn(async () => {
+      throw new Error("notConnected");
+    });
+  }
+  spies.addListener = vi.fn(() => ({ remove: () => {} }));
+  return {
+    navigate: vi.fn(),
+    textInput: vi.fn((..._args: unknown[]) => null),
+    inputMethods,
+    sessionMethods,
+    spies,
+  };
+});
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -26,6 +73,9 @@ vi.mock("react-native", async () => {
       ),
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
+    // The only text-entry surface React Native offers. A spy, so any future
+    // input field in the demo fails this suite instead of shipping one.
+    TextInput: (...args: unknown[]) => harness.textInput(...args),
   };
 });
 
@@ -44,13 +94,13 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
-  getAppShareMirror: () => ({
-    prepareHomeRoute: harness.prepareHomeRoute,
-    connectRoute: harness.connectRoute,
-    connect: harness.connect,
-  }),
+  getAppShareMirror: () => harness.spies,
   isHomeMirrorAvailable: async () => true,
 }));
+
+// Aliases for the assertions below; the lists live in the hoisted harness.
+const INPUT_METHODS = [...harness.inputMethods];
+const SESSION_METHODS = [...harness.sessionMethods];
 
 function setup() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -74,9 +124,8 @@ function setup() {
 
 afterEach(() => {
   harness.navigate.mockClear();
-  harness.prepareHomeRoute.mockClear();
-  harness.connectRoute.mockClear();
-  harness.connect.mockClear();
+  harness.textInput.mockClear();
+  for (const spy of Object.values(harness.spies)) spy.mockClear();
 });
 
 it("offers the offline demo entry and opens a labelled demo panel", () => {
@@ -99,15 +148,33 @@ it("closes the demo back to the entry", () => {
   expect(demo.text()).not.toContain("Nothing is shared and no input is sent.");
 });
 
-it("sends no input anywhere: no navigation, no mirror route, no text fields", () => {
+it("sends no input anywhere: the native input path stays untouched", () => {
   using demo = setup();
   demo.press("Try an offline demo. Local test pattern, no Mac needed.");
   demo.press("Close demo");
   demo.press("Try an offline demo. Local test pattern, no Mac needed.");
 
+  for (const name of INPUT_METHODS) {
+    expect(harness.spies[name], name).not.toHaveBeenCalled();
+  }
+});
+
+it("opens no session either: navigation and every route call stay untouched", () => {
+  using demo = setup();
+  demo.press("Try an offline demo. Local test pattern, no Mac needed.");
+  demo.press("Close demo");
+
   expect(harness.navigate).not.toHaveBeenCalled();
-  expect(harness.prepareHomeRoute).not.toHaveBeenCalled();
-  expect(harness.connectRoute).not.toHaveBeenCalled();
-  expect(harness.connect).not.toHaveBeenCalled();
-  expect(demo.container.querySelectorAll("input, textarea").length).toBe(0);
+  for (const name of SESSION_METHODS) {
+    expect(harness.spies[name], name).not.toHaveBeenCalled();
+  }
+});
+
+it("renders no text-entry surface, structurally", () => {
+  using demo = setup();
+  demo.press("Try an offline demo. Local test pattern, no Mac needed.");
+
+  expect(harness.textInput).not.toHaveBeenCalled();
+  expect(demo.container.querySelectorAll("input, textarea, select").length).toBe(0);
+  expect(demo.container.querySelectorAll('[contenteditable="true"]').length).toBe(0);
 });

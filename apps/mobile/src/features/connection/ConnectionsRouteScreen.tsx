@@ -26,6 +26,7 @@ import {
 } from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 import { useDevicePreferences } from "./useDevicePreferences";
+import { useSeenHomeMacIds } from "./useSeenHomeMacIds";
 
 const HEADER_HORIZONTAL_PADDING = 16;
 const HEADER_ICON_SIZE = 48;
@@ -85,6 +86,9 @@ export function ConnectionsRouteScreen() {
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
   const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
+  // Authenticated sightings for the Saved Macs reachability, keyed by the
+  // same IDs the pairing records use. Never derived from discovery names.
+  const seenMacIds = useSeenHomeMacIds();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
   useLayoutEffect(() => {
     const unsubscribe = navigation.addListener("blur", () => {
@@ -328,6 +332,7 @@ export function ConnectionsRouteScreen() {
               favorites={favorites}
               onToggleFavorite={toggleFavorite}
               onReconcileFavorites={reconcileFavorites}
+              seenMacIds={seenMacIds}
               emptyAction={
                 offerPairing ? (
                   <View className="gap-2">

@@ -42,8 +42,16 @@ vi.mock("react-native", async () => {
         React.createElement("div", null, props.children),
       spring: () => ({ start: () => {} }),
     },
-    Pressable: (props: { readonly children?: React.ReactNode }) =>
-      React.createElement("div", null, props.children),
+    Pressable: (props: {
+      readonly children?: React.ReactNode;
+      readonly onPress?: () => void;
+      readonly accessibilityLabel?: string;
+    }) =>
+      React.createElement(
+        "div",
+        { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+        props.children,
+      ),
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -152,9 +160,22 @@ it("reads every saved Mac as not seen until an identity is reported", async () =
 it("marks only the exact seen identity reachable, never a same-named twin", async () => {
   harness.rows = [studio, twin];
   using section = await setup({ seenMacIds: new Set([studio.macId]) });
-  // Both rows share the display name; only the exact macId is reachable.
-  expect(section.count("Reachable")).toBe(1);
-  expect(section.count("Not seen")).toBe(1);
+  // Duplicate display names are disambiguated in macId order, so the first
+  // row is the seen studio and the second is the unseen twin. A reversed
+  // assignment would fail here; counts alone would not catch it.
+  const rows = [
+    ...section.container.querySelectorAll('[aria-label^="Start screen mirror · Mac Studio"]'),
+  ].map((row) => row.getAttribute("aria-label") ?? "");
+  expect(rows).toHaveLength(2);
+  const seenRow = rows.find((row) => row.includes("Mac Studio · 1"));
+  const twinRow = rows.find((row) => row.includes("Mac Studio · 2"));
+  if (seenRow === undefined || twinRow === undefined) {
+    throw new Error(`expected two disambiguated rows, saw: ${JSON.stringify(rows)}`);
+  }
+  expect(seenRow).toContain("Reachable");
+  expect(seenRow).not.toContain("Not seen");
+  expect(twinRow).toContain("Not seen");
+  expect(twinRow).not.toContain("Reachable");
 });
 
 it("shows the offline demo share entry while no Mac is reachable", async () => {
