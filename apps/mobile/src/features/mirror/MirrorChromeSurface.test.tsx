@@ -15,9 +15,7 @@ import { expect, test, vi } from "vite-plus/test";
 const platform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
 
 const native = vi.hoisted(() => ({
-  OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as
-    | "ios"
-    | "android",
+  OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as "ios" | "android",
 }));
 
 vi.mock("react-native", () => {
@@ -49,7 +47,12 @@ vi.mock("react-native", () => {
       accessibilityRole?: string;
       accessibilityLabel?: string;
     }) => (
-      <div data-testid={testID} data-class={className} data-style={JSON.stringify(style ?? null)} {...a11y(rest)}>
+      <div
+        data-testid={testID}
+        data-class={className}
+        data-style={JSON.stringify(style ?? null)}
+        {...a11y(rest)}
+      >
         {children}
       </div>
     ),
@@ -268,6 +271,40 @@ test("an active keyboard toggle morphs to the platform squircle fill", async () 
   }
 });
 
+test("the input-mode button flips Direct Touch and Trackpad with one press, same on both platforms", async () => {
+  const screen = setup();
+  const onSelect = vi.fn();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={null}
+        inputMode={{ mode: "directTouch", disabled: false, onSelect }}
+      />,
+    );
+    const toTrackpad = screen.button("Switch to Trackpad");
+    expect(screen.cls(toTrackpad)).not.toContain(activeFill);
+    await act(async () => (toTrackpad as HTMLElement).click());
+    expect(onSelect).toHaveBeenCalledWith("touchpad");
+
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={null}
+        inputMode={{ mode: "touchpad", disabled: false, onSelect }}
+      />,
+    );
+    const toDirect = screen.button("Switch to Direct Touch");
+    expect(screen.cls(toDirect)).toContain(`rounded-2xl ${activeFill}`);
+    await act(async () => (toDirect as HTMLElement).click());
+    expect(onSelect).toHaveBeenLastCalledWith("directTouch");
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("a disabled chrome button washes out with no press feedback", async () => {
   const screen = setup();
   try {
@@ -373,7 +410,13 @@ test("overflow rows paint rest, selected and disabled per the state matrix", asy
   try {
     await screen.mount(
       <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
-        <MirrorMenuRow icon="desktopcomputer" title="Display" value="Studio" chevron onPress={() => {}} />
+        <MirrorMenuRow
+          icon="desktopcomputer"
+          title="Display"
+          value="Studio"
+          chevron
+          onPress={() => {}}
+        />
         <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
         <MirrorMenuRow icon="keyboard" title="Locked" disabled onPress={() => {}} />
       </MirrorMenuPanel>,

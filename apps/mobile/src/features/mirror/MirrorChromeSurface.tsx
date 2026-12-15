@@ -11,6 +11,7 @@ import { Platform, Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
 
@@ -60,6 +61,31 @@ export type MirrorKeyboardControl = {
   readonly onToggle: () => void;
 };
 
+/** Direct Touch or Trackpad, one press away instead of two levels into ⋯. */
+export type MirrorInputModeToggle = {
+  readonly mode: MirrorInputMode;
+  readonly disabled: boolean;
+  readonly onSelect: (mode: MirrorInputMode) => void;
+};
+
+function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
+  const gt = useGT();
+  const trackpad = props.control.mode === "touchpad";
+  return (
+    <RoundButton
+      label={trackpad ? gt`Switch to Direct Touch` : gt`Switch to Trackpad`}
+      icon={
+        trackpad
+          ? { ios: "computermouse", android: "mouse" }
+          : { ios: "hand.point.up.left", android: "touch_app" }
+      }
+      onPress={() => props.control.onSelect(trackpad ? "directTouch" : "touchpad")}
+      disabled={props.control.disabled}
+      active={trackpad}
+    />
+  );
+}
+
 function RoundButton(props: {
   readonly buttonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly label: string;
@@ -84,7 +110,9 @@ function RoundButton(props: {
         // Secondary-destructive tonal rose; a press deepens it, never to red.
         props.destructive ? "bg-[#2B1517] active:bg-[#421B1F]" : "",
         // Disabled washes to 0.38 with no press feedback at all.
-        props.disabled ? "opacity-[0.38]" : "active:rounded-2xl active:opacity-70 active:scale-[0.95]",
+        props.disabled
+          ? "opacity-[0.38]"
+          : "active:rounded-2xl active:opacity-70 active:scale-[0.95]",
       ].join(" ")}
     >
       <SymbolView
@@ -104,11 +132,12 @@ function RoundButton(props: {
   );
 }
 
-/** One row on Galaxy/iPad: X, Display title + picker, spacer, ?, overflow. */
+/** One row on Galaxy/iPad: X, Display title + picker, spacer, input mode, ?, overflow. */
 export function MirrorTopBar(
   props: MirrorChromeActions & {
     readonly rect: MirrorRect;
     readonly keyboard: MirrorKeyboardControl | null;
+    readonly inputMode?: MirrorInputModeToggle | null;
   },
 ) {
   const gt = useGT();
@@ -159,6 +188,7 @@ export function MirrorTopBar(
         <SymbolView name="chevron.down" size={12} tintColorClassName="accent-foreground-muted" />
       </Pressable>
       <View className="flex-1" />
+      {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
           label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
@@ -189,6 +219,7 @@ export function MirrorDuoRail(
   props: MirrorChromeActions & {
     readonly rect: MirrorRect;
     readonly keyboard: MirrorKeyboardControl | null;
+    readonly inputMode?: MirrorInputModeToggle | null;
   },
 ) {
   const gt = useGT();
@@ -227,6 +258,7 @@ export function MirrorDuoRail(
         onPress={props.onOpenDisplay}
         disabled={props.displayDisabled}
       />
+      {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
       {props.helpVisible ? (
         <RoundButton

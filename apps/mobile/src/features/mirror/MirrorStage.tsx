@@ -1252,6 +1252,7 @@ export function MirrorStage(props: {
               onOverflow={() => setOverflowOpen(true)}
               helpVisible={railChrome.duoRail.height >= 280}
               keyboard={keyboardControl ?? null}
+              inputMode={inputModeControl ?? null}
             />
           ) : railChrome.topBar !== null ? (
             <MirrorTopBar
@@ -1265,6 +1266,7 @@ export function MirrorStage(props: {
               onOverflow={() => setOverflowOpen(true)}
               helpVisible={width >= 360}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+              inputMode={inputModeControl ?? null}
             />
           ) : null
         ) : null}
