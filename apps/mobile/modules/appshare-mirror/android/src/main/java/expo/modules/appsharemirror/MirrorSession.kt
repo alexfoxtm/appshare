@@ -3209,7 +3209,7 @@ class MirrorSession internal constructor(
         when (val decision = keyframeThrottle.offer(grant, reason, nanoTime())) {
           MirrorKeyframeThrottle.Decision.Write -> {
             cancelKeyframeFlushLocked()
-            writePictureKeyframeLocked(grant, presentation)
+            writePictureKeyframeLocked(grant, presentation, reason)
           }
           is MirrorKeyframeThrottle.Decision.Wait ->
             armKeyframeFlushLocked(grant, presentation, decision.at)
@@ -3220,9 +3220,24 @@ class MirrorSession internal constructor(
   }
 
   /** The one kind-44 write; the grant check at send time retires a moved picture. */
-  private fun writePictureKeyframeLocked(grant: PictureGrant, presentation: MirrorPresentation) {
-    enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST, null, authorize = {
-      pictureGrantLocked(grant.owner) == grant && pictureBinding?.presentation === presentation
+  private fun writePictureKeyframeLocked(
+    grant: PictureGrant, presentation: MirrorPresentation, reason: MirrorKeyframeReason,
+  ) {
+    enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST, null, authorize = { committing ->
+      if (pictureGrantLocked(grant.owner) != grant || pictureBinding?.presentation !== presentation) {
+        false
+      } else if (!committing || keyframeThrottle.commit(nanoTime())) {
+        true
+      } else {
+        // The wire opened late: keep a recovery pending for the next opening; a lift is dropped.
+        if (reason == MirrorKeyframeReason.RECOVERY) {
+          keyframeThrottle.nextOpening()?.let {
+            keyframeThrottle.reserve(it)
+            armKeyframeFlushLocked(grant, presentation, it)
+          }
+        }
+        false
+      }
     })
   }
 
@@ -3249,7 +3264,8 @@ class MirrorSession internal constructor(
         // The delay clock and [nanoTime] are separate monotonic sources: a
         // wake that is early by either one keeps waiting instead of skipping.
         when (val decision = keyframeThrottle.offer(grant, MirrorKeyframeReason.RECOVERY, nanoTime())) {
-          MirrorKeyframeThrottle.Decision.Write -> writePictureKeyframeLocked(grant, presentation)
+          MirrorKeyframeThrottle.Decision.Write ->
+            writePictureKeyframeLocked(grant, presentation, MirrorKeyframeReason.RECOVERY)
           is MirrorKeyframeThrottle.Decision.Wait ->
             armKeyframeFlushLocked(grant, presentation, decision.at)
           MirrorKeyframeThrottle.Decision.Drop -> Unit

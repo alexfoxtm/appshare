@@ -409,6 +409,136 @@ class MirrorPictureBindingSessionTest {
   }
 
   /**
+   * The floor decides when a kind 44 is *queued*; the socket decides when it
+   * *leaves*. A write held behind an earlier one must not let the next kind 44
+   * out inside the same second: the second ask waits for the wire opening.
+   */
+  @Test
+  fun twoKind44sNeverLeaveTheSocketInsideOneSecond() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      var now = 0L
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }), { now })
+      val link = rig.connect()
+      rig.mount("A", MirrorGeometry.Size.ZERO)
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+
+      // An earlier write owns the socket, so the first kind 44 is queued behind it.
+      val held = CompletableDeferred<Unit>()
+      link.hold = held
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+
+      // The second recovery is kept for the next opening of the floor.
+      now = 250_000_000L
+      advanceTimeBy(250)
+      runCurrent()
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+
+      // 1 s: the kept recovery is admitted and queued behind the first.
+      now = 1_000_000_000L
+      advanceTimeBy(750)
+      runCurrent()
+
+      // 1.5 s: the socket opens and both queued kind 44s reach the wire.
+      now = 1_500_000_000L
+      advanceTimeBy(500)
+      held.complete(Unit)
+      runCurrent()
+      // 2.5 s: the refused recovery is offered the next wire opening.
+      now = 2_500_000_000L
+      advanceTimeBy(1_000)
+      runCurrent()
+
+      val kind44 = link.sent.filter { it.first == MirrorWireKind.KEYFRAME_REQUEST }.map { it.second }
+      assertEquals("both recoveries must still be written", 2, kind44.size)
+      val gap = kind44[1] - kind44[0]
+      assertTrue(
+        "two kind-44 writes went out ${gap / 1_000_000} ms apart: ${kind44.map { it / 1_000_000 }} ms",
+        gap >= 1_000_000_000L,
+      )
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  /**
+   * A recovery kept for a wire opening belongs to its exact grant and
+   * presentation. A rehost retires it, so no stale opening throttles the next
+   * picture's lift, and the old picture's flush never writes after the move.
+   */
+  @Test
+  fun aReArmedRecoveryRetiresWithItsPictureAndNeverThrottlesTheNextOne() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      var now = 0L
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }), { now })
+      val link = rig.connect()
+      val first = rig.mount("A", MirrorGeometry.Size.ZERO)
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+
+      // The first recovery is held at the socket; the second is kept for 1 s.
+      val held = CompletableDeferred<Unit>()
+      link.hold = held
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      now = 250_000_000L
+      advanceTimeBy(250)
+      runCurrent()
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      now = 1_000_000_000L
+      advanceTimeBy(750)
+      runCurrent()
+
+      // 1.5 s: the held write leaves; the kept one is refused at the wire and
+      // re-armed for 2.5 s.
+      now = 1_500_000_000L
+      advanceTimeBy(500)
+      held.complete(Unit)
+      runCurrent()
+      val wrote = link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST }
+      assertTrue("the held recovery must leave", wrote >= 1)
+
+      // 2 s: a rehost retires the old picture's re-armed recovery.
+      now = 2_000_000_000L
+      advanceTimeBy(500)
+      runCurrent()
+      rig.mount("B", MirrorGeometry.Size.ZERO)
+      rig.binding.unmount(first.mount)
+      runCurrent()
+
+      // 2.5 s: the stale opening must not swallow the new picture's lift.
+      now = 2_500_000_000L
+      advanceTimeBy(500)
+      runCurrent()
+      assertEquals("the old picture's flush never writes after the rehost",
+        wrote, link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST })
+      val grant = requireNotNull(rig.session.pictureAccess.display)
+      val presentation = requireNotNull(rig.binding.presentation)
+      rig.session.requestPictureKeyframe(grant, presentation, MirrorKeyframeReason.LIFT)
+      runCurrent()
+      assertEquals(wrote + 1, link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST })
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  /**
    * Main.immediate runs inline on the fixture thread, while Main queues normal
    * delivery. Both keep the queued dispatcher's [Delay] so a delayed coroutine
    * waits on the test clock, as it does on the real main looper.
@@ -440,7 +570,10 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  private class Rig(val session: MirrorSession = MirrorSession()) {
+  private class Rig(
+    val session: MirrorSession = MirrorSession(),
+    private val clock: () -> Long = { 0L },
+  ) {
     val sink = FakeCodec()
     val binding = MirrorPictureBinding(session, sink)
     val releasedSurfaces = mutableListOf<String>()
@@ -454,7 +587,7 @@ class MirrorPictureBindingSessionTest {
           owner: Int,
           onMessage: suspend (MirrorInbound) -> Unit,
           onClose: suspend (MirrorGoodbye) -> Unit,
-        ): MirrorLink = FakeLink(owner, onMessage).also { link = it }
+        ): MirrorLink = FakeLink(owner, onMessage, clock).also { link = it }
       }
     }
 
@@ -508,15 +641,24 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  private class FakeLink(val owner: Int, private val receive: suspend (MirrorInbound) -> Unit) : MirrorLink {
+  private class FakeLink(
+    val owner: Int,
+    private val receive: suspend (MirrorInbound) -> Unit,
+    private val clock: () -> Long,
+  ) : MirrorLink {
     var hold: CompletableDeferred<Unit>? = null
     val attempts = mutableListOf<MirrorWireKind>()
     val writes = mutableListOf<MirrorWireKind>()
+    /** What actually left the socket, with the writer's clock at that moment. */
+    val sent = mutableListOf<Pair<MirrorWireKind, Long>>()
 
     override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
       attempts += kind
       hold?.await()
-      if (authorize()) writes += kind
+      if (authorize()) {
+        writes += kind
+        sent += kind to clock()
+      }
     }
 
     override suspend fun close() = Unit

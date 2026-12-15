@@ -41,6 +41,7 @@ internal class MirrorKeyframeThrottle(private val minInterval: Long = MIN_INTERV
 
   private var grant: Any? = null
   private var lastWriteAt: Long? = null
+  private var lastCommitAt: Long? = null
   private var recoveryAt: Long? = null
 
   /** One ask for [grant] made at [now]. */
@@ -48,11 +49,12 @@ internal class MirrorKeyframeThrottle(private val minInterval: Long = MIN_INTERV
     if (this.grant != grant) {
       this.grant = grant
       lastWriteAt = null
+      lastCommitAt = null
       recoveryAt = null
     }
     val openAt = lastWriteAt?.let { it + minInterval }
     // A recovery waiting for the opening owns it even before its flush runs.
-    if (reason == MirrorKeyframeReason.LIFT && recoveryAt?.let { now >= it } == true) {
+    if (reason == MirrorKeyframeReason.LIFT && recoveryAt != null) {
       return Decision.Drop
     }
     if (openAt == null || now >= openAt) {
@@ -68,6 +70,26 @@ internal class MirrorKeyframeThrottle(private val minInterval: Long = MIN_INTERV
   /** The picture moved: no waiting ask survives it. The window itself stays. */
   fun retire() {
     recoveryAt = null
+  }
+
+  /**
+   * The floor at the wire, where the ask actually goes out: a queued write can
+   * leave long after [offer] admitted it. False keeps the caller's recovery
+   * pending; [nextOpening] is when to offer it again.
+   */
+  fun commit(now: Long): Boolean {
+    val last = lastCommitAt
+    if (last != null && now - last < minInterval) return false
+    lastCommitAt = now
+    return true
+  }
+
+  /** The next wire opening after a refused [commit]. */
+  fun nextOpening(): Long? = lastCommitAt?.plus(minInterval)
+
+  /** Keeps a recovery for [at], so a lift can never take that opening. */
+  fun reserve(at: Long) {
+    recoveryAt = at
   }
 
   companion object {
