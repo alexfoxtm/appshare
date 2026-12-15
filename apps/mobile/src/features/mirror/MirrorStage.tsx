@@ -1343,76 +1343,91 @@ export function MirrorStage(props: {
         style={{ zIndex: 10 }}
         className="absolute inset-0"
       >
-        {showChrome ? (
-          railChrome.vertical && railChrome.duoRail !== null && duoItems !== null ? (
-            <MirrorDuoRail
-              rect={railChrome.duoRail}
-              items={duoItems}
-              displayButtonRef={displayRef}
-              helpButtonRef={helpRef}
-              overflowButtonRef={overflowRef}
-              displayName={displayName}
-              displayDisabled={session.acting || session.disconnecting}
-              displayOpen={popoverOpen}
-              onOpenDisplay={onOpenDisplay}
-              onDisconnect={disconnectFromExit}
-              onHelp={() => openHelp("help")}
-              onOverflow={openOverflow}
-              helpVisible={helpButtonVisible}
-              helpOpen={helpOpen}
-              overflowOpen={overflowOpen}
-              keyboard={railKeyboard}
-              inputMode={inputModeControl ?? null}
-              onScrollOffset={setRailScroll}
-            />
-          ) : railChrome.topBar !== null ? (
-            <MirrorTopBar
-              rect={railChrome.topBar}
-              displayButtonRef={displayRef}
-              helpButtonRef={helpRef}
-              overflowButtonRef={overflowRef}
-              displayName={displayName}
-              displayDisabled={session.acting || session.disconnecting}
-              displayOpen={popoverOpen}
-              onOpenDisplay={onOpenDisplay}
-              onDisconnect={disconnectFromExit}
-              onHelp={() => openHelp("help")}
-              onOverflow={openOverflow}
-              helpVisible={helpButtonVisible}
-              helpOpen={helpOpen}
-              overflowOpen={overflowOpen}
-              keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
-              inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
-            />
-          ) : null
-        ) : null}
+        {/* One group for the controls a dropdown covers. accessibilityViewIsModal
+            only isolates siblings on iOS; Android traversal follows
+            importantForAccessibility, so the whole background leaves the tree
+            while a dropdown is open and comes back when it closes. */}
+        <View
+          testID="mirror-background-controls"
+          collapsable={false}
+          pointerEvents="box-none"
+          className="absolute inset-0"
+          accessibilityElementsHidden={dropdownOpen}
+          importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
+        >
+          {showChrome ? (
+            railChrome.vertical && railChrome.duoRail !== null && duoItems !== null ? (
+              <MirrorDuoRail
+                rect={railChrome.duoRail}
+                items={duoItems}
+                displayButtonRef={displayRef}
+                helpButtonRef={helpRef}
+                overflowButtonRef={overflowRef}
+                displayName={displayName}
+                displayDisabled={session.acting || session.disconnecting}
+                displayOpen={popoverOpen}
+                onOpenDisplay={onOpenDisplay}
+                onDisconnect={disconnectFromExit}
+                onHelp={() => openHelp("help")}
+                onOverflow={openOverflow}
+                helpVisible={helpButtonVisible}
+                helpOpen={helpOpen}
+                overflowOpen={overflowOpen}
+                keyboard={railKeyboard}
+                inputMode={inputModeControl ?? null}
+                onScrollOffset={setRailScroll}
+              />
+            ) : railChrome.topBar !== null ? (
+              <MirrorTopBar
+                rect={railChrome.topBar}
+                displayButtonRef={displayRef}
+                helpButtonRef={helpRef}
+                overflowButtonRef={overflowRef}
+                displayName={displayName}
+                displayDisabled={session.acting || session.disconnecting}
+                displayOpen={popoverOpen}
+                onOpenDisplay={onOpenDisplay}
+                onDisconnect={disconnectFromExit}
+                onHelp={() => openHelp("help")}
+                onOverflow={openOverflow}
+                helpVisible={helpButtonVisible}
+                helpOpen={helpOpen}
+                overflowOpen={overflowOpen}
+                keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+                inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
+              />
+            ) : null
+          ) : null}
 
-        {showChrome ? (
-          <MirrorCornerButtons
-            keyboardRect={
-              railChrome.vertical || railChrome.keyboardInTopBar ? null : railChrome.keyboardButton
-            }
-            clipboardRect={railChrome.clipboardButton}
-            keyboard={keyboardControl ?? null}
-          />
-        ) : null}
+          {showChrome ? (
+            <MirrorCornerButtons
+              keyboardRect={
+                railChrome.vertical || railChrome.keyboardInTopBar
+                  ? null
+                  : railChrome.keyboardButton
+              }
+              clipboardRect={railChrome.clipboardButton}
+              keyboard={keyboardControl ?? null}
+            />
+          ) : null}
 
-        {railChrome.keysStrip !== null ? (
-          <MirrorKeyStrip
-            rect={railChrome.keysStrip}
-            disabled={keyRow?.disabled ?? true}
-            onPress={keyRow?.onPress ?? (() => {})}
-            {...(railChrome.vertical
-              ? {}
-              : {
-                  onHide: closeKeys,
-                  hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
-                  hideIcon: keyboardVisible
-                    ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                    : { ios: "xmark", android: "close" },
-                })}
-          />
-        ) : null}
+          {railChrome.keysStrip !== null ? (
+            <MirrorKeyStrip
+              rect={railChrome.keysStrip}
+              disabled={keyRow?.disabled ?? true}
+              onPress={keyRow?.onPress ?? (() => {})}
+              {...(railChrome.vertical
+                ? {}
+                : {
+                    onHide: closeKeys,
+                    hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
+                    hideIcon: keyboardVisible
+                      ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                      : { ios: "xmark", android: "close" },
+                  })}
+            />
+          ) : null}
+        </View>
 
         {helpOpen ? (
           <MirrorHelpPopover
