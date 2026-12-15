@@ -188,6 +188,26 @@ it("shows no settings link when the parent provides no affordance", () => {
   expect(section.text()).toContain("Connect AppShare Network in Settings.");
 });
 
+it("keeps the recovery button outside the accessible text group", () => {
+  const onOpenNetworkSettings = vi.fn();
+  using section = setup({
+    discovery: { phase: "unavailable", names: [], unnamedCount: 0 },
+    localAccess: "denied",
+    onOpenNetworkSettings,
+  });
+  const button = [...section.container.querySelectorAll("button")].find(
+    (candidate) => candidate.getAttribute("aria-label") === "AppShare Network",
+  );
+  expect(button).not.toBeUndefined();
+  // Independently focusable: a real button element, not hidden inside text.
+  expect(button?.tagName).toBe("BUTTON");
+  // Not grouped inside the accessible status/explanation text, so VoiceOver
+  // can activate it independently of the parent.
+  expect(button?.closest("[aria-valuetext]")).toBeNull();
+  section.press("AppShare Network");
+  expect(onOpenNetworkSettings).toHaveBeenCalledTimes(1);
+});
+
 it("requests nothing by itself: no native modules, no navigation, no polling", () => {
   vi.useFakeTimers();
   try {

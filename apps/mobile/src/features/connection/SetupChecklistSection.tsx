@@ -174,25 +174,26 @@ function SetupChecklistRow(props: {
         ? { name: "exclamationmark.triangle", tint: "accent-danger" }
         : { name: "clock", tint: "accent-foreground-muted" };
   return (
-    <View
-      accessible
-      accessibilityLabel={`${props.stateText}. ${props.detail}${props.action ? ` ${props.action}` : ""}`}
-      accessibilityRole="text"
-      accessibilityValue={{ text: props.stateText }}
-      className={props.separated ? "border-t border-border-subtle pt-1" : undefined}
-    >
-      <View className="flex-row items-center gap-2 py-1">
-        <SymbolView
-          name={glyph.name}
-          size={15}
-          {...(glyph.tint ? { tintColorClassName: glyph.tint } : {})}
-        />
-        <Text className="font-t3-medium">{props.stateText}</Text>
+    <View className={props.separated ? "border-t border-border-subtle pt-1" : undefined}>
+      <View
+        accessible
+        accessibilityLabel={`${props.stateText}. ${props.detail}${props.action ? ` ${props.action}` : ""}`}
+        accessibilityRole="text"
+        accessibilityValue={{ text: props.stateText }}
+      >
+        <View className="flex-row items-center gap-2 py-1">
+          <SymbolView
+            name={glyph.name}
+            size={15}
+            {...(glyph.tint ? { tintColorClassName: glyph.tint } : {})}
+          />
+          <Text className="font-t3-medium">{props.stateText}</Text>
+        </View>
+        <Text textRole="footnote" className="text-foreground-muted">
+          {props.detail}
+          {props.action ? ` ${props.action}` : ""}
+        </Text>
       </View>
-      <Text textRole="footnote" className="text-foreground-muted">
-        {props.detail}
-        {props.action ? ` ${props.action}` : ""}
-      </Text>
       {props.networkAction ? (
         <Pressable
           accessibilityLabel={props.networkAction.label}
