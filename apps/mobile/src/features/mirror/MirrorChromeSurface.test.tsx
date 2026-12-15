@@ -694,3 +694,38 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     await screen.dispose();
   }
 });
+
+test("a short window keeps every root row reachable in a bounded scroll with Back pinned", async () => {
+  // A 360 pt window with zero insets leaves a 280 pt panel bound while six
+  // 48 pt root rows already need 288 before padding: the rows must scroll
+  // under a pinned Back header instead of clipping.
+  const screen = setup();
+  const rows = ["Display", "Quality", "Keys", "Clipboard", "Gestures & help", "Reset view"];
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 8, y: 72, width: 280, height: 280 }} title="Options" onBack={() => {}}>
+        {rows.map((title) => (
+          <MirrorMenuRow key={title} icon="keyboard" title={title} onPress={() => {}} />
+        ))}
+      </MirrorMenuPanel>,
+    );
+    const panel = screen.container.querySelector('[role="menu"]')!;
+    // The panel is bounded instead of growing with its rows.
+    expect(screen.styleOf(panel).maxHeight).toBe(280);
+    expect(screen.cls(panel)).toContain("overflow-hidden");
+    const scroller = panel.querySelector("[data-scroll]");
+    expect(scroller).not.toBeNull();
+    // The Back header stays pinned outside the scroller.
+    const back = screen.button("Back");
+    expect(panel.contains(back)).toBe(true);
+    expect(scroller!.contains(back)).toBe(false);
+    expect(screen.cls(back)).toContain("min-h-[48px]");
+    // Every root row rides the scroller, so all six stay reachable.
+    for (const title of rows) {
+      const row = screen.button(title);
+      expect(scroller!.contains(row)).toBe(true);
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
