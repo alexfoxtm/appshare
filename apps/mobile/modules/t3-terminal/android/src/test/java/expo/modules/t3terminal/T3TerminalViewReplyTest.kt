@@ -67,4 +67,26 @@ class T3TerminalViewReplyTest {
       emit.contains("if (nativeInputEnabled)"),
     )
   }
+
+  @Test
+  fun keyboardPathsStayGatedWhileTheKeyboardIsSuspended() {
+    val source = viewSource()
+    // Toolbar text still refuses while suspension disabled the keyboard.
+    assertTrue(
+      "nativeSendText must refuse while suspended",
+      body(source, "fun nativeSendText(").contains("!nativeInputEnabled"),
+    )
+    // Every callback of the native editor keeps the same gate.
+    val nativeMode = body(source, "fun enterNativeMode(")
+    for (callback in listOf(
+      "nativeInputView.onText =",
+      "nativeInputView.onDelete =",
+      "nativeInputView.onForwardDelete =",
+    )) {
+      assertTrue(
+        "$callback must stay gated while suspended",
+        body(nativeMode, callback).contains("nativeInputEnabled"),
+      )
+    }
+  }
 }
