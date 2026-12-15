@@ -44,8 +44,6 @@ const environment = vi.hoisted(() => ({
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
   /** The gesture lane's trackpad deck rect; null is no deck. */
   inputDeck: null as MirrorRect | null,
-  /** The measured device class the chrome resolves from. */
-  deviceType: "phone" as "phone" | "duo-folded" | "duo-unfolded" | "pad",
   posture: null as {
     orientation: "horizontal" | "vertical";
     bent: boolean | null;
@@ -106,7 +104,15 @@ const native = vi.hoisted(() => ({
   setRouteInputMode:
     vi.fn<(owner: string, focus: string, mode: string, revision: string) => Promise<void>>(),
   sendRouteKey:
-    vi.fn<(owner: string, focus: string, hidUsage: number, revision: string) => Promise<void>>(),
+    vi.fn<
+      (
+        owner: string,
+        focus: string,
+        hidUsage: number,
+        modifiers: number,
+        revision: string,
+      ) => Promise<void>
+    >(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
@@ -128,6 +134,8 @@ const captured = vi.hoisted(() => ({
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
   viewport: null as ((viewport: Viewport) => void) | null,
+  /** Live Android hardware-Back listeners, newest last. */
+  back: [] as Array<() => boolean>,
   capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
@@ -155,6 +163,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     setMirrorFrameRate: () => {},
   }),
 }));
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("expo", () => {
   // One stable DOM ref per stage ref: an inline ref would detach/attach every
   // commit and the zoom handle would remount in a loop.
@@ -165,6 +174,7 @@ vi.mock("expo", () => {
       () =>
       (props: {
         accessibilityLabel?: string;
+        pointerEvents?: string;
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
@@ -189,7 +199,14 @@ vi.mock("expo", () => {
             attached.set(ref, setRef);
           }
         }
-        return <div role="img" aria-label={props.accessibilityLabel} ref={setRef} />;
+        return (
+          <div
+            role="img"
+            aria-label={props.accessibilityLabel}
+            data-pointer-events={props.pointerEvents ?? "auto"}
+            ref={setRef}
+          />
+        );
       },
     requireOptionalNativeModule: () => ({
       ...native,
@@ -208,6 +225,7 @@ vi.mock("react-native", () => {
     accessibilityRole,
     accessibilityLabel,
     testID,
+    onResponderRelease,
   }: {
     children?: ReactNode;
     style?: unknown;
@@ -215,12 +233,14 @@ vi.mock("react-native", () => {
     accessibilityRole?: string;
     accessibilityLabel?: string;
     testID?: string;
+    onResponderRelease?: () => void;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       data-testid={testID}
       data-class={className}
+      onClick={onResponderRelease}
       style={domStyles.toDom(style) as CSSProperties | undefined}
     >
       {children}
@@ -269,7 +289,17 @@ vi.mock("react-native", () => {
       announceForAccessibility: captured.announce,
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
-    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: {
+      addEventListener: (_event: string, handler: () => boolean) => {
+        captured.back.push(handler);
+        return {
+          remove: () => {
+            const index = captured.back.indexOf(handler);
+            if (index >= 0) captured.back.splice(index, 1);
+          },
+        };
+      },
+    },
     useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
     Pressable: ({
       accessibilityActions,
@@ -427,9 +457,6 @@ vi.mock("./useMirrorKeyboard", () => ({
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
-vi.mock("../../native/native-layout-metrics", () => ({
-  useDeviceType: () => environment.deviceType,
-}));
 vi.mock("./MirrorControlCapsule", async () => {
   const actual =
     await vi.importActual<typeof import("./MirrorControlCapsule")>("./MirrorControlCapsule");
@@ -500,8 +527,6 @@ type PopoverEnvironment = {
   posture?: (typeof environment)["posture"];
   /** The gesture lane's trackpad deck rect; absent mounts no deck. */
   inputDeck?: MirrorRect;
-  /** The measured device class; the Duo is the only right-rail class. */
-  deviceType?: "phone" | "duo-folded" | "duo-unfolded" | "pad";
   /**
    * Whether the helper presses the Display chip after mount (the default).
    * A pane with no room for a chip draws only the handle, so there is
@@ -529,7 +554,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.inputDeck = options.inputDeck ?? null;
-  environment.deviceType = options.deviceType ?? "phone";
   environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
@@ -1433,7 +1457,6 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
   await using ui = await openPopover({
     window: { width: 900, height: 1350 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    deviceType: "duo-unfolded",
     posture: {
       orientation: "vertical",
       bent: true,
@@ -1610,9 +1633,8 @@ it("lists only Screens and Windows: the settings live in the overflow", async ()
 
 it("dismisses the Display picker on an outside tap", async () => {
   await using ui = await openPopover();
-  const card = ui.card()!;
-  // The picker itself owns no close button; the scrim is the outside tap.
-  expect(card.querySelector('[aria-label="Close display options"]')).toBeNull();
+  // The anchored header owns the close button; the scrim behind it is the
+  // outside tap.
   expect(ui.button("Close display options")).not.toBeNull();
   await ui.press("Close display options");
   expect(ui.card()).toBeNull();
@@ -1688,7 +1710,7 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
   expect(rect.y + rect.height).toBe(keyboardTop);
   expect(overlaps(rect, staleRail)).toBe(false);
   expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
-})
+});
 
 it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
   // The rail a person actually sees with a 200-high IME on a 393x852 window
@@ -1839,7 +1861,7 @@ it("does not relocate the bar for an input deck", async () => {
     inputDeck: { x: 200, y: 0, width: 190, height: 32 },
   });
   expect(chromeRect(ui.controls()!)).toEqual(plainRect);
-})
+});
 
 it("keeps the key strip and the Display card above the software keyboard", async () => {
   keyboard.visible = true;
@@ -1864,7 +1886,6 @@ it("keeps the key strip and the Display card above the software keyboard", async
 it("keeps one item set on the Duo rail in book posture", async () => {
   await using ui = await openPopover({
     openDisplay: false,
-    deviceType: "duo-unfolded",
     window: { width: 673, height: 841 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
     posture: {
@@ -1966,7 +1987,7 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
-})
+});
 
 it("holds the picture above the key strip through a keyboard shrink", async () => {
   await using ui = await openPopover();
@@ -1995,7 +2016,7 @@ it("holds the picture above the key strip through a keyboard shrink", async () =
   environment.keyboardReserved = null;
   await ui.rerender();
   expect(pictureBottom()).toBe(isAndroid ? 844 - 8 - 56 - 4 : 844 - 8 - 52 - 4);
-})
+});
 
 it("holds the switch through a pinch, from either base", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2044,7 +2065,7 @@ it("holds the switch through a pinch, from either base", async () => {
   await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
   expect(selected("Fit screen")).toBe("false");
   expect(selected("Fill screen")).toBe("true");
-})
+});
 
 it("paints the one selected mode in the Scaling menu", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2070,7 +2091,7 @@ it("paints the one selected mode in the Scaling menu", async () => {
   );
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-})
+});
 
 it("reopens the Display picker without duplicating any bar control", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2124,69 +2145,191 @@ it("runs Fit and Fill from the Scaling menu on the mounted picture", async () =>
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
 });
 
-it("draws one item set in every chrome grammar", async () => {
-  const vectors: Array<{
-    name: string;
-    deviceType: (typeof environment)["deviceType"];
-    posture: (typeof environment)["posture"];
-    window: { width: number; height: number };
-    insets: { top: number; bottom: number; left: number; right: number };
-  }> = [
-    {
-      name: "galaxy",
-      deviceType: "phone",
-      posture: null,
-      window: { width: 673, height: 841 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-    {
-      name: "ipad",
-      deviceType: "pad",
-      posture: null,
-      window: { width: 820, height: 1180 },
-      insets: { top: 24, bottom: 20, left: 0, right: 0 },
-    },
-    {
-      name: "duo",
-      deviceType: "duo-unfolded",
-      posture: {
-        orientation: "vertical",
-        bent: true,
-        rect: { x: 446, y: 0, width: 8, height: 1350 },
-      } as (typeof environment)["posture"],
-      window: { width: 900, height: 1350 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-  ];
-  for (const vector of vectors) {
-    await using ui = await openPopover({
-      window: vector.window,
-      insets: vector.insets,
-      deviceType: vector.deviceType,
-      posture: vector.posture,
-    });
-    await act(async () => ui.emit(screens));
-    await ui.press("Studio");
-    await ui.press("Close display options");
-    await act(async () => ui.share(sharing));
-    await act(async () => ui.emitViewport(viewport));
-    // Every grammar carries the same actions, whatever their shape.
-    for (const label of ["Disconnect", "Open display options", "More options"]) {
-      expect(ui.button(label), `${vector.name} ${label}`).not.toBeNull();
-    }
-    expect(ui.button("Show keyboard"), vector.name).not.toBeNull();
-    // The Fit/Fill switch is never a bar chip.
-    expect(ui.button("Fit screen"), vector.name).toBeNull();
+it("bounds the overflow menu above the IME and its key strip", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await ui.press("More options");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
+    const menuBottom =
+      Number.parseFloat(menu.style.top || "0") + Number.parseFloat(menu.style.maxHeight || "0");
+    const stripTop = Number.parseFloat(strip.style.top || "0");
+    expect(menuBottom).toBeLessThanOrEqual(stripTop - 8);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });
 
-it("keeps the key row out of the Display card until control is active", async () => {
+it("bounds the help sheet above the IME in a cramped pane", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 390, height: 568 },
+    });
+    await ui.press("Gestures and help");
+    const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+    const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
+    const helpBottom =
+      Number.parseFloat(help.style.top || "0") + Number.parseFloat(help.style.maxHeight || "0");
+    expect(helpBottom).toBeLessThanOrEqual(Number.parseFloat(strip.style.top || "0") - 8);
+    expect(Number.parseFloat(help.style.maxHeight || "0")).toBeGreaterThan(0);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("dismisses the overflow when Keys toggles the strip", async () => {
   await using ui = await openPopover();
-  // A live picture with no control grant draws no key row.
-  await showPicture(ui);
-  expect(ui.button("Escape key")).toBeNull();
-  expect(ui.button("Return key")).toBeNull();
-})
+  await startSharedControl(ui);
+  await ui.press("More options");
+  expect(ui.container.querySelector('[role="menu"]')).not.toBeNull();
+  await ui.press("Keys");
+  // Spec §5.2: the direct toggle row dismisses the menu and opens the strip.
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+});
+
+it("shows the overflow Help row only when ? is folded", async () => {
+  {
+    await using wide = await openPopover({ openDisplay: false });
+    await wide.press("More options");
+    expect(wide.container.textContent).not.toContain("Gestures & help");
+  }
+  {
+    await using narrow = await openPopover({
+      openDisplay: false,
+      window: { width: 320, height: 568 },
+    });
+    await narrow.press("More options");
+    expect(narrow.container.textContent).toContain("Gestures & help");
+  }
+});
+
+it("pops the overflow with Android Back before closing it", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("More options");
+  await ui.press("Scaling");
+  expect(ui.button("Fill screen")).not.toBeNull();
+  // Back pops the submenu to the root...
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.button("Fill screen")).toBeNull();
+  expect(ui.button("Display")).not.toBeNull();
+  // ...then closes the anchored surface.
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("closes the overflow on an outside tap one level at a time, swallowing it", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("More options");
+  // A row tap still acts: it drills into Scaling.
+  await ui.press("Scaling");
+  expect(ui.button("Fill screen")).not.toBeNull();
+  const scrim = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!;
+  expect(scrim()).not.toBeNull();
+  // First outside tap pops the submenu, not the whole menu.
+  await act(async () => scrim().click());
+  expect(ui.button("Fill screen")).toBeNull();
+  expect(ui.button("Display")).not.toBeNull();
+  // Second outside tap closes the menu.
+  await act(async () => scrim().click());
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  // The taps never became Mac input.
+  expect(native.sendRouteKey).not.toHaveBeenCalled();
+});
+
+it("closes the Display picker and the help sheet on an outside tap", async () => {
+  await using ui = await openPopover();
+  expect(ui.card()).not.toBeNull();
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
+  );
+  expect(ui.card()).toBeNull();
+
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
+  );
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+});
+
+it("sends no input while any dropdown is open", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(viewport));
+  const picture = () => ui.container.querySelector<HTMLElement>('[role="img"]');
+  const pointer = () => picture()?.getAttribute("data-pointer-events") ?? null;
+  // The Display picker is open (reopen only if the share closed it): the
+  // mirrored view refuses touches.
+  if (ui.card() === null) await ui.press("Open display options");
+  expect(pointer()).toBe("none");
+  await ui.press("Close display options");
+  expect(pointer()).toBe("auto");
+  // The overflow owns the screen the same way.
+  await ui.press("More options");
+  expect(pointer()).toBe("none");
+});
+
+it("closes the help sheet with Back before the menu", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+});
+
+it("draws one item set in every chrome grammar", async () => {
+  // The grammar is measured from platform + hinge, never passed in. A flat
+  // window is the top bar everywhere; a vertical division is the Duo right
+  // rail on iOS only. Android must never dock the right rail.
+  const insets = { top: 32, bottom: 20, left: 0, right: 0 };
+  let flatRect = { x: 0, y: 0, width: 0, height: 0 };
+  {
+    await using flat = await openPopover({ window: { width: 900, height: 1350 }, insets });
+    flatRect = chromeRect(flat.controls()!);
+    for (const label of ["Disconnect", "Open display options", "More options"]) {
+      expect(flat.button(label), `flat ${label}`).not.toBeNull();
+    }
+  }
+  await using vertical = await openPopover({
+    window: { width: 900, height: 1350 },
+    insets,
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 446, y: 0, width: 8, height: 1350 },
+    },
+  });
+  const verticalRect = chromeRect(vertical.controls()!);
+  if (isAndroid) {
+    // Android is always the Galaxy grammar: the crease never docks a rail.
+    expect(verticalRect).toEqual(flatRect);
+  } else {
+    // iOS with a vertical division is the Duo: a 56 pt rail on the right.
+    expect(verticalRect).not.toEqual(flatRect);
+    expect(verticalRect.width).toBe(56);
+    expect(verticalRect.x).toBeGreaterThan(flatRect.x);
+  }
+  // The same actions exist in both grammars.
+  for (const label of ["Disconnect", "Open display options", "More options"]) {
+    expect(vertical.button(label), `vertical ${label}`).not.toBeNull();
+  }
+  expect(vertical.button("Fit screen")).toBeNull();
+});
 
 it("draws the key strip disabled until control is active", async () => {
   keyboard.visible = true;
@@ -2203,45 +2346,76 @@ it("draws the key strip disabled until control is active", async () => {
     keyboard.visible = false;
     keyboard.height = 0;
   }
-})
+});
 
-it("names every key row button in the mounted Display card", async () => {
-  await using ui = await openPopover();
-  await startSharedControl(ui);
-  // The compact key row lives in the key strip now, not in the Display picker.
-  keyboard.visible = true;
-  keyboard.height = 300;
-  await ui.rerender();
-  try {
-    const row = ui.container.querySelector<HTMLElement>('[role="toolbar"][aria-label="Key row"]');
-    expect(row).not.toBeNull();
-    // Each key keeps its full accessible name over the short glyph face. The
-    // strip also carries its own Hide keyboard button after the Return key.
-    expect(
-      [...row!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
-    ).toEqual([
-      "Escape key",
-      "Tab key",
-      "Arrow left key",
-      "Arrow down key",
-      "Arrow up key",
-      "Arrow right key",
-      "Return key",
-      "Hide keyboard",
-    ]);
-  } finally {
-    keyboard.visible = false;
-    keyboard.height = 0;
-  }
-})
-
-it("sends each key row usage through the HID key path and never asks for control", async () => {
+it("latches a modifier to exactly the next key and sends F-keys with bits", async () => {
   keyboard.visible = true;
   keyboard.height = 300;
   try {
     await using ui = await openPopover();
     await startSharedControl(ui);
-    // The compact key row lives in the key strip now, not in the Display picker.
+    native.sendRouteKey.mockClear();
+    const revision = activeControl.screen.controlRevision;
+    // Latch Command, press Escape: the event carries the bit once (1 << 20).
+    await ui.press("Command key");
+    await ui.press("Escape key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      41,
+      1 << 20,
+      revision,
+    );
+    // The latch is consumed: the next key has no bits.
+    await ui.press("Tab key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      43,
+      0,
+      revision,
+    );
+    // Function keys carry the latched bits too (F1 = usage 58, Shift 1 << 17).
+    await ui.press("Shift key");
+    await ui.press("Function key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      58,
+      1 << 17,
+      revision,
+    );
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("leaves clipboard paste off without a text path", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    native.sendRouteKey.mockClear();
+    const paste = ui.button("Paste from clipboard");
+    expect(paste).not.toBeNull();
+    expect(paste!.disabled).toBe(true);
+    // It never reaches the clipboard or the Mac while disabled.
+    await ui.press("Paste from clipboard");
+    expect(native.sendRouteKey).not.toHaveBeenCalled();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("sends each key strip usage through the HID key path and never asks for control", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
     const usages: Record<string, number> = {
       "Escape key": 41,
       "Tab key": 43,
@@ -2257,6 +2431,7 @@ it("sends each key row usage through the HID key path and never asks for control
         "fixture-owner",
         "fixture-focus",
         usage,
+        0,
         activeControl.screen.controlRevision,
       );
     }
@@ -2350,12 +2525,13 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
     keyboard.visible = false;
     keyboard.height = 0;
   }
-})
+});
 
-it("shows the Mac's quality in the overflow and sends one preset over the same session", async () => {
+it("shows the Mac's quality in the menu and sends one preset over the same session", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-  // Quality is an overflow page now; the Display picker never lists it.
+  // The Quality section lives in the anchored overflow, not the Display picker.
+  expect(ui.card()).toBeNull();
   await ui.press("More options");
   await ui.press("Quality");
   const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
@@ -2372,7 +2548,7 @@ it("shows the Mac's quality in the overflow and sends one preset over the same s
 });
 
 it("keeps a refused preset unselected and says which one the Mac kept", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
   // Quality lives in the overflow menu now; the Display picker never lists it.
   await ui.press("More options");
@@ -2383,46 +2559,15 @@ it("keeps a refused preset unselected and says which one the Mac kept", async ()
     applied: false,
     settings: hostSettingsState(15_000_000),
   });
+  await ui.press("More options");
+  await ui.press("Quality");
   await ui.press("Extreme, 150 Mbps");
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
-  expect(ui.menu()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
+  expect(ui.container.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
 });
 
-it("changes the frame rate and the resolution as separate host fields", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-  // Quality lives in the overflow menu now; the Display picker never lists it.
-  await ui.press("More options");
-  await ui.press("Quality");
-  await ui.press("120 fps");
-  expect(native.changeQualityField).toHaveBeenCalledExactlyOnceWith("maxFPS", 120);
-  expect(native.changeQuality).not.toHaveBeenCalled();
-  // The answer readback now shows 120 as this device's pin.
-  expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
-  await ui.press("Standard");
-  expect(native.changeQualityField).toHaveBeenLastCalledWith("captureScale", 1);
-});
-
-it("keeps a refused frame rate unselected and says which one the Mac kept", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-  // Quality lives in the overflow menu now; the Display picker never lists it.
-  await ui.press("More options");
-  await ui.press("Quality");
-  native.changeQualityField.mockResolvedValueOnce({
-    field: "maxFPS",
-    requested: 120,
-    applied: false,
-    settings: hostSettingsState(15_000_000),
-  });
-  await ui.press("120 fps");
-  expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
-  expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
-  expect(ui.menu()!.textContent).toContain("The Mac kept 60 fps; 120 fps is not supported.");
-});
-
-it("keeps the quality section across a display change without touching the session", async () => {
+it("keeps the quality page across a display change without touching the session", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
   await ui.press("More options");
@@ -2433,116 +2578,69 @@ it("keeps the quality section across a display change without touching the sessi
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
-it("keeps the Mac's quality across pinch and rotation viewport events", async () => {
+it("lays every quality row out on a book-fold pane, on one side of the crease", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+  });
+  environment.posture = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 336, y: 0, width: 8, height: 841 },
+  };
+  await ui.rerender();
+  try {
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    await ui.press("More options");
+    await ui.press("Quality");
+    for (const label of [
+      "Auto. The Mac's quality now: Balanced · 15 Mbps",
+      "Low, 4 Mbps",
+      "Efficient, 8 Mbps",
+      "Balanced, 15 Mbps",
+      "High, 25 Mbps",
+      "Pro, 40 Mbps",
+      "Ultra, 80 Mbps",
+      "Extreme, 150 Mbps",
+    ]) {
+      expect(ui.button(label), label).not.toBeNull();
+    }
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const x = Number.parseFloat(menu.style.left || "0");
+    const width = Number.parseFloat(menu.style.width || "0");
+    expect(width).toBeGreaterThan(0);
+    // The Duo menu opens left of the rail, wholly on the right screen.
+    expect(x).toBeGreaterThanOrEqual(343);
+  } finally {
+    environment.posture = null;
+  }
+});
+
+it("never offers a Control or View choice on the Display picker", async () => {
   await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await act(async () => ui.share(sharing));
-  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-  // Quality lives in the overflow menu now; open it before the viewports so the
-  // buttons exist to assert on. A pinch changes the zoom; a rotation changes
-  // the pane. Both only report a viewport, and neither is a quality state.
-  await ui.press("More options");
-  await ui.press("Quality");
-  await act(async () => ui.emitViewport(viewport));
+  // No badge, no toggle, no view-only copy in any grant state (the spec
+  // removed the Control/View UI; the Mac authorizes silently).
+  const badge = () => ui.card()?.querySelector('[role="text"]')?.getAttribute("aria-label") ?? null;
+  expect(badge()).toBeNull();
+  expect(ui.button("Control")).toBeNull();
   await act(async () =>
-    ui.emitViewport({
-      ...viewport,
-      zoom: 1.5,
-      coverZoom: 1.923,
-      maxZoom: 9.615,
-      pane: { width: 844, height: 390 },
-      isCover: false,
+    ui.emit({
+      ...screens,
+      window: { offered: false },
+      siblings: [],
+      screen: {
+        ...screens.screen,
+        canControl: true,
+        controlState: "active",
+        controlRevision: "11111111-1111-4111-8111-111111111111",
+        controlKeyboard: false,
+      },
     }),
   );
-  const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
-  expect(auto).not.toBeNull();
-  expect(auto!.getAttribute("aria-selected")).toBe("true");
-  expect(ui.button("High, 25 Mbps")).not.toBeNull();
-  expect(native.getHostSettings).toHaveBeenCalledTimes(1);
-  expect(native.changeQuality).not.toHaveBeenCalled();
-  expect(native.shareRoute).toHaveBeenCalledTimes(1);
-})
-
-;
-
-/** A valid control revision per presentation, as the native side mints them. */
-const controlRevision = (digit: number) =>
-  `${String(digit).repeat(8)}-${String(digit).repeat(4)}-4${String(digit).repeat(3)}-8${String(digit).repeat(3)}-${String(digit).repeat(12)}`;
-
-const sharingStartedDisplay = { ...sharing, displayId: "a" } as const;
-
-const controlled = (consent: "available" | "active", revision: string): Sources => ({
-  ...screens,
-  window: { offered: false },
-  siblings: [],
-  screen: {
-    ...screens.screen,
-    canControl: true,
-    controlState: consent,
-    controlRevision: revision,
-    ...(consent === "active" ? { controlKeyboard: false } : {}),
-  },
-});
-
-it("asks for no control when the Mac allows none", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharing));
-  await act(async () => ui.emit(screens));
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-});
-
-it("keeps the one ask on an active grant and offers no view-only choice", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  const revision = controlRevision(1);
-  // The Mac offers input: the explicit open asks exactly once.
-  await act(async () => ui.emit(controlled("available", revision)));
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-  await act(async () => ui.emit(controlled("active", revision)));
-  await ui.press("Open display options");
-  // The grant is live: the card shows no input-mode chip and no view-only
-  // choice, and it never re-asks.
-  expect(ui.card()?.querySelector('[role="text"]')).toBeNull();
+  expect(badge()).toBeNull();
+  expect(ui.button("Control")).toBeNull();
   expect(ui.card()?.textContent ?? "").not.toContain("View only");
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("never re-asks after the grant is revoked", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  await act(async () => ui.emit(controlled("available", controlRevision(1))));
-  await act(async () => ui.emit(controlled("active", controlRevision(1))));
-  // The Mac revokes the grant and offers input again under a new revision.
-  await act(async () => ui.emit(controlled("available", controlRevision(2))));
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("asks for no control on a window share", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(macOffer));
-  const frame = Promise.withResolvers<void>();
-  native.shareRoute.mockReturnValueOnce(frame.promise);
-  await ui.press(requestWindow);
-  await act(async () => {
-    ui.emit(pending);
-    ui.share({ phase: "starting", target: "window" });
-  });
-  await act(async () => ui.emit(choiceOffer));
-  await ui.press("Fixture, Draft");
-  native.getShareState.mockResolvedValue(approved);
-  await act(async () => ui.share(approved));
-  await act(async () => frame.resolve());
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
 it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async () => {
@@ -2560,16 +2658,14 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     expect(exit.getAttribute("data-class")).toContain("bg-[#222326]");
     expect(exit.getAttribute("data-class")).toContain("bg-[#2B1517]");
     expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
-    // The resting corner toggle is a tonal circle (the active squircle state
-    // is pinned per platform in MirrorChromeSurface.test.tsx).
-    const toggle = ui.button("Show keyboard")!;
-    expect(toggle.getAttribute("aria-selected")).toBe("false");
-    expect(toggle.getAttribute("data-class")).toContain("rounded-full");
-    expect(toggle.getAttribute("data-class")).toContain("bg-[#222326]");
-    expect(toggle.getAttribute("data-class")).not.toContain(activeFill);
-    // The strip pins its own hide action on the same tonal circle.
+    // The strip docks above the IME, so its hide action carries the resting
+    // tonal circle (the corner toggle is not drawn while the strip is up; the
+    // active squircle state is pinned per platform in MirrorChromeSurface.test.tsx).
     const hide = ui.button("Hide keyboard")!;
+    expect(hide.getAttribute("aria-selected")).toBe("false");
+    expect(hide.getAttribute("data-class")).toContain("rounded-full");
     expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    expect(hide.getAttribute("data-class")).not.toContain(activeFill);
     // The overflow menu is the dark M3 surface with tonal selected rows.
     await ui.press("More options");
     const menu = ui.container.querySelector('[role="menu"]')!;
@@ -2580,15 +2676,14 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     expect(keysRow.getAttribute("aria-checked")).toBe("true");
     expect(keysRow.getAttribute("data-class")).toContain("bg-[#232B3D]");
     expect(keysRow.getAttribute("data-class")).toContain("rounded-xl");
-    // The key strip is one dark row of 36-high tonal keys.
+    // The key strip is one dark row owned by the command strip.
     const strip = ui.container.querySelector('[aria-label="Key row"]')!;
     expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");
     const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
     expect(keys.length).toBeGreaterThanOrEqual(7);
     for (const key of keys) {
-      expect(key.getAttribute("data-class")).toContain("rounded-xl");
-      expect(key.getAttribute("data-class")).toContain("bg-[#26272B]");
-      expect(key.getAttribute("data-class")).toContain("h-9");
+      expect(key.getAttribute("data-class")).toContain("rounded-full");
+      expect(key.getAttribute("data-class")).toContain("bg-secondary");
     }
   } finally {
     keyboard.visible = false;

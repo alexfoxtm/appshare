@@ -15,6 +15,7 @@ import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts
 
 const backHandlers = vi.hoisted(() => [] as Array<() => boolean>);
 
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
   View: ({
@@ -126,8 +127,14 @@ const settings: HostSettings = {
   stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
   away: null,
   pinnedBitrate: null,
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
   pendingBitrate: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
   presets: [4_000_000, 15_000_000, 25_000_000],
+  maxFPSChoices: [30, 60],
+  captureScaleChoices: [1, 2],
 };
 
 /** Every prop the stage can pass, so each test can drop or override one. */
@@ -136,6 +143,8 @@ function fullProps(
 ): ComponentProps<typeof MirrorOverflowMenu> {
   return {
     rect: { x: 90, y: 56, width: 280, height: 440 },
+    page: "root",
+    onPage: vi.fn(),
     onClose: vi.fn(),
     display: { name: "Studio Display 2", onOpen: vi.fn() },
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
@@ -161,10 +170,28 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
+  // The stage owns the open page now: the harness echoes onPage back as a
+  // prop, exactly as MirrorStage does.
+  let page: ComponentProps<typeof MirrorOverflowMenu>["page"] = "root";
+  let last: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {};
+  const render = async (overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {}) => {
+    last = overrides;
+    await act(async () =>
+      root.render(
+        <MirrorOverflowMenu
+          {...fullProps({
+            page,
+            onPage: (next) => {
+              page = next;
+            },
+            ...overrides,
+          })}
+        />,
+      ),
+    );
+  };
   return {
-    async render(overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {}) {
-      await act(async () => root.render(<MirrorOverflowMenu {...fullProps(overrides)} />));
-    },
+    render,
     rows() {
       return [...container.querySelectorAll<HTMLButtonElement>("button[aria-label]")];
     },
@@ -182,11 +209,8 @@ function setup() {
     },
     async press(label: string) {
       await act(async () => this.row(label)!.click());
-    },
-    async hardwareBack() {
-      await act(async () => {
-        backHandlers.at(-1)?.();
-      });
+      // The stage echoes the new page back down as a prop.
+      await render(last);
     },
     text() {
       return container.textContent ?? "";
@@ -264,15 +288,6 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
     expect(ui.row("Display")).toBeNull();
     await ui.press("Back");
     expect(ui.row("Display")).not.toBeNull();
-
-    // Hardware Back: one level per press, then the dropdown closes.
-    await ui.press("Scaling");
-    expect(ui.row("Fit screen")).not.toBeNull();
-    await ui.hardwareBack();
-    expect(ui.row("Display")).not.toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
-    await ui.hardwareBack();
-    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }

@@ -51,16 +51,11 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type {
-  HostSettings,
-  QualityField,
-  Sources,
-  Spaces,
-  WindowOffer,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { Sources, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
-import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
+
+const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -76,13 +71,6 @@ export function MirrorDisplayPopover(props: {
   readonly rememberedDisplayId?: string;
   readonly currentWindowLabel: string | null;
   readonly unavailableNotice: string | null;
-  /**
-   * The split setting lives in the overflow menu now; the picker keeps
-   * accepting the pair so the stage's props stay one stable API.
-   */
-  readonly showSplitToggle: boolean;
-  readonly splitAtFold: boolean;
-  readonly onSplitChange: (value: boolean) => void;
   /** While an action is in flight the rows refuse new taps (no stacking). */
   readonly disabled: boolean;
   /**
@@ -92,37 +80,6 @@ export function MirrorDisplayPopover(props: {
    * and a superseded `ready` row must not stay tappable.
    */
   readonly liveOffer?: WindowOffer;
-  /**
-   * The host's Spaces offer for the shown display and the native capability
-   * to select one. Rendered from the overflow menu; accepted here so the
-   * stage keeps one props object.
-   */
-  readonly spaces?: Spaces;
-  readonly canSelectSpaces?: boolean;
-  /** Opaque native ownership identity; never the control grant itself. */
-  readonly spacesOwnership?: string;
-  /** Stream quality, rendered from the overflow menu. */
-  readonly quality?: {
-    readonly settings: HostSettings | null;
-    readonly busy: boolean;
-    readonly note: string | null;
-    readonly change: (bitrate: number | null) => Promise<unknown>;
-    /** Whether this build can change one field at a time (frame rate, resolution). */
-    readonly fields?: boolean;
-    /** One row's change; null returns that field to Auto. */
-    readonly changeField?: (field: QualityField, value: number | null) => Promise<unknown>;
-    /** This device's remembered pick per row, a preselection only. */
-    readonly remembered?: MirrorQualityMemory;
-  };
-  /** Owner-bound handoff for a captured selection; no input is sent here. */
-  readonly onSelectSpace?: (
-    request: MirrorSpaceRequest,
-  ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
-  /** The compact key row, rendered from the overflow menu / key strip. */
-  readonly keys?: {
-    readonly disabled: boolean;
-    readonly onPress: (usage: number) => void;
-  };
   readonly onShareScreen: (displayId?: string, label?: string) => void;
   readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
@@ -498,6 +455,23 @@ export function MirrorDisplayPopover(props: {
           props.cardStyle,
         ]}
       >
+        <View className="gap-2 pl-5 pr-2 pt-2">
+          <View className="flex-row items-center justify-between gap-3">
+            <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
+              Display
+            </AppText>
+            {/* Dismissal is not cancellation: this stays enabled while a share
+                action is in flight, exactly like the scrim behind it. */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close display options"
+              onPress={props.onClose}
+              className={`items-center justify-center rounded-full ${HIT_TARGET}`}
+            >
+              <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
+            </Pressable>
+          </View>
+        </View>
         <ScrollView
           ref={scrollRef}
           showsVerticalScrollIndicator
@@ -518,17 +492,115 @@ export function MirrorDisplayPopover(props: {
                   {screenRows}
                 </View>
               ) : null}
-              {screenRows.length > 0 && windowRows.length > 0 ? (
-                <View
-                  accessibilityElementsHidden
-                  importantForAccessibility="no-hide-descendants"
-                  className="mx-3 my-1 h-px bg-border"
-                />
+
+              {props.onRequestWindow ? (
+                <RowPressable
+                  accessibilityRole="button"
+                  accessibilityLabel={requestWindowLabel}
+                  disabled={props.disabled}
+                  onPress={props.onRequestWindow}
+                  className="min-h-[48px] items-center justify-center rounded-2xl border border-border px-4 py-3"
+                >
+                  <AppText className="text-center text-base font-t3-medium text-foreground">
+                    {requestWindowLabel}
+                  </AppText>
+                </RowPressable>
               ) : null}
-              {windowRows.length > 0 ? (
-                <View>
-                  {sectionLabel(gt`Window`)}
-                  {windowRows}
+
+              {showWindowSection ? (
+                <View className="gap-2">
+                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
+                    {gt`Window`}
+                  </AppText>
+                  {props.currentWindowLabel ? (
+                    <View className="rounded-2xl bg-secondary px-4 py-3">
+                      <AppText
+                        numberOfLines={1}
+                        className="text-base font-t3-medium text-secondary-foreground"
+                      >
+                        {props.currentWindowLabel}
+                      </AppText>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+              {windowOffered || liveWindowOffer !== undefined ? (
+                <View className="gap-2">
+                  {windowNotice ? (
+                    <AppText className="px-2 py-1 text-xs text-foreground-muted">
+                      {windowNotice}
+                    </AppText>
+                  ) : null}
+                  {props.sources.siblings.map((sibling) => (
+                    <RowPressable
+                      key={sibling.windowId}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
+                      disabled={props.disabled}
+                      onPress={() => props.onShareWindowId(sibling.windowId)}
+                      className="rounded-2xl bg-secondary px-4 py-3"
+                    >
+                      <AppText
+                        numberOfLines={1}
+                        className="text-base text-secondary-foreground"
+                      >{`${sibling.app} — ${sibling.title}`}</AppText>
+                    </RowPressable>
+                  ))}
+                  {inlineOffer !== null ? (
+                    inlineOffer.choices.map((choice) => (
+                      <RowPressable
+                        key={`${inlineOffer.offerId}:${choice.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
+                        disabled={props.disabled}
+                        onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
+                        className="rounded-2xl bg-secondary px-4 py-3"
+                      >
+                        <View className="gap-0.5">
+                          <AppText className="text-base font-t3-medium text-secondary-foreground">
+                            {choice.title}
+                          </AppText>
+                          <AppText className="text-xs text-foreground-muted">
+                            {[choice.app, choice.detail].filter(Boolean).join(" · ")}
+                          </AppText>
+                        </View>
+                      </RowPressable>
+                    ))
+                  ) : (
+                    <>
+                      {liveWindowOffer === undefined ||
+                      liveWindowOffer.phase === "pending" ||
+                      liveWindowOffer.phase === "available" ? (
+                        <View className="flex-row items-center gap-2 px-2 py-3">
+                          <ActivityIndicator accessibilityLabel="Loading windows" />
+                          <AppText className="text-sm text-foreground-muted">
+                            {gt`Loading windows…`}
+                          </AppText>
+                        </View>
+                      ) : liveWindowOffer.phase === "denied" ? (
+                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
+                          {gt`The Mac did not allow window sharing.`}
+                        </AppText>
+                      ) : (
+                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
+                          {gt`No windows are available.`}
+                        </AppText>
+                      )}
+                      <RowPressable
+                        ref={shareWindowRowRef}
+                        accessibilityRole="button"
+                        accessibilityLabel="Share a window"
+                        accessibilityHint="Opens the window chooser"
+                        disabled={props.disabled}
+                        onPress={openChooser}
+                        className="items-center rounded-2xl border border-border px-4 py-3"
+                      >
+                        <AppText className="text-base font-t3-medium text-foreground">
+                          Share a window…
+                        </AppText>
+                      </RowPressable>
+                    </>
+                  )}
                 </View>
               ) : null}
             </View>

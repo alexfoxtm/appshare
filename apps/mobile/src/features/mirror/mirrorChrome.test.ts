@@ -176,7 +176,8 @@ describe("reserved bands and picture slot", () => {
     const chrome = deriveMirrorChrome(base({ keyboardReservedHeight: 300 }));
     expect(chrome.keysStrip).toEqual({ x: 0, y: 544 - 48, width: 712, height: 48 });
     expect(chrome.content.y + chrome.content.height).toBe(544 - 48 - 4);
-    expect(chrome.keyboardButton).toEqual({ x: 652, y: 496, width: 48, height: 48 });
+    // The strip's pinned hide button is the one Hide action: no corner copy.
+    expect(chrome.keyboardButton).toBeNull();
   });
 
   test("keys toggled on with the IME closed: the strip is the corner band", () => {
@@ -219,8 +220,10 @@ describe("reserved bands and picture slot", () => {
 });
 
 describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
-  const ipad = (window: { width: number; height: number }, safeArea: MirrorChromeInput["safeArea"]) =>
-    deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null }));
+  const ipad = (
+    window: { width: number; height: number },
+    safeArea: MirrorChromeInput["safeArea"],
+  ) => deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null }));
 
   test.each([
     {

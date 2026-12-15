@@ -88,12 +88,14 @@ import {
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
 import {
   MirrorCornerButtons,
+  MirrorDismissLayer,
   MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
   MirrorTopBar,
 } from "./MirrorChromeSurface";
-import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
+import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
+import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
@@ -262,6 +264,8 @@ export function MirrorStage(props: {
   /** The anchored help sheet and overflow menu; never centered. */
   const [helpOpen, setHelpOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  /** The overflow's open submenu page, owned here so hardware Back pops it. */
+  const [menuPage, setMenuPage] = useState<MirrorMenuPage>("root");
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
 
@@ -504,13 +508,18 @@ export function MirrorStage(props: {
       ? undefined
       : {
           disabled: keyControl.disabled,
-          onPress: (usage: number) => {
+          onPress: (usage: number, modifiers: MirrorModifierBits) => {
             if (!props.isRouteActive()) return;
-            void keyControl.send(usage).then((message) => {
+            void keyControl.send(usage, modifiers).then((message) => {
               if (message !== null) setNotice(message);
             });
           },
         };
+  // `?` folds into the overflow only when the bar is too narrow (or the Duo
+  // rail too short); the overflow Help row exists exactly in that case.
+  const helpButtonVisible = railChrome.vertical
+    ? railChrome.duoRail !== null && railChrome.duoRail.height >= 280
+    : width >= 360;
   const displayAnchor: MirrorRect =
     railChrome.vertical && railChrome.duoRail !== null
       ? {
@@ -568,6 +577,13 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
+  // Anchored menus never extend behind the IME or its accessory strip.
+  const chromeBottom = Math.min(
+    height - insets.bottom,
+    railChrome.keysStrip !== null
+      ? railChrome.keysStrip.y - 8
+      : height - Math.max(0, keyboardReservedHeight),
+  );
   const overflowRect: MirrorRect = {
     x: Math.max(
       insets.left + 12,
@@ -580,12 +596,15 @@ export function MirrorStage(props: {
     width: menuWidth,
     height: Math.max(
       0,
-      Math.min(440, height - overflowAnchor.y - overflowAnchor.height - 8 - insets.bottom - 16),
+      Math.min(440, chromeBottom - overflowAnchor.y - overflowAnchor.height - 8 - 16),
     ),
   };
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
+  // Any open dropdown owns the screen: the mirrored view must not see a touch
+  // even if a platform draws a native surface above the dismiss layer.
+  const dropdownOpen = popoverOpen || overflowOpen || helpOpen;
   const controlsColumn = railChrome.vertical;
   const backLabel = gt`Back`;
   const disconnectLabel = resolve(msg("Disconnect"));
@@ -948,6 +967,31 @@ export function MirrorStage(props: {
     return () => subscription.remove();
   }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
 
+  /** Outside tap and Back share one rule: pop a submenu, then close. */
+  const dismissOverflow = () => {
+    if (menuPage !== "root") setMenuPage("root");
+    else setOverflowOpen(false);
+  };
+
+  // Android hardware Back pops one overflow submenu level before closing the
+  // anchored surface, and closes the help sheet first.
+  useEffect(() => {
+    if (!overflowOpen && !helpOpen) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (helpOpen) {
+        setHelpOpen(false);
+        return true;
+      }
+      if (menuPage !== "root") {
+        setMenuPage("root");
+        return true;
+      }
+      setOverflowOpen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [overflowOpen, helpOpen, menuPage]);
+
   const interact = () => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   };
@@ -1249,8 +1293,11 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => setOverflowOpen(true)}
-              helpVisible={railChrome.duoRail.height >= 280}
+              onOverflow={() => {
+                setMenuPage("root");
+                setOverflowOpen(true);
+              }}
+              helpVisible={helpButtonVisible}
               keyboard={keyboardControl ?? null}
             />
           ) : railChrome.topBar !== null ? (
@@ -1262,8 +1309,11 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => setOverflowOpen(true)}
-              helpVisible={width >= 360}
+              onOverflow={() => {
+                setMenuPage("root");
+                setOverflowOpen(true);
+              }}
+              helpVisible={helpButtonVisible}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
             />
           ) : null
@@ -1303,74 +1353,87 @@ export function MirrorStage(props: {
             mode={inputModeControl?.mode ?? "directTouch"}
             window={{ width, height }}
             safeArea={insets}
+            bottomBound={chromeBottom}
             onClose={() => setHelpOpen(false)}
           />
         ) : null}
 
         {overflowOpen ? (
-          <MirrorOverflowMenu
-            rect={overflowRect}
-            onClose={() => setOverflowOpen(false)}
-            display={{ name: displayName, onOpen: onOpenDisplay }}
-            input={
-              inputModeControl
-                ? {
-                    mode: inputModeControl.mode,
-                    enabled: !inputModeControl.disabled,
-                    onChange: inputModeControl.onSelect,
+          <>
+            {/* Sighted taps dismiss one level; Back pops the same way. */}
+            <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={dismissOverflow} />
+            <MirrorOverflowMenu
+              rect={overflowRect}
+              page={menuPage}
+              onPage={setMenuPage}
+              onClose={() => setOverflowOpen(false)}
+              display={{ name: displayName, onOpen: onOpenDisplay }}
+              input={
+                inputModeControl
+                  ? {
+                      mode: inputModeControl.mode,
+                      enabled: !inputModeControl.disabled,
+                      onChange: inputModeControl.onSelect,
+                    }
+                  : undefined
+              }
+              scaling={{
+                mode: zoom.mode,
+                fitLabel: zoom.fitLabel,
+                fillDisabled: !zoom.fillAvailable,
+                enabled: zoom.available,
+                onSelect: selectZoomMode,
+                onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
+              }}
+              quality={{
+                settings: session.quality.settings,
+                busy: session.quality.busy,
+                disabled: session.acting || session.disconnecting,
+                note: session.quality.note,
+                onChange: session.quality.change,
+                fields: session.quality.fields,
+                changeField: async (field, value) => {
+                  const answer = await session.quality.changeField(field, value);
+                  if (answer?.applied && field !== "bitrate") {
+                    props.onRememberQuality?.(props.macId, field, value);
                   }
-                : undefined
-            }
-            scaling={{
-              mode: zoom.mode,
-              fitLabel: zoom.fitLabel,
-              fillDisabled: !zoom.fillAvailable,
-              enabled: zoom.available,
-              onSelect: selectZoomMode,
-              onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
-            }}
-            quality={{
-              ...session.quality,
-              disabled: session.acting || session.disconnecting,
-              onChange: session.quality.change,
-              remembered: props.rememberedQuality,
-              changeField: async (field, value) => {
-                const answer = await session.quality.changeField(field, value);
-                if (answer?.applied && field !== "bitrate") {
-                  props.onRememberQuality?.(props.macId, field, value);
-                }
-                return answer;
-              },
-            }}
-            frameRate={{
-              value: mirrorFrameRate,
-              disabled: session.share?.phase === "sharing" && session.share.target === "window",
-              onChange: setMirrorFrameRate,
-            }}
-            keys={{
-              open: keysOpen || keyboardVisible,
-              available: keyControl !== null,
-              onToggle: () => setKeysOpen((open) => !open),
-            }}
-            spaces={
-              capsuleSpacesControl
-                ? {
-                    value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
-                    row: (
-                      <MirrorSpacesRow
-                        spaces={session.sources.screen.spaces}
-                        canSelect={session.sources.screen.canSelectSpaces}
-                        ownership={spacesOwnership}
-                        onSelect={props.onSelectSpace}
-                        availableWidth={Math.max(0, menuWidth - 24)}
-                      />
-                    ),
-                  }
-                : null
-            }
-            split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
-            help={() => setHelpOpen(true)}
-          />
+                },
+                remembered: props.rememberedQuality,
+              }}
+              frameRate={{
+                value: mirrorFrameRate,
+                disabled: session.share?.phase === "sharing" && session.share.target === "window",
+                onChange: setMirrorFrameRate,
+              }}
+              keys={{
+                open: keysOpen || keyboardVisible,
+                available: keyControl !== null,
+                onToggle: () => {
+                  setKeysOpen((open) => !open);
+                  // Spec §5.2: a direct toggle row dismisses the menu.
+                  setOverflowOpen(false);
+                },
+              }}
+              spaces={
+                capsuleSpacesControl
+                  ? {
+                      value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
+                      row: (
+                        <MirrorSpacesRow
+                          spaces={session.sources.screen.spaces}
+                          canSelect={session.sources.screen.canSelectSpaces}
+                          ownership={spacesOwnership}
+                          onSelect={props.onSelectSpace}
+                          availableWidth={Math.max(0, menuWidth - 24)}
+                        />
+                      ),
+                    }
+                  : null
+              }
+              split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
+              help={helpButtonVisible ? null : () => setHelpOpen(true)}
+            />
+          </>
         ) : null}
 
         {bannerText !== null && railChrome.banner !== null ? (
@@ -1425,16 +1488,12 @@ export function MirrorStage(props: {
         {popoverOpen && showChrome && panelReachable && opening !== null ? (
           <>
             {/* The card head owns the one close in the reading order; the
-                scrim stays for sighted taps but leaves the accessibility tree. */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close display options"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              onPress={() => {
+                dismiss layer stays for sighted taps but leaves the tree. */}
+            <MirrorDismissLayer
+              testID="mirror-display-scrim"
+              onDismiss={() => {
                 if (opening !== null) closePopover(opening);
               }}
-              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
             />
             <MirrorDisplayPopover
               key={opening.id}
@@ -1446,9 +1505,6 @@ export function MirrorStage(props: {
               rememberedDisplayId={props.rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
-              showSplitToggle={showSplitToggle}
-              splitAtFold={splitAtFold}
-              onSplitChange={setSplitAtFold}
               disabled={
                 session.acting ||
                 session.disconnecting ||
@@ -1457,22 +1513,6 @@ export function MirrorStage(props: {
                 session.control.phase === "stopping"
               }
               liveOffer={session.sources.window.offer}
-              spaces={session.sources.screen.spaces}
-              canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
-              spacesOwnership={spacesOwnership}
-              onSelectSpace={props.onSelectSpace}
-              keys={keyRow}
-              quality={{
-                ...session.quality,
-                remembered: props.rememberedQuality,
-                changeField: async (field, value) => {
-                  const answer = await session.quality.changeField(field, value);
-                  if (answer?.applied && field !== "bitrate") {
-                    props.onRememberQuality?.(props.macId, field, value);
-                  }
-                  return answer;
-                },
-              }}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
@@ -1573,6 +1613,7 @@ export function MirrorStage(props: {
             key={zoom.key}
             ref={zoom.ref}
             startAt="fit"
+            pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
             maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
             accessible={!waitingForWindow}

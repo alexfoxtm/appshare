@@ -6,11 +6,7 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import {
-  describeCloseGuidance,
-  describeCloseReason,
-  mirrorStatusCopy,
-} from "./mirrorCopy.ts";
+import { describeCloseGuidance, describeCloseReason, mirrorStatusCopy } from "./mirrorCopy.ts";
 
 describe("describeCloseGuidance", () => {
   test("pairs guided closes with the step the route already offers", () => {

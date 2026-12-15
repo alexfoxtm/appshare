@@ -1453,15 +1453,17 @@ final class AppShareMirrorView: ExpoView {
   }
 
   /// One HID key tap (down then up) through the keyboard stroke path: the same
-  /// lease, generation and wire event a hardware key uses. False when no
-  /// stroke may start now or the usage is outside the key row's fixed set. It
-  /// changes no keyboard state and never asks the Mac for control.
-  func tapHIDKey(_ hidUsage: UInt32) -> Bool {
-    guard MirrorHID.rowUsages.contains(hidUsage) else { return false }
+  /// lease, generation and wire event a hardware key uses, carrying the sticky
+  /// modifier bits. False when no stroke may start now, the usage is outside
+  /// the command set or the modifier field is outside its mask. It changes no
+  /// keyboard state and never asks the Mac for control.
+  func tapHIDKey(_ hidUsage: UInt32, modifiers: UInt32 = 0) -> Bool {
+    guard MirrorHID.commandUsages.contains(hidUsage) else { return false }
+    guard MirrorHID.admitsModifiers(modifiers) else { return false }
     guard let stroke = session.beginKeyboardStroke(from: self, registration: callbackRegistration)
     else { return false }
-    stroke.send(.key(hidUsage: hidUsage, down: true, modifiers: 0))
-    stroke.send(.key(hidUsage: hidUsage, down: false, modifiers: 0))
+    stroke.send(.key(hidUsage: hidUsage, down: true, modifiers: modifiers))
+    stroke.send(.key(hidUsage: hidUsage, down: false, modifiers: modifiers))
     stroke.end()
     return true
   }

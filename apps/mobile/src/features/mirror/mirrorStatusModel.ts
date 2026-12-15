@@ -67,11 +67,7 @@ function waitingCauseForSources(sources: Sources | null): MirrorWaitingCause | n
   if (sources === null) return null;
   if (sources.unavailable === "macLocked") return "macLocked";
   if (sources.unavailable === "otherUserOnScreen") return "otherUser";
-  if (
-    !sources.screen.offered &&
-    !sources.window.offered &&
-    sources.window.devicePicker !== true
-  ) {
+  if (!sources.screen.offered && !sources.window.offered && sources.window.devicePicker !== true) {
     return "notOffered";
   }
   return null;

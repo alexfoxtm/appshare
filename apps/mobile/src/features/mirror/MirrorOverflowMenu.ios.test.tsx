@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
 
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => ({
   View: ({
     children,
@@ -115,8 +116,14 @@ const settings: HostSettings = {
   stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
   away: null,
   pinnedBitrate: null,
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
   pendingBitrate: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
   presets: [4_000_000, 15_000_000, 25_000_000],
+  maxFPSChoices: [30, 60],
+  captureScaleChoices: [1, 2],
 };
 
 type MenuProps = ComponentProps<typeof MirrorOverflowMenu>;
@@ -156,12 +163,9 @@ function setup() {
       await act(async () => root.render(<MirrorOverflowMenu {...baseProps(props)} />));
     },
     menu: () => container.querySelector('[role="menu"]') as HTMLElement | null,
-    rows: () =>
-      [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
+    rows: () => [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
     row: (label: string) =>
-      container.querySelector<HTMLButtonElement>(
-        `button[role="menuitem"][aria-label="${label}"]`,
-      ),
+      container.querySelector<HTMLButtonElement>(`button[role="menuitem"][aria-label="${label}"]`),
     async dispose() {
       await act(async () => root.unmount());
       container.remove();
@@ -234,11 +238,7 @@ it("marks direct toggles and submenu picks with the native checkmark state", asy
     await act(async () => ui.row("Input")!.click());
     expect(ui.row("Direct Touch")?.getAttribute("aria-checked")).toBe("false");
     expect(ui.row("Trackpad")?.getAttribute("aria-checked")).toBe("true");
-    expect(
-      ui
-        .row("Trackpad")
-        ?.querySelector('[data-symbol="checkmark"]'),
-    ).not.toBeNull();
+    expect(ui.row("Trackpad")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
   } finally {
     await ui.dispose();
   }
