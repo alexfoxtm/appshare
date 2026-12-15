@@ -16,7 +16,7 @@ In Claude Desktop, drag the vertical edge of the left sidebar horizontally to re
 
 1. On the Mac open **AppShare → Pair Device…**. On the Galaxy, iPhone Duo, or iPad choose **Add a Mac… → Scan the code** and scan the QR on the Mac display. You can also tap the Mac in the nearby list and enter its six-digit code. Once connected, choose **Full Screen Mirror**, **App Windows**, or **Terminal**. AppShare checks the selected app’s windows before sharing. The Mac must be awake and unlocked.
 2. You can also start a share from the menu-bar panel on the Mac. Select **Share Window…**, choose the receiving device and a window. View and control are on by default. Clear **Click, scroll, and edit text** to share the window without pointer and text control. **Ready to Share** means window capture is available. Tap a supported editable field in the shared window to open your device keyboard. On Galaxy, text goes into the Mac field as you type or when your keyboard commits a word, depending on the field. Keep the shared window in front on the unlocked Mac. Some Chromium and Electron editors accept only characters available with one key or Shift on the Mac’s keyboard layout. In Claude Desktop, use a fresh prompt and tap its own **Send** when ready. [Desktop editing checks](QUALIFICATION.md#desktop-app-compatibility)
-3. For live microphone input, install **AppShare Microphone** and turn on **Use device microphones** in **AppShare Settings → General** on the Mac. If you start from **Share Window…** on the Mac, enable **Use the device’s mic as AppShare Microphone**. Select **AppShare Microphone** in the shared app or enable the temporary default-input option if the app uses the Mac’s default mic. [Microphone setup](../mic/README.md)
+3. For live microphone input, install **AppShare Microphone** and turn on **Use device microphones** in **AppShare Settings → Audio** on the Mac. If you start from **Share Window…** on the Mac, enable **Use the device’s mic as AppShare Microphone**. Select **AppShare Microphone** in the shared app. For apps that use the Mac’s default mic, enable **Make AppShare Microphone the Mac’s default input while sharing** for windows you choose on a paired device, or the temporary default-input option in **Share Window…**. [Microphone setup](../mic/README.md)
 
    On Galaxy, open **Session controls → Settings** and turn on **Use this device as [app]’s microphone**. If Android asks, choose **While using the app**. That same tap enables the microphone for the selected window once permission is granted. If the microphone row offers **Choose App**, select the window again. On iPad, turn on **Share Microphone** and grant microphone access. The device starts capturing when the Mac app opens the input.
 
@@ -77,7 +77,7 @@ python3 scripts/check-product-artifacts.py --apk /path/to/AppShare.apk \
 
 On the Mac, choose the device in **AppShare Settings → iPhone & iPad** and enable **Install and
 refresh AppShare from this Mac**. A cable connection in AppShare links the viewer to the Apple
-device selected in Settings. Use **Refresh Now** once to install the viewer with update support
+device selected in Settings. Use **Install or Refresh** once to install the viewer with update support
 and sign it for that device.
 
 With the viewer connected to the paired Mac, open **Session controls → Update from your Mac**
@@ -122,4 +122,4 @@ Earlier versions offer **Unlock Mac…** for account authentication. They cannot
 
 macOS may restore the Mac’s previous locked state when the final Screen Sharing connection ends. An administrator who wants the usual local idle, sleep and manual lock rules to govern after a remote unlock can turn off `RestoreMachineState` in the system’s `com.apple.RemoteManagement` preferences. This choice applies to all Screen Sharing clients. [Screen Sharing state restoration](https://help.edovia.com/en/screens-5/troubleshooting/log-in-twice-mac/)
 
-If AppShare cannot verify the Screen Sharing connection, open the signed copy in **Applications**. In **AppShare Settings → General**, turn on **Verify screen sign-in in the background**. Approve AppShare in **System Settings → General → Login Items & Extensions** when prompted. The helper checks both ends of AppShare’s own local connection and returns a yes or no. You can turn it off in AppShare Settings.
+If AppShare cannot verify the Screen Sharing connection, open the signed copy in **Applications**. In **AppShare Settings → Connection**, turn on **Verify remote screen sign-in**. Approve AppShare in **System Settings → General → Login Items & Extensions** when prompted. The helper checks both ends of AppShare’s own local connection and returns a yes or no. You can turn it off in AppShare Settings.

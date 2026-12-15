@@ -145,6 +145,80 @@ private final class ScopedApproval {
     var task: Task<Void, Never>?
 }
 
+/// Keeps a picker's choice across a refresh: only the exact choice still present survives.
+/// The first look may preselect a sole choice; a later one never hands a vanished choice's
+/// decision, and its options, to another.
+enum PickerRetention {
+    static func retained<Value: Hashable>(_ current: Value?, choices: [Value], firstLook: Bool) -> Value? {
+        if let current, choices.contains(current) { return current }
+        guard firstLook, current == nil, choices.count == 1 else { return nil }
+        return choices[0]
+    }
+}
+
+/// The options one share may request. Everything beyond pointer control belongs to a window
+/// or a receiving device, so it is dropped when the destination changes.
+struct ScopedShareGrants {
+    var pointer = true
+    var terminal = false
+    var clipboard = false
+    var microphone = false
+    /// With the microphone: AppShare Microphone is the Mac's default input during this share (Mac-wide).
+    var defaultInput = false
+    /// The selected app's sound back to the receiving device, for voice chat.
+    var appAudio = false
+
+    mutating func resetOptional() {
+        terminal = false
+        clipboard = false
+        microphone = false
+        defaultInput = false
+        appAudio = false
+    }
+}
+
+/// The local window picker's menu text. A unique app and title keeps the compact
+/// "App — Title"; same-app windows sharing a title are numbered by window ID (stable when the
+/// catalog is reordered) and carry their size, so the Mac can tell them apart before sharing.
+enum WindowChoiceLabels {
+    struct Window: Hashable {
+        let id: UInt32
+        let app: String
+        let title: String
+        let width: Int
+        let height: Int
+    }
+
+    struct Label: Equatable {
+        let title: String
+        /// Another window of the same app has this title.
+        let ambiguous: Bool
+    }
+
+    static func displayTitle(_ title: String) -> String {
+        title.isEmpty ? "Untitled Window" : title
+    }
+
+    static func make(_ windows: [Window]) -> [UInt32: Label] {
+        let named = windows.map { (window: $0, title: displayTitle($0.title)) }
+        var counts: [String: Int] = [:]
+        for entry in named { counts["\(entry.window.app)\u{1F}\(entry.title)", default: 0] += 1 }
+        var labels: [UInt32: Label] = [:]
+        for entry in named {
+            let collision = counts["\(entry.window.app)\u{1F}\(entry.title)", default: 0] > 1
+            var title = "\(entry.window.app) — \(entry.title)"
+            if collision {
+                if entry.window.width > 0, entry.window.height > 0 {
+                    title += " · \(entry.window.width)×\(entry.window.height)"
+                }
+                title += " (#\(entry.window.id))"
+            }
+            labels[entry.window.id] = Label(title: title, ambiguous: collision)
+        }
+        return labels
+    }
+}
+
 private struct ScopedSharePicker: View {
     let coordinator: StreamCoordinator
     let approval: ScopedApproval
@@ -156,12 +230,28 @@ private struct ScopedSharePicker: View {
     @State private var grants = ScopedShareGrants()
     @State private var working = false
     @State private var failed = false
+    /// Whether a recipient list has been read; only the first may preselect a sole device.
+    @State private var loadedRecipients = false
     /// The live capture check the last Refresh ran (StreamCoordinator.scopedWindowsCheckingAccess).
     @State private var readiness: CaptureReadiness = .unchecked
 
     private var selectedWindow: ScopedWindowChoice? { windows.first { $0.id == windowID } }
     private var selectedRecipient: ScopedRecipientChoice? { recipients.first { $0.id == recipientID } }
     private var terminalWindow: Bool { selectedWindow?.info.bundleID == "com.googlecode.iterm2" }
+    private var windowLabels: [UInt32: WindowChoiceLabels.Label] {
+        WindowChoiceLabels.make(windows.map {
+            WindowChoiceLabels.Window(id: $0.id, app: $0.info.appName, title: $0.info.title,
+                                      width: $0.info.width, height: $0.info.height)
+        })
+    }
+    /// A deliberate destination change drops the options the old device allowed.
+    private var recipientSelection: Binding<ObjectIdentifier?> {
+        Binding(get: { recipientID }, set: { picked in
+            guard picked != recipientID else { return }
+            grants.resetOptional()
+            recipientID = picked
+        })
+    }
 
     var body: some View {
         ScopedShareLayout(readyToShare: selectedWindow != nil && selectedRecipient != nil,
@@ -174,13 +264,21 @@ private struct ScopedSharePicker: View {
                           failure: failed ? coordinator.scopedWindowNote ?? "The window or device became unavailable. Refresh and check the selections." : nil,
                           refresh: { Task { await refresh() } },
                           cancel: { approval.task?.cancel(); close() }, share: share) {
-            AppSharePopUp(placeholder: "Choose a window",
-                          choices: windows.map { .init(value: $0.id, title: label(for: $0), iconURL: $0.applicationURL) },
-                          selection: $windowID)
+            VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
+                AppSharePopUp(placeholder: "Choose a window",
+                              choices: windows.map { .init(value: $0.id, title: label(for: $0), iconURL: $0.applicationURL) },
+                              selection: $windowID)
+                if let chosen = selectedWindow, windowLabels[chosen.id]?.ambiguous == true {
+                    Text(verbatim: label(for: chosen))
+                        .font(.caption)
+                        .foregroundStyle(AppShareAppearance.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         } recipient: {
             AppSharePopUp(placeholder: "Choose a paired device",
                           choices: recipients.map { .init(value: $0.id, title: $0.label) },
-                          selection: $recipientID)
+                          selection: recipientSelection)
         }
         .task { await refresh() }
         .onDisappear { approval.task?.cancel() }
@@ -212,27 +310,21 @@ private struct ScopedSharePicker: View {
         readiness = checked.readiness
         windows = checked.windows
         recipients = coordinator.scopedRecipients
-        if selectedWindow == nil { windowID = nil }
-        if selectedRecipient == nil { recipientID = recipients.count == 1 ? recipients[0].id : nil }
+        windowID = PickerRetention.retained(windowID, choices: windows.map(\.id), firstLook: false)
+        let firstLook = !loadedRecipients
+        loadedRecipients = true
+        let kept = PickerRetention.retained(recipientID, choices: recipients.map(\.id), firstLook: firstLook)
+        if kept != recipientID {
+            grants.resetOptional()
+            recipientID = kept
+        }
         working = false
     }
 
     private func label(for choice: ScopedWindowChoice) -> String {
-        let title = choice.info.title.isEmpty ? "Untitled Window" : choice.info.title
-        return "\(choice.info.appName) — \(title)"
+        windowLabels[choice.id]?.title
+            ?? "\(choice.info.appName) — \(WindowChoiceLabels.displayTitle(choice.info.title))"
     }
-}
-
-
-private struct ScopedShareGrants {
-    var pointer = true
-    var terminal = false
-    var clipboard = false
-    var microphone = false
-    /// With the microphone: AppShare Microphone is the Mac's default input during this share (Mac-wide).
-    var defaultInput = false
-    /// The selected app's sound back to the receiving device, for voice chat.
-    var appAudio = false
 }
 
 private struct ScopedShareLayout<Source: View, Recipient: View>: View {

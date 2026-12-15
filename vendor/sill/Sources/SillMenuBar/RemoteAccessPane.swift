@@ -20,7 +20,8 @@ struct LiveRemoteAccessPane: View {
                              setAddressName: { settings.remoteAddressName = $0 },
                              showDevices: { model.showSettings?(.devices) }),
                          addressRoutingAllowed: !AppModel.isAppShare,
-                         networkSection: model.showsTailscale ? networkSection : nil)
+                         networkSection: model.showsTailscale ? networkSection : nil,
+                         desktopMode: model.localDesktopMode)
     }
 
     private var networkSection: AppShareNetworkSettingsSection {
@@ -118,6 +119,9 @@ struct RemoteAccessPane: View {
     let actions: Actions
     var addressRoutingAllowed = true
     var networkSection: AppShareNetworkSettingsSection?
+    /// Full Desktop Mode: AppShare Network sign-in and the remote routes are unavailable; local
+    /// pairing still works.
+    var desktopMode = false
 
     @State private var editingPort = false
     @State private var portText = ""
@@ -133,7 +137,13 @@ struct RemoteAccessPane: View {
 
     var body: some View {
         Form {
-            if let networkSection { networkSection }
+            if let networkSection {
+                networkSection
+            } else if desktopMode {
+                Section {
+                    Footnote("Local network only. Choose Return to Window Sharing in the AppShare menu to use AppShare Network, Terminal or Virtual Desktop.")
+                }
+            }
             if addressRoutingAllowed {
                 Section {
                     Toggle("Remote access", isOn: $remoteAccess)
@@ -309,7 +319,9 @@ struct RemoteAccessPane: View {
                 }
             }
         } footer: {
-            if addressRoutingAllowed {
+            if desktopMode {
+                Footnote("Paired devices connect on your local network in Full Desktop Mode.")
+            } else if addressRoutingAllowed {
                 Footnote("The devices you pair in Devices can connect from afar while Remote Access is on.")
             } else {
                 Footnote("Paired devices connect on your local network or over AppShare Network when signed in.")

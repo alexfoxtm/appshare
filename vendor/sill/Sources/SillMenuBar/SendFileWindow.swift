@@ -70,10 +70,14 @@ final class SendFileController: NSObject, NSWindowDelegate {
 
     private func openFilePanel(for recipient: ScopedRecipientChoice, coordinator: StreamCoordinator,
                                onStarted: @escaping () -> Void) {
-        let shortName = StatusText.shortName(recipient.label.components(separatedBy: " · ").first ?? recipient.label)
+        let parts = recipient.label.components(separatedBy: " · ")
+        let name = StatusText.shortName(parts.first ?? recipient.label)
+        let detail = parts.dropFirst().joined(separator: " · ")
         let panel = NSOpenPanel()
         panel.title = "Send File"
-        panel.message = "Choose a file (up to 100 MB) to send to \(shortName)."
+        panel.message = detail.isEmpty
+            ? "Choose a file (up to 100 MB) to send to \(name)."
+            : "Choose a file (up to 100 MB) to send to \(name) (\(detail))."
         panel.prompt = "Send"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -100,6 +104,8 @@ private struct SendFileRecipientPicker: View {
 
     @State private var recipients: [ScopedRecipientChoice] = []
     @State private var selectedID: ObjectIdentifier?
+    /// Whether a list has been read; only the first may preselect a sole device.
+    @State private var loaded = false
 
     private var selectedRecipient: ScopedRecipientChoice? {
         recipients.first { $0.id == selectedID }
@@ -168,8 +174,8 @@ private struct SendFileRecipientPicker: View {
 
     private func refresh() {
         recipients = coordinator.fileTransferRecipients
-        if selectedRecipient == nil {
-            selectedID = recipients.first?.id
-        }
+        let firstLook = !loaded
+        loaded = true
+        selectedID = PickerRetention.retained(selectedID, choices: recipients.map(\.id), firstLook: firstLook)
     }
 }

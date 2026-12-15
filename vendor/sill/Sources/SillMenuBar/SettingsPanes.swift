@@ -274,6 +274,11 @@ private struct SharingPane: View {
 
     var body: some View {
         Form {
+            if model.localDesktopMode {
+                Section {
+                    Footnote("Local network only. Choose Return to Window Sharing in the AppShare menu to use AppShare Network, Terminal or Virtual Desktop.")
+                }
+            }
             // The clipboard both ways (HostClipboard): at once, no restart. Each device has its own
             // switch too. macOS's answer is read with the permissions (once a second while this pane
             // shows, and when Sill becomes active), never in a preview.
@@ -285,7 +290,7 @@ private struct SharingPane: View {
                 Section {
                     Toggle("Allow Terminal on paired devices", isOn: Binding(
                         get: { settings.allowMacTerminal }, set: { model.setMacTerminalAllowed($0) }))
-                        .disabled(model.terminalSettingPending)
+                        .disabled(model.terminalSettingPending || model.localDesktopMode)
                     if let problem = model.terminalSettingProblem { Warning(problem) }
                     if let hint = model.coordinator?.status.snapshot.terminalAccessHint {
                         HStack(alignment: .firstTextBaseline) {
@@ -295,15 +300,19 @@ private struct SharingPane: View {
                     }
                     if model.terminalCleanupUnconfirmed {
                         Button("Try Again") { model.setMacTerminalAllowed(false) }
-                            .disabled(model.terminalSettingPending)
+                            .disabled(model.terminalSettingPending || model.localDesktopMode)
                     }
                 } header: {
                     Text("Terminal")
                 } footer: {
-                    Footnote("Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
+                    Footnote(model.localDesktopMode
+                        ? "Unavailable in Full Desktop Mode. Return to Window Sharing to use Terminal."
+                        : "Paired devices can run shell commands as your Mac user while this Mac is unlocked. Turning this off closes their terminals.")
                 }
                 if let remote = model.remote { ReceivedFilesSection(remote: remote) }
-                VirtualDesktopSection(settings: settings, paired: model.coordinator?.status.snapshot.remote?.paired ?? [])
+                VirtualDesktopSection(settings: settings,
+                                      paired: model.coordinator?.status.snapshot.remote?.paired ?? [],
+                                      unavailable: model.localDesktopMode)
                 Section("Sudo") {
                     Text("A paired phone can approve sudo. AppShare does not type the Mac password.")
                         .font(.callout)
@@ -337,13 +346,13 @@ private struct AudioPane: View {
                     }
                 }
                 if settings.config.deviceMicrophone && AppModel.isAppShare {
-                    Toggle("Use as the shared app’s default input", isOn: $settings.pickerDefaultInput)
+                    Toggle("Make AppShare Microphone the Mac’s default input while sharing", isOn: $settings.pickerDefaultInput)
                         .padding(.leading, AppShareAppearance.checkboxTextInset)
                 }
             } header: {
                 Text("Microphone")
             } footer: {
-                Footnote("Choose AppShare Microphone in the shared app. The default-input option restores your previous Mac input when sharing ends and leaves active calls alone.")
+                Footnote("Choose AppShare Microphone in the shared app. Applies to windows chosen on a paired device. Apps using the Mac’s default input switch too. Active calls keep their input. AppShare restores the previous input when sharing ends.")
             }
             Section {
                 Toggle("Send audio (beta)", isOn: $settings.config.sendAudio)
@@ -1001,53 +1010,61 @@ private struct VirtualDesktopBundleField: View {
 private struct VirtualDesktopSection: View {
     @Bindable var settings: HostSettings
     let paired: [PairedDeviceSummary]
+    var unavailable = false
 
     var body: some View {
         let approval = settings.virtualDesktopApproval
         Section {
-            Toggle("Virtual Desktop for one paired device", isOn: Binding(
-                get: { settings.virtualDesktopApproval.enabled },
-                set: { on in
-                    var next = settings.virtualDesktopApproval
-                    next.enabled = on
-                    settings.virtualDesktopApproval = next
-                }))
-            Picker("Device", selection: Binding(
-                get: { settings.virtualDesktopApproval.recipient },
-                set: { recipient in
-                    var next = settings.virtualDesktopApproval
-                    next.recipient = recipient
-                    settings.virtualDesktopApproval = next
-                })) {
-                Text("None").tag("")
-                ForEach(paired) { device in
-                    Text(device.name).tag(device.id)
+            Group {
+                Toggle("Virtual Desktop for one paired device", isOn: Binding(
+                    get: { settings.virtualDesktopApproval.enabled },
+                    set: { on in
+                        var next = settings.virtualDesktopApproval
+                        next.enabled = on
+                        settings.virtualDesktopApproval = next
+                    }))
+                Picker("Device", selection: Binding(
+                    get: { settings.virtualDesktopApproval.recipient },
+                    set: { recipient in
+                        var next = settings.virtualDesktopApproval
+                        next.recipient = recipient
+                        settings.virtualDesktopApproval = next
+                    })) {
+                    Text("None").tag("")
+                    ForEach(paired) { device in
+                        Text(device.name).tag(device.id)
+                    }
+                }
+                .disabled(paired.isEmpty && approval.recipient.isEmpty)
+                VirtualDesktopBundleField(settings: settings)
+                Toggle("Also allow pointer and keyboard", isOn: Binding(
+                    get: { settings.virtualDesktopApproval.control },
+                    set: { on in
+                        var next = settings.virtualDesktopApproval
+                        next.control = on
+                        settings.virtualDesktopApproval = next
+                    }))
+                Picker("Keep the display after the session", selection: Binding(
+                    get: { settings.virtualDesktopApproval.retention.rawValue },
+                    set: { seconds in
+                        guard let retention = VirtualDesktopMode.Retention.host(seconds) else { return }
+                        var next = settings.virtualDesktopApproval
+                        next.retention = retention
+                        settings.virtualDesktopApproval = next
+                    })) {
+                    Text("5 seconds").tag(5)
+                    Text("30 seconds").tag(30)
                 }
             }
-            .disabled(paired.isEmpty && approval.recipient.isEmpty)
-            VirtualDesktopBundleField(settings: settings)
-            Toggle("Also allow pointer and keyboard", isOn: Binding(
-                get: { settings.virtualDesktopApproval.control },
-                set: { on in
-                    var next = settings.virtualDesktopApproval
-                    next.control = on
-                    settings.virtualDesktopApproval = next
-                }))
-            Picker("Keep the display after the session", selection: Binding(
-                get: { settings.virtualDesktopApproval.retention.rawValue },
-                set: { seconds in
-                    guard let retention = VirtualDesktopMode.Retention.host(seconds) else { return }
-                    var next = settings.virtualDesktopApproval
-                    next.retention = retention
-                    settings.virtualDesktopApproval = next
-                })) {
-                Text("5 seconds").tag(5)
-                Text("30 seconds").tag(30)
-            }
+            .disabled(unavailable)
         } header: {
             Text("Virtual Desktop")
         } footer: {
-            Footnote("Off until you turn it on here. The chosen device, when its app says it can, gets the apps you list on a display AppShare creates for that session. Your desktop is not used instead. Pointer and keyboard stay off unless you allow them. Stopping, disconnecting, locking, or removing the device ends the session immediately. The display itself can remain for the time you pick, with nothing shared, so its windows can move back. Another device keeps the usual one-window share.")
+            if unavailable {
+                Footnote("Unavailable in Full Desktop Mode. Return to Window Sharing to use Virtual Desktop.")
+            } else {
+                Footnote("Off until you turn it on here. The chosen device, when its app says it can, gets the apps you list on a display AppShare creates for that session. Your desktop is not used instead. Pointer and keyboard stay off unless you allow them. Stopping, disconnecting, locking, or removing the device ends the session immediately. The display itself can remain for the time you pick, with nothing shared, so its windows can move back. Another device keeps the usual one-window share.")
+            }
         }
     }
 }
