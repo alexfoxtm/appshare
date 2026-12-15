@@ -119,7 +119,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
 /// keys this contract sends as HID pairs, and refuses every clipboard action.
 final class MirrorKeyboardField: UITextField {
   var keyHandler: ((UInt32, UInt32, Bool) -> Void)?
-  private var heldKeys: [UInt32: UInt32] = [:]
+  private var partition = MirrorKeyboardPressPartition()
 
   override var canBecomeFirstResponder: Bool { true }
 
@@ -127,10 +127,8 @@ final class MirrorKeyboardField: UITextField {
   /// before the keyboard lifetime is retired, so the balance uses the same
   /// authority as the downs.
   func releaseHeldKeys() {
-    let held = heldKeys
-    heldKeys.removeAll()
-    for (usage, modifiers) in held {
-      keyHandler?(usage, modifiers, false)
+    for up in partition.releaseHeldKeys() {
+      keyHandler?(up.usage, up.modifiers, false)
     }
   }
 
@@ -156,44 +154,46 @@ final class MirrorKeyboardField: UITextField {
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    var handled = false
-    for press in presses {
-      guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else { continue }
-      let modifiers = MirrorHID.modifiers(key.modifierFlags)
-      heldKeys[usage] = modifiers
-      keyHandler?(usage, modifiers, true)
-      handled = true
+    let ordered = Array(presses)
+    let (downs, forward) = partition.began(ordered.map(describe))
+    for down in downs {
+      keyHandler?(down.usage, down.modifiers, true)
     }
-    if !handled { super.pressesBegan(presses, with: event) }
+    if !forward.isEmpty {
+      super.pressesBegan(Set(forward.map { ordered[$0] }), with: event)
+    }
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    var handled = false
-    for press in presses {
-      guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else { continue }
-      // An up without our down is not ours: the down may belong to a
-      // keyboard lifetime that is already gone. Swallow it, never forward it
-      // under whatever lease is current now.
-      guard let modifiers = heldKeys.removeValue(forKey: usage) else {
-        handled = true
-        continue
-      }
-      keyHandler?(usage, modifiers, false)
-      handled = true
+    let ordered = Array(presses)
+    let (ups, forward) = partition.ended(ordered.map(describe))
+    for up in ups {
+      keyHandler?(up.usage, up.modifiers, false)
     }
-    if !handled { super.pressesEnded(presses, with: event) }
+    if !forward.isEmpty {
+      super.pressesEnded(Set(forward.map { ordered[$0] }), with: event)
+    }
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    var handled = false
-    for press in presses {
-      guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else { continue }
-      if let modifiers = heldKeys.removeValue(forKey: usage) {
-        keyHandler?(usage, modifiers, false)
-      }
-      handled = true
+    let ordered = Array(presses)
+    let (ups, forward) = partition.cancelled(ordered.map(describe))
+    for up in ups {
+      keyHandler?(up.usage, up.modifiers, false)
     }
-    if !handled { super.pressesCancelled(presses, with: event) }
+    if !forward.isEmpty {
+      super.pressesCancelled(Set(forward.map { ordered[$0] }), with: event)
+    }
+  }
+
+  /// Describes one press without UIKit types leaking into the partition rule:
+  /// nil usage is an ordinary key UIKit must keep. A nil `key` (a press with
+  /// no key at all) is ordinary too, so it is forwarded, never swallowed.
+  private func describe(_ press: UIPress) -> MirrorHardwarePress {
+    guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else {
+      return MirrorHardwarePress(usage: nil, modifiers: 0)
+    }
+    return MirrorHardwarePress(usage: usage, modifiers: MirrorHID.modifiers(key.modifierFlags))
   }
 }
 

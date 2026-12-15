@@ -157,6 +157,10 @@ probe_sources() {
     MirrorFocusKeyboardProbe)
       printf '%s\n' MirrorFocusPolicy.swift MirrorFocusKeyboard.swift
       ;;
+    MirrorKeyboardPressesProbe)
+      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
+        MirrorPicturePolicy.swift MirrorGeometry.swift MirrorKeyboardPresses.swift
+      ;;
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
       ;;
