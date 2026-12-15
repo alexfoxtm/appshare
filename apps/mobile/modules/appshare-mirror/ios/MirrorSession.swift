@@ -844,6 +844,7 @@ final class MirrorSession {
     }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
+        refreshWindowShareMetadata()
         if let windowList { publishWindowSources(windowList) }
       } else {
         closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
@@ -992,6 +993,19 @@ final class MirrorSession {
     {
       onControlChanged?()
     }
+  }
+
+  /// The Mac's list is the live identity of the one granted window. Its app
+  /// or title can change while the grant and picture stay the same, so
+  /// refresh the published presentation in place: no re-grant, no picture
+  /// reset, no new frame id.
+  private func refreshWindowShareMetadata() {
+    guard case let .sharingWindow(_, _, picture) = share,
+      let id = runningPicture?.windowId,
+      let window = windowList?.windows.first, window.id == id
+    else { return }
+    let refreshed = Share.sharingWindow(app: window.appName, title: window.title, picture: picture)
+    if share != refreshed { share = refreshed }
   }
 
   private func applyWindowState(_ list: MirrorWindowList?, owner: Int) -> Bool {
@@ -1576,10 +1590,12 @@ final class MirrorSession {
       publishControlChange()
     } else if let last = lastFrame, let pictureSequence, sequence > pictureSequence {
       self.pictureSequence = sequence
-      guard last.size != size else { return true }
-      lastFrame = (last.id, size, last.target)
-      share = confirmed
-      if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
+      let resized = last.size != size
+      if resized { lastFrame = (last.id, size, last.target) }
+      // The granted window can change its app or title without a resize:
+      // refresh the presentation in place, never the grant or the picture.
+      if share != confirmed { share = confirmed }
+      if resized, pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
     }
     return true
   }

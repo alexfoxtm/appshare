@@ -44,13 +44,19 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
 ## Tests
 
 `tests/run-android.sh` runs the pure Kotlin sample-path suite offline
-(`tests/android`, JDK + Gradle only, no Android SDK or device): geometry
+(`tests/android`, JDK + Gradle only, no device): geometry
 vectors, pinch schedules, per-sample allocation bounds, transform change
 gating and ownership, and the frame-time histogram. It also audits the view
 source for the properties a JVM cannot run: the sample path never requests
 layout, reaches
 `setTransform` only through the change gate, and the panel-refresh request
-stays local while kind 9 keeps the stream rate. Device evidence is captured
+stays local while kind 9 keeps the stream rate. When an Android SDK platform
+jar is installed (no Android Gradle plugin, emulator or device), it also
+compiles the live session sources against it and runs
+`MirrorWindowShareMetadataTest`: a granted window's changed app or title
+refreshes the published share without re-granting or resetting its picture.
+Without the jar those session cases are skipped and the pure suite still
+runs. Device evidence is captured
 with [the pinch protocol](../../../../docs/operations/appshare-pinch-capture.md).
 
 `tests/run-probes.sh` compiles and runs the Swift probe mains offline (macOS

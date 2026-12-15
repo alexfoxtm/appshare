@@ -179,6 +179,15 @@ probe_sources() {
     MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
       session_sources
       ;;
+    # The probe supplies offline doubles for AppShareMirrorView and
+    # HomeRouteGate, so the session itself builds on macOS.
+    MirrorWindowTitleProbe)
+      printf '%s\n' MirrorTransport.swift MirrorControlConsent.swift \
+        MirrorPicturePolicy.swift MirrorGeometry.swift HomeTerminalWire.swift \
+        MirrorLiveTransport.swift MirrorSession.swift MirrorInputMode.swift \
+        MirrorFocusPolicy.swift MirrorFocusKeyboard.swift MirrorReconnectPolicy.swift \
+        MirrorModuleLifecycle.swift MirrorIngressCore.swift MirrorRenderDriver.swift
+      ;;
     *)
       return 1
       ;;
