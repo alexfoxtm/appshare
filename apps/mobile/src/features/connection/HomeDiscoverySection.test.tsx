@@ -92,6 +92,17 @@ vi.mock("react-native", async () => {
       isScreenReaderEnabled: async () => harness.reader,
       announceForAccessibility: harness.announce,
     },
+    Pressable: (props: {
+      readonly children?: React.ReactNode;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }) =>
+      React.createElement(
+        "button",
+        { disabled: props.disabled, onClick: props.onPress },
+        props.children,
+      ),
+    ActivityIndicator: () => null,
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -121,7 +132,7 @@ function setup(onPolicyDenied = vi.fn()) {
       readonly unnamedCount?: number;
     }) =>
       act(() => {
-        for (const listener of [...harness.discovery.listeners]) {
+        for (const listener of Array.from(harness.discovery.listeners)) {
           listener({
             token: harness.discovery.token,
             names: [],
@@ -173,6 +184,24 @@ it("shows each discovery state in plain language", () => {
   expect(section.text()).toContain("No Macs found yet");
 });
 
+it("offers a retry that disposes the failed search and starts it again", () => {
+  using section = setup();
+  expect(harness.discovery.starts).toBe(1);
+  const failedToken = harness.discovery.token;
+
+  section.emit({ phase: "failed" });
+  expect(section.text()).toContain("Couldn’t search the local network");
+  const retry = [...section.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Try again",
+  );
+  expect(retry).toBeDefined();
+
+  act(() => retry?.click());
+  expect(harness.discovery.stop).toHaveBeenCalledWith(failedToken);
+  expect(harness.discovery.starts).toBe(2);
+  expect(section.text()).toContain("Looking for Macs on your local network");
+});
+
 it("never shows an ambiguous Bonjour label, an address or a credential", () => {
   using section = setup();
   section.emit({
@@ -200,25 +229,25 @@ it("stops native browsing on blur and background, and starts it again on focus",
   const first = harness.discovery.token;
 
   act(() => {
-    for (const listener of [...harness.navigation.blur]) listener();
+    for (const listener of Array.from(harness.navigation.blur)) listener();
   });
   expect(harness.discovery.stop).toHaveBeenLastCalledWith(first);
   expect(section.text()).toBe("");
   expect(section.onPolicyDenied).toHaveBeenLastCalledWith(false);
 
   act(() => {
-    for (const listener of [...harness.navigation.focus]) listener();
+    for (const listener of Array.from(harness.navigation.focus)) listener();
   });
   expect(harness.discovery.starts).toBe(2);
   const second = harness.discovery.token;
 
   act(() => {
-    for (const listener of [...harness.appState.listeners]) listener("background");
+    for (const listener of Array.from(harness.appState.listeners)) listener("background");
   });
   expect(harness.discovery.stop).toHaveBeenLastCalledWith(second);
 
   act(() => {
-    for (const listener of [...harness.appState.listeners]) listener("active");
+    for (const listener of Array.from(harness.appState.listeners)) listener("active");
   });
   expect(harness.discovery.starts).toBe(3);
 });

@@ -5,6 +5,7 @@ import { AccessibilityInfo, AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { Button } from "../../components/ui/Button";
 import { observeHomeDiscovery, type HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 
 // A Bonjour instance is arbitrary text. Omit ambiguous labels whole, including
@@ -50,6 +51,7 @@ export function HomeDiscoverySection({
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
   const [initialReaderEnabled, setInitialReaderEnabled] = useState(false);
   const readerOverride = useRef<boolean | null>(null);
+  const retryDiscovery = useRef<() => void>(() => {});
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop native browsing at the event boundary, even for batched blur and focus
   useLayoutEffect(() => {
@@ -94,6 +96,12 @@ export function HomeDiscoverySection({
       } catch {
         if (current === owner) setSnapshot({ phase: "failed", names: [], unnamedCount: 0 });
       }
+    };
+    // A failed search keeps its owner, so start() alone cannot run again: drop
+    // that owner first, then let start() re-check focus and activity.
+    retryDiscovery.current = () => {
+      stop();
+      start();
     };
     const blur = navigation.addListener("blur", stop);
     const focus = navigation.addListener("focus", start);
@@ -149,6 +157,14 @@ export function HomeDiscoverySection({
       <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
         {status}
       </Text>
+      {snapshot.phase === "failed" ? (
+        <Button
+          label={gt`Try again`}
+          onPress={() => retryDiscovery.current()}
+          size="compact"
+          tone="secondary"
+        />
+      ) : null}
       {names.length > 0 ? (
         <View className="flex-row flex-wrap gap-2">
           {names.map((name) => (
