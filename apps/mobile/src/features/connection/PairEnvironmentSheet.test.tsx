@@ -180,6 +180,7 @@ vi.mock("./ConnectionScrollView", () => ({
 vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: "div",
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
