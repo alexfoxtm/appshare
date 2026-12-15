@@ -541,7 +541,41 @@ package final class StreamCoordinator {
         guard let id = viewerModeOwner, viewerModes[id]?.activeMode == .terminal else { return nil }
         return routes[id]?.pairedName
     }
-    package private(set) var scopedWindowNote: String?
+    /// The live share's note with the exact owner that set it. The menu and panel read it only
+    /// while that owner is live, so a later share or an unrelated Virtual Desktop never inherits it.
+    package private(set) var scopedWindowNoteRecord: LiveShareNote?
+    /// The last note's words, for a chooser that stays open after its grant retired.
+    package private(set) var lastScopedWindowNote: String?
+    /// The live share's note, never another owner's.
+    package var liveScopedWindowNote: String? {
+        LiveShareNote.matching(scopedWindowNoteRecord, owner: liveShareNoteOwner)
+    }
+    /// The exact owner a note set now belongs to: the shared window, the Virtual Desktop, or a
+    /// device session kept for its picker.
+    package var liveShareNoteOwner: LiveShareNoteOwner? {
+        if let share = scopedShare { return .window(share.publication.generation) }
+        if virtualDesktopActive {
+            return (virtualDesktopEpoch ?? virtualDesktopGrant).map(LiveShareNoteOwner.virtualDesktop)
+        }
+        if let id = viewerModeOwner, connections[id] != nil { return .picker(id) }
+        return nil
+    }
+    /// Sets the note for the exact owner it describes (the live share unless given), and keeps
+    /// its words for the chooser. An empty note is no note.
+    private func note(_ text: String?, owner: LiveShareNoteOwner? = nil) {
+        lastScopedWindowNote = text
+        guard let text, !text.isEmpty, let owner = owner ?? liveShareNoteOwner else {
+            scopedWindowNoteRecord = nil
+            return
+        }
+        scopedWindowNoteRecord = LiveShareNote(text: text, owner: owner)
+    }
+    /// Drops the note with the owner that retired. A device that keeps its session may carry it
+    /// into its picker, which becomes the owner; nothing else does.
+    private func retireScopedWindowNote(keepingPicker id: ObjectIdentifier? = nil) {
+        let kept = id.flatMap { connections[$0] == nil ? nil : $0 }
+        scopedWindowNoteRecord = LiveShareNote.retired(scopedWindowNoteRecord, keepingPicker: kept)
+    }
     /// Whether AppShare may capture now (CaptureAccessGate): every scoped capture guard asks it, so the Mac's
     /// idle status, the local picker, a grant, the live share and a device's pick agree.
     private var captureGate = CaptureAccessGate()
@@ -1952,7 +1986,7 @@ package final class StreamCoordinator {
                            ScopedReveal.hasAXWindows(pid: share.process.processIdentifier) == false,
                            ScopedAXActions.usesPanelPointer(process: share.process, window: nil, noAXWindows: true) {
                             share.usesPanelPointer = true
-                            if self.scopedWindowNote == Self.unidentifiedScopedWindowNote { self.scopedWindowNote = nil }
+                            if self.scopedWindowNoteRecord?.text == Self.unidentifiedScopedWindowNote { self.note(nil) }
                         }
                         self.sendScopedCatalog()
                         if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
@@ -8318,8 +8352,10 @@ extension StreamCoordinator {
             return !sharingOneWindow
         }
         let preflight = ScopedGrantPreflight(replacing: previous != nil)
-        func notePreflight(_ note: String?) {
-            preflight.report(note) { scopedWindowNote = $0 }
+        func notePreflight(_ text: String?) {
+            // The owner is read when the note is set: the device session before a share binds,
+            // the share's own generation after.
+            preflight.report(text) { note($0) }
         }
         notePreflight(nil)
         let requiredTitle = ExactWindowGrant.requiredTitle(choice.info.title, windowID: choice.id,
@@ -8578,6 +8614,7 @@ extension StreamCoordinator {
                     sessionLog.notice("share.stop reason=\(cause, privacy: .public) win=\(share.window.windowID, privacy: .public) cutConnection=false")
                     publication.revoke(startup)
                     scopedShare = nil
+                    retireScopedWindowNote()
                     noteDarkenShareEnded(reason: cause, windowSwitch: false)
                 }
                 return false
@@ -8586,7 +8623,8 @@ extension StreamCoordinator {
             share.terminal?.onFailure = { [weak self, weak share] in
                 guard let self, let share, self.scopedShare === share else { return }
                 share.terminalBinding = .unavailable
-                self.scopedWindowNote = "Terminal input paused. Stop sharing and approve the iTerm2 window again."
+                self.note("Terminal input paused. Stop sharing and approve the iTerm2 window again.",
+                          owner: .window(share.publication.generation))
                 self.sendScopedCatalog()
             }
         }
@@ -8651,7 +8689,7 @@ extension StreamCoordinator {
                 share.follow = previous.follow
                 share.follow.switched(from: previous.window.windowID, closing: closingPrevious)
                 stopScopedShare(reason: "sibling.replacement", windowSwitch: false, keepConnection: true, replacingWith: choice.id)
-                scopedWindowNote = nil
+                note(nil)
                 bind()
             }
         }
@@ -8758,9 +8796,9 @@ extension StreamCoordinator {
                 if CaptureAccessProbe.isRefusal(error) { captureRefused() }
                 let aborted = abort()
                 if captureGate.verdict == .denied {
-                    scopedWindowNote = keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail
+                    note(keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail)
                 } else {
-                    scopedWindowNote = "The Mac couldn’t get a picture from the selected window. Bring it to the front on the Mac, then try again."
+                    note("The Mac couldn’t get a picture from the selected window. Bring it to the front on the Mac, then try again.")
                 }
                 return aborted
             }
@@ -8798,9 +8836,10 @@ extension StreamCoordinator {
                 switching = false
                 clipboard.setEnabled(shareClipboard)
                 if let terminalBinding = share.terminalBinding {
-                    scopedWindowNote = terminalBinding.note(controlNote: controlNote, unavailableNote: terminalUnavailableNote)
+                    note(terminalBinding.note(controlNote: controlNote, unavailableNote: terminalUnavailableNote),
+                         owner: .window(share.publication.generation))
                 } else {
-                    scopedWindowNote = controlNote
+                    note(controlNote, owner: .window(share.publication.generation))
                 }
                 if previous == nil {
                     startScopedMicrophone(share, defaultInput: defaultInput,
@@ -8971,12 +9010,15 @@ extension StreamCoordinator {
         case .kept: microphoneRouteFromPicker = pickedOnDevice
         case .pendingVerification:
             microphoneRouteFromPicker = pickedOnDevice
-            scopedWindowNote = "AppShare couldn’t confirm the Mac’s input. Check the selected input in Sound settings."
+            note("AppShare couldn’t confirm the Mac’s input. Check the selected input in Sound settings.",
+                 owner: .window(share.publication.generation))
         case .userChose: microphoneRouteFromPicker = false
         case .busy:
-            scopedWindowNote = "The Mac’s input wasn’t changed because another app is using the microphone. Choose AppShare Microphone in the shared app, or end the call and share again."
+            note("The Mac’s input wasn’t changed because another app is using the microphone. Choose AppShare Microphone in the shared app, or end the call and share again.",
+                 owner: .window(share.publication.generation))
         case .unavailable, .failed:
-            scopedWindowNote = "The Mac’s input couldn’t be changed. Choose AppShare Microphone in the shared app’s settings."
+            note("The Mac’s input couldn’t be changed. Choose AppShare Microphone in the shared app’s settings.",
+                 owner: .window(share.publication.generation))
         }
     }
 
@@ -9500,6 +9542,7 @@ extension StreamCoordinator {
                                  closingNotice: Goodbye? = nil) {
         guard let share = scopedShare else {
             if reason == "mac.stop" {
+                retireScopedWindowNote()
                 noteDarkenAttemptEnded(.explicitStop, shareExists: false, replacing: false)
             }
             if headlessOwnedStage || headlessDisplayIsOurs() {
@@ -9603,6 +9646,8 @@ extension StreamCoordinator {
         } else if sibling == nil {
             endMicrophoneRoute()
         }
+        // The note goes with the share it described; a kept session may carry it into its picker.
+        retireScopedWindowNote(keepingPicker: keepConnection ? id : nil)
         audioFollow()   // the grant is revoked: its sound stops, and the server sends none of it meanwhile
         if sibling == nil, scopedStarting != share.publication.generation { finishScopedCapture() }
         noteDarkenShareEnded(reason: reason, windowSwitch: windowSwitch)
@@ -11251,7 +11296,7 @@ extension StreamCoordinator {
                 current() else { return }
             share.fitElement = match   // as at the start: refits and the field keyboard need the exact window
             self.installScopedAdapter(share, match: match)
-            if self.scopedWindowNote == Self.unidentifiedScopedWindowNote { self.scopedWindowNote = nil }
+            if self.scopedWindowNoteRecord?.text == Self.unidentifiedScopedWindowNote { self.note(nil) }
             self.sessionLog.notice("tap.adapter recovered")
             self.sendScopedCatalog()
         }
@@ -11601,7 +11646,7 @@ extension StreamCoordinator {
                     break
                 }
                 self.scopedStarting = share.publication.generation
-                self.scopedWindowNote = note
+                self.note(note, owner: .window(share.publication.generation))
                 self.sessionLog.notice("capture.retry win=\(share.window.windowID, privacy: .public)")
                 var installed: UUID?
                 let restarted = await self.restartScopedCapture(for: share, bounds: restartBounds, recovering: true,
@@ -11636,8 +11681,8 @@ extension StreamCoordinator {
                         case .settle:
                             self.headlessResumeSettled(share, microphone: false)   // the microphone starts below
                             self.finishScopedRefit(share)
-                            if self.scopedWindowNote == note {
-                                self.scopedWindowNote = nil
+                            if self.scopedWindowNoteRecord?.text == note {
+                                self.note(nil)
                             }
                             if hardwareReturn != nil { self.clipboard.setEnabled(share.publication.clipboard) }
                         case .publishCatalog:
@@ -11676,13 +11721,13 @@ extension StreamCoordinator {
                                                            recipientCurrent: self.scopedRecipientIsCurrent(recipient),
                                                            trigger: "capture.retriesEnded",
                                                            keepsWaitingSession: true)
-                if recovery.keepConnection {
-                    self.scopedWindowNote = "The Mac couldn’t restart screen capture. Choose the app again to retry."
-                }
                 self.stopScopedShare(reason: recovery.reason, windowSwitch: false,
                                      keepConnection: recovery.keepConnection,
                                      preserveOnScreenLock: recovery.preserveOnScreenLock)
-                if recovery.keepConnection { self.publishPicker(id) }
+                if recovery.keepConnection {
+                    self.note("The Mac couldn’t restart screen capture. Choose the app again to retry.", owner: .picker(id))
+                    self.publishPicker(id)
+                }
             } else if self.scopedShare == nil, !self.switching {
                 self.finishScopedCapture(epoch: recoveryEpoch, stream: recoveryStream)
             }
@@ -15630,7 +15675,7 @@ extension StreamCoordinator {
                                                     reportFailure: { grantStage = $0 }, stillWanted: stillWanted)
                 }
                 func grantFailure(previous: AgentAppReveal.Failure? = nil) -> AgentAppReveal.Failure {
-                    .init(scopedWindowNote ?? previous?.note ?? "\(source.app) couldn’t be shared. Try again.",
+                    .init(liveScopedWindowNote ?? previous?.note ?? "\(source.app) couldn’t be shared. Try again.",
                           grantStage ?? .unavailable)
                 }
                 func recoveryCurrent() -> Bool {
@@ -16836,6 +16881,8 @@ extension StreamCoordinator {
         let ownedCapture = virtualDesktopGrant != nil || virtualDesktopEpoch != nil || virtualDesktopHost.session != nil
         let holding = virtualDesktopHost.resources.displays > 0 || virtualDesktopAttempt != nil
         guard ownedCapture || holding else { return }
+        // A window share's note is never this session's to show; drop any it left behind.
+        if scopedShare == nil { retireScopedWindowNote() }
         virtualDesktopStop &+= 1
         let recipient = publication.grant.flatMap { $0.verifiedSurface ? $0.recipient : nil }
             ?? virtualDesktopAttemptConnection?.id

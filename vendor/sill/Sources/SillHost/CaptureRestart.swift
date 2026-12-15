@@ -358,7 +358,7 @@ struct CaptureRestart {
 
     /// The menu's words while a retry is pending; nil when nothing is owed. Not wired to the
     /// menu in this tree: the ordinary path has no capture-state notice channel (the scoped
-    /// path's `scopedWindowNote` is scoped-only), so the coordinator prints the log lines and
+    /// path's `liveScopedWindowNote` is scoped-only), so the coordinator prints the log lines and
     /// a follow-up wires this when the menu grows one.
     var note: String? {
         switch phase {
