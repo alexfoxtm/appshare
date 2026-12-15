@@ -659,7 +659,9 @@ function SavedMacsFilteredEmpty(props: {
     >
       <Text style={{ color: palette.muted, fontSize: 14 }}>
         {!trimmedQuery
-          ? gt`No favorite Macs yet.`
+          ? props.tab === "windows"
+            ? gt`Add a Mac to choose one of its windows.`
+            : gt`No favorite Macs yet.`
           : props.tab === "favorites"
             ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
             : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
@@ -1161,14 +1163,16 @@ export function SavedMacMirrorSection({
           title={gt`Saved Macs aren’t available`}
           detail={gt`This device can’t read saved Macs.`}
         />
-      ) : tab === "favorites" || query.trim() ? (
-        // Nothing is saved yet, but Favorites or a search still explains why
-        // the list is empty and how to leave the filter. Devices keeps its
-        // onboarding instead.
+      ) : tab === "favorites" ||
+        (tab === "windows" && emptyAction !== undefined && !collapsed) ||
+        query.trim() ? (
+        // Nothing is saved yet, but Favorites, Windows or a search still
+        // explains why the list is empty and how to leave it. Devices keeps
+        // its onboarding instead.
         <SavedMacsFilteredEmpty tab={tab} query={query} onClearQuery={onClearQuery} />
       ) : null}
-      {tab === "devices" &&
-      emptyAction &&
+      {emptyAction &&
+      (tab === "devices" || tab === "windows") &&
       !collapsed &&
       snapshot.status === "ready" &&
       rows.length === 0 &&

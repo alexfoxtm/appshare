@@ -562,6 +562,20 @@ it("explains an empty Favorites or search even when no Mac is saved", async () =
   using favoriteSearch = await setup({ tab: "favorites", query: "Studio" });
   expect(favoriteSearch.text()).toContain("No favorite Macs match “Studio”.");
 
+  // Windows explains what a window starts from and keeps the parent's one
+  // Add Mac action instead of the Favorites copy.
+  using windows = await setup({ tab: "windows" });
+  expect(windows.text()).not.toContain("No favorite Macs yet.");
+  expect(windows.text()).toContain("Add a Mac to choose one of its windows.");
+  expect(windows.text()).toContain(INSTRUCTION);
+  expect(windows.button("Add Mac")).not.toBeNull();
+
+  // A Windows search miss is still a search, not first use.
+  using windowsSearch = await setup({ tab: "windows", query: "Studio", onClearQuery });
+  expect(windowsSearch.text()).toContain("No saved Macs match “Studio”.");
+  expect(windowsSearch.text()).not.toContain("Add a Mac to choose one of its windows.");
+  expect(windowsSearch.button("Add Mac")).toBeNull();
+
   // Devices keeps its onboarding: no Favorites copy, and the parent's Add Mac.
   using devices = await setup();
   expect(devices.text()).not.toContain("No favorite Macs yet.");
