@@ -189,7 +189,8 @@ it("keeps recovery visible when a preloaded app throws on render", async () => {
 
   await using screen = await renderLaunch(loader);
   expect(screen.text()).toContain("The app couldn't start");
-  expect(screen.text()).toContain("warm render exploded");
+  // The detail is dev-only after the redaction lane; the recovery path is the proof.
+  expect(screen.text()).toContain("Something went wrong while starting the app.");
   expect(screen.button("Try again")).not.toBeNull();
   // React re-invokes a throwing child in development while reporting the error, so only
   // committed crash cycles are meaningful: a stale load resolution that remounted the app
@@ -211,7 +212,7 @@ it("shows the recovery UI when the loaded app throws during render", async () =>
 
   await using screen = await renderLaunch(loader);
   expect(screen.text()).toContain("The app couldn't start");
-  expect(screen.text()).toContain("render exploded");
+  expect(screen.text()).toContain("Something went wrong while starting the app.");
   expect(mocks.hideSplash).toHaveBeenCalled();
   expect(screen.button("Try again")).not.toBeNull();
 
