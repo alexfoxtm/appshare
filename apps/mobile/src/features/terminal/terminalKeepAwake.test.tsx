@@ -75,6 +75,74 @@ it("keeps one native lock for overlapping holders and releases exactly the last"
   expect(mocks.deactivate).toHaveBeenCalledWith(TERMINAL_KEEP_AWAKE_TAG);
 });
 
+it("retries a failed release once on the next transition and re-acquires", async () => {
+  const activate = vi.fn(async (_tag: string) => {});
+  const deactivate = vi
+    .fn<(tag: string) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("native release failed"))
+    .mockResolvedValue(undefined);
+  const controller = new TerminalKeepAwake({ activate, deactivate });
+
+  const first = controller.hold();
+  await settle();
+  expect(activate).toHaveBeenCalledTimes(1);
+
+  first();
+  await settle();
+  // The release rejected: the native flag may still be on, so it stays pending.
+  expect(deactivate).toHaveBeenCalledTimes(1);
+
+  // Re-acquiring is the next transition: it reconciles the failed release
+  // exactly once before taking the hold again.
+  const second = controller.hold();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(2);
+  expect(activate).toHaveBeenCalledTimes(2);
+
+  // A successful release clears the pending retry, so nothing is retried after.
+  second();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(3);
+  const third = controller.hold();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(3);
+  expect(activate).toHaveBeenCalledTimes(3);
+  third();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(4);
+});
+
+it("keeps a release pending when its retry also rejects, bounded per transition", async () => {
+  const activate = vi.fn(async (_tag: string) => {});
+  const deactivate = vi
+    .fn<(tag: string) => Promise<void>>()
+    .mockRejectedValue(new Error("still failing"));
+  const controller = new TerminalKeepAwake({ activate, deactivate });
+
+  const first = controller.hold();
+  await settle();
+  first();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(1);
+
+  // One retry on the next transition, then exactly one release attempt.
+  const second = controller.hold();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(2);
+  second();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(3);
+
+  // The marker survives, so the next transition retries once more.
+  const third = controller.hold();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(4);
+  expect(activate).toHaveBeenCalledTimes(3);
+  third();
+  await settle();
+  expect(deactivate).toHaveBeenCalledTimes(5);
+});
+
 it("releases when the app is backgrounded or locked and re-acquires on return", async () => {
   reset();
   const root = createRoot(container());
