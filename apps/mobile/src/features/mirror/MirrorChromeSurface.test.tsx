@@ -291,6 +291,7 @@ import {
   MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
+import { resolveDuoRail } from "../../lib/duoRail";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -619,27 +620,37 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
 });
 
 test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
+  const layout = resolveDuoRail({
+    metrics: {
+      width: 900,
+      height: 1350,
+      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+    },
+    targetSize: 44,
+    footerSize: 44,
+  });
   const screen = setup();
   try {
     await screen.mount(
       <MirrorDuoRail
         {...actions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={layout}
         keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
       />,
     );
     const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(rail.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(rail)).toMatchObject({
-      right: 0,
+      position: "absolute",
+      left: 844,
       top: 0,
       width: 56,
-      bottom: 0,
+      height: 1350,
       borderRadius: 0,
-      // 72 pt column top and 20 pt safe floor, less GlassSurface's 1 pt border.
-      paddingTop: 71,
+      // Safe top and safe floor, less GlassSurface's 1 pt border.
+      paddingTop: 31,
       paddingBottom: 19,
+      paddingRight: 0,
     });
     expect(screen.cls(rail)).toContain("border-l");
     const labels = [...rail.querySelectorAll("button")].map((button) =>
@@ -951,8 +962,14 @@ test("the display item reads the current display as its value; open surfaces rep
     await screen.mount(
       <MirrorDuoRail
         {...actions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={resolveDuoRail({
+          metrics: {
+            width: 900,
+            height: 1350,
+            safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+          },
+          targetSize: 44,
+        })}
         keyboard={null}
         displayOpen
         overflowOpen

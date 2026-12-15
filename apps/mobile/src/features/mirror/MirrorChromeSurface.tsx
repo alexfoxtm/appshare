@@ -17,7 +17,9 @@ import {
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
-  duoRailSurfaceStyle,
+  DUO_RAIL_HIT_SLOP,
+  duoRailPanelStyle,
+  type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
@@ -329,41 +331,67 @@ export function MirrorTopBar(
 /**
  * The Duo's edge rail: a flush, full-height panel on the right edge. Top to
  * bottom: Disconnect, Display, Direct Touch, Help, More; Keyboard is pinned
- * to the bottom and stays on the rail while the software keyboard is up.
+ * to the last confirmed edge and stays on the rail while the software
+ * keyboard is up, or scrolls with the rest when the viewport cannot fit it
+ * below a full target.
  */
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
-    /** The flush panel: right edge, full height even behind the IME. */
-    readonly rect: MirrorRect;
-    /** The 56 pt button column inside the panel. */
-    readonly items: MirrorRect;
+    /** The shared resolution: panel, viewport, scroller, first and footer. */
+    readonly layout: DuoRailLayout;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
-    /** How far the upper column is scrolled, so menus anchor to what is drawn. */
+    /** How far the column is scrolled, so menus anchor to what is drawn. */
     readonly onScrollOffset?: (offset: number) => void;
   },
 ) {
   const gt = useGT();
   const onScrollOffset = props.onScrollOffset;
+  const keyboard = props.keyboard;
   const divider = (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       className="self-center bg-border"
-      style={{ width: DUO_RAIL_DIVIDER_WIDTH, height: DUO_RAIL_DIVIDER_HEIGHT }}
+      style={{
+        width: DUO_RAIL_DIVIDER_WIDTH,
+        height: DUO_RAIL_DIVIDER_HEIGHT,
+        // The line overlays the gap: it never consumes layout space.
+        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+      }}
     />
   );
+  const keyboardButton =
+    keyboard === null ? null : (
+      <RoundButton
+        label={
+          keyboard.keysOnly === true
+            ? gt`Close keys`
+            : keyboard.checked
+              ? gt`Hide keyboard`
+              : gt`Show keyboard`
+        }
+        icon={
+          keyboard.keysOnly === true
+            ? { ios: "xmark", android: "close" }
+            : keyboard.checked
+              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+              : { ios: "keyboard", android: "keyboard" }
+        }
+        onPress={keyboard.onToggle}
+        disabled={keyboard.disabled}
+        active={keyboard.checked}
+      />
+    );
   return (
     <GlassSurface
       testID="mirror-chrome"
       glassEffectStyle="regular"
       chrome="none"
       className={DUO_RAIL_CLASS_NAME}
-      style={duoRailSurfaceStyle({
-        top: props.items.y,
-        right: Math.max(0, props.rect.width - props.items.width),
-        bottom: props.rect.height - (props.items.y + props.items.height),
-      })}
+      fallbackClassName="bg-glass-surface"
+      style={duoRailPanelStyle(props.layout)}
     >
       <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
         <ScrollView
@@ -372,7 +400,12 @@ export function MirrorDuoRail(
           bounces={false}
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}
-          contentContainerStyle={{ alignItems: "center", gap: DUO_RAIL_GAP }}
+          contentContainerStyle={{
+            alignItems: "center",
+            gap: DUO_RAIL_GAP,
+            paddingTop: DUO_RAIL_HIT_SLOP,
+            paddingBottom: DUO_RAIL_HIT_SLOP,
+          }}
           scrollEventThrottle={16}
           onScroll={
             onScrollOffset
@@ -413,32 +446,24 @@ export function MirrorDuoRail(
             onPress={props.onOverflow}
             expanded={props.overflowOpen === true}
           />
+          {props.layout.footerInScroll && keyboardButton !== null ? (
+            <>
+              {divider}
+              {keyboardButton}
+            </>
+          ) : null}
         </ScrollView>
-        {props.keyboard !== null ? (
+        {!props.layout.footerInScroll && keyboardButton !== null ? (
           <View
             testID="mirror-rail-bottom"
-            style={{ alignItems: "center", gap: DUO_RAIL_GAP, paddingTop: DUO_RAIL_GAP }}
+            style={{
+              alignItems: "center",
+              gap: DUO_RAIL_GAP,
+              paddingBottom: DUO_RAIL_HIT_SLOP,
+            }}
           >
             {divider}
-            <RoundButton
-              label={
-                props.keyboard.keysOnly === true
-                  ? gt`Close keys`
-                  : props.keyboard.checked
-                    ? gt`Hide keyboard`
-                    : gt`Show keyboard`
-              }
-              icon={
-                props.keyboard.keysOnly === true
-                  ? { ios: "xmark", android: "close" }
-                  : props.keyboard.checked
-                    ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                    : { ios: "keyboard", android: "keyboard" }
-              }
-              onPress={props.keyboard.onToggle}
-              disabled={props.keyboard.disabled}
-              active={props.keyboard.checked}
-            />
+            {keyboardButton}
           </View>
         ) : null}
       </View>

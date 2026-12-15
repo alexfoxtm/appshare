@@ -2889,7 +2889,7 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
     // short for Disconnect, Display, Trackpad, Help, More and Keyboard.
     const rail = cramped.controls()!;
     expect(chromeRect(rail)).toEqual({ x: 617, y: 0, width: 56, height: 841 });
-    expect(rail.style.paddingBottom).toBe("607px");
+    expect(rail.style.paddingBottom).toBe("599px");
     expect(cramped.button("Gestures and help")).toBeNull();
     await cramped.press("More options");
     expect(cramped.container.textContent).toContain("Gestures & help");

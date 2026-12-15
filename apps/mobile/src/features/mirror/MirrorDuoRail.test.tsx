@@ -139,6 +139,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 
+import type { DuoRailLayout } from "../../lib/duoRail";
 import type { MirrorRect } from "./mirrorLayout";
 import { deriveMirrorChrome } from "./mirrorChrome";
 import { MirrorDuoRail } from "./MirrorChromeSurface";
@@ -167,6 +168,7 @@ function duoChrome(
       rect: { x: input.hingeX ?? 446, y: 0, width: 8, height: window.height },
     },
     keyboardReservedHeight: input.keyboardReservedHeight ?? 0,
+    footerSize: 44,
   });
 }
 
@@ -181,13 +183,9 @@ function setup() {
   const noop = () => {};
   return {
     container,
-    async mount(
-      chrome: { duoRail: MirrorRect | null; duoRailItems: MirrorRect | null },
-      extra: Partial<RailProps> = {},
-    ) {
+    async mount(chrome: { duoRailLayout: DuoRailLayout | null }, extra: Partial<RailProps> = {}) {
       const props: RailProps = {
-        rect: chrome.duoRail!,
-        items: chrome.duoRailItems!,
+        layout: chrome.duoRailLayout!,
         displayName: "Studio Display",
         displayDisabled: false,
         onOpenDisplay: noop,
@@ -205,17 +203,13 @@ function setup() {
       if (element === null) throw new Error("The Duo rail was not rendered");
       return element;
     },
-    rect(window: { width: number; height: number }) {
+    rect() {
       const { style } = this.surface();
-      expect(style.left).toBe("");
-      expect(style.height).toBe("");
-      const width = Number.parseFloat(style.width);
-      const y = Number.parseFloat(style.top);
       return {
-        x: window.width - Number.parseFloat(style.right) - width,
-        y,
-        width,
-        height: window.height - y - Number.parseFloat(style.bottom),
+        x: Number.parseFloat(style.left),
+        y: Number.parseFloat(style.top),
+        width: Number.parseFloat(style.width),
+        height: Number.parseFloat(style.height),
       };
     },
     padding() {
@@ -263,13 +257,13 @@ function setup() {
   };
 }
 
-test("draws a flush, full-height edge panel with the buttons under the status pill", async () => {
+test("draws a flush, full-height edge panel with the controls from the safe top", async () => {
   const chrome = duoChrome();
   expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
   const screen = setup();
   try {
     await screen.mount(chrome);
-    expect(screen.rect({ width: 900, height: 1350 })).toEqual({
+    expect(screen.rect()).toEqual({
       x: 844,
       y: 0,
       width: 56,
@@ -280,21 +274,21 @@ test("draws a flush, full-height edge panel with the buttons under the status pi
     // An edge panel, not a floating pill: square corners and a left hairline.
     expect(surface.style.borderRadius).toBe("0px");
     expect(surface.getAttribute("data-class")).toContain("border-l");
-    // The button column starts under the pill row and ends at the safe bottom,
-    // less the 1 pt border GlassSurface draws inside the panel.
-    expect(screen.padding()).toEqual({ top: 71, bottom: 19, left: 0, right: 0 });
+    // The controls start at the safe top and end at the safe bottom, less the
+    // 1 pt border GlassSurface draws inside the panel.
+    expect(screen.padding()).toEqual({ top: 31, bottom: 19, left: 0, right: 0 });
     const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
     expect(scroll?.getAttribute("data-align")).toBe("center");
     expect(scroll?.getAttribute("data-gap")).toBe("4");
-    // The group rule is the spec's 24x1, and the pinned group sits 4 pt below
-    // the upper column with its own 4 pt above the divider.
+    // The group rule is the spec's 24x1, overlaying the gap, and the pinned
+    // group keeps the hit slop under its target.
     const divider = [...surface.querySelectorAll<HTMLElement>("div")].find(
       (element) => element.style.height === "1px",
     )!;
     expect(divider.style.width).toBe("24px");
     const pinned = surface.querySelector<HTMLElement>('[data-testid="mirror-rail-bottom"]')!;
     expect(pinned.style.gap).toBe("4px");
-    expect(pinned.style.paddingTop).toBe("4px");
+    expect(pinned.style.paddingBottom).toBe("2px");
   } finally {
     await screen.dispose();
   }
@@ -375,19 +369,34 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
       keyboard: { checked: true, disabled: false, onToggle: onToggleKeyboard },
     });
     // The panel continues behind the IME; Keyboard is the column's last item above it.
-    expect(screen.rect({ width: 900, height: 1350 })).toEqual({
+    expect(screen.rect()).toEqual({
       x: 844,
       y: 0,
       width: 56,
       height: 1350,
     });
-    expect(screen.padding().bottom).toBe(407);
+    expect(screen.padding().bottom).toBe(399);
     expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
     const keyboard = screen.button("Hide keyboard")!;
     expect(keyboard.getAttribute("aria-selected")).toBe("true");
     expect(screen.button("Show keyboard")).toBeNull();
     act(() => keyboard.click());
     expect(onToggleKeyboard).toHaveBeenCalledTimes(1);
+
+    // A viewport that fits less than one target above the footer unpins it:
+    // the red X (Disconnect) and Keyboard both stay in the scroll order.
+    const cramped = duoChrome({ keyboardReservedHeight: 1300 });
+    expect(cramped.duoRailLayout!.footerInScroll).toBe(true);
+    await screen.mount(cramped, {
+      keyboard: { checked: true, disabled: false, onToggle: onToggleKeyboard },
+    });
+    expect(screen.bottomItems()).toEqual([]);
+    const scroller = screen.surface().querySelector<HTMLElement>('[data-scroll="true"]')!;
+    const scrolled = [...scroller.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(scrolled[0]).toBe("Disconnect");
+    expect(scrolled.at(-1)).toBe("Hide keyboard");
   } finally {
     await screen.dispose();
   }
@@ -461,32 +470,38 @@ test("draws no bottom group when the Keyboard item is absent", async () => {
   }
 });
 
-test("the rail stays flush on the right edge and the picture fills the rest", async () => {
+test("the rail ends at the usable edge and the picture fills the rest", async () => {
   const cases = [
     {
       window: { width: 900, height: 1350 },
       hingeX: 446,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
       rail: { x: 844, y: 0, width: 56, height: 1350 },
+      edge: 900,
     },
     {
+      // No bar report yet: R = max(56, 44) is one band, so the design column
+      // is flush to the edge (never 56 + right); the bar's limits only move
+      // the targets inside it.
       window: { width: 1350, height: 900 },
       hingeX: 671,
       safeArea: { top: 32, bottom: 20, left: 0, right: 44 },
-      rail: { x: 1250, y: 0, width: 100, height: 900 },
+      rail: { x: 1294, y: 0, width: 56, height: 900 },
+      edge: 1350,
     },
     {
       window: { width: 673, height: 841 },
       hingeX: 336,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
       rail: { x: 617, y: 0, width: 56, height: 841 },
+      edge: 673,
     },
   ];
   for (const entry of cases) {
     const chrome = duoChrome(entry);
     expect(chrome.duoRail).toEqual(entry.rail);
-    // Flush: the panel's right side is the window's right edge.
-    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(entry.window.width);
+    // The panel's right side is the confirmed edge.
+    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(entry.edge);
     // The picture fills everything left of the rail, across the crease, and
     // runs right up to the panel's hairline.
     expect(chrome.content.x).toBe(entry.safeArea.left);
@@ -495,8 +510,12 @@ test("the rail stays flush on the right edge and the picture fills the rest", as
     const screen = setup();
     try {
       await screen.mount(chrome);
-      expect(screen.rect(entry.window)).toEqual(entry.rail);
-      expect(screen.padding().right).toBe(entry.safeArea.right);
+      expect(screen.rect()).toEqual(entry.rail);
+      // The column is centred, not pushed by a right safe padding.
+      expect(screen.padding().right).toBe(0);
+      expect(chrome.duoRailItems!.x + chrome.duoRailItems!.width / 2).toBe(
+        chrome.duoRail!.x + chrome.duoRail!.width / 2,
+      );
     } finally {
       await screen.dispose();
     }

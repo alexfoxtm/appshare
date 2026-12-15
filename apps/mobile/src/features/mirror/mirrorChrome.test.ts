@@ -130,8 +130,8 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.topBar).toBeNull();
     // Flush with the right edge, top to bottom: no inset and no gap beside it.
     expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
-    // The buttons start under the status pill row and stop at the safe bottom.
-    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 1258 });
+    // The controls start at the safe top (no pill row) and stop at the safe bottom.
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 32, width: 56, height: 1298 });
     // Across the crease, up to the rail: the Mac screen is not held to one half.
     expect(chrome.content).toEqual({ x: 0, y: 32, width: 844, height: 1298 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
@@ -147,7 +147,7 @@ describe("reserved bands and picture slot", () => {
       }),
     );
     expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
-    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 72, width: 56, height: 808 });
+    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
     expect(chrome.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
@@ -203,22 +203,50 @@ describe("reserved bands and picture slot", () => {
     expect(overlap(chrome.keysStrip!, chrome.duoRail!)).toBe(false);
     // The panel extends behind the IME and keeps its Keyboard item just above it.
     expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
-    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 870 });
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 32, width: 56, height: 918 });
   });
 
-  test("Duo rail covers the right safe inset so no gap shows at the edge", () => {
-    const chrome = deriveMirrorChrome(
+  test("Duo right band: reclaimed only with native bar geometry, one width", () => {
+    const metrics = {
+      width: 1350,
+      height: 900,
+      safeArea: { top: 32, bottom: 20, left: 44, right: 44 },
+    };
+    const pending = deriveMirrorChrome(
       base({
         platform: "ios",
         duo: true,
         window: { width: 1350, height: 900 },
-        safeArea: { top: 32, bottom: 20, left: 44, right: 44 },
+        safeArea: metrics.safeArea,
         hinge: null,
       }),
     );
-    expect(chrome.duoRail).toEqual({ x: 1250, y: 0, width: 100, height: 900 });
-    expect(chrome.duoRailItems).toEqual({ x: 1250, y: 72, width: 56, height: 808 });
-    expect(chrome.content.x + chrome.content.width).toBe(1250);
+    // No bar report yet: R = max(56, 44) is one band, so the design column is
+    // flush to the edge (never 56 + right). The bar's own limits only move the
+    // targets inside that panel, and none are reported here.
+    expect(pending.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(pending.duoRailItems).toEqual({ x: 1294, y: 32, width: 56, height: 848 });
+    expect(pending.content.x + pending.content.width).toBe(1294);
+
+    const confirmed = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window: { width: 1350, height: 900 },
+        safeArea: metrics.safeArea,
+        hinge: null,
+        metrics: {
+          ...metrics,
+          rightBarInsets: { top: 60, bottom: 20, left: 0, right: 0 },
+        },
+      }),
+    );
+    // Confirmed bar: the band is reclaimed once, still the 56 pt design
+    // column (44 is narrower), and the axis is W - R/2.
+    expect(confirmed.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(confirmed.duoRailItems).toEqual({ x: 1294, y: 60, width: 56, height: 820 });
+    expect(confirmed.duoRailLayout!.axisX).toBe(1322);
+    expect(confirmed.content.x + confirmed.content.width).toBe(1294);
   });
 
   test("keyboard open: the accessory strip is reserved above the IME", () => {
@@ -651,24 +679,31 @@ describe("iPhone grammar (Astra review: the horizontal Neon bar in both orientat
 });
 
 describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
-  const items = { x: 844, y: 72, width: 56, height: 1258 };
-
-  test("Astra's exact geometry: 56 column, 44 buttons at 6 pt, 4 pt gap, 24x1 divider", () => {
-    const chrome = deriveMirrorChrome(
+  const duoChrome = (overrides: Partial<MirrorChromeInput> = {}) =>
+    deriveMirrorChrome(
       base({
         platform: "ios",
         window: { width: 900, height: 1350 },
         safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
         hinge: verticalHinge(446, 1350),
+        footerSize: 44,
+        ...overrides,
       }),
     );
+  const layoutOf = (chrome: ReturnType<typeof deriveMirrorChrome>) => chrome.duoRailLayout!;
+
+  test("Astra's exact geometry: 44 buttons on the band axis, safe top to safe floor", () => {
+    const chrome = duoChrome();
     // Flush panel: no outer top/right/bottom margin, square corners.
     expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
-    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 1258 });
-    // 32 pt status pill row + 8 pt clearance; 8 pt minimum above the safe floor.
-    expect(chrome.duoRailItems!.y).toBe(32 + 32 + 8);
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 32, width: 56, height: 1298 });
+    // The safe top is the only top limit (no pill row); the safe floor the bottom.
+    expect(chrome.duoRailItems!.y).toBe(32);
     expect(1350 - (chrome.duoRailItems!.y + chrome.duoRailItems!.height)).toBe(20);
-    const slots = duoRailSlots(chrome.duoRailItems!, {
+    const layout = layoutOf(chrome);
+    expect(layout.axisX).toBe(872);
+    expect(layout.first).toEqual({ x: 850, y: 34, width: 44, height: 44 });
+    const slots = duoRailSlots(layout, {
       inputMode: true,
       help: true,
       keyboard: true,
@@ -680,60 +715,214 @@ describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays
     ).toBe(6);
     expect(slots.display.width).toBe(44);
     expect(slots.display.height).toBe(44);
-    // Vertical gap 4; the divider is 1 pt with 4 pt on each side.
+    // One 4 pt gap, the overlaid 1 pt divider, one 4 pt gap.
+    expect(slots.display.y - layout.first.y).toBe(44 + 4 + 4);
     expect(slots.inputMode!.y - (slots.display.y + slots.display.height)).toBe(4);
-    expect(slots.display.y - (chrome.duoRailItems!.y + 44)).toBe(4 + 1 + 4);
-    // Keyboard is pinned to the column's foot, 8 pt above the safe floor.
-    expect(slots.keyboard!.y + slots.keyboard!.height).toBe(1350 - 20);
+    // Keyboard is pinned to the last confirmed edge, inside its 2 pt hit slop.
+    expect(slots.keyboard!.y + slots.keyboard!.height).toBe(1350 - 20 - 2);
   });
 
   test("orders Display, Direct Touch, Help, More and pins Keyboard to the bottom", () => {
-    const slots = duoRailSlots(items, { inputMode: true, help: true, keyboard: true });
-    // Disconnect at 72, a divider at 120 with a gap each side, then 48 pt steps.
-    expect(slots.display).toEqual({ x: 850, y: 125, width: 44, height: 44 });
-    expect(slots.inputMode).toEqual({ x: 850, y: 173, width: 44, height: 44 });
-    expect(slots.help).toEqual({ x: 850, y: 221, width: 44, height: 44 });
-    expect(slots.overflow).toEqual({ x: 850, y: 269, width: 44, height: 44 });
-    expect(slots.keyboard).toEqual({ x: 850, y: 72 + 1258 - 44, width: 44, height: 44 });
+    const slots = duoRailSlots(layoutOf(duoChrome()), {
+      inputMode: true,
+      help: true,
+      keyboard: true,
+    });
+    // Disconnect's first hit frame at 34, then 52 to Display and 48 pt steps.
+    expect(slots.display).toEqual({ x: 850, y: 86, width: 44, height: 44 });
+    expect(slots.inputMode).toEqual({ x: 850, y: 134, width: 44, height: 44 });
+    expect(slots.help).toEqual({ x: 850, y: 182, width: 44, height: 44 });
+    expect(slots.overflow).toEqual({ x: 850, y: 230, width: 44, height: 44 });
+    expect(slots.keyboard).toEqual({ x: 850, y: 1284, width: 44, height: 44 });
   });
 
   test("More moves up when Help folds into it", () => {
-    const slots = duoRailSlots(items, { inputMode: true, help: false, keyboard: false });
+    const slots = duoRailSlots(layoutOf(duoChrome()), {
+      inputMode: true,
+      help: false,
+      keyboard: false,
+    });
     expect(slots.help).toBeNull();
-    expect(slots.overflow.y).toBe(221);
+    expect(slots.overflow.y).toBe(182);
     expect(slots.keyboard).toBeNull();
   });
 
-  test("upper slots follow the rail's scroll and stay inside the visible column", () => {
-    // A cramped column: 200 pt tall, Keyboard pinned at y228, so the scrolled
-    // part ends at 219 (gap, divider, gap above Keyboard).
-    const cramped = { x: 844, y: 72, width: 56, height: 200 };
+  test("upper slots follow the rail's scroll and stay inside the scroller", () => {
+    // A cramped column: the IME leaves 168 pt, Keyboard pinned at y154, so
+    // the scroller ends at 150 (one gap above the footer).
+    const cramped = layoutOf(duoChrome({ keyboardReservedHeight: 1150 }));
+    expect(cramped.viewport).toEqual({ x: 844, y: 32, width: 56, height: 168 });
+    expect(cramped.footer).toEqual({ x: 850, y: 154, width: 44, height: 44 });
+    expect(cramped.scroller).toEqual({ x: 844, y: 32, width: 56, height: 118 });
     const options = { inputMode: true, help: true, keyboard: true };
     const unscrolled = duoRailSlots(cramped, options);
-    expect(unscrolled.display.y).toBe(125);
-    expect(unscrolled.inputMode!.y).toBe(173);
+    expect(unscrolled.display.y).toBe(86);
+    expect(unscrolled.inputMode!.y).toBe(104);
     // Help and More sit below the fold: clamped to the last visible slot.
-    expect(unscrolled.help!.y).toBe(175);
-    expect(unscrolled.overflow.y).toBe(175);
+    expect(unscrolled.help!.y).toBe(104);
+    expect(unscrolled.overflow.y).toBe(104);
     const scrolled = duoRailSlots(cramped, options, 100);
-    // Display scrolled past the top: clamped to the column's top.
-    expect(scrolled.display.y).toBe(72);
-    expect(scrolled.inputMode!.y).toBe(73);
-    expect(scrolled.help!.y).toBe(121);
-    expect(scrolled.overflow.y).toBe(169);
+    // Display scrolled past the top: clamped to the scroller's top.
+    expect(scrolled.display.y).toBe(34);
+    expect(scrolled.inputMode!.y).toBe(34);
+    expect(scrolled.help!.y).toBe(82);
+    expect(scrolled.overflow.y).toBe(104);
     // Keyboard is pinned and never scrolls.
     expect(scrolled.keyboard).toEqual(unscrolled.keyboard);
-    expect(scrolled.keyboard!.y).toBe(228);
+    expect(scrolled.keyboard!.y).toBe(154);
     // An overscroll bounce above the top counts as no scroll.
     expect(duoRailSlots(cramped, options, -30)).toEqual(unscrolled);
   });
 
   test("the stack height counts every drawn item", () => {
     expect(duoRailStackHeight({ inputMode: true, help: true, keyboard: true })).toBe(
-      5 * 44 + 5 * 4 + 1 + 4 + 1 + 4 + 44,
+      5 * 44 + 5 * 4 + 4 + 4 + 44,
     );
     expect(duoRailStackHeight({ inputMode: false, help: false, keyboard: false })).toBe(
-      3 * 44 + 3 * 4 + 1,
+      3 * 44 + 3 * 4,
     );
+  });
+});
+
+describe("Duo right band (one width, native bar limits)", () => {
+  const saved = {
+    width: 951,
+    height: 669,
+    safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+  };
+  const duoChrome = (overrides: Partial<MirrorChromeInput> = {}) =>
+    deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window: { width: saved.width, height: saved.height },
+        safeArea: saved.safeArea,
+        hinge: null,
+        ...overrides,
+      }),
+    );
+  const layoutOf = (chrome: ReturnType<typeof deriveMirrorChrome>) => chrome.duoRailLayout!;
+
+  test("951x669 with an 84 pt band: panel 867..951, axis 909, 44/48 targets centred", () => {
+    const bar = { top: 46, bottom: 34, left: 0, right: 0 };
+    const chrome = duoChrome({
+      metrics: { ...saved, rightBarInsets: bar },
+      footerSize: 44,
+    });
+    // One panel of the band itself, flush right; the old code started it at 811.
+    expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
+    expect(chrome.duoRailItems).toEqual({ x: 867, y: 46, width: 84, height: 589 });
+    const layout = layoutOf(chrome);
+    // The normal 44 pt target and the Terminal 48 pt target share W - R/2.
+    expect(layout.axisX).toBe(909);
+    expect(layout.first.x).toBe(887);
+    expect(layout.first.x + layout.first.width).toBe(931);
+    expect(layout.axisX - 24).toBe(885);
+    expect(layout.axisX + 24).toBe(933);
+
+    // The capsule bottom is a bar limit, not a clearance added to the safe
+    // top: the first hit frame starts exactly at max(safe top, capsule bottom).
+    for (const [safeTop, capsuleBottom, obstruction] of [
+      [0, 46, 0],
+      [20, 46, 0],
+      [46, 20, 0],
+      [46, 80, 0],
+      [0, 46, 80],
+    ] as const) {
+      const varied = duoChrome({
+        metrics: {
+          ...saved,
+          safeArea: { ...saved.safeArea, top: safeTop },
+          rightBarInsets: { ...bar, top: capsuleBottom },
+          ...(obstruction > 0
+            ? {
+                reservedRegions: [
+                  { kind: "occlusion", x: 867, y: 0, width: 84, height: obstruction },
+                ],
+              }
+            : {}),
+        },
+        footerSize: 44,
+      });
+      expect(varied.duoRail, `safe ${safeTop} capsule ${capsuleBottom}`).toEqual(chrome.duoRail);
+      expect(
+        layoutOf(varied).first.y - 2,
+        `safe ${safeTop} capsule ${capsuleBottom} obstruction ${obstruction}`,
+      ).toBe(Math.max(safeTop, capsuleBottom, obstruction));
+    }
+
+    // Scroll moves anchors, never the panel or the pinned footer.
+    const slots = duoRailSlots(layout, { inputMode: true, help: true, keyboard: true }, 120);
+    expect(slots.keyboard).toEqual(layout.footer);
+    expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
+
+    // The saved small window with a confirmed free lane: 673 x 841, right 47
+    // stays the 56 pt design column, panel 617..673, axis 645.
+    const narrow = duoChrome({
+      window: { width: 673, height: 841 },
+      safeArea: { top: 0, bottom: 34, left: 0, right: 47 },
+      metrics: {
+        width: 673,
+        height: 841,
+        safeArea: { top: 0, bottom: 34, left: 0, right: 47 },
+        rightBarInsets: { top: 0, bottom: 0, left: 0, right: 0 },
+      },
+      footerSize: 44,
+    });
+    expect(narrow.duoRail).toEqual({ x: 617, y: 0, width: 56, height: 841 });
+    expect(layoutOf(narrow).axisX).toBe(645);
+
+    // Zero right inset is the design column, flush.
+    const plain = duoChrome({
+      safeArea: { ...saved.safeArea, right: 0 },
+    });
+    expect(plain.duoRail).toEqual({ x: 895, y: 0, width: 56, height: 669 });
+
+    // Safe top, IME and a stale off-owner frame move the viewport, never the panel.
+    const raised = duoChrome({
+      metrics: {
+        ...saved,
+        safeArea: { ...saved.safeArea, top: 40 },
+        rightBarInsets: bar,
+      },
+      footerSize: 44,
+    });
+    const typing = duoChrome({
+      metrics: { ...saved, rightBarInsets: bar },
+      keyboardReservedHeight: 300,
+      footerSize: 44,
+    });
+    const stale = duoChrome({
+      metrics: {
+        ...saved,
+        rightBarInsets: bar,
+        reservedRegions: [{ kind: "occlusion", x: 951, y: 0, width: 84, height: 669 }],
+      },
+      footerSize: 44,
+    });
+    for (const varied of [raised, typing, stale]) {
+      expect(varied.duoRail).toEqual(chrome.duoRail);
+    }
+    expect(layoutOf(typing).footer!.y + 44 + 2).toBeLessThanOrEqual(669 - 300);
+    expect(layoutOf(stale).fallback).toBe(false);
+  });
+
+  test("a full-height exclusion never leaves a tap inside the band", () => {
+    const chrome = duoChrome({
+      metrics: {
+        ...saved,
+        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
+      },
+      footerSize: 44,
+    });
+    const layout = layoutOf(chrome);
+    expect(layout.fallback).toBe(true);
+    // The system keeps the band; the one 56 pt panel sits against the usable edge.
+    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBeLessThanOrEqual(867);
+    expect(layout.contentReservation).toBe(140);
+    for (const target of [layout.first, layout.footer!]) {
+      expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
+      expect(target.y + target.height + 2).toBeLessThanOrEqual(669 - 34);
+    }
   });
 });
