@@ -20,27 +20,28 @@ const appearance = vi.hoisted(() => ({ floating: true }));
 
 const navigation = vi.hoisted(() => {
   const listeners = new Set<() => void>();
-  const state = { routeName: "Connections" };
+  const state = { routeName: "Connections", stack: null as string[] | null };
   const actions: unknown[] = [];
+  const routesOf = () =>
+    state.stack ??
+    (state.routeName === "Connections" ? ["Connections"] : ["Connections", state.routeName]);
   return {
     state,
     actions,
     dispatch: (action: unknown) => {
       actions.push(action);
     },
-    getState: () => ({
-      index: state.routeName === "Connections" ? 0 : 1,
-      routes:
-        state.routeName === "Connections"
-          ? [{ name: "Connections" }]
-          : [{ name: "Connections" }, { name: state.routeName }],
-    }),
+    getState: () => {
+      const routes = routesOf();
+      return { index: routes.length - 1, routes: routes.map((name) => ({ name })) };
+    },
     addListener: (_event: string, listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    setRoute(name: string) {
+    setRoute(name: string, stack?: string[]) {
       state.routeName = name;
+      state.stack = stack ?? null;
       for (const listener of listeners) listener();
     },
   };
@@ -217,6 +218,43 @@ it("opens Settings from its tab without duplicating it", async () => {
   await act(async () => query(screen.container, "navigation-destination-settings")?.click());
   expect(navigation.actions).toEqual([
     { type: "NAVIGATE", payload: { name: "SettingsAppearance", params: undefined } },
+  ]);
+  await screen.unmount();
+});
+
+it("reuses the Settings route from a settings subroute", async () => {
+  navigation.setRoute("SettingsAppShareNetwork", [
+    "Connections",
+    "SettingsAppearance",
+    "SettingsAppShareNetwork",
+  ]);
+  const screen = await mount(host());
+  await act(async () => query(screen.container, "navigation-destination-settings")?.click());
+  expect(navigation.actions).toEqual([
+    { type: "POP_TO", payload: { name: "SettingsAppearance", params: undefined } },
+  ]);
+  await screen.unmount();
+});
+
+it("switches the home tab in place while Connections is open", async () => {
+  const screen = await mount(host());
+  await act(async () => query(screen.container, "navigation-destination-windows")?.click());
+  expect(navigation.actions).toEqual([]);
+  expect(
+    query(screen.container, "navigation-destination-windows")?.getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(
+    query(screen.container, "navigation-destination-devices")?.getAttribute("aria-selected"),
+  ).toBe("false");
+  await screen.unmount();
+});
+
+it("asks Connections to compose from another root destination", async () => {
+  navigation.setRoute("SettingsAppearance");
+  const screen = await mount(host());
+  await act(async () => query(screen.container, "navigation-compose")?.click());
+  expect(navigation.actions).toEqual([
+    { type: "POP_TO", payload: { name: "Connections", params: { compose: expect.any(Number) } } },
   ]);
   await screen.unmount();
 });

@@ -189,7 +189,21 @@ it("renders no chrome when the surface is hidden, but keeps the route mounted", 
   device.floating = true;
   const screen = await mount(surface(false));
   expect(query(screen.container, "one-ui-pill")).toBeNull();
+  expect(query(screen.container, "navigation-compose")).toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
+  expect(query(screen.container, "material-navigation-rail")).toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  expect(query(screen.container, "route-content")).not.toBeNull();
+  await screen.unmount();
+});
+
+it("renders no Material chrome when hidden on a wide screen", async () => {
+  device.floating = false;
+  device.width = 800;
+  const screen = await mount(surface(false));
+  expect(query(screen.container, "material-navigation-rail")).toBeNull();
+  expect(query(screen.container, "material-navigation-bar")).toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
   expect(query(screen.container, "route-content")).not.toBeNull();
   await screen.unmount();
 });
