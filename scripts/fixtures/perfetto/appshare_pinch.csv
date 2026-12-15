@@ -1,0 +1,11 @@
+layer_name,ts,dur,jank_type,present_type
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1000000000,8330000,None,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1008333000,8400000,None,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1016666000,8200000,None,
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1024999000,8500000,None,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1033332000,25100000,App Deadline Missed,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1041665000,8300000,None,
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1049998000,33400000,App Deadline Missed,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1058331000,8400000,None,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1066664000,16700000,Prediction Error,Present
+dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1,1074997000,8330000,none,

@@ -1,0 +1,1170 @@
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import type { NavigationProp, RouteProp } from "@react-navigation/native";
+import { useGT } from "gt-react-native";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentRef,
+} from "react";
+import {
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  Platform,
+  StyleSheet,
+  View,
+  type NativeSyntheticEvent,
+} from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import type { RootStackParamList } from "../../Stack";
+import { AppText } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { Menu } from "../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
+import { IconButton } from "../../components/ui/IconButton";
+import {
+  DUO_EDGE_RAIL_WIDTH,
+  DuoEdgeRail,
+  DuoEdgeRailDivider,
+  useDuoEdgeRail,
+} from "../../components/ui/DuoEdgeRail";
+import { stepTerminalFontSize } from "../../lib/appearancePreferences";
+import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
+import * as Dialog from "../../components/ui/Dialog";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  clearHomeTerminalHost,
+  publishHomeTerminalHost,
+  type HomeTerminalFrame,
+} from "./HomeTerminalHost";
+import {
+  TerminalAccessory,
+  TERMINAL_ACCESSORY_HEIGHT,
+  type TerminalToolbarAction,
+  useTerminalFontMenu,
+} from "./TerminalAccessory";
+import { getMobileTerminalTheme } from "./terminalTheme";
+import { useTerminalKeepAwake } from "./terminalKeepAwake";
+import type { PendingModifier } from "./terminalInput";
+import { consumeTerminal, type TerminalSelection } from "../connection/terminalSelection";
+import {
+  readTerminalStatus,
+  resolveHomeTerminal,
+  type TerminalKey,
+  type TerminalPhase,
+  type TerminalStatus,
+} from "./homeTerminalView";
+
+function createTerminalActivity() {
+  // Android can blur the window while AppState still reports "active".
+  let windowFocused = true;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    current: () => AppState.currentState === "active" && windowFocused,
+    notify,
+    setWindowFocused(focused: boolean) {
+      windowFocused = focused;
+      notify();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+// Native phases only move forward. A late event can neither restart a finished
+// owner nor put a waiting surface back over an opened one.
+const PHASE_RANK: Readonly<Record<TerminalPhase, number>> = {
+  connecting: 0,
+  waiting: 1,
+  opening: 2,
+  ready: 3,
+  ended: 4,
+  unavailable: 4,
+  closed: 4,
+  failed: 4,
+};
+
+function isLivePhase(phase: TerminalPhase) {
+  return PHASE_RANK[phase] < PHASE_RANK.ended;
+}
+
+type SessionState =
+  | { readonly kind: "idle" }
+  | {
+      readonly kind: "live";
+      readonly selection: TerminalSelection;
+      readonly phase: TerminalPhase;
+    }
+  // This build has no native Terminal bridge: a fact about the installed app,
+  // unlike a native "unavailable", which also covers route, renderer and host
+  // failures.
+  | { readonly kind: "missing-bridge" }
+  | { readonly kind: "rejected" }
+  | { readonly kind: "retired" };
+
+type LiveTerminal = Readonly<{
+  key: string;
+  owner: string;
+  selection: TerminalSelection;
+}>;
+
+// The one live paired-Mac Terminal, keyed by Mac and revision. The inline
+// session machine stays the only admission authority: this registry only
+// remembers the owner it reserved, so a return for the same Mac never reserves
+// again and a different Mac is refused instead of stealing it.
+let liveTerminal: LiveTerminal | null = null;
+const liveTerminalListeners = new Set<() => void>();
+
+function terminalOwnerKey(selection: Pick<TerminalSelection, "macId" | "revision">) {
+  return `${selection.macId}:${selection.revision}`;
+}
+
+function publishLiveTerminal(next: LiveTerminal | null) {
+  if (liveTerminal === next) return;
+  liveTerminal = next;
+  for (const listener of liveTerminalListeners) listener();
+}
+
+function subscribeLiveTerminal(listener: () => void) {
+  liveTerminalListeners.add(listener);
+  return () => {
+    liveTerminalListeners.delete(listener);
+  };
+}
+
+function liveTerminalSnapshot() {
+  return liveTerminal;
+}
+
+export function HomeTerminalRouteScreen({
+  route,
+}: {
+  readonly route: RouteProp<RootStackParamList, "HomeTerminal">;
+}) {
+  // Re-render when the inline machine reserves or retires its owner: the route
+  // has to resume it, or refuse a second Mac, without a second admission. The
+  // snapshot is the entry itself so the compiler sees a reactive read.
+  const live = useSyncExternalStore(subscribeLiveTerminal, liveTerminalSnapshot);
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
+  const selection = route.params?.selection;
+  // Native toolbar callbacks are positional. A copied route must not inherit
+  // the previous selection's toolbar, even if the owner string is identical.
+  const [visit, setVisit] = useState({ selection, index: 0 });
+  // Back on a refusal may return to the owner this route already holds; a new
+  // press for another Mac starts the refusal over.
+  const [dismissed, setDismissed] = useState<TerminalSelection | undefined>(undefined);
+  const mounted = visit.selection;
+  // Only the route that already holds the live owner may resume it. A second
+  // route instance for the same Mac is refused as well: two native views with
+  // one owner would be a second admission.
+  const holdsLive = live !== null && mounted !== undefined && live.selection === mounted;
+  const incomingKey = selection ? terminalOwnerKey(selection) : null;
+  const resumes = holdsLive && incomingKey !== null && live.key === incomingKey;
+  const refusedLive = live !== null && incomingKey !== null && !resumes;
+  const refused = refusedLive && dismissed !== selection;
+  const effective = resumes || (refusedLive && dismissed === selection) ? mounted : selection;
+  const restoreHeldOwner = useCallback(() => {
+    // This route holds the reservation: Back restores it as the viewer
+    // instead of popping the one Terminal that is running.
+    if (holdsLive && mounted !== undefined) {
+      setDismissed(selection);
+      // ownsRoute() reads the route params, so dismissing only locally
+      // would leave keys and End refused for the rejected Mac. Put the
+      // held owner back; never replace another route's live owner.
+      navigation.setParams({ selection: mounted });
+      return true;
+    }
+    return false;
+  }, [holdsLive, mounted, navigation, selection]);
+  // System Back (Android) removes the route without touching the visible
+  // Back button. While the held-owner refusal is shown, popping would
+  // unmount the owning route and retire the live reservation. Intercept the
+  // removal and run the same restoration instead; a normal viewer pops.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native beforeRemove interception in step with the live route while the refusal is shown
+  useEffect(() => {
+    if (!refused || !holdsLive) return;
+    const unsubscribe = navigation.addListener("beforeRemove", (e) => {
+      e.preventDefault();
+      restoreHeldOwner();
+    });
+    return unsubscribe;
+  }, [navigation, refused, holdsLive, restoreHeldOwner]);
+  if (!refused && visit.selection !== effective) {
+    setVisit({ selection: effective, index: visit.index + 1 });
+    return null;
+  }
+  // One stable tree shape: the refusal is an overlay, never a replacement.
+  // Replacing the session element would unmount the live native attachment.
+  return (
+    <View style={{ flex: 1 }}>
+      {!refused || holdsLive ? (
+        <View
+          style={{ flex: 1 }}
+          accessibilityElementsHidden={refused}
+          importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
+          pointerEvents={refused ? "none" : "auto"}
+        >
+          <HomeTerminalSession
+            key={`${route.key}:${visit.index}`}
+            routeKey={route.key}
+            // The mounted selection, not the raw param: a resumed owner keeps
+            // the exact object its native attachment was opened with.
+            selection={visit.selection}
+            viewerActive={!refused}
+          />
+        </View>
+      ) : null}
+      {refused ? (
+        <TerminalRefusal
+          onLeave={() => {
+            if (restoreHeldOwner()) return;
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.navigate("Connections");
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function TerminalBarButton(props: {
+  label: string;
+  icon: AppSymbolName;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityLabel={props.label}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+        height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: props.disabled ? 0.36 : pressed ? 0.58 : 1,
+      })}
+    >
+      <SymbolView name={props.icon} size={24} tintColorClassName="accent-foreground" />
+    </Pressable>
+  );
+}
+
+/** Text size: one native menu on iOS, the two size buttons on Android. */
+function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminalFontMenu> }) {
+  const gt = useGT();
+  return (
+    <>
+      {Platform.OS === "ios" && "items" in props.fontMenu ? (
+        <Menu
+          accessibilityRole="button"
+          accessibilityLabel={gt`Terminal options`}
+          accessible
+          actions={menuActionsFromAppBarItems(props.fontMenu.items)}
+          onPressAction={({ nativeEvent }) => {
+            const item = findAppBarMenuItem([props.fontMenu], nativeEvent.event);
+            if (item && !item.disabled) item.onPress();
+          }}
+        >
+          <View
+            pointerEvents="none"
+            style={{
+              width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+              height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
+          </View>
+        </Menu>
+      ) : "items" in props.fontMenu ? (
+        props.fontMenu.items.map((item) =>
+          "onPress" in item ? (
+            <TerminalBarButton
+              key={item.id}
+              icon={
+                item.id === "font-decrease" ? "textformat.size.smaller" : "textformat.size.larger"
+              }
+              label={item.title}
+              onPress={item.onPress}
+              disabled={item.disabled}
+            />
+          ) : null,
+        )
+      ) : null}
+    </>
+  );
+}
+
+// Keep the actual press targets inside the keyed visit. Native stack items
+// route old presses by toolbar position after a route's params are replaced.
+function TerminalHeader(props: {
+  ready: boolean;
+  endLabel: string;
+  onBack: () => void;
+  onEnd: () => void;
+  fontMenu: ReturnType<typeof useTerminalFontMenu>;
+}) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const layout = useToolbarLayout();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        paddingLeft: insets.left + 4,
+        paddingRight: insets.right + 4,
+        paddingTop: layout.paddingTop,
+        paddingBottom: layout.paddingBottom,
+        minHeight: layout.height + layout.paddingTop + layout.paddingBottom,
+      }}
+    >
+      <TerminalBarButton
+        label={gt`Back`}
+        icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
+        onPress={props.onBack}
+      />
+      <AppText
+        accessibilityRole="header"
+        className="min-w-0 flex-1 text-lg font-t3-medium"
+        numberOfLines={1}
+      >
+        {gt({ context: "screen title" })`Terminal`}
+      </AppText>
+      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      <TerminalBarButton
+        label={props.endLabel}
+        icon={props.ready ? "trash" : "xmark"}
+        onPress={props.onEnd}
+      />
+    </View>
+  );
+}
+
+/**
+ * The iPhone Duo's Terminal controls on the flush right-edge rail: Back,
+ * text size, End, and Keyboard pinned to the bottom (it stays while the
+ * software keyboard is up).
+ */
+function TerminalDuoRail(props: {
+  ready: boolean;
+  endLabel: string;
+  onBack: () => void;
+  onEnd: () => void;
+  fontMenu: ReturnType<typeof useTerminalFontMenu>;
+  /** `keysOnly`: the key row is up without the IME, so the control closes the row. */
+  keyboard: { open: boolean; keysOnly: boolean; onToggle: () => void } | null;
+  keyboardHeight: number;
+}) {
+  const gt = useGT();
+  return (
+    <DuoEdgeRail
+      testID="terminal-duo-rail"
+      keyboardHeight={props.keyboardHeight}
+      bottom={
+        props.keyboard ? (
+          <TerminalBarButton
+            label={
+              props.keyboard.keysOnly
+                ? gt`Close keys`
+                : props.keyboard.open
+                  ? gt`Hide keyboard`
+                  : gt`Show keyboard`
+            }
+            icon={
+              props.keyboard.keysOnly
+                ? "xmark"
+                : props.keyboard.open
+                  ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                  : "keyboard"
+            }
+            onPress={props.keyboard.onToggle}
+          />
+        ) : null
+      }
+    >
+      <TerminalBarButton
+        label={gt`Back`}
+        icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
+        onPress={props.onBack}
+      />
+      <DuoEdgeRailDivider />
+      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      <TerminalBarButton
+        label={props.endLabel}
+        icon={props.ready ? "trash" : "xmark"}
+        onPress={props.onEnd}
+      />
+    </DuoEdgeRail>
+  );
+}
+
+/**
+ * Shown instead of opening a second Mac. The running Terminal is left exactly
+ * as it is: this card only explains the refusal and offers the way out.
+ */
+function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const { themeAppearance, themeId } = useAppearancePreferences();
+  const theme = getMobileTerminalTheme(themeId, themeAppearance);
+  const duoRail = useDuoEdgeRail();
+  const back = (
+    <TerminalBarButton
+      label={gt`Back`}
+      icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
+      onPress={onLeave}
+    />
+  );
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}>
+      {duoRail ? (
+        <DuoEdgeRail testID="terminal-duo-rail">{back}</DuoEdgeRail>
+      ) : (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingLeft: insets.left + 4,
+            paddingTop: insets.top,
+          }}
+        >
+          {back}
+        </View>
+      )}
+      <View
+        style={{
+          flex: 1,
+          justifyContent: "center",
+          alignItems: "center",
+          paddingTop: duoRail ? insets.top : 0,
+          marginRight: duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : 0,
+        }}
+      >
+        <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
+          <AppText className="text-center text-base" style={{ color: theme.foreground }}>
+            {gt`Another Terminal is still running.`}
+          </AppText>
+          <AppText className="mt-2 text-center text-sm" style={{ color: theme.mutedForeground }}>
+            {gt`Open it and end it before starting a new one.`}
+          </AppText>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+type TerminalActions = {
+  selection: TerminalSelection | undefined;
+  close(): void;
+  sendKey(key: TerminalKey): void;
+  status(status: TerminalStatus): void;
+  reconcileFocus(): void;
+};
+
+function HomeTerminalSession({
+  routeKey,
+  selection,
+  viewerActive = true,
+}: {
+  readonly routeKey: string;
+  readonly selection: TerminalSelection | undefined;
+  /** False while another route covers this one; gates input only, never life. */
+  readonly viewerActive?: boolean;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
+  const isFocused = useIsFocused();
+  const insets = useSafeAreaInsets();
+  const [activity] = useState(createTerminalActivity);
+  const appActive = useSyncExternalStore(activity.subscribe, activity.current);
+  const active = isFocused && appActive;
+  const viewer = active && viewerActive;
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardHeight = useKeyboardState((state) => state.height);
+  const [requestedKeys, setRequestedKeys] = useState(false);
+  // A hardware keyboard can focus the terminal without showing an IME.
+  if (requestedKeys && keyboardVisible) setRequestedKeys(false);
+  const { appearance, themeAppearance, themeId, setTerminalFontSize } = useAppearancePreferences();
+  const fontSize = appearance.terminalFontSize;
+  const theme = useMemo(
+    () => getMobileTerminalTheme(themeId, themeAppearance),
+    [themeId, themeAppearance],
+  );
+  const fontMenu = useTerminalFontMenu({
+    fontSize,
+    onDecreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, -1)),
+    onIncreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, 1)),
+  });
+  const [modifier, setModifier] = useState<PendingModifier | null>(null);
+  const bridge = useMemo(() => resolveHomeTerminal(), []);
+  const hasInputPresentation =
+    typeof bridge?.module.sendHomeTerminalKeyForPresentation === "function";
+  const [inputState, setInputState] = useState<TerminalStatus["input"]>();
+  const [minimumInputGeneration, setMinimumInputGeneration] = useState(1);
+  const [state, setState] = useState<SessionState>({ kind: "idle" });
+  const claim = useRef<TerminalSelection | null>(null);
+  const actions = useRef<TerminalActions | null>(null);
+  // The native view lives below the navigator (HomeTerminalHost); this route
+  // measures the exact content rect it must occupy.
+  const areaRef = useRef<ComponentRef<typeof View>>(null);
+  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  const measureArea = useCallback(() => {
+    areaRef.current?.measureInWindow((x, y, width, height) => {
+      if (width > 0 && height > 0) setFrame({ x, y, width, height });
+    });
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the native attachment across navigation and app events
+  useLayoutEffect(() => {
+    let mounted = true;
+    let stopped = false;
+    let reserved = false;
+    let closing = false;
+    let phase: TerminalPhase = "connecting";
+    let sequence = 0;
+    let drainOwner: object | null = null;
+    let input: TerminalStatus["input"];
+    let minimumGeneration = 1;
+    let focusRead: object | null = null;
+    const queue: TerminalKey[] = [];
+
+    function ownsRoute() {
+      if (!mounted || !navigation.isFocused()) return false;
+      const stack = navigation.getState();
+      const top = stack.routes[stack.index];
+      if (top?.key !== routeKey || top.name !== "HomeTerminal") return false;
+      const selected = top.params && "selection" in top.params ? top.params.selection : undefined;
+      if (selected === selection) return true;
+      // A resumed press for the same Mac replaces the params object but not the
+      // live owner; this route still owns it. A copied route cannot match: the
+      // owner string alone is not enough, the live reservation must be ours.
+      return (
+        selected !== undefined &&
+        selection !== undefined &&
+        terminalOwnerKey(selected) === terminalOwnerKey(selection) &&
+        liveTerminal?.owner === selection.owner
+      );
+    }
+
+    function maySend() {
+      return (
+        ownsRoute() &&
+        activity.current() &&
+        (!hasInputPresentation ||
+          (input?.state === "active" && input.generation >= minimumGeneration))
+      );
+    }
+
+    function discardInput() {
+      drainOwner = null;
+      queue.length = 0;
+      if (mounted) {
+        setRequestedKeys(false);
+        setModifier(null);
+      }
+    }
+
+    function finish(next: SessionState = { kind: "retired" }) {
+      if (stopped) return;
+      stopped = true;
+      claim.current = null;
+      discardInput();
+      if (reserved && selection) {
+        reserved = false;
+        if (liveTerminal?.owner === selection.owner) publishLiveTerminal(null);
+        try {
+          bridge?.module.cancelHomeTerminal(selection.owner);
+        } catch {
+          // Native module invalidation independently tears down its attachment.
+        }
+      }
+      if (mounted) setState(next);
+    }
+
+    function close() {
+      if (closing || !ownsRoute()) return;
+      closing = true;
+      try {
+        finish();
+        if (!ownsRoute()) return;
+        if (navigation.canGoBack()) navigation.goBack();
+        else navigation.navigate("Connections");
+      } finally {
+        closing = false;
+      }
+    }
+
+    function status(value: TerminalStatus) {
+      if (stopped || !reserved || !selection || value.owner !== selection.owner) return;
+      // A covered route still owns its session: a status while hidden updates
+      // state. Only a native final phase retires it.
+      if (value.input !== undefined) {
+        if (input !== undefined) {
+          if (
+            value.input.generation < input.generation ||
+            (value.input.generation === input.generation && value.input.state !== input.state)
+          )
+            return;
+        }
+        if (value.input.generation !== input?.generation) {
+          discardInput();
+          input = value.input;
+          setInputState(input);
+        }
+      }
+      if (value.phase === "ready" && value.modifier !== undefined) {
+        if (maySend()) setModifier(value.modifier === "none" ? null : value.modifier);
+      }
+      if (PHASE_RANK[value.phase] <= PHASE_RANK[phase]) return;
+      phase = value.phase;
+      const next: SessionState = { kind: "live", selection, phase };
+      if (isLivePhase(phase)) setState(next);
+      else finish(next);
+    }
+
+    async function drain() {
+      if (drainOwner !== null || !selection || !bridge) return;
+      const attempt = {};
+      drainOwner = attempt;
+      try {
+        while (
+          drainOwner === attempt &&
+          queue.length &&
+          !stopped &&
+          phase === "ready" &&
+          reserved
+        ) {
+          if (!maySend()) return discardInput();
+          const key = queue.shift();
+          if (!key) return;
+          const scoped = bridge.module.sendHomeTerminalKeyForPresentation;
+          const accepted = await (typeof scoped === "function"
+            ? input?.state === "active" &&
+              scoped.call(bridge.module, selection.owner, ++sequence, key, input.generation)
+            : bridge.module.sendHomeTerminalKey(selection.owner, ++sequence, key));
+          if (drainOwner !== attempt || !maySend()) return;
+          if (!accepted) {
+            // Native may have just suspended before its status reached JS.
+            // User input is not a lifetime signal for an opened attachment.
+            if (typeof scoped === "function") return discardInput();
+            finish({ kind: "live", selection, phase: "failed" });
+            return;
+          }
+        }
+      } catch {
+        if (drainOwner !== attempt || !maySend()) return;
+        if (hasInputPresentation) discardInput();
+        else finish({ kind: "live", selection, phase: "failed" });
+      } finally {
+        if (drainOwner === attempt) drainOwner = null;
+      }
+    }
+
+    function sendKey(key: TerminalKey) {
+      if (!maySend() || stopped || !reserved || phase !== "ready" || queue.length >= 32) return;
+      queue.push(key);
+      void drain();
+    }
+
+    // Navigation blur is not an exit: a covering screen keeps the owner, its
+    // attachment and its shell, and the viewer prop gates input. Only a real
+    // dismiss, the explicit end, a cancellation or a native final phase retires.
+    // A background keeps an opened owner too, but retires an unopened one.
+    function loseInput() {
+      focusRead = null;
+      discardInput();
+      if (hasInputPresentation && input?.state === "active") {
+        // JS focus returning is not a native resume. The prior presentation
+        // is stale even when the native suspend event is still queued.
+        minimumGeneration = Math.max(minimumGeneration, input.generation + 1);
+        setMinimumInputGeneration(minimumGeneration);
+      }
+      if (phase !== "ready") finish();
+    }
+    function reconcileFocus() {
+      const read = bridge?.module.currentHomeTerminalInputPresentation;
+      if (
+        !hasInputPresentation ||
+        !bridge ||
+        !selection ||
+        typeof read !== "function" ||
+        stopped ||
+        phase !== "ready" ||
+        !ownsRoute() ||
+        !activity.current() ||
+        maySend()
+      )
+        return;
+      const attempt = {};
+      focusRead = attempt;
+      // A resumed native event can precede RN's delayed blur. Only a new
+      // read of the exact native view's real focus may settle that ordering.
+      void Promise.resolve()
+        .then(() => read.call(bridge.module, selection.owner))
+        .then((raw) => {
+          if (focusRead !== attempt || stopped || !ownsRoute() || !activity.current()) return;
+          const current = readTerminalStatus(raw);
+          if (
+            current?.owner !== selection.owner ||
+            current.phase !== "ready" ||
+            current.input?.state !== "active" ||
+            (input !== undefined &&
+              (current.input.generation < input.generation ||
+                (current.input.generation === input.generation && input.state === "suspended")))
+          )
+            return;
+          minimumGeneration = current.input.generation;
+          setMinimumInputGeneration(minimumGeneration);
+          status(current);
+        })
+        .catch(() => {
+          // An unavailable read cannot certify input. Wait for native status.
+        });
+    }
+    const change = AppState.addEventListener("change", (next) => {
+      if (next !== "active") loseInput();
+      activity.notify();
+      if (next === "active") reconcileFocus();
+    });
+    const blur =
+      Platform.OS === "android"
+        ? AppState.addEventListener("blur", () => {
+            loseInput();
+            activity.setWindowFocused(false);
+          })
+        : undefined;
+    const focus =
+      Platform.OS === "android"
+        ? AppState.addEventListener("focus", () => {
+            activity.setWindowFocused(true);
+            reconcileFocus();
+          })
+        : undefined;
+    actions.current = { selection, close, status, sendKey, reconcileFocus };
+
+    // Claim synchronously once per instance. Deferring only the reservation lets
+    // StrictMode discard its probe without ever creating a native attachment.
+    if (!claim.current && consumeTerminal(selection, routeKey)) claim.current = selection;
+    if (!selection || claim.current !== selection || !ownsRoute() || !activity.current()) {
+      finish({ kind: "rejected" });
+    } else {
+      queueMicrotask(() => {
+        if (!mounted || stopped) return;
+        claim.current = null;
+        if (!ownsRoute() || !activity.current()) return finish();
+        if (!bridge) return finish({ kind: "missing-bridge" });
+        try {
+          reserved = bridge.module.reserveHomeTerminal(
+            selection.owner,
+            selection.macId,
+            selection.revision,
+          );
+        } catch {
+          return finish({ kind: "live", selection, phase: "failed" });
+        }
+        if (!reserved) return finish({ kind: "rejected" });
+        if (!ownsRoute() || !activity.current()) return finish();
+        publishLiveTerminal({
+          key: terminalOwnerKey(selection),
+          owner: selection.owner,
+          selection,
+        });
+        setState({ kind: "live", selection, phase: "connecting" });
+      });
+    }
+    return () => {
+      mounted = false;
+      actions.current = null;
+      if (reserved) finish();
+      change.remove();
+      blur?.remove();
+      focus?.remove();
+    };
+  }, [activity, bridge, hasInputPresentation, navigation, routeKey, selection]);
+
+  const handleStatus = useCallback(
+    (event: NativeSyntheticEvent<TerminalStatus>) => {
+      const next = readTerminalStatus(event.nativeEvent);
+      const current = actions.current;
+      if (next && current && current.selection === selection) current.status(next);
+    },
+    [selection],
+  );
+
+  function sendKey(key: TerminalKey) {
+    const current = actions.current;
+    if (current && current.selection === selection) current.sendKey(key);
+  }
+
+  const admitted = state.kind === "live" ? state : null;
+  const phase: TerminalPhase | null = admitted?.phase ?? null;
+  const ready = phase === "ready";
+  // The native surface stays mounted across a short foreground loss. Unmounting
+  // it would destroy the attachment and the shell; a cover hides it instead.
+  const showNative =
+    admitted !== null &&
+    admitted.selection === selection &&
+    bridge !== null &&
+    isLivePhase(admitted.phase);
+  // Keep the screen on only for a visible, active Terminal whose session is
+  // actually opening or open. Blur, lock, close, error and unmount all clear it.
+  const interactive =
+    viewer &&
+    (!hasInputPresentation ||
+      (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
+  useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
+
+  // Re-measure when the viewer returns or the layout settles; never while a
+  // covering screen may be resizing this one from under it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
+  useLayoutEffect(() => {
+    if (!viewer) return;
+    measureArea();
+  }, [measureArea, viewer]);
+
+  // A covering route keeps the session but drops focus reconciliation, and
+  // returning is not an AppState event: a minimum generation raised while
+  // hidden would otherwise cover input forever. Retry the exact native read.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retries native focus reconciliation when this route is the viewer again
+  useEffect(() => {
+    if (!isFocused || !viewerActive) return;
+    const current = actions.current;
+    if (current && current.selection === selection) current.reconcileFocus();
+  }, [isFocused, selection, viewerActive]);
+
+  // The one native view is rendered by HomeTerminalHost below the navigator.
+  // The machine stays here: this only mirrors its admitted selection, viewer
+  // gate, theme and measured rect to the host, and clears them on retire.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires
+  useLayoutEffect(() => {
+    if (!showNative || admitted === null || frame === null) return;
+    publishHomeTerminalHost({
+      selection: admitted.selection,
+      viewerActive: viewer,
+      theme,
+      fontSize,
+      frame,
+      onStatus: handleStatus,
+    });
+    return () => clearHomeTerminalHost(admitted.selection.owner);
+  }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
+
+  const leaveConfirmed = useRef(false);
+
+  // One owned confirmation at a time: each opening owns its token, so a late
+  // release from an older dialog can never clear a newer hold. The native hold
+  // keeps the 120s foreground bound from ending the shell under a pending
+  // answer; the dialog itself still guards the ending.
+  const confirmation = useRef(0);
+  const confirmEnding = useCallback(
+    (request: Dialog.ConfirmDialogRequest) => {
+      const token = ++confirmation.current;
+      const owner = selection?.owner;
+      const module = bridge?.module;
+      const hold = (held: boolean) => {
+        if (!module || owner === undefined) return;
+        try {
+          module.holdHomeTerminalConfirmation?.(owner, token, held);
+        } catch {
+          // An unavailable hold only restores the bounded foreground policy.
+        }
+      };
+      hold(true);
+      Dialog.confirm({
+        ...request,
+        onCancel: () => hold(false),
+        onConfirm: () => {
+          hold(false);
+          request.onConfirm();
+        },
+      });
+    },
+    [bridge, selection],
+  );
+
+  // Ending is deliberate: a ready Terminal asks before its native owner is
+  // retired. A session that has not opened yet is only cancelled, which its
+  // "Cancel terminal" label already says.
+  function close() {
+    const current = actions.current;
+    if (!current || current.selection !== selection) return;
+    if (!ready) {
+      current.close();
+      return;
+    }
+    confirmEnding({
+      title: gt`End terminal?`,
+      message: gt`This ends the Terminal session, so anything running in it on your Mac stops.`,
+      confirmText: gt`End terminal`,
+      destructive: true,
+      onConfirm: () => {
+        // The confirmed end navigates next; its removal must not ask again.
+        // The bypass is armed for this call only: if that navigation does not
+        // happen, the next Back must still ask.
+        leaveConfirmed.current = true;
+        try {
+          current.close();
+        } finally {
+          leaveConfirmed.current = false;
+        }
+      },
+    });
+  }
+
+  // Dismissing the route is an ending too: unmount retires the native owner.
+  // Back therefore explains that before it leaves a ready shell, while a
+  // session that has not opened yet stays a quiet cancellation (like its
+  // "Cancel terminal" control). Swipe-back is disabled for this route, and a
+  // refusal overlay handles its own removal.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native removal guard on the live session
+  useEffect(() => {
+    if (!viewerActive || !ready) return;
+    const unsubscribe = navigation.addListener("beforeRemove", (event) => {
+      if (leaveConfirmed.current) return;
+      event.preventDefault();
+      confirmEnding({
+        title: gt`Leave terminal?`,
+        message: gt`Leaving ends this Terminal session too, so anything running in it on your Mac stops.`,
+        cancelText: gt`Stay`,
+        confirmText: gt`Leave and end`,
+        destructive: true,
+        onConfirm: () => {
+          // The navigator may skip an already-visited route or another guard
+          // may hold the removal, so the bypass lives only for this call.
+          // Left armed, it would let the next Back leave unasked.
+          leaveConfirmed.current = true;
+          try {
+            navigation.dispatch(event.data.action);
+          } finally {
+            leaveConfirmed.current = false;
+          }
+        },
+      });
+    });
+    return unsubscribe;
+  }, [confirmEnding, gt, navigation, ready, viewerActive]);
+
+  const actionAccessibilityLabel = ready
+    ? gt`End terminal`
+    : admitted !== null && isLivePhase(admitted.phase)
+      ? gt`Cancel terminal`
+      : gt`Close terminal`;
+
+  const describePhase = (
+    value: TerminalPhase,
+  ): { title: string; detail?: string; busy?: boolean } | null => {
+    switch (value) {
+      case "connecting":
+        return { title: gt`Connecting to your Mac…`, busy: true };
+      case "waiting":
+      case "opening":
+        return { title: gt`Opening the terminal…`, busy: true };
+      case "ready":
+        return null;
+      case "ended":
+        return { title: gt`The terminal ended.` };
+      case "unavailable":
+        // Native reports this for route, renderer and host failures too: it is
+        // no evidence that the installed version is missing anything.
+        return {
+          title: gt`Terminal isn’t available right now.`,
+          detail: gt`Try again in a moment.`,
+        };
+      case "closed":
+        return { title: gt`The terminal closed.` };
+      case "failed":
+        return { title: gt`The terminal couldn’t start.` };
+    }
+  };
+
+  const copy: { title: string; detail?: string; busy?: boolean } | null =
+    state.kind === "missing-bridge"
+      ? {
+          title: gt`Terminal isn’t available on this version.`,
+          detail: gt`Update AppShare on this device and try again.`,
+        }
+      : state.kind === "rejected"
+        ? { title: gt`This Terminal session is no longer available.` }
+        : state.kind === "retired"
+          ? { title: gt`The terminal closed.` }
+          : phase === null
+            ? null
+            : describePhase(phase);
+
+  function keyLabel(key: TerminalToolbarAction["key"]) {
+    return key === "clear" ? gt`Clear` : undefined;
+  }
+
+  const duoRail = useDuoEdgeRail();
+  const showAccessory = interactive && ready && (keyboardVisible || requestedKeys);
+  const leave = () => {
+    // A ready session is guarded by beforeRemove: this only starts the
+    // dismissal, and the dialog decides whether it ends the Terminal.
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate("Connections");
+  };
+  const toggleKeys = () => {
+    setRequestedKeys(!showAccessory);
+    sendKey("keyboard");
+  };
+  // On the Duo the rail owns every control and the terminal fills the rest.
+  const railRight = duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : insets.right;
+  const bottom =
+    (interactive && keyboardVisible ? keyboardHeight : insets.bottom) +
+    (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+
+  return (
+    // The hoisted native view draws under this route; only the header band and
+    // the non-terminal states paint, so the Terminal stays visible through it.
+    <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+      {duoRail ? (
+        <View style={{ height: insets.top, backgroundColor: theme.background }} />
+      ) : (
+        <View style={{ backgroundColor: theme.background }}>
+          <TerminalHeader
+            ready={interactive && ready}
+            endLabel={actionAccessibilityLabel}
+            onBack={leave}
+            onEnd={close}
+            fontMenu={fontMenu}
+          />
+        </View>
+      )}
+      <View style={{ flex: 1 }}>
+        <View
+          style={{
+            flex: 1,
+            paddingBottom: bottom,
+            marginLeft: insets.left + 6,
+            marginRight: railRight + 6,
+          }}
+        >
+          <View ref={areaRef} onLayout={measureArea} style={{ flex: 1 }}>
+            {copy !== null ? (
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  { justifyContent: "center", alignItems: "center" },
+                ]}
+              >
+                <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
+                  {copy.busy ? <ActivityIndicator color={theme.foreground} /> : null}
+                  <AppText
+                    accessibilityLiveRegion="polite"
+                    className="mt-3 text-center text-base"
+                    style={{ color: theme.foreground }}
+                  >
+                    {copy.title}
+                  </AppText>
+                  {copy.detail ? (
+                    <AppText
+                      className="mt-2 text-center text-sm"
+                      style={{ color: theme.mutedForeground }}
+                    >
+                      {copy.detail}
+                    </AppText>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+            {showNative && !(ready ? interactive : active) ? (
+              // Covers, never unmounts: the attachment and shell stay in the
+              // host while no cell and no touch is exposed. Native also fences.
+              <View
+                onStartShouldSetResponder={() => true}
+                style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+              />
+            ) : null}
+          </View>
+          {interactive && ready && !showAccessory && !duoRail ? (
+            <View
+              style={{
+                minHeight: 48,
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                alignItems: "center",
+                paddingHorizontal: 8,
+              }}
+            >
+              <IconButton
+                accessibilityLabel={gt`Show keyboard`}
+                icon="keyboard"
+                onPress={() => {
+                  setRequestedKeys(true);
+                  sendKey("keyboard");
+                }}
+              />
+            </View>
+          ) : null}
+        </View>
+        {showAccessory ? (
+          <TerminalAccessory
+            hostPlatform="mac"
+            terminalTheme={theme}
+            pendingModifier={modifier}
+            onPress={({ key }) => {
+              if (key !== "alt") sendKey(key);
+            }}
+            keyLabel={keyLabel}
+            insets={{
+              left: insets.left,
+              right: railRight,
+              bottom: keyboardVisible ? 0 : insets.bottom,
+            }}
+            {...(duoRail
+              ? {}
+              : {
+                  onDismiss: () => {
+                    setRequestedKeys(false);
+                    sendKey("keyboard");
+                  },
+                })}
+          />
+        ) : null}
+      </View>
+      {duoRail ? (
+        <TerminalDuoRail
+          ready={interactive && ready}
+          endLabel={actionAccessibilityLabel}
+          onBack={leave}
+          onEnd={close}
+          fontMenu={fontMenu}
+          keyboard={
+            interactive && ready
+              ? {
+                  open: showAccessory,
+                  keysOnly: showAccessory && !keyboardVisible,
+                  onToggle: toggleKeys,
+                }
+              : null
+          }
+          keyboardHeight={interactive && keyboardVisible ? keyboardHeight : 0}
+        />
+      ) : null}
+    </View>
+  );
+}
