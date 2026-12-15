@@ -322,7 +322,7 @@ export function MirrorStage(props: {
         screenReader,
         keyboardHeight,
         splitAtFold,
-        // The deck plans around the capsule's nominal height.
+        // The deck plans around the control row's nominal height.
         dockedCapsule: { height: MIRROR_CAPSULE_HEIGHT, pad: MIRROR_DOCKED_TOP_PAD },
         inputDeck: trackpadDeck,
       }),
@@ -454,7 +454,7 @@ export function MirrorStage(props: {
    * the grant or the fold; only the disabled state does.
    */
   const capsuleSlotFree = showChrome;
-  // The Keyboard switch folds into the capsule. It draws whenever the slot is
+  // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
   const keyboardControl = capsuleSlotFree
     ? {
@@ -475,7 +475,7 @@ export function MirrorStage(props: {
         },
       }
     : undefined;
-  // The input-mode switch shares the capsule with Keyboard. One chip in every
+  // The input-mode switch shares the rail with Keyboard. One chip in every
   // state: without a full-display grant it states the native default (Direct
   // Touch), disabled. A press never asks for control again.
   const inputModeControlState = session.control.inputMode;
@@ -842,7 +842,7 @@ export function MirrorStage(props: {
   }, [keyboardVisible]);
 
   // A newly drawn or advanced consent surface refreshes the tuck wait; focused
-  // actions hold it through the capsule's own chrome hold.
+  // actions hold it through the controls' own chrome hold.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the consent surface is a chrome activity source
   useEffect(() => {
     if (session.control.phase !== "active") return;
@@ -1024,7 +1024,7 @@ export function MirrorStage(props: {
   };
 
   /**
-   * The exit's Disconnect keeps the capsule's one confirmation: the token is
+   * The exit's Disconnect keeps the controls' one confirmation: the token is
    * captured at open and re-checked at confirm, so a replacement fails closed.
    */
   const disconnectFromExit = () => {
@@ -1061,8 +1061,8 @@ export function MirrorStage(props: {
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
     if (deckDocked && layout.deck !== null) {
-      // The deck plan owns the docked card: inline under the capsule when
-      // the deck holds it, beside the capsule on a wide short deck, or in
+      // The deck plan owns the docked card: inline under the rail when
+      // the deck holds it, beside the rail on a wide short deck, or in
       // the upper pane when the keyboard covers the deck.
       const card = layout.deck.panel.rect;
       const base: ViewStyle = {
@@ -1071,16 +1071,14 @@ export function MirrorStage(props: {
         width: card.width,
         maxHeight: card.height,
       };
-      // Above the capsule the card grows up from its trigger; a top anchor
+      // Above the rail the card grows up from its trigger; a top anchor
       // would leave a short list floating far from the control it belongs to.
       return layout.deck.panel.placement === "above"
         ? { ...base, bottom: height - (card.y + card.height) }
         : { ...base, top: card.y };
     }
-    // Clamp to the space above the capsule anchor so a long list never
-    // extends past the safe top, in landscape or with the keyboard up. The
-    // anchor uses the measured height, so a wrapped capsule at large type
-    // never sits under the open card.
+    // Clamp to the space above the control anchor so a long list never
+    // extends past the safe top, in landscape or with the keyboard up.
     if (popoverSlot === null) {
       // The mount gate refuses this opening, so this style is never drawn.
       return { position: "absolute", left: 0, width: 0, maxHeight: 0 };
@@ -1180,7 +1178,7 @@ export function MirrorStage(props: {
     isRouteActive: props.isRouteActive,
     captureToken: () => sessionRef.current.captureToken(),
   });
-  /** One Display handler for both capsule instances, so they cannot drift. */
+  /** One Display handler for every Display button, so they cannot drift. */
   const onOpenDisplay = () => {
     interact();
     const decision = toggleDisplay();
@@ -1205,7 +1203,7 @@ export function MirrorStage(props: {
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
-      {/* Screen-reader order: capsule first, then the picture. */}
+      {/* Screen-reader order: controls first, then the picture. */}
       <View
         collapsable={false}
         pointerEvents="box-none"
