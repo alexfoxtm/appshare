@@ -588,8 +588,9 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Transport: UDP")).toBe(false);
     expect(page.hasText("Transport:")).toBe(false);
 
-    // A live overlay record: the overlay address is never rendered. A sample,
-    // if native ever measured one, is still shown as reported.
+    // An already-expired arrival projects exactly like a fresh sample that
+    // aged out while idle: stale with no sample, no LAN addresses, and no
+    // route claim. The overlay address is never rendered either way.
     reply = {
       generation: 6,
       path: {
@@ -604,11 +605,38 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Round trip: 40 ms")).toBe(true);
-    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
-    expect(page.hasText("Transport: UDP")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Round trip")).toBe(false);
+    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("40 ms")).toBe(false);
+    expect(page.hasText("2 min")).toBe(false);
+    expect(page.hasText("Transport:")).toBe(false);
     expect(page.hasText("100.64.0.9")).toBe(false);
     expect(page.hasText("100.64.0.10")).toBe(false);
+
+    // The same holds for a local arrival: an already-expired sample hides the
+    // LAN addresses, exactly as the idle timer does for a fresh sample.
+    reply = {
+      generation: 6,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 40,
+        sampleAgeMs: 120_000,
+        transport: "udp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("40 ms")).toBe(false);
+    expect(page.hasText("192.168.1.5")).toBe(false);
+    expect(page.hasText("192.168.1.20")).toBe(false);
 
     // No transport reported: Unknown, never a guessed TCP or UDP.
     reply = {
