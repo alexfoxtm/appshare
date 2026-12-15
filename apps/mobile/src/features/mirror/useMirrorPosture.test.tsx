@@ -217,6 +217,7 @@ it("walks flat -> book -> tabletop -> laptop -> flat replacing the hinge each ti
   expect(layout.deckRect).toBeNull();
   expect(layout.capsule).toMatchObject({ mode: "floating", side: "right", maxWidth: 436 });
   expect(layout.popoverBounds).toEqual({ x: 332, y: 24, width: 468, height: 1152 });
+  expect(layout.pictureRect).toEqual({ x: 0, y: 24, width: 800, height: 1152 });
   expectInWindow(layout.pictureRect);
   expectInWindow(layout.popoverBounds);
   expectInWindow(harness.rail().rect);
@@ -250,8 +251,8 @@ it("walks flat -> book -> tabletop -> laptop -> flat replacing the hinge each ti
   layout = harness.layout();
   expect(harness.hinge()?.rect).toEqual({ x: 0, y: 700, width: 800, height: 24 });
   expect(layout.posture).toBe("laptop");
-  expect(layout.pictureRect.height).toBe(668);
-  expect(layout.deckRect?.y).toBe(732);
+  expect(layout.pictureRect).toEqual({ x: 0, y: 24, width: 800, height: 668 });
+  expect(layout.deckRect).toEqual({ x: 0, y: 732, width: 800, height: 444 });
   expectInWindow(layout.pictureRect);
   expectInWindow(layout.deckRect as MirrorRect);
   expectOffCrease(layout.pictureRect, harness.hinge());
@@ -385,14 +386,55 @@ it("reads splitAtFold only while the crease has no angle", async () => {
   await harness.toggleSplitAtFold(false);
   expect(harness.layout().posture).toBe("flat");
 
-  // A vertical crease without an angle never becomes book, toggle or not.
+  // A vertical crease without an angle is delivered, but never becomes book:
+  // book needs a bent signal, so neither toggle state changes the posture.
   await harness.setMetrics(
     metricsWith({
       reservedRegions: [{ kind: "division", x: 300, y: 0, width: 24, height: 1200 }],
     }),
   );
+  expect(harness.hinge()).toEqual({
+    orientation: "vertical",
+    bent: null,
+    rect: { x: 300, y: 0, width: 24, height: 1200 },
+  });
   expect(harness.layout().posture).toBe("flat");
   await harness.toggleSplitAtFold(true);
   expect(harness.layout().posture).toBe("flat");
+  await harness.dispose();
+});
+
+it("classifies a metrics region against the metrics' own bounds, not the window", async () => {
+  const harness = setup();
+  await harness.render();
+  await harness.setMetrics(
+    metricsWith({
+      width: 400,
+      reservedRegions: [{ kind: "division", x: 0, y: 400, width: 399, height: 24 }],
+    }),
+  );
+  // 399 spans the 400-wide metrics bounds but not the 800-wide window.
+  const layout = harness.layout();
+  expect(layout.posture).toBe("laptop");
+  expect(layout.pictureRect.height).toBe(400 - 8 - 24);
+  await harness.dispose();
+});
+
+it("ignores a metrics region spanning both axes instead of classifying by check order", async () => {
+  const harness = setup();
+  await harness.render();
+  await harness.setMetrics(
+    metricsWith({
+      reservedRegions: [
+        // Covers the whole metrics bounds: both half-window checks match.
+        { kind: "division", x: 0, y: 0, width: 800, height: 1200 },
+        { kind: "division", x: 0, y: 400, width: 800, height: 24 },
+      ],
+    }),
+  );
+  const layout = harness.layout();
+  expect(layout.posture).toBe("laptop");
+  // The second region is the hinge: the first was skipped, not classified.
+  expect(layout.pictureRect.height).toBe(400 - 8 - 24);
   await harness.dispose();
 });
