@@ -538,11 +538,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * A later frame of the same share changed size (§5.5): the current zoom
    * and pan are kept under the new range. The new size is published with
    * the viewport; readiness is not replayed.
+   *
+   * A proportional resolution adaptation (4K to 1080p) is not a geometry
+   * change: the fitted size, the cover and every pan limit read only the
+   * shape, so a live stroke's frozen picture still describes the drawing and
+   * it is kept. Retiring it here snapped zoom and pan back to the stroke's
+   * start. A real shape change still retires it; an owner change is a
+   * different presentation and is dropped by the mount before this.
    */
   fun applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
     val current = picture
     if (session.lastFrame?.first != id || current == null) return
-    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    if (!MirrorGeometry.isDrawable(pane, size) || !MirrorGeometry.sameShape(current, size)) {
+      if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    }
     discardTrackpad()
     picture = size
     if (!MirrorGeometry.isDrawable(pane, size)) {
@@ -1185,8 +1194,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!MirrorGeometry.isDrawable(pane, picture) || !(strokeSpacing > 0)) return
     // The base freezes for the stroke: the gesture magnifies on top of it and
     // never toggles it, and a Fill stroke floors at the cover from the first
-    // sample. A mid-stroke base change cannot happen: every command and
-    // resize cancels the stroke first.
+    // sample. A mid-stroke base change cannot happen: every command and pane
+    // change cancels the stroke first, and a same-shape picture resize moves
+    // no limit it froze.
     pinch = MirrorPinchStroke(
       pane = pane,
       picture = picture,

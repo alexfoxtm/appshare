@@ -2,6 +2,7 @@ package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -285,6 +286,74 @@ class MirrorBaseScaleTest {
     assertTrue(
       "isCover must read the base: a Fit pinch past the cover still reads Fit",
       viewport.contains("\"isCover\" to (base == MirrorBaseScale.FILL)"),
+    )
+  }
+
+  // MARK: - A resolution adaptation is not a geometry change
+
+  @Test
+  fun aProportionalResolutionAdaptationKeepsTheLiveStroke() {
+    // Galaxy adapts the stream resolution mid-pinch: 4K -> 1080p. Only the
+    // pixel count changes - the fitted size, the cover, the base scale and
+    // every pan limit are shape-only - so the stroke frozen on the old
+    // picture computes exactly the drawing a stroke started on the new one
+    // would. Cancelling it would snap zoom/pan back to the stroke start.
+    val fourK = MirrorGeometry.Size(3840.0, 2160.0)
+    val hd = MirrorGeometry.Size(1920.0, 1080.0)
+    assertEquals(MirrorGeometry.fittedSize(pane, fourK), MirrorGeometry.fittedSize(pane, hd))
+    assertEquals(MirrorGeometry.coverZoom(pane, fourK), MirrorGeometry.coverZoom(pane, hd), 0.0)
+    val fourKCover = MirrorGeometry.coverZoom(pane, fourK)
+    val carried = stroke(MirrorBaseScale.FILL, startZoom = fourKCover, picture = fourK)
+    val successor = stroke(MirrorBaseScale.FILL, startZoom = fourKCover, picture = hd)
+    assertEquals(successor.floor, carried.floor, 0.0)
+    var spacing = 100.0
+    repeat(8) { index ->
+      spacing *= 1.07
+      val at = MirrorGeometry.Point(mid.x + index * 9.0, mid.y + index * 4.0)
+      assertTrue(carried.sample(spacing, at))
+      assertTrue(successor.sample(spacing, at))
+      assertEquals(successor.zoom, carried.zoom, 1e-12)
+      assertEquals(successor.pan.x, carried.pan.x, 1e-12)
+      assertEquals(successor.pan.y, carried.pan.y, 1e-12)
+    }
+    // The view half: a same-shape resize may not retire the stroke.
+    val resize = body(source(androidView), "fun applyPictureSizeChanged(")
+    val cancel = resize.indexOf("cancelStroke()")
+    assertTrue("applyPictureSizeChanged must still retire a stale stroke", cancel >= 0)
+    val shape = resize.indexOf("sameShape")
+    assertTrue(
+      "applyPictureSizeChanged retires the live stroke on a proportional 4K -> 1080p " +
+        "adaptation. The stroke's frozen picture still describes the drawing (§5.5 is " +
+        "shape-only) and cancelStroke() snaps zoom and pan back to the stroke start. " +
+        "Guard the cancel with the picture's shape.",
+      shape in 0 until cancel,
+    )
+  }
+
+  @Test
+  fun aRealShapeOrOwnerChangeStillRetiresTheLiveStroke() {
+    // A shape change is real geometry: the fitted size moves, so the frozen
+    // stroke's picture and limits are stale and it must go.
+    val fourK = MirrorGeometry.Size(3840.0, 2160.0)
+    val taller = MirrorGeometry.Size(1920.0, 1200.0)
+    assertNotEquals(
+      MirrorGeometry.fittedSize(pane, fourK),
+      MirrorGeometry.fittedSize(pane, taller),
+    )
+    val view = source(androidView)
+    assertTrue(
+      "a shape-changing resize must still cancel the stroke",
+      body(view, "fun applyPictureSizeChanged(").contains("cancelStroke()"),
+    )
+    // Ownership, density, rotation and viewport changes keep their
+    // cancellation, and a cancel still releases the pointer.
+    assertTrue(body(view, "private fun markPictureHidden()").contains("cancelStroke()"))
+    assertTrue(body(view, "private fun refreshDensity()").contains("cancelStroke()"))
+    assertTrue(body(view, "private fun updateDisplayMetrics(").contains("cancelStroke()"))
+    val cancel = body(view, "private fun cancelStroke()")
+    assertTrue(
+      "cancelStroke must balance the pointer it interrupted",
+      cancel.contains("releasePointer(") || cancel.contains("cancelControlStroke()"),
     )
   }
 }

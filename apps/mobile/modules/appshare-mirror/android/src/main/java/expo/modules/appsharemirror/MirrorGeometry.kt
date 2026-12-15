@@ -61,6 +61,27 @@ object MirrorGeometry {
     isPositiveFinite(pane.width) && isPositiveFinite(pane.height) &&
       isPositiveFinite(picture.width) && isPositiveFinite(picture.height)
 
+  /**
+   * True when [a] and [b] describe the same picture shape: one is a
+   * proportional resolution adaptation of the other (4K to 1080p). Every
+   * number the zoom model reads is shape-only ([fitScale], [fittedSize],
+   * [coverZoom], the pan limits), so a stroke frozen on [a] still describes a
+   * drawing of [b]. Pixel dimensions are integral doubles, so the exact
+   * cross-product is the test; a rounded near-miss is a real shape change and
+   * reads false. An undrawable side is never the same shape.
+   */
+  fun sameShape(a: Size, b: Size): Boolean {
+    if (!isPositiveFinite(a.width) || !isPositiveFinite(a.height) ||
+      !isPositiveFinite(b.width) || !isPositiveFinite(b.height)
+    ) {
+      return false
+    }
+    val left = a.width * b.height
+    val right = a.height * b.width
+    if (!left.isFinite() || !right.isFinite()) return false
+    return left == right
+  }
+
   /** `fit` in §5.1: dp per picture pixel at zoom 1. Zero when undrawable. */
   fun fitScale(pane: Size, picture: Size): Double {
     if (!isDrawable(pane, picture)) return 0.0

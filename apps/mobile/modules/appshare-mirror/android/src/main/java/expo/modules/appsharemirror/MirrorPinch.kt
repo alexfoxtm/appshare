@@ -28,8 +28,12 @@ internal enum class MirrorBaseScale { FIT, FILL }
  * gesture zoom and pans the offset, it never toggles the base, and a Fill
  * stroke floors at the cover, so it can never report fit. The pane, picture,
  * base and ceiling are fixed for the stroke: the view cancels a stroke
- * whenever any of them changes, and a mid-idle base change (fit/fill/setZoom
- * or a resize) re-derives the limits instead of touching a live stroke.
+ * whenever one of them changes the drawing (a new pane or base, or a picture
+ * of a different shape), and a mid-idle base change (fit/fill/setZoom or a
+ * resize) re-derives the limits instead of touching a live stroke. A
+ * proportional resolution adaptation (4K to 1080p) changes only the pixel
+ * count, so the frozen picture still describes the drawing and the stroke is
+ * kept.
  *
  * Taps and clicks keep their existing mapping ([MirrorGeometry.frameFraction]):
  * its math is the same focal inverse ([MirrorFocalZoom.inverse] with the
