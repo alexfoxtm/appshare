@@ -370,9 +370,12 @@ const ANDROID_ICON_BY_MATERIAL_NAME = {
   public: IconWorld,
   remove: IconMinus,
   smartphone: IconDeviceMobile,
+  star: IconStarFilled,
+  star_border: IconStar,
   terminal: IconTerminal2,
   touch_app: IconHandFinger,
   visibility: IconEye,
+  window: IconAppWindow,
 } satisfies Partial<Record<AndroidSymbol, Icon>>;
 
 export type { SFSymbol } from "expo-symbols";

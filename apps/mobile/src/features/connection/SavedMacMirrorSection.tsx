@@ -7,12 +7,14 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentRef,
   type ReactNode,
 } from "react";
 import {
   AccessibilityInfo,
   Animated,
   AppState,
+  findNodeHandle,
   Platform,
   Pressable,
   View,
@@ -25,12 +27,11 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { confirm } from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { Menu } from "../../components/ui/Menu";
 import {
   home,
   PairingAnchor,
@@ -106,53 +107,79 @@ function useReduceMotion() {
   return reduceMotion;
 }
 
+const ACTION_GAP = 2;
+// List rows must keep the name, status and notices readable beside the action
+// group. The group's own width is measured from its real targets instead of
+// guessed, and the text keeps this much room before the artwork is dropped and
+// then the group moves below the text.
+const LIST_TEXT_FLOOR = 132;
+const LIST_ROW_INSET = 16 + 8; // the row's pl-4 and pr-2
+const ARTWORK_WIDTH = 86;
+const ARTWORK_GAP = 12;
+const STAR_TARGET = 48;
+
+function actionTargetSize() {
+  // Material 3 expressive icon buttons are 48 dp; SF Symbol buttons may be 44 pt.
+  return Platform.OS === "android" ? 48 : 44;
+}
+
+function actionGlyphSize() {
+  return Platform.OS === "android" ? 24 : 18;
+}
+
 /**
- * The card's quiet second way in. Tapping the card opens what its tab says
- * (Mirror, or a window on the Windows tab); this one small button holds the
- * other way plus Terminal, so the card carries no row of buttons.
+ * One inline action beside the row: a bounded target with its own label, a
+ * decorative glyph, and pressed/focus feedback that never moves the layout.
  */
-function SavedMacMoreMenu(props: {
+function SavedMacActionButton(props: {
+  readonly variant: SavedMacsLayout;
   readonly label: string;
-  readonly tab: SavedMacsTab;
+  readonly spokenLabel: string;
+  readonly name: AppSymbolName;
   readonly tint: string;
-  readonly onViewScreen: () => void;
-  readonly onViewWindow: () => void;
-  readonly onOpenTerminal: (() => void) | null;
+  readonly selected?: boolean;
+  readonly onPress: () => void;
 }) {
-  const gt = useGT();
-  const actions = [
-    props.tab === "windows"
-      ? {
-          id: "screen",
-          title: gt`Mirror whole screen`,
-          image: "desktopcomputer",
-          run: props.onViewScreen,
-        }
-      : { id: "window", title: gt`Choose a window`, image: "macwindow", run: props.onViewWindow },
-    props.onOpenTerminal
-      ? { id: "terminal", title: gt`Open Terminal`, image: "terminal", run: props.onOpenTerminal }
-      : null,
-  ].filter((action) => action !== null);
+  const [focused, setFocused] = useState(false);
+  const isStar = props.selected !== undefined;
+  const size = isStar ? STAR_TARGET : actionTargetSize();
   return (
-    <Menu
+    <Pressable
       accessible
       accessibilityRole="button"
-      accessibilityLabel={gt`More ways to open` + " · " + props.label}
-      // SF Symbols name the iOS menu icons; Android's menu takes no symbol names.
-      actions={actions.map(({ id, title, image }) =>
-        Platform.OS === "ios" ? { id, title, image } : { id, title },
-      )}
-      onPressAction={({ nativeEvent }) => {
-        actions.find((action) => action.id === nativeEvent.event)?.run();
-      }}
+      accessibilityLabel={props.label + " · " + props.spokenLabel}
+      accessibilityState={isStar ? { selected: props.selected } : undefined}
+      android_ripple={{ color: "rgba(127, 127, 127, 0.24)", borderless: false }}
+      focusable
+      onBlur={() => setFocused(false)}
+      onFocus={() => setFocused(true)}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        {
+          width: size,
+          height: size,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 999,
+          overflow: "hidden",
+        },
+        pressed
+          ? {
+              backgroundColor:
+                props.variant === "grid" ? "rgba(255, 255, 255, 0.16)" : "rgba(127, 127, 127, 0.16)",
+            }
+          : null,
+        focused ? { borderWidth: 2, borderColor: props.tint } : null,
+      ]}
     >
       <View
         pointerEvents="none"
-        style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
       >
-        <SymbolView name="ellipsis.circle" size={20} tintColor={props.tint} />
+        <SymbolView name={props.name} size={actionGlyphSize()} tintColor={props.tint} />
       </View>
-    </Menu>
+    </Pressable>
   );
 }
 
@@ -168,6 +195,9 @@ function SavedMacRow(props: {
   readonly canView: boolean;
   readonly canRemove: boolean;
   readonly viewable: boolean | null;
+  /** Usable list width after screen insets and the Duo rail; 0 until measured. */
+  readonly availableWidth?: number;
+  readonly rowRef?: (node: ComponentRef<typeof View> | null) => void;
   readonly reduceMotion: boolean;
   readonly presentation: object;
   readonly maySwipe: () => boolean;
@@ -333,7 +363,9 @@ function SavedMacRow(props: {
     onPress: rowEnabled ? pressRow : undefined,
   };
 
-  const canTerminal = saved && props.row.source !== "legacy";
+  // Terminal needs a real transport as well as a viewable Mac; the star is a
+  // display preference and stays available on its own.
+  const canTerminal = props.canView && props.row.source !== "legacy";
   const favoriteTint =
     props.variant === "grid"
       ? props.favorite
@@ -342,54 +374,78 @@ function SavedMacRow(props: {
       : props.favorite
         ? props.palette.foreground
         : props.palette.muted;
+  const actionTint = props.variant === "grid" ? "#ffffff" : props.palette.muted;
 
-  const moreMenu = props.canView ? (
-    <SavedMacMoreMenu
-      label={spokenLabel}
-      tab={props.tab}
-      tint={props.variant === "grid" ? "#ffffff" : props.palette.muted}
-      onViewScreen={guarded(props.onViewScreen)}
-      onViewWindow={guarded(props.onViewWindow)}
-      onOpenTerminal={canTerminal ? guarded(() => props.onOpenTerminal(props.row)) : null}
+  const displayButton = props.canView ? (
+    <SavedMacActionButton
+      variant={props.variant}
+      label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
+      spokenLabel={spokenLabel}
+      name={
+        props.tab === "windows"
+          ? { ios: "desktopcomputer", android: "desktop_windows" }
+          : { ios: "macwindow", android: "window" }
+      }
+      tint={actionTint}
+      onPress={guarded(props.tab === "windows" ? props.onViewScreen : props.onViewWindow)}
+    />
+  ) : null;
+
+  const terminalButton = canTerminal ? (
+    <SavedMacActionButton
+      variant={props.variant}
+      label={gt`Open Terminal`}
+      spokenLabel={spokenLabel}
+      name={{ ios: "terminal", android: "terminal" }}
+      tint={actionTint}
+      onPress={guarded(() => props.onOpenTerminal(props.row))}
     />
   ) : null;
 
   const favoriteButton =
     saved && props.onToggleFavorite ? (
-      <Pressable
-        accessibilityLabel={
-          (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + spokenLabel
+      <SavedMacActionButton
+        variant={props.variant}
+        label={props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`}
+        spokenLabel={spokenLabel}
+        name={
+          props.favorite
+            ? { ios: "star.fill", android: "star" }
+            : { ios: "star", android: "star_border" }
         }
-        accessibilityRole="button"
-        accessibilityState={{ selected: props.favorite }}
+        tint={favoriteTint}
+        selected={props.favorite}
         onPress={pressFavorite}
-        className="active:opacity-60"
-        style={
-          props.variant === "grid"
-            ? {
-                position: "absolute",
-                top: 0,
-                right: 0,
-                width: 48,
-                height: 48,
-                alignItems: "center",
-                justifyContent: "center",
-              }
-            : {
-                minHeight: 48,
-                minWidth: 48,
-                alignItems: "center",
-                justifyContent: "center",
-              }
-        }
-      >
-        <SymbolView
-          name={props.favorite ? "star.fill" : "star"}
-          size={props.variant === "grid" ? 16 : 18}
-          tintColor={favoriteTint}
-        />
-      </Pressable>
+      />
     ) : null;
+
+  const actionCount =
+    (displayButton ? 1 : 0) + (terminalButton ? 1 : 0) + (favoriteButton ? 1 : 0);
+  const actionGroup = actionCount === 0 ? null : (
+    <View
+      pointerEvents="box-none"
+      style={{ flexDirection: "row", alignItems: "center", gap: ACTION_GAP }}
+    >
+      {displayButton}
+      {terminalButton}
+      {favoriteButton}
+    </View>
+  );
+
+  // A list row gives the text the width that is actually left: after the screen
+  // insets and the Duo rail have already been applied to this container. The
+  // artwork goes first, then the intact action group moves below the text.
+  const actionGroupWidth =
+    (displayButton ? actionTargetSize() : 0) +
+    (terminalButton ? actionTargetSize() : 0) +
+    (favoriteButton ? STAR_TARGET : 0) +
+    ACTION_GAP * Math.max(0, actionCount - 1);
+  const measuredWidth = props.availableWidth ?? 0;
+  const fitsBeside = (extra: number) =>
+    measuredWidth === 0 ||
+    measuredWidth >= LIST_ROW_INSET + extra + LIST_TEXT_FLOOR + actionGroupWidth;
+  const showArtwork = !props.dense && fitsBeside(ARTWORK_WIDTH + ARTWORK_GAP);
+  const actionsBelow = measuredWidth > 0 && !fitsBeside(0);
 
   const trash = props.canRemove ? (
     <View style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_ACTION_WIDTH }}>
@@ -422,6 +478,7 @@ function SavedMacRow(props: {
   if (props.variant === "list") {
     return (
       <View
+        ref={props.rowRef}
         style={[
           { position: "relative", backgroundColor: props.palette.background },
           props.separated ? { borderTopWidth: 1, borderTopColor: props.palette.hairline } : null,
@@ -441,17 +498,17 @@ function SavedMacRow(props: {
                 {...pressableProps}
                 className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
               >
-                {props.dense ? null : (
+                {showArtwork ? (
                   <DeviceArtwork
                     style={{
-                      width: 86,
+                      width: ARTWORK_WIDTH,
                       height: 55,
                       borderRadius: 8,
                       overflow: "hidden",
                       flexShrink: 0,
                     }}
                   />
-                )}
+                ) : null}
                 <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
                   <View
                     style={{
@@ -511,9 +568,20 @@ function SavedMacRow(props: {
                   ) : null}
                 </View>
               </Pressable>
-              {favoriteButton}
-              {moreMenu}
+              {actionsBelow ? null : actionGroup}
             </View>
+            {actionsBelow ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "flex-end",
+                  paddingHorizontal: 8,
+                  paddingBottom: 8,
+                }}
+              >
+                {actionGroup}
+              </View>
+            ) : null}
           </Animated.View>
         </GestureDetector>
       </View>
@@ -526,6 +594,7 @@ function SavedMacRow(props: {
     : undefined;
   return (
     <View
+      ref={props.rowRef}
       style={{
         width: props.cardWidth ?? "100%",
         minHeight: props.cardWidth ? Math.round((props.cardWidth * 2) / 3) : 180,
@@ -551,7 +620,7 @@ function SavedMacRow(props: {
               alignItems: "center",
               gap: 4,
               paddingLeft: 10,
-              paddingRight: moreMenu ? 0 : 10,
+              paddingRight: 10,
               paddingTop: 6,
               paddingBottom: 8,
               backgroundColor: "rgba(0, 0, 0, 0.62)",
@@ -588,9 +657,27 @@ function SavedMacRow(props: {
               </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
             </View>
-            {moreMenu}
           </View>
-          {favoriteButton}
+          {actionGroup ? (
+            <View
+              pointerEvents="box-none"
+              style={{
+                position: "absolute",
+                top: Platform.OS === "android" ? 0 : 2,
+                end: 2,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: ACTION_GAP,
+                padding: 2,
+                borderRadius: 999,
+                // The artwork under the band is arbitrary; the buttons keep a
+                // dark backing so every glyph stays legible.
+                backgroundColor: "rgba(0, 0, 0, 0.55)",
+              }}
+            >
+              {actionGroup}
+            </View>
+          ) : null}
         </Animated.View>
       </GestureDetector>
     </View>
@@ -642,6 +729,8 @@ function SavedMacsFilteredEmpty(props: {
   readonly tab: SavedMacsTab;
   readonly query: string;
   readonly onClearQuery?: () => void;
+  /** Focus lands here when the last Favorites row disappears. */
+  readonly messageRef?: (node: ComponentRef<typeof View> | null) => void;
 }) {
   const gt = useGT();
   const { themeAppearance } = useAppearancePreferences();
@@ -657,15 +746,23 @@ function SavedMacsFilteredEmpty(props: {
         padding: 16,
       }}
     >
-      <Text style={{ color: palette.muted, fontSize: 14 }}>
-        {!trimmedQuery
-          ? props.tab === "windows"
-            ? gt`Add a Mac to choose one of its windows.`
-            : gt`No favorite Macs yet.`
-          : props.tab === "favorites"
-            ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
-            : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
-      </Text>
+      <View
+        ref={props.messageRef}
+        accessible
+        accessibilityRole="text"
+        focusable
+        style={{ alignSelf: "stretch" }}
+      >
+        <Text style={{ color: palette.muted, fontSize: 14 }}>
+          {!trimmedQuery
+            ? props.tab === "windows"
+              ? gt`Add a Mac to choose one of its windows.`
+              : gt`No favorite Macs yet.`
+            : props.tab === "favorites"
+              ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
+              : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
+        </Text>
+      </View>
       {trimmedQuery && props.onClearQuery ? (
         <View style={{ marginTop: 12, alignItems: "flex-start" }}>
           <Button label={gt`Clear search`} tone="secondary" onPress={props.onClearQuery} />
@@ -713,6 +810,42 @@ function SavedMacsContent(props: {
         : Math.floor((measuredWidth - GRID_GAP * (columns - 1)) / columns)
       : undefined;
 
+  const rowNodes = useRef(new Map<string, ComponentRef<typeof View> | null>());
+  const emptyMessage = useRef<ComponentRef<typeof View> | null>(null);
+  const pendingFocus = useRef<{ readonly removed: string; readonly target: string } | null>(null);
+
+  // React does not move native focus when the pressed star removes its row.
+  // Once Favorites really drops that row, hand focus to the next row, the
+  // previous one, or the empty message instead of leaving it nowhere.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves native accessibility focus after the list changes
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (pending === null) return;
+    pendingFocus.current = null;
+    if (props.filtered.some((row) => rowKey(row) === pending.removed)) return;
+    const node =
+      pending.target === "empty" ? emptyMessage.current : rowNodes.current.get(pending.target);
+    if (!node || typeof findNodeHandle !== "function") return;
+    try {
+      const tag = findNodeHandle(node);
+      if (typeof tag === "number" && typeof AccessibilityInfo.setAccessibilityFocus === "function") {
+        AccessibilityInfo.setAccessibilityFocus(tag);
+      }
+    } catch {
+      // Best effort: the list still changes when focus cannot move.
+    }
+  }, [props.filtered]);
+
+  const toggleFavorite = (row: Row) => {
+    if (props.tab === "favorites" && props.favorites.has(deviceFavoriteKey(row))) {
+      const removed = rowKey(row);
+      const index = props.filtered.findIndex((candidate) => rowKey(candidate) === removed);
+      const neighbor = props.filtered[index + 1] ?? props.filtered[index - 1] ?? null;
+      pendingFocus.current = { removed, target: neighbor ? rowKey(neighbor) : "empty" };
+    }
+    props.onToggleFavorite?.(row);
+  };
+
   // Numbered from the complete row set, so filtering never renumbers a row.
   const labels = new Map<string, { readonly name: string; readonly ordinal: string }>();
   const byName = new Map<string, Row[]>();
@@ -744,6 +877,11 @@ function SavedMacsContent(props: {
         tab={props.tab}
         variant={props.layout}
         cardWidth={cardWidth}
+        availableWidth={props.layout === "list" ? measuredWidth : undefined}
+        rowRef={(node) => {
+          if (node) rowNodes.current.set(key, node);
+          else rowNodes.current.delete(key);
+        }}
         separated={props.layout === "list" && index > 0}
         canView={props.viewable === true && row.state === "saved"}
         canRemove={row.source !== "network"}
@@ -755,7 +893,7 @@ function SavedMacsContent(props: {
         favorite={props.favorites.has(deviceFavoriteKey(row))}
         presentation={props.presentation}
         maySwipe={() => props.eligible(row) && row.source !== "network"}
-        onToggleFavorite={props.onToggleFavorite}
+        onToggleFavorite={props.onToggleFavorite ? toggleFavorite : undefined}
         onOpenTerminal={props.onOpenTerminal}
         onOpen={() => props.onOpen(row)}
         onClose={() => props.onClose(row)}
@@ -774,9 +912,15 @@ function SavedMacsContent(props: {
           tab={props.tab}
           query={props.query}
           onClearQuery={props.onClearQuery}
+          messageRef={(node) => {
+            emptyMessage.current = node;
+          }}
         />
       ) : props.layout === "list" ? (
-        <View style={{ overflow: "hidden", backgroundColor: palette.background }}>
+        <View
+          onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
+          style={{ overflow: "hidden", backgroundColor: palette.background }}
+        >
           {props.filtered.map(renderRow)}
         </View>
       ) : (
