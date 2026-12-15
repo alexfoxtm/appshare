@@ -67,6 +67,8 @@ final class AppShareMirrorView: ExpoView {
   private var lastSpacing: Double = 0
   /// The classified pinch's arithmetic; nil outside one.
   private var pinch: MirrorPinchStroke?
+  /// Double-tap state: the second of two quick, close taps resets to Fit.
+  private var doubleTap = MirrorDoubleTap()
   /// The two-finger classification of the current stroke; nil outside one.
   private var twoFinger: MirrorTwoFingerGesture?
   /// The JS event cadence only: the native transform is never behind it.
@@ -653,12 +655,14 @@ final class AppShareMirrorView: ExpoView {
           scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: kept)))
     }
     // The base is the floor: a Fill base retargets whatever the zoom reads,
-    // even a stale fit, up to the new cover.
-    if base == MirrorBaseScale.fill, raw.zoom < cover {
-      return (cover, MirrorGeometry.clampPan(
-        raw.pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
-    }
-    return raw
+    // even a stale fit, up to the new cover. The rebase re-derives the base
+    // on the new size: the same logical zoom, the pan held to the new
+    // limits — never a jump to 1, never a stale pan.
+    let floor = base == MirrorBaseScale.fill ? cover : MirrorGeometry.minZoom
+    let floored = raw.zoom < floor ? (floor, raw.pan) : raw
+    return MirrorZoomRebase.rebase(
+      zoom: floored.zoom, pan: floored.pan, pane: pane, picture: picture,
+      floor: floor, ceiling: ceiling)
   }
 
   /// The display's own maximum, capped by the person's choice when they set one.
@@ -735,6 +739,8 @@ final class AppShareMirrorView: ExpoView {
       // never turn this pan into Mac scroll, and a committed drag can never
       // end as a secondary click. A first finger that landed local stays
       // local until every finger lifts, even across a grant or revocation.
+      // A second finger is never a tap: forget a pending first tap.
+      doubleTap.cancel()
       let firstFingerLocal = !mayControlStroke || panAnchor != nil
       let wasCommitted = press.isDown || strokeLease != nil
       cancelPendingTap()
@@ -833,6 +839,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHoldTimer()
     pendingFraction = nil
     twoFingerTap = nil
+    doubleTap.cancel()
     pendingStroke?.end()
     pendingStroke = nil
     twoFingerLease?.end()
@@ -941,13 +948,26 @@ final class AppShareMirrorView: ExpoView {
         if press.isDown {
           // A committed press ends with its one up.
           releasePointer(at: at)
+          doubleTap.cancel()
         } else {
           // A tap is down + up after lift, sent together or not at all.
-          sendTap()
+          if sendTap() {
+            noteDoubleTap(at: at)
+          } else if let picture, panAnchor == at,
+            let frac = frameFraction(at: at, picture: picture),
+            MirrorGeometry.isInsideFrame(frac)
+          {
+            // No lease, so no wire — but a stationary in-frame lift still
+            // completes a double-tap, the way the view-only tap does.
+            noteDoubleTap(at: at)
+          } else {
+            doubleTap.cancel()
+          }
         }
       } else if strokeMode == .none, let tap = twoFingerTap {
         // A two-finger tap that neither pinched nor scrolled is the explicit
         // secondary click.
+        doubleTap.cancel()
         sendSecondaryClick(at: tap)
       }
       twoFingerTap = nil
@@ -968,6 +988,7 @@ final class AppShareMirrorView: ExpoView {
     releasePointer(at: nil)
     pendingFraction = nil
     twoFingerTap = nil
+    doubleTap.cancel()
     pendingStroke?.end()
     pendingStroke = nil
     twoFingerLease?.end()
@@ -996,6 +1017,7 @@ final class AppShareMirrorView: ExpoView {
   private func discardGesture(balancePress: Bool) {
     cancelHoldTimer()
     cancelTrailingDelivery()
+    doubleTap.cancel()
     pinch = nil
     twoFinger = nil
     discardTrackpad()
@@ -1191,20 +1213,36 @@ final class AppShareMirrorView: ExpoView {
   }
 
   /// A stationary tap: down and up leave together at the buffered in-frame
-  /// start, under the lease captured when the finger landed.
-  private func sendTap() {
+  /// start, under the lease captured when the finger landed. True when a tap
+  /// was actually sent; the double-tap detector only ever sees those.
+  @discardableResult
+  private func sendTap() -> Bool {
     cancelHoldTimer()
     guard let frac = pendingFraction, let stroke = pendingStroke else {
       pendingFraction = nil
       pendingStroke?.end()
       pendingStroke = nil
-      return
+      return false
     }
     pendingFraction = nil
     pendingStroke = nil
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y))
     stroke.end()
+    return true
+  }
+
+  /// A completed single-finger tap's lift: the second of two quick, close
+  /// taps resets the drawing to Fit through the existing Fit path — local
+  /// only, no new wire. The two taps already travelled as clicks. At Fit
+  /// there is nothing to reset.
+  private func noteDoubleTap(at point: MirrorGeometry.Point) {
+    guard picture != nil else { doubleTap.cancel(); return }
+    if doubleTap.tap(x: point.x, y: point.y, nowMs: Self.monotonicMillis()),
+      zoom > MirrorGeometry.minZoom
+    {
+      _ = fit(animated: false)
+    }
   }
 
   /// The explicit two-finger tap, sent as rightDown + rightUp at the
@@ -1229,6 +1267,7 @@ final class AppShareMirrorView: ExpoView {
   /// later Touchpad seeds from its first valid point.
   func inputModeChanged() {
     MainActor.assumeIsolated {
+      doubleTap.cancel()
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
       if session.inputMode == .directTouch { trackpad = MirrorTrackpadInterpreter() }
@@ -1331,6 +1370,7 @@ final class AppShareMirrorView: ExpoView {
   /// stay latched through the existing `.cancelled` stroke.
   private func discardTrackpad() {
     cancelTrackpadHold()
+    doubleTap.cancel()
     sendTrackpad(trackpad.cancel())
     trackpadLease = nil
     trackpadActive = false
@@ -1389,6 +1429,7 @@ final class AppShareMirrorView: ExpoView {
   private func controlChanged() {
     guard !session.controlInputArmed else { return }
     mayControlStroke = false
+    doubleTap.cancel()
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
@@ -1407,6 +1448,7 @@ final class AppShareMirrorView: ExpoView {
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
     mayControlStroke = false
+    doubleTap.cancel()
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
