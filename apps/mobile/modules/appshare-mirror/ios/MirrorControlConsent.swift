@@ -224,10 +224,24 @@ enum MirrorHID {
     returnKey, escape, tab, rightArrow, leftArrow, downArrow, upArrow,
   ]
 
+  /// USB HID 0x3A-0x45: F1 through F12.
+  static let functionUsages: Set<UInt32> = Set((58...69).map { UInt32($0) })
+
+  /// The command strip's set: the row plus the function keys. A sticky
+  /// modifier rides the event's modifier field, never a usage of its own.
+  static let commandUsages: Set<UInt32> = rowUsages.union(functionUsages)
+
   static let shift: UInt32 = 1 << 17
   static let control: UInt32 = 1 << 18
   static let option: UInt32 = 1 << 19
   static let command: UInt32 = 1 << 20
+
+  static let modifierMask: UInt32 = shift | control | option | command
+
+  /// Whether a modifier field is exactly inside the schema's mask.
+  static func admitsModifiers(_ modifiers: UInt32) -> Bool {
+    modifiers & ~modifierMask == 0
+  }
 }
 
 extension MirrorViewerModeRequest {

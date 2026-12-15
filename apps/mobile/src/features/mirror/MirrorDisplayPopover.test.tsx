@@ -104,7 +104,15 @@ const native = vi.hoisted(() => ({
   setRouteInputMode:
     vi.fn<(owner: string, focus: string, mode: string, revision: string) => Promise<void>>(),
   sendRouteKey:
-    vi.fn<(owner: string, focus: string, hidUsage: number, revision: string) => Promise<void>>(),
+    vi.fn<
+      (
+        owner: string,
+        focus: string,
+        hidUsage: number,
+        modifiers: number,
+        revision: string,
+      ) => Promise<void>
+    >(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
@@ -1974,6 +1982,7 @@ it("sends each key strip usage through the HID key path and never asks for contr
         "fixture-owner",
         "fixture-focus",
         usage,
+        0,
         activeControl.screen.controlRevision,
       );
     }

@@ -1,6 +1,8 @@
 import { expect, test } from "vite-plus/test";
 
 import {
+  admitsMirrorModifiers,
+  isMirrorCommandUsage,
   isMirrorFunctionKeyUsage,
   MIRROR_FUNCTION_KEYS,
   MIRROR_MODIFIER_KEYS,
@@ -10,6 +12,7 @@ import {
   takeMirrorModifiers,
   toggleMirrorModifier,
 } from "./mirrorCommandKeys.ts";
+import { MIRROR_KEY_ROW } from "./mirrorKeys.ts";
 
 test("modifier usages and bits match the native key event schema", () => {
   // MirrorHID (iOS) and MirrorHid (Android): the left-hand HID usages and the
@@ -66,6 +69,27 @@ test("the function row carries the exact HID usages F1 through F12", () => {
   for (const usage of [0, 40, 41, 43, 57, 70, 79, 255, 1.5, Number.NaN]) {
     expect(isMirrorFunctionKeyUsage(usage)).toBe(false);
   }
+});
+
+test("the command path admits the row and the function keys, never an arbitrary usage", () => {
+  for (const entry of MIRROR_KEY_ROW) expect(isMirrorCommandUsage(entry.usage)).toBe(true);
+  for (const entry of MIRROR_FUNCTION_KEYS) expect(isMirrorCommandUsage(entry.usage)).toBe(true);
+  // Modifier usages never ride the path: a modifier is a field on the event.
+  for (const usage of [0, 4, 42, 44, 76, 78, 83, 224, 225, 226, 227, 255, 1.5, Number.NaN]) {
+    expect(isMirrorCommandUsage(usage)).toBe(false);
+  }
+});
+
+test("only whole modifier bits inside the schema's mask are admitted", () => {
+  const command = 1 << 20;
+  const shift = 1 << 17;
+  expect(admitsMirrorModifiers(MIRROR_NO_MODIFIERS)).toBe(true);
+  expect(admitsMirrorModifiers(command | shift)).toBe(true);
+  expect(admitsMirrorModifiers(MIRROR_MODIFIER_MASK)).toBe(true);
+  expect(admitsMirrorModifiers(1)).toBe(false);
+  expect(admitsMirrorModifiers(-command)).toBe(false);
+  expect(admitsMirrorModifiers(command + 0.5)).toBe(false);
+  expect(admitsMirrorModifiers(Number.NaN)).toBe(false);
 });
 
 test("the command strip exists only on a live grant and gates paste by its sender", () => {

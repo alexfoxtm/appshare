@@ -32,7 +32,13 @@ import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
 import { mirrorControlLabel, type MirrorControlLabel } from "./mirrorControlLabel.ts";
-import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
+import {
+  admitsMirrorModifiers,
+  isMirrorCommandUsage,
+  MIRROR_NO_MODIFIERS,
+  type MirrorModifierBits,
+} from "./mirrorCommandKeys.ts";
+import { mirrorKeyRowState } from "./mirrorKeys.ts";
 import {
   INITIAL_INPUT_MODE_STATE,
   beginInputModeChange,
@@ -120,11 +126,12 @@ export type MirrorControlSnapshot = {
   /**
    * The compact key row's send path, or null when it must not exist: no
    * active control grant, no native HID tap path, or no presentation to bind
-   * a tap to. A tap never asks the Mac for control.
+   * a tap to. The modifier bits are the key event's field; a tap never asks
+   * the Mac for control.
    */
   readonly keys: {
     readonly disabled: boolean;
-    readonly send: (usage: number) => Promise<string | null>;
+    send: (usage: number, modifiers?: MirrorModifierBits) => Promise<string | null>;
   } | null;
 };
 
@@ -2090,23 +2097,28 @@ export function useMirrorSession(
   );
 
   /**
-   * Send one HID key tap for the exact active grant. The guards are the
-   * keyboard's: the drawn presentation must still be current, the usage must
-   * be one of the row's fixed set, and nothing is sent while a stop owns the
-   * surface. This never asks the Mac for control.
+   * Send one HID key tap with the sticky modifier bits for the exact active
+   * grant. The drawn presentation, the command usage, the modifier mask and
+   * the stop owner are all re-checked here; this never asks for control.
    */
   const sendControlKey = useCallback(
-    async (presentation: ControlPresentation, usage: number): Promise<string | null> => {
+    async (
+      presentation: ControlPresentation,
+      usage: number,
+      modifiers: MirrorModifierBits = MIRROR_NO_MODIFIERS,
+    ): Promise<string | null> => {
       if (controlAttemptRef.current?.kind === "stop") return null;
       if (presentation.consent !== "active") return null;
       if (!isControlRevision(presentation.revision)) return null;
-      if (!isMirrorKeyUsage(usage)) return null;
+      if (!isMirrorCommandUsage(usage)) return null;
+      if (!admitsMirrorModifiers(modifiers)) return null;
       if (!isControlTargetCurrent(presentation, false)) return null;
       try {
         await getAppShareMirror().sendRouteKey?.(
           presentation.owner,
           presentation.focus,
           usage,
+          modifiers,
           presentation.revision,
         );
         return null;
@@ -2378,7 +2390,8 @@ export function useMirrorSession(
           ? null
           : {
               disabled: keyRow.disabled,
-              send: (usage) => sendControlKey(controlPresentation, usage),
+              send: (usage: number, modifiers?: MirrorModifierBits) =>
+                sendControlKey(controlPresentation, usage, modifiers),
             },
     } satisfies MirrorControlSnapshot,
     quality: {

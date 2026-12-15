@@ -194,7 +194,13 @@ function makeApi() {
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
     sendRouteKey: vi.fn(
-      async (_owner: string, _focus: string, _hidUsage: number, _revision: string) => {},
+      async (
+        _owner: string,
+        _focus: string,
+        _hidUsage: number,
+        _modifiers: number,
+        _revision: string,
+      ) => {},
     ),
     setRouteInputMode: vi.fn(
       (owner: string, focus: string, mode: string, revision: string) =>
@@ -1042,10 +1048,38 @@ it("sends each key row usage through the HID key path and never asks for control
     });
   }
   expect(harness.api.sendRouteKey.mock.calls).toEqual(
-    usages.map((usage) => ["attempt-a", "focus-1", usage, controlRevisionOf(1)]),
+    usages.map((usage) => ["attempt-a", "focus-1", usage, 0, controlRevisionOf(1)]),
   );
   // A key tap is input only: it never asks for control or permission.
   expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("carries the sticky modifier bits on one key and refuses unknown usages or bits", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  const command = 1 << 20;
+  const shift = 1 << 17;
+  await act(async () => {
+    expect(await keys.send(58, command | shift)).toBeNull();
+  });
+  // The function usage is admitted and the modifier field travels untouched.
+  expect(harness.api.sendRouteKey).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    58,
+    command | shift,
+    controlRevisionOf(1),
+  );
+  // Outside the command set or the modifier mask: never bridged.
+  await act(async () => {
+    expect(await keys.send(4, 0)).toBeNull();
+    expect(await keys.send(58, 1)).toBeNull();
+    expect(await keys.send(58, -command)).toBeNull();
+  });
+  expect(harness.api.sendRouteKey).toHaveBeenCalledTimes(1);
   await harness.dispose();
 });
 

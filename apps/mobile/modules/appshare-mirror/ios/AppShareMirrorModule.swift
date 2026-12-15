@@ -365,20 +365,24 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("sendRouteKey") {
-      (owner: String, focusId: String, hidUsage: Double, revision: String, promise: Promise) in
+      (owner: String, focusId: String, hidUsage: Double, modifiers: Double, revision: String,
+        promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
           _ = try self.routeAdmission(requested)
           guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
-          // The wire carries a USB HID usage; only a whole number in the
-          // row's fixed set reaches the stroke (checked again natively).
-          guard hidUsage > 0, hidUsage <= 255, hidUsage.rounded() == hidUsage else {
+          // The wire carries a USB HID usage and the event's modifier field;
+          // only whole numbers reach the stroke (checked again natively).
+          guard hidUsage > 0, hidUsage <= 255, hidUsage.rounded() == hidUsage,
+            modifiers >= 0, modifiers <= Double(UInt32.max), modifiers.rounded() == modifiers
+          else {
             throw MirrorModuleError.notOffered
           }
           try self.session.sendKey(
-            owner: owner, focus: focus, hidUsage: UInt32(hidUsage), revision: revision)
+            owner: owner, focus: focus, hidUsage: UInt32(hidUsage),
+            modifiers: UInt32(modifiers), revision: revision)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)

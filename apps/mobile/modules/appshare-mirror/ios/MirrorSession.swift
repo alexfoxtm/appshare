@@ -2257,11 +2257,12 @@ final class MirrorSession {
     keyboardEnded()
   }
 
-  /// Send one HID key tap under the exact control presentation. The guards are
-  /// the keyboard's; nothing here asks the Mac for control or changes keyboard
-  /// state, and the view re-checks its own lease before writing the pair.
+  /// Send one HID key tap with its modifier bits under the exact control
+  /// presentation. The guards are the keyboard's; nothing here asks the Mac
+  /// for control or changes keyboard state, and the view re-checks its own
+  /// lease before writing the pair.
   func sendKey(
-    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, revision: String
+    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, modifiers: UInt32, revision: String
   ) throws {
     guard ownerToken == owner, focus?.isActive != false else {
       throw MirrorModuleError.notOffered
@@ -2274,7 +2275,11 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
-    guard controlInputArmed, let host = liveViewHost, host.tapHIDKey(hidUsage) else {
+    guard MirrorHID.commandUsages.contains(hidUsage), MirrorHID.admitsModifiers(modifiers)
+    else { throw MirrorModuleError.notOffered }
+    guard controlInputArmed, let host = liveViewHost,
+      host.tapHIDKey(hidUsage, modifiers: modifiers)
+    else {
       throw MirrorModuleError.notOffered
     }
   }

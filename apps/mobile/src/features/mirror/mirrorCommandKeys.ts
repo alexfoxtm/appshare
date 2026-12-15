@@ -5,7 +5,7 @@
  * (Android) exactly: a modifier is a field, never a key code of its own.
  */
 
-import { mirrorKeyRowState } from "./mirrorKeys.ts";
+import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
 
 export type MirrorModifierName = "command" | "option" | "shift" | "control";
 
@@ -98,6 +98,16 @@ export const MIRROR_FUNCTION_KEYS: readonly MirrorFunctionKey[] = [
 /** Whether one usage is in the function row's fixed set. */
 export function isMirrorFunctionKeyUsage(usage: number): boolean {
   return MIRROR_FUNCTION_KEYS.some((entry) => entry.usage === usage);
+}
+
+/** Whether one usage may ride the command path: the compact row plus F1-F12. */
+export function isMirrorCommandUsage(usage: number): boolean {
+  return isMirrorKeyUsage(usage) || isMirrorFunctionKeyUsage(usage);
+}
+
+/** Whether a modifier field is exactly inside the schema's mask. */
+export function admitsMirrorModifiers(modifiers: MirrorModifierBits): boolean {
+  return Number.isInteger(modifiers) && modifiers >= 0 && (modifiers & ~MIRROR_MODIFIER_MASK) === 0;
 }
 
 /**
