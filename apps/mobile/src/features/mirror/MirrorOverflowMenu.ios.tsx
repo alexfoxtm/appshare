@@ -20,7 +20,7 @@
  * The props API is identical to the shared variant.
  */
 
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 
@@ -75,6 +75,7 @@ export function MirrorOverflowMenu(props: {
   readonly help?: (() => void) | null;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const page = props.page;
   const setPage = props.onPage;
   const titles: Record<MirrorMenuPage, string> = {
@@ -87,7 +88,8 @@ export function MirrorOverflowMenu(props: {
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
   const qualitySettings = props.quality?.settings ?? null;
-  const qualityValue = qualitySettings !== null ? qualitySummary(qualitySettings)?.current : null;
+  const qualityValue =
+    qualitySettings !== null ? qualitySummary(qualitySettings, resolve)?.current : null;
   const showQuality = qualitySettings !== null;
   // A Scaling pick is the menu's whole errand: apply it and close, so a
   // submenu never outlives the picture or the error it was opened over.

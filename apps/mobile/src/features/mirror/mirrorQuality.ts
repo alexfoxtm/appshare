@@ -1,10 +1,13 @@
 /**
- * The Quality section's pure model: names for the Mac's bitrates, what is
- * selected, and the honest lines about what runs. The Mac's kind 16 state is
- * the only quality state; Fit/Fill, zoom and the picture's size are not
- * quality and have no row.
+ * The Quality section's model: preset names, what is selected, and the honest
+ * lines about what runs (the Mac's kind 16 state is the only quality state).
+ * Every user-facing string is a GT message resolved by the caller's resolver
+ * (default `m`), so render callers pass `useMessages()` to follow a switch.
  */
 
+import { msg, type Msg } from "gt-react-native";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 import type {
   HostSettings,
   QualityChange,
@@ -16,33 +19,44 @@ import type {
  * (`QualityPreset`). A value not listed is still shown by its rate, never
  * renamed to a preset it is not.
  */
-const PRESET_NAMES: Readonly<Record<number, string>> = {
-  4_000_000: "Low",
-  8_000_000: "Efficient",
-  15_000_000: "Balanced",
-  25_000_000: "High",
-  40_000_000: "Pro",
-  80_000_000: "Ultra",
-  150_000_000: "Extreme",
+const PRESET_NAMES: Readonly<Record<number, string | Msg>> = {
+  4_000_000: msg({ context: "mirror quality preset name" })`Low`,
+  8_000_000: msg({ context: "mirror quality preset name" })`Efficient`,
+  15_000_000: msg({ context: "mirror quality preset name" })`Balanced`,
+  25_000_000: msg({ context: "mirror quality preset name" })`High`,
+  40_000_000: msg({ context: "mirror quality preset name" })`Pro`,
+  80_000_000: msg({ context: "mirror quality preset name" })`Ultra`,
+  150_000_000: msg({ context: "mirror quality preset name" })`Extreme`,
 };
 
 /** The Mac's names for its two capture scales; any other value is a percentage. */
-const CAPTURE_SCALE_NAMES: Readonly<Record<number, string>> = { 2: "Retina", 1: "Standard" };
+const CAPTURE_SCALE_NAMES: Readonly<Record<number, string | Msg>> = {
+  2: msg({ context: "mirror capture scale name" })`Retina`,
+  1: msg({ context: "mirror capture scale name" })`Standard`,
+};
 
 /** "15", or "8.5" for a bitrate that is not whole megabits. */
 export function mbps(bitrate: number): string {
   return bitrate % 1_000_000 === 0 ? String(bitrate / 1_000_000) : (bitrate / 1_000_000).toFixed(1);
 }
 
+/** A bitrate with its unit: "15 Mbps". */
+function qualityRate(bitrate: number, resolve: MessageResolver): string {
+  return resolve(msg`${{ rate: mbps(bitrate) }} Mbps`);
+}
+
 /** A preset's name, or "12 Mbps" for a value set by hand on the Mac. */
-export function qualityName(bitrate: number): string {
-  return PRESET_NAMES[bitrate] ?? `${mbps(bitrate)} Mbps`;
+export function qualityName(bitrate: number, resolve: MessageResolver = m): string {
+  const preset = PRESET_NAMES[bitrate];
+  return preset === undefined ? qualityRate(bitrate, resolve) : resolve(preset);
 }
 
 /** "Balanced · 15 Mbps"; a bitrate set by hand is already its rate: "12 Mbps". */
-export function qualityTitle(bitrate: number): string {
-  const name = qualityName(bitrate);
-  return name === `${mbps(bitrate)} Mbps` ? name : `${name} · ${mbps(bitrate)} Mbps`;
+export function qualityTitle(bitrate: number, resolve: MessageResolver = m): string {
+  const name = qualityName(bitrate, resolve);
+  return PRESET_NAMES[bitrate] === undefined
+    ? name
+    : resolve(msg`${{ name }} · ${{ rate: mbps(bitrate) }} Mbps`);
 }
 
 export type QualitySelection = "auto" | number;
@@ -69,19 +83,24 @@ export function maxFPSName(fps: number): string {
 }
 
 /** "Retina", "Standard", or "150%" for a scale the Mac does not name. */
-export function captureScaleName(scale: number): string {
-  return CAPTURE_SCALE_NAMES[scale] ?? `${Math.round(scale * 100)}%`;
+export function captureScaleName(scale: number, resolve: MessageResolver = m): string {
+  const name = CAPTURE_SCALE_NAMES[scale];
+  return name === undefined ? `${Math.round(scale * 100)}%` : resolve(name);
 }
 
 /** One field's value with its unit and name. */
-export function qualityFieldName(field: QualityField, value: number): string {
+export function qualityFieldName(
+  field: QualityField,
+  value: number,
+  resolve: MessageResolver = m,
+): string {
   switch (field) {
     case "maxFPS":
       return maxFPSName(value);
     case "bitrate":
-      return qualityName(value);
+      return qualityName(value, resolve);
     case "captureScale":
-      return captureScaleName(value);
+      return captureScaleName(value, resolve);
   }
 }
 
@@ -167,10 +186,13 @@ export function qualityFieldSelection(
 export function qualityFieldCurrentReason(
   settings: HostSettings,
   field: QualityField,
+  resolve: MessageResolver = m,
 ): string | null {
   const current = qualityFieldValue(settings, field);
   if (current === null || qualityFieldChoices(settings, field).includes(current)) return null;
-  return `The Mac runs ${qualityFieldName(field, current)}, which is not one of its choices.`;
+  return resolve(
+    msg`The Mac runs ${{ value: qualityFieldName(field, current, resolve) }}, which is not one of its choices.`,
+  );
 }
 
 export type QualitySummary = {
@@ -182,17 +204,24 @@ export type QualitySummary = {
   readonly away: string | null;
 };
 
-export function qualitySummary(settings: HostSettings): QualitySummary | null {
+export function qualitySummary(
+  settings: HostSettings,
+  resolve: MessageResolver = m,
+): QualitySummary | null {
   if (!settings.supported) return null;
   const stream = settings.stream;
   return {
-    current: qualityTitle(settings.bitrate),
+    current: qualityTitle(settings.bitrate, resolve),
     running:
       stream === null
         ? null
-        : `${stream.width}×${stream.height} at ${stream.fps} fps · ${stream.mbps} Mbps`,
+        : resolve(
+            msg`${{ resolution: `${stream.width}×${stream.height}` }} at ${{ fps: stream.fps }} fps · ${{ rate: stream.mbps }} Mbps`,
+          ),
     away: settings.away?.thisConnectionAway
-      ? `Away from home: this sets the away quality (${qualityTitle(settings.away.awayBitrate)}).`
+      ? resolve(
+          msg`Away from home: this sets the away quality (${{ quality: qualityTitle(settings.away.awayBitrate, resolve) }}).`,
+        )
       : null,
   };
 }
@@ -201,16 +230,21 @@ export function qualitySummary(settings: HostSettings): QualitySummary | null {
  * What a resolved change means for the person, or null when it landed.
  * A refusal keeps the previous working value: the Mac's answer says which.
  */
-export function qualityChangeNote(change: QualityChange): string | null {
+export function qualityChangeNote(
+  change: QualityChange,
+  resolve: MessageResolver = m,
+): string | null {
   if (change.applied) return null;
   const kept = qualityFieldValue(change.settings, change.field);
   const keptName =
     kept !== null
-      ? qualityFieldName(change.field, kept)
+      ? qualityFieldName(change.field, kept, resolve)
       : change.requested !== null
-        ? qualityFieldName(change.field, change.requested)
-        : "its setting";
+        ? qualityFieldName(change.field, change.requested, resolve)
+        : resolve(msg({ context: "the Mac's current setting, unnamed" })`its setting`);
   const asked =
-    change.requested === null ? "Auto" : qualityFieldName(change.field, change.requested);
-  return `The Mac kept ${keptName}; ${asked} is not supported.`;
+    change.requested === null
+      ? resolve(msg({ context: "automatic quality" })`Auto`)
+      : qualityFieldName(change.field, change.requested, resolve);
+  return resolve(msg`The Mac kept ${{ kept: keptName }}; ${{ asked }} is not supported.`);
 }

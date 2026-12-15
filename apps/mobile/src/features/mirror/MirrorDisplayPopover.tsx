@@ -372,7 +372,7 @@ export function MirrorDisplayPopover(props: {
                     key={`sibling-${sibling.windowId}`}
                     icon="macwindow"
                     text={`${sibling.app} — ${sibling.title}`}
-                    label={`Share ${sibling.app}, ${sibling.title}`}
+                    label={gt`Share ${{ app: sibling.app }}, ${{ title: sibling.title }}`}
                     disabled={props.disabled}
                     onPress={() => props.onShareWindowId(sibling.windowId)}
                   />
@@ -384,7 +384,7 @@ export function MirrorDisplayPopover(props: {
                         icon="macwindow"
                         text={choice.title}
                         detail={[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                        label={`Share ${choice.app}, ${choice.title}`}
+                        label={gt`Share ${{ app: choice.app }}, ${{ title: choice.title }}`}
                         disabled={props.disabled}
                         onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
                       />
@@ -398,7 +398,7 @@ export function MirrorDisplayPopover(props: {
                               key="window-loading"
                               className="flex-row items-center gap-2 px-3 py-2"
                             >
-                              <ActivityIndicator accessibilityLabel="Loading windows" />
+                              <ActivityIndicator accessibilityLabel={gt`Loading windows`} />
                               <AppText className="text-sm text-foreground-muted">
                                 {gt`Loading windows…`}
                               </AppText>
@@ -426,8 +426,8 @@ export function MirrorDisplayPopover(props: {
                         ref={shareWindowRowRef}
                         icon="macwindow"
                         text={gt`Share a window…`}
-                        label="Share a window"
-                        hint="Opens the window chooser"
+                        label={gt`Share a window`}
+                        hint={gt`Opens the window chooser`}
                         disabled={props.disabled}
                         onPress={openChooser}
                       />,
@@ -452,7 +452,7 @@ export function MirrorDisplayPopover(props: {
       <GlassSurface
         glassEffectStyle="regular"
         role="menu"
-        accessibilityLabel="Display options"
+        accessibilityLabel={gt`Display options`}
         onAccessibilityEscape={props.onClose}
         style={[
           {
@@ -466,13 +466,13 @@ export function MirrorDisplayPopover(props: {
         <View className="gap-2 pl-5 pr-2 pt-2">
           <View className="flex-row items-center justify-between gap-3">
             <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
-              Display
+              {gt`Display`}
             </AppText>
             {/* Dismissal is not cancellation: this stays enabled while a share
                 action is in flight, exactly like the scrim behind it. */}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Close display options"
+              accessibilityLabel={gt`Close display options`}
               onPress={props.onClose}
               className={`items-center justify-center rounded-full ${HIT_TARGET}`}
             >
@@ -543,7 +543,7 @@ export function MirrorDisplayPopover(props: {
                     <RowPressable
                       key={sibling.windowId}
                       accessibilityRole="button"
-                      accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
+                      accessibilityLabel={gt`Share ${{ app: sibling.app }}, ${{ title: sibling.title }}`}
                       disabled={props.disabled}
                       onPress={() => props.onShareWindowId(sibling.windowId)}
                       className="rounded-2xl bg-secondary px-4 py-3"
@@ -559,7 +559,7 @@ export function MirrorDisplayPopover(props: {
                       <RowPressable
                         key={`${inlineOffer.offerId}:${choice.id}`}
                         accessibilityRole="button"
-                        accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
+                        accessibilityLabel={gt`Share ${{ app: choice.app }}, ${{ title: choice.title }}`}
                         disabled={props.disabled}
                         onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
                         className="rounded-2xl bg-secondary px-4 py-3"
@@ -580,7 +580,7 @@ export function MirrorDisplayPopover(props: {
                       liveWindowOffer.phase === "pending" ||
                       liveWindowOffer.phase === "available" ? (
                         <View className="flex-row items-center gap-2 px-2 py-3">
-                          <ActivityIndicator accessibilityLabel="Loading windows" />
+                          <ActivityIndicator accessibilityLabel={gt`Loading windows`} />
                           <AppText className="text-sm text-foreground-muted">
                             {gt`Loading windows…`}
                           </AppText>
@@ -597,14 +597,14 @@ export function MirrorDisplayPopover(props: {
                       <RowPressable
                         ref={shareWindowRowRef}
                         accessibilityRole="button"
-                        accessibilityLabel="Share a window"
-                        accessibilityHint="Opens the window chooser"
+                        accessibilityLabel={gt`Share a window`}
+                        accessibilityHint={gt`Opens the window chooser`}
                         disabled={props.disabled}
                         onPress={openChooser}
                         className="items-center rounded-2xl border border-border px-4 py-3"
                       >
                         <AppText className="text-base font-t3-medium text-foreground">
-                          Share a window…
+                          {gt`Share a window…`}
                         </AppText>
                       </RowPressable>
                     </>
@@ -664,9 +664,7 @@ function PickerRow(props: {
     <>
       <SymbolView name={props.icon} size={18} tintColorClassName="accent-foreground-muted" />
       <View className="min-w-0 flex-1">
-        <AppText numberOfLines={1} className="text-[15px] font-t3-medium text-foreground">
-          {props.text}
-        </AppText>
+        <AppText className="text-[15px] font-t3-medium text-foreground">{props.text}</AppText>
         {props.detail ? (
           <AppText numberOfLines={1} className="text-xs text-foreground-muted">
             {props.detail}
@@ -716,6 +714,7 @@ function WindowChooserSheet(props: {
     page?: number;
   }) => Promise<WindowOffer>;
 }) {
+  const gt = useGT();
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -762,13 +761,13 @@ function WindowChooserSheet(props: {
   const hasActionable = rows.some((row) => isOfferActionable(row.phase));
 
   return (
-    <Sheet title="Share a window" onClose={props.onClose}>
+    <Sheet title={gt`Share a window`} onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
         {loading && rows.length === 0 ? (
-          <ActivityIndicator accessibilityLabel="Loading windows" />
+          <ActivityIndicator accessibilityLabel={gt`Loading windows`} />
         ) : rows.length === 0 ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            No windows are offered right now.
+            {gt`No windows are offered right now.`}
           </AppText>
         ) : (
           rows.map((row) => {
@@ -779,8 +778,8 @@ function WindowChooserSheet(props: {
                 accessibilityRole="button"
                 accessibilityLabel={
                   actionable
-                    ? `Share ${row.choice.app}, ${row.choice.title}`
-                    : `${row.choice.app}, ${row.choice.title} (not ready)`
+                    ? gt`Share ${{ app: row.choice.app }}, ${{ title: row.choice.title }}`
+                    : gt`${{ app: row.choice.app }}, ${{ title: row.choice.title }} (not ready)`
                 }
                 accessibilityState={{ disabled: !actionable }}
                 disabled={!actionable}
@@ -801,18 +800,18 @@ function WindowChooserSheet(props: {
         )}
         {!hasActionable && !loading && rows.length > 0 ? (
           <AppText className="px-2 py-1 text-xs text-foreground-muted">
-            The Mac has not made these windows ready to share yet.
+            {gt`The Mac has not made these windows ready to share yet.`}
           </AppText>
         ) : null}
         {loadedPages < pageCount ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Load more windows"
+            accessibilityLabel={gt`Load more windows`}
             onPress={loadMore}
             className="items-center rounded-full bg-secondary px-4 py-3"
           >
             <AppText className="text-sm font-t3-medium text-secondary-foreground">
-              Load more
+              {gt`Load more`}
             </AppText>
           </Pressable>
         ) : null}
