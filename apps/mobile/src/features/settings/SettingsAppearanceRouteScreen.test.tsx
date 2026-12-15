@@ -21,6 +21,10 @@ vi.mock("uniwind", () => ({
   useCSSVariable: () => [undefined, undefined],
 }));
 
+vi.mock("../navigation/useNavigationContentClearance", () => ({
+  useNavigationContentClearance: () => 0,
+}));
+
 vi.mock("expo-application", () => ({
   nativeApplicationVersion: "1.0.0",
   nativeBuildVersion: "1",

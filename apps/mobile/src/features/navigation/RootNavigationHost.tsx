@@ -1,10 +1,10 @@
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { useState, type ReactNode } from "react";
-import { Platform, View } from "react-native";
+import { Platform } from "react-native";
 
 import type { RootStackParamList } from "../../Stack";
 import type { ConnectionsTab } from "../connection/DeviceNavigation";
-import { AndroidNavigationScaffold } from "./AndroidNavigationSurface";
+import { AndroidNavigationSurface } from "./AndroidNavigationSurface";
 import { HomeTabsProvider } from "./HomeTabsContext";
 import {
   activeRootDestinationId,
@@ -12,6 +12,7 @@ import {
   shouldShowRootNavigation,
   type RootNavigationDestinationId,
 } from "./navigationDestinations";
+import { openConnections, openSettings } from "./rootNavigationActions";
 import { useTopRouteName } from "./useTopRouteName";
 
 /**
@@ -28,26 +29,27 @@ export function RootNavigationHost(props: { readonly children: ReactNode }) {
 
   const select = (id: RootNavigationDestinationId) => {
     if (!isHomeTabDestination(id)) {
-      navigation.navigate("SettingsAppearance");
+      openSettings(navigation);
       return;
     }
     setHomeTab(id);
-    if (routeName !== "Connections") navigation.navigate("Connections");
+    if (routeName !== "Connections") openConnections(navigation);
   };
 
   // Compose pairs a Mac: Connections owns the pairing sheet and opens it for
   // the request, whether it was already on screen or the tap brought it back.
-  const compose = () => navigation.navigate("Connections", { compose: Date.now() });
+  const compose = () => openConnections(navigation, { compose: Date.now() });
 
   return (
     <HomeTabsProvider tab={homeTab} setTab={setHomeTab}>
-      {visible ? (
-        <AndroidNavigationScaffold activeId={activeId} onCompose={compose} onSelect={select}>
-          {props.children}
-        </AndroidNavigationScaffold>
-      ) : (
-        <View className="flex-1">{props.children}</View>
-      )}
+      <AndroidNavigationSurface
+        visible={visible}
+        activeId={activeId}
+        onCompose={compose}
+        onSelect={select}
+      >
+        {props.children}
+      </AndroidNavigationSurface>
     </HomeTabsProvider>
   );
 }

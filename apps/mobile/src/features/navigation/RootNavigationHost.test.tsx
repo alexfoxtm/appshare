@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 
 /**
- * The root navigation host around the real stack: it must offer the shared
- * surface on root destinations, keep the full-screen Mirror and Terminal
- * routes bare, and send tab/compose presses to the navigator.
+ * The root navigation host around the stack: it offers the shared surface on
+ * root destinations, keeps the full-screen Mirror and Terminal routes bare,
+ * sends tab/compose presses to the existing routes, and never remounts the
+ * navigator subtree while routes or navigation styles change.
  */
 
-import { act, type ReactNode } from "react";
+import { act, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+
+import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
+import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
 const native = vi.hoisted(() => ({ OS: "android" as "android" | "ios" }));
 const device = vi.hoisted(() => ({ width: 400 }));
@@ -17,10 +21,20 @@ const appearance = vi.hoisted(() => ({ floating: true }));
 const navigation = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const state = { routeName: "Connections" };
-  const controls = {
+  const actions: unknown[] = [];
+  return {
     state,
-    navigate: vi.fn(),
-    getState: () => ({ index: 0, routes: [{ name: state.routeName }] }),
+    actions,
+    dispatch: (action: unknown) => {
+      actions.push(action);
+    },
+    getState: () => ({
+      index: state.routeName === "Connections" ? 0 : 1,
+      routes:
+        state.routeName === "Connections"
+          ? [{ name: "Connections" }]
+          : [{ name: "Connections" }, { name: state.routeName }],
+    }),
     addListener: (_event: string, listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -30,7 +44,6 @@ const navigation = vi.hoisted(() => {
       for (const listener of listeners) listener();
     },
   };
-  return controls;
 });
 
 vi.mock("@react-navigation/native", () => ({
@@ -46,6 +59,7 @@ vi.mock("react-native", () => ({
     accessibilityRole,
     accessibilityLabel,
     accessibilityState,
+    style,
   }: {
     children?: ReactNode;
     onPress?: () => void;
@@ -53,10 +67,12 @@ vi.mock("react-native", () => ({
     accessibilityRole?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
+    style?: unknown;
   }) => (
     <button
       type="button"
       data-testid={testID}
+      data-style={JSON.stringify(style ?? null)}
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
@@ -70,23 +86,32 @@ vi.mock("react-native", () => ({
     children,
     testID,
     accessibilityRole,
+    style,
   }: {
     children?: ReactNode;
     testID?: string;
     accessibilityRole?: string;
+    style?: unknown;
   }) => (
-    <div data-testid={testID} role={accessibilityRole}>
+    <div data-testid={testID} data-style={JSON.stringify(style ?? null)} role={accessibilityRole}>
       {children}
     </div>
   ),
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 6, right: 4 }),
 }));
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAndroidFloatingTabs: () => appearance.floating,
+  useAppearancePreferences: () => ({
+    themeVariables: defaultThemeVariables.light as MobileThemeVariables,
+  }),
+}));
+
+vi.mock("../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56, iconSize: 24 }),
 }));
 
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -100,7 +125,8 @@ vi.mock("../../components/ui/AppText", () => ({
 import { RootNavigationHost } from "./RootNavigationHost";
 
 beforeEach(() => {
-  navigation.navigate.mockClear();
+  navigation.actions.length = 0;
+  navigation.setRoute("Connections");
   native.OS = "android";
   device.width = 400;
   appearance.floating = true;
@@ -113,18 +139,36 @@ async function mount(element: ReactNode) {
   await act(async () => root.render(element));
   return {
     container,
+    async renderAgain(next: ReactNode) {
+      await act(async () => root.render(next));
+    },
     async unmount() {
       await act(async () => root.unmount());
     },
   };
 }
 
-function host() {
+function host(probe?: {
+  readonly mounts: { current: number };
+  readonly unmounts: { current: number };
+}) {
   return (
     <RootNavigationHost>
-      <div data-testid="route-content" />
+      {probe ? <Probe probe={probe} /> : <div data-testid="route-content" />}
     </RootNavigationHost>
   );
+}
+
+function Probe(props: {
+  readonly probe: { readonly mounts: { current: number }; readonly unmounts: { current: number } };
+}) {
+  useEffect(() => {
+    props.probe.mounts.current += 1;
+    return () => {
+      props.probe.unmounts.current += 1;
+    };
+  }, [props.probe]);
+  return <div data-testid="route-content" />;
 }
 
 function query(container: HTMLElement, testID: string) {
@@ -132,9 +176,8 @@ function query(container: HTMLElement, testID: string) {
 }
 
 it("shows the shared surface on Connections", async () => {
-  navigation.setRoute("Connections");
   const screen = await mount(host());
-  expect(query(screen.container, "one-ui-navigation")).not.toBeNull();
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
   expect(query(screen.container, "route-content")).not.toBeNull();
   await screen.unmount();
 });
@@ -142,7 +185,7 @@ it("shows the shared surface on Connections", async () => {
 it("leaves the Mirror route without root navigation chrome", async () => {
   navigation.setRoute("Mirror");
   const screen = await mount(host());
-  expect(query(screen.container, "one-ui-navigation")).toBeNull();
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
   expect(query(screen.container, "navigation-compose")).toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
   expect(query(screen.container, "material-navigation-rail")).toBeNull();
@@ -154,42 +197,72 @@ it("leaves the Mirror route without root navigation chrome", async () => {
 it("leaves the Terminal route without root navigation chrome", async () => {
   navigation.setRoute("HomeTerminal");
   const screen = await mount(host());
-  expect(query(screen.container, "one-ui-navigation")).toBeNull();
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
   await screen.unmount();
 });
 
-it("navigates back to Connections from a home tab", async () => {
+it("returns to the existing Connections route from a home tab", async () => {
   navigation.setRoute("SettingsAppearance");
   const screen = await mount(host());
   await act(async () => query(screen.container, "navigation-destination-devices")?.click());
-  expect(navigation.navigate).toHaveBeenCalledWith("Connections");
+  expect(navigation.actions).toEqual([
+    { type: "POP_TO", payload: { name: "Connections", params: undefined } },
+  ]);
   await screen.unmount();
 });
 
-it("opens Settings from its tab", async () => {
-  navigation.setRoute("Connections");
+it("opens Settings from its tab without duplicating it", async () => {
   const screen = await mount(host());
   await act(async () => query(screen.container, "navigation-destination-settings")?.click());
-  expect(navigation.navigate).toHaveBeenCalledWith("SettingsAppearance");
+  expect(navigation.actions).toEqual([
+    { type: "NAVIGATE", payload: { name: "SettingsAppearance", params: undefined } },
+  ]);
   await screen.unmount();
 });
 
 it("asks Connections to compose a new pairing", async () => {
-  navigation.setRoute("Connections");
   const screen = await mount(host());
   await act(async () => query(screen.container, "navigation-compose")?.click());
-  expect(navigation.navigate).toHaveBeenCalledWith("Connections", {
-    compose: expect.any(Number),
-  });
+  expect(navigation.actions).toEqual([
+    { type: "POP_TO", payload: { name: "Connections", params: { compose: expect.any(Number) } } },
+  ]);
+  await screen.unmount();
+});
+
+it("never remounts the navigator subtree across routes, styles and widths", async () => {
+  const probe = { mounts: { current: 0 }, unmounts: { current: 0 } };
+  const screen = await mount(host(probe));
+  expect(probe.mounts.current).toBe(1);
+
+  navigation.setRoute("Mirror");
+  await screen.renderAgain(host(probe));
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
+
+  navigation.setRoute("Connections");
+  await screen.renderAgain(host(probe));
+
+  appearance.floating = false;
+  await screen.renderAgain(host(probe));
+  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
+
+  device.width = 800;
+  await screen.renderAgain(host(probe));
+  expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
+
+  device.width = 400;
+  appearance.floating = true;
+  await screen.renderAgain(host(probe));
+
+  expect(probe.mounts.current).toBe(1);
+  expect(probe.unmounts.current).toBe(0);
   await screen.unmount();
 });
 
 it("keeps Android chrome off iOS", async () => {
   native.OS = "ios";
-  navigation.setRoute("Connections");
   const screen = await mount(host());
-  expect(query(screen.container, "one-ui-navigation")).toBeNull();
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
   expect(query(screen.container, "route-content")).not.toBeNull();
   await screen.unmount();

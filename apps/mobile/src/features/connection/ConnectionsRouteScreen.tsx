@@ -15,6 +15,7 @@ import { Button } from "../../components/ui/Button";
 import { home } from "../../connection/homePairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
+import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
@@ -58,6 +59,7 @@ export function ConnectionsRouteScreen({
 }) {
   const [draftUrls, setDraftUrls] = useState<DraftUrls>({});
   const [tab, setTab] = useHomeTab();
+  const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const gt = useGT();
@@ -327,7 +329,7 @@ export function ConnectionsRouteScreen({
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingBottom: 18,
+          paddingBottom: 18 + navigationClearance,
           paddingHorizontal: HEADER_HORIZONTAL_PADDING,
           paddingTop: 8,
         }}

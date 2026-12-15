@@ -78,6 +78,10 @@ it("keeps a saved account across Stop and credits its exact logout reply after a
     paddingBottom: 52,
     paddingRight: 48,
   });
+  // The floating navigation adds its own clearance on top of the safe area.
+  expect(
+    appShareNetworkContentPadding({ top: 0, bottom: 34, left: 0, right: 48 }, 82),
+  ).toMatchObject({ paddingBottom: 52 + 82 });
 
   const read = await management.readStatus();
   if (read.kind !== "status") throw new Error("expected status");

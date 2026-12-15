@@ -5,9 +5,19 @@ import { useSafeAreaInsets, type EdgeInsets } from "react-native-safe-area-conte
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { resolveAndroidNavigationLayout } from "../../lib/androidNavigationStyle";
-import { cn } from "../../lib/cn";
-import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  useAppearancePreferences,
+  useAndroidFloatingTabs,
+} from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  FLOATING_NAVIGATION,
+  floatingNavigationBarWidth,
+  floatingNavigationMetrics,
+  NAVIGATION_RAIL_WIDTH,
+} from "./floatingNavigationMetrics";
+import { navigationChromeColors, type NavigationChromeColors } from "./navigationChromeColors";
 import {
   ROOT_NAVIGATION_DESTINATIONS,
   type RootNavigationDestinationId,
@@ -42,9 +52,17 @@ function NavigationItemView(props: {
   readonly item: NavigationItem;
   readonly active: boolean;
   readonly variant: NavigationVariant;
+  readonly colors: NavigationChromeColors;
+  readonly height: number;
+  readonly scale: number;
   readonly onPress: () => void;
 }) {
   const rail = props.variant === "rail";
+  const indicatorHeight = rail ? 32 : Math.max(24, Math.min(28, props.height - 22));
+  const tint = props.active ? props.colors.selectedColor : props.colors.unselectedColor;
+  // A pill squeezed to its 48dp floor keeps icons only; the item still has an
+  // accessibility label, so nothing is lost for TalkBack.
+  const showLabel = props.variant !== "floating" || props.height >= 56;
   return (
     <Pressable
       accessibilityRole="tab"
@@ -52,92 +70,149 @@ function NavigationItemView(props: {
       accessibilityState={{ selected: props.active }}
       onPress={props.onPress}
       testID={`navigation-destination-${props.item.id}`}
-      className={cn(
-        "items-center justify-center",
-        rail ? "w-16 gap-1 py-2" : "flex-1 gap-0.5",
-        props.variant === "floating" && "rounded-full py-1.5",
-        props.variant === "bar" && "min-h-16",
-      )}
+      style={{
+        flex: 1,
+        minHeight: 48,
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 3,
+        paddingVertical: 4,
+      }}
     >
       <View
-        className={cn(
-          "items-center justify-center",
-          rail ? "h-8 w-14 rounded-full" : "h-7 px-4",
-          props.variant !== "rail" && "rounded-full",
-          props.active && "bg-primary/15",
-        )}
+        style={{
+          height: indicatorHeight,
+          minWidth: rail ? 56 : 40,
+          paddingHorizontal: 8,
+          borderRadius: indicatorHeight / 2,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: props.active ? props.colors.indicatorColor : "transparent",
+        }}
       >
-        <SymbolView
-          name={props.item.icon}
-          size={rail ? 24 : 22}
-          tintColorClassName={props.active ? "accent-primary-text" : "accent-foreground-muted"}
-        />
+        <SymbolView name={props.item.icon} size={rail ? 24 : 22} tintColor={tint} />
       </View>
       <Text
         numberOfLines={1}
-        className={cn(
-          "font-t3-medium",
-          rail || props.variant === "bar" ? "text-2xs" : "text-3xs",
-          props.active ? "text-primary-text" : "text-foreground-muted",
-        )}
+        style={{
+          fontSize: Math.round((rail ? 12 : 11) * props.scale),
+          lineHeight: Math.round((rail ? 15 : 14) * props.scale),
+          color: tint,
+        }}
       >
-        {props.item.label}
+        {showLabel ? props.item.label : null}
       </Text>
     </Pressable>
   );
 }
 
+/**
+ * One UI: a floating pill over the page with the compose button beside it.
+ * The row is absolutely positioned so content scrolls beneath it.
+ */
 function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
   const items = useNavigationItems();
   const m = useMessages();
+  const { scale, fabSize } = useAndroidControlSizing();
+  const { themeVariables } = useAppearancePreferences();
+  const { width } = useWindowDimensions();
+  const colors = navigationChromeColors(themeVariables, "floating");
+  const paneWidth = floatingNavigationBarWidth(width, props.insets.left);
+  const metrics = floatingNavigationMetrics({
+    count: items.length,
+    scale,
+    fabSize,
+    paneWidth,
+  });
   return (
     <View
       testID="one-ui-navigation"
-      className="flex-row items-center justify-center gap-3"
+      pointerEvents="box-none"
       style={{
-        paddingTop: 6,
-        paddingBottom: Math.max(props.insets.bottom, 8) + 12,
-        paddingLeft: Math.max(props.insets.left, 16),
-        paddingRight: Math.max(props.insets.right, 16),
+        position: "absolute",
+        left: Math.max(props.insets.left, FLOATING_NAVIGATION.edge),
+        right: Math.max(props.insets.right, 0),
+        bottom: props.insets.bottom + FLOATING_NAVIGATION.bottom,
+        alignItems: "flex-start",
       }}
     >
       <View
-        accessibilityRole="tablist"
-        className="h-16 max-w-[480px] flex-1 flex-row items-center gap-1 rounded-full border border-border bg-card px-2"
-        style={{ elevation: 8 }}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: FLOATING_NAVIGATION.gap,
+        }}
       >
-        {items.map((item) => (
-          <NavigationItemView
-            key={item.id}
-            item={item}
-            active={props.activeId === item.id}
-            variant="floating"
-            onPress={() => props.onSelect(item.id)}
+        <View
+          testID="one-ui-pill"
+          accessibilityRole="tablist"
+          style={{
+            width: metrics.pillWidth,
+            height: metrics.height,
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 4,
+            borderRadius: metrics.height / 2,
+            borderWidth: 1,
+            borderColor: themeVariables["--color-border"],
+            backgroundColor: colors.containerColor,
+            elevation: FLOATING_NAVIGATION.shadow,
+          }}
+        >
+          {items.map((item) => (
+            <NavigationItemView
+              key={item.id}
+              item={item}
+              active={props.activeId === item.id}
+              variant="floating"
+              colors={colors}
+              height={metrics.height}
+              scale={scale}
+              onPress={() => props.onSelect(item.id)}
+            />
+          ))}
+        </View>
+        <Pressable
+          testID="navigation-compose"
+          accessibilityRole="button"
+          accessibilityLabel={m(ADD_MAC)}
+          onPress={props.onCompose}
+          style={{
+            width: fabSize,
+            height: fabSize,
+            borderRadius: fabSize / 2,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: themeVariables["--color-primary"],
+            elevation: FLOATING_NAVIGATION.shadow,
+          }}
+        >
+          <SymbolView
+            name="plus"
+            size={Math.round(26 * scale)}
+            tintColor={themeVariables["--color-primary-foreground"]}
           />
-        ))}
+        </Pressable>
       </View>
-      <Pressable
-        testID="navigation-compose"
-        accessibilityRole="button"
-        accessibilityLabel={m(ADD_MAC)}
-        onPress={props.onCompose}
-        className="size-14 items-center justify-center rounded-full bg-primary active:opacity-70"
-        style={{ elevation: 8 }}
-      >
-        <SymbolView name="plus" size={26} tintColorClassName="accent-primary-foreground" />
-      </Pressable>
     </View>
   );
 }
 
 function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
   const items = useNavigationItems();
+  const { scale } = useAndroidControlSizing();
+  const { themeVariables } = useAppearancePreferences();
+  const colors = navigationChromeColors(themeVariables, "bar");
   return (
     <View
       testID="material-navigation-bar"
       accessibilityRole="tablist"
-      className="flex-row border-t border-border bg-card"
       style={{
+        flexDirection: "row",
+        backgroundColor: colors.containerColor,
+        borderTopWidth: 1,
+        borderTopColor: themeVariables["--color-border"],
+        paddingTop: 8,
         paddingBottom: props.insets.bottom,
         paddingLeft: props.insets.left,
         paddingRight: props.insets.right,
@@ -149,6 +224,9 @@ function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly ins
           item={item}
           active={props.activeId === item.id}
           variant="bar"
+          colors={colors}
+          height={64}
+          scale={scale}
           onPress={() => props.onSelect(item.id)}
         />
       ))}
@@ -158,98 +236,137 @@ function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly ins
 
 function MaterialNavigationRail(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
   const items = useNavigationItems();
+  const { scale } = useAndroidControlSizing();
+  const { themeVariables } = useAppearancePreferences();
+  const colors = navigationChromeColors(themeVariables, "rail");
   return (
     <View
       testID="material-navigation-rail"
       accessibilityRole="tablist"
-      className="items-center gap-2 border-r border-border bg-card"
       style={{
-        width: 80 + props.insets.left,
+        width: NAVIGATION_RAIL_WIDTH + props.insets.left,
+        alignItems: "center",
+        gap: 12,
+        backgroundColor: colors.containerColor,
+        borderRightWidth: 1,
+        borderRightColor: themeVariables["--color-border"],
         paddingTop: props.insets.top + 16,
         paddingBottom: props.insets.bottom + 16,
         paddingLeft: props.insets.left,
       }}
     >
       {items.map((item) => (
-        <NavigationItemView
-          key={item.id}
-          item={item}
-          active={props.activeId === item.id}
-          variant="rail"
-          onPress={() => props.onSelect(item.id)}
-        />
+        <View key={item.id} style={{ width: NAVIGATION_RAIL_WIDTH }}>
+          <NavigationItemView
+            item={item}
+            active={props.activeId === item.id}
+            variant="rail"
+            colors={colors}
+            height={64}
+            scale={scale}
+            onPress={() => props.onSelect(item.id)}
+          />
+        </View>
       ))}
     </View>
   );
 }
 
-function MaterialExtendedFab(props: { readonly onPress: () => void }) {
+function MaterialExtendedFab(props: {
+  readonly bottomInset: number;
+  readonly onPress: () => void;
+}) {
   const m = useMessages();
+  const { scale, fabSize } = useAndroidControlSizing();
+  const { themeVariables } = useAppearancePreferences();
+  const insets = useSafeAreaInsets();
   return (
     <Pressable
       testID="material-extended-fab"
       accessibilityRole="button"
       accessibilityLabel={m(ADD_MAC)}
       onPress={props.onPress}
-      className="h-14 flex-row items-center gap-2 rounded-2xl bg-primary px-5 active:opacity-80"
-      style={{ elevation: 6 }}
+      style={{
+        position: "absolute",
+        right: insets.right + 16,
+        bottom: props.bottomInset + 16,
+        height: fabSize,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 20,
+        borderRadius: 16,
+        backgroundColor: themeVariables["--color-primary"],
+        elevation: 6,
+      }}
     >
-      <SymbolView name="plus" size={22} tintColorClassName="accent-primary-foreground" />
-      <Text className="text-sm font-t3-medium text-primary-foreground">{m(ADD_MAC)}</Text>
+      <SymbolView
+        name="plus"
+        size={Math.round(22 * scale)}
+        tintColor={themeVariables["--color-primary-foreground"]}
+      />
+      <Text
+        style={{
+          fontSize: Math.round(14 * scale),
+          color: themeVariables["--color-primary-foreground"],
+        }}
+      >
+        {m(ADD_MAC)}
+      </Text>
     </Pressable>
   );
 }
 
 /**
- * The shared Android navigation surface. One UI floats a pill with a separate
- * compose button; Material uses a standard bottom bar, a rail on wide screens
- * and an extended FAB. Both render around the existing root stack.
+ * The shared navigation surface around the root stack. The stack stays in the
+ * same slot for every route and style; only the chrome around it changes, so
+ * switching tabs, entering Mirror or going from bar to rail never remounts a
+ * screen. One UI floats a pill with a separate compose button; Material uses a
+ * standard bottom bar, a wide-screen rail and an extended FAB.
  */
-export function AndroidNavigationScaffold(
-  props: AndroidNavigationProps & { readonly children: ReactNode },
+export function AndroidNavigationSurface(
+  props: AndroidNavigationProps & { readonly visible: boolean; readonly children: ReactNode },
 ) {
   const floatingTabs = useAndroidFloatingTabs();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const layout = resolveAndroidNavigationLayout(width, floatingTabs ? "one-ui" : "material");
-  const chrome = {
-    activeId: props.activeId,
-    onCompose: props.onCompose,
-    onSelect: props.onSelect,
-  };
-
-  if (layout === "one-ui-floating") {
-    return (
-      <View className="flex-1">
-        <View className="flex-1">{props.children}</View>
-        <OneUiFloatingNavigation {...chrome} insets={insets} />
-      </View>
-    );
-  }
-
-  if (layout === "material-rail") {
-    return (
-      <View className="flex-1 flex-row">
-        <MaterialNavigationRail {...chrome} insets={insets} />
-        <View className="flex-1">
-          {props.children}
-          <View className="absolute right-4 bottom-4">
-            <MaterialExtendedFab onPress={props.onCompose} />
-          </View>
-        </View>
-      </View>
-    );
-  }
-
+  const rail = props.visible && layout === "material-rail";
+  const bar = props.visible && layout === "material-bar";
+  const pill = props.visible && layout === "one-ui-floating";
+  const fab = props.visible && layout !== "one-ui-floating";
   return (
-    <View className="flex-1">
-      <View className="flex-1">
+    <View style={{ flex: 1, flexDirection: rail ? "row" : "column" }}>
+      {rail ? (
+        <MaterialNavigationRail
+          activeId={props.activeId}
+          onCompose={props.onCompose}
+          onSelect={props.onSelect}
+          insets={insets}
+        />
+      ) : null}
+      <View style={{ flex: 1 }}>
         {props.children}
-        <View className="absolute right-4 bottom-4">
-          <MaterialExtendedFab onPress={props.onCompose} />
-        </View>
+        {fab ? (
+          <MaterialExtendedFab bottomInset={bar ? 0 : insets.bottom} onPress={props.onCompose} />
+        ) : null}
       </View>
-      <MaterialBottomNavigation {...chrome} insets={insets} />
+      {bar ? (
+        <MaterialBottomNavigation
+          activeId={props.activeId}
+          onCompose={props.onCompose}
+          onSelect={props.onSelect}
+          insets={insets}
+        />
+      ) : null}
+      {pill ? (
+        <OneUiFloatingNavigation
+          activeId={props.activeId}
+          onCompose={props.onCompose}
+          onSelect={props.onSelect}
+          insets={insets}
+        />
+      ) : null}
     </View>
   );
 }

@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 
 /**
- * Both Android navigation systems on their own: One UI floats a pill with a
- * separate compose button, Material uses a bottom bar or a wide-screen rail
- * with an extended FAB. The switch between them is covered by the appearance
- * integration test; here each mode's controls must be exactly its own.
+ * Both Android navigation systems on their own: One UI floats an overlay pill
+ * with a separate compose button, Material uses a bottom bar or a wide-screen
+ * rail with an extended FAB. Geometry is read from the rendered styles, so a
+ * regression in insets, rail width or adaptive pill sizing fails here.
  */
 
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+
+import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
+import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
 const device = vi.hoisted(() => ({ width: 400, floating: true }));
 
@@ -22,7 +25,7 @@ vi.mock("react-native", () => ({
     accessibilityRole,
     accessibilityLabel,
     accessibilityState,
-    className,
+    style,
   }: {
     children?: ReactNode;
     onPress?: () => void;
@@ -31,12 +34,12 @@ vi.mock("react-native", () => ({
     accessibilityRole?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
-    className?: string;
+    style?: unknown;
   }) => (
     <button
       type="button"
       data-testid={testID}
-      data-class={className}
+      data-style={JSON.stringify(style ?? null)}
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
@@ -50,33 +53,33 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     testID,
-    className,
     accessibilityRole,
     style,
   }: {
     children?: ReactNode;
     testID?: string;
-    className?: string;
     accessibilityRole?: string;
     style?: unknown;
   }) => (
-    <div
-      data-testid={testID}
-      data-class={className}
-      data-style={JSON.stringify(style ?? null)}
-      role={accessibilityRole}
-    >
+    <div data-testid={testID} data-style={JSON.stringify(style ?? null)} role={accessibilityRole}>
       {children}
     </div>
   ),
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 6, right: 4 }),
 }));
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAndroidFloatingTabs: () => device.floating,
+  useAppearancePreferences: () => ({
+    themeVariables: defaultThemeVariables.light as MobileThemeVariables,
+  }),
+}));
+
+vi.mock("../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56, iconSize: 24 }),
 }));
 
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -87,7 +90,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 
-import { AndroidNavigationScaffold } from "./AndroidNavigationSurface";
+import { AndroidNavigationSurface } from "./AndroidNavigationSurface";
 
 async function mount(element: ReactNode) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -96,27 +99,25 @@ async function mount(element: ReactNode) {
   await act(async () => root.render(element));
   return {
     container,
+    async renderAgain(next: ReactNode) {
+      await act(async () => root.render(next));
+    },
     async unmount() {
       await act(async () => root.unmount());
     },
   };
 }
 
-function scaffold(
-  overrides: {
-    readonly activeId?: "favorites" | "devices" | "windows" | "settings" | null;
-    readonly onSelect?: (id: string) => void;
-    readonly onCompose?: () => void;
-  } = {},
-) {
+function surface(visible = true) {
   return (
-    <AndroidNavigationScaffold
-      activeId={overrides.activeId ?? "devices"}
-      onSelect={overrides.onSelect ?? (() => {})}
-      onCompose={overrides.onCompose ?? (() => {})}
+    <AndroidNavigationSurface
+      visible={visible}
+      activeId="devices"
+      onSelect={() => {}}
+      onCompose={() => {}}
     >
       <div data-testid="route-content" />
-    </AndroidNavigationScaffold>
+    </AndroidNavigationSurface>
   );
 }
 
@@ -124,58 +125,93 @@ function query(container: HTMLElement, testID: string) {
   return container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
 }
 
-it("renders the One UI floating pill and a separate round compose button", async () => {
+function styleOf(container: HTMLElement, testID: string): Record<string, unknown> {
+  const element = query(container, testID);
+  if (!element) throw new Error(`Missing ${testID}`);
+  return JSON.parse(element.dataset.style ?? "null") as Record<string, unknown>;
+}
+
+it("renders the One UI floating overlay pill and a separate round compose button", async () => {
   device.floating = true;
-  const screen = await mount(scaffold());
-  expect(query(screen.container, "one-ui-navigation")).not.toBeNull();
+  device.width = 400;
+  const screen = await mount(surface());
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
   expect(query(screen.container, "navigation-compose")).not.toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
   expect(query(screen.container, "material-navigation-rail")).toBeNull();
   expect(query(screen.container, "material-extended-fab")).toBeNull();
   expect(query(screen.container, "route-content")).not.toBeNull();
+
+  const wrapper = styleOf(screen.container, "one-ui-navigation");
+  expect(wrapper.position).toBe("absolute");
+  expect(wrapper.left).toBe(16);
+  expect(wrapper.bottom).toBe(18);
+  const pill = styleOf(screen.container, "one-ui-pill");
+  expect(pill.width).toBe(288);
+  expect(pill.height).toBe(56);
   await screen.unmount();
 });
 
 it("renders the Material bottom bar and extended FAB on a phone", async () => {
   device.floating = false;
   device.width = 400;
-  const screen = await mount(scaffold());
+  const screen = await mount(surface());
   expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
   expect(query(screen.container, "material-extended-fab")).not.toBeNull();
   expect(query(screen.container, "material-navigation-rail")).toBeNull();
-  expect(query(screen.container, "one-ui-navigation")).toBeNull();
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
   expect(query(screen.container, "navigation-compose")).toBeNull();
+
+  const fab = styleOf(screen.container, "material-extended-fab");
+  expect(fab.right).toBe(20);
+  // The bar is in flow under the content, so the FAB only floats above it.
+  expect(fab.bottom).toBe(16);
   await screen.unmount();
 });
 
 it("renders the Material side rail instead of the bar on a wide screen", async () => {
   device.floating = false;
   device.width = 800;
-  const screen = await mount(scaffold());
+  const screen = await mount(surface());
   expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
-  expect(query(screen.container, "material-extended-fab")).not.toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
+
+  const rail = styleOf(screen.container, "material-navigation-rail");
+  expect(rail.width).toBe(78);
+  const fab = styleOf(screen.container, "material-extended-fab");
+  // No bottom bar: the FAB clears the gesture inset itself.
+  expect(fab.bottom).toBe(28);
+  expect(fab.right).toBe(20);
   await screen.unmount();
 });
 
-it("selects a destination and composes", async () => {
+it("renders no chrome when the surface is hidden, but keeps the route mounted", async () => {
+  device.floating = true;
+  const screen = await mount(surface(false));
+  expect(query(screen.container, "one-ui-pill")).toBeNull();
+  expect(query(screen.container, "material-navigation-bar")).toBeNull();
+  expect(query(screen.container, "route-content")).not.toBeNull();
+  await screen.unmount();
+});
+
+it("selects a destination, composes and marks the active tab", async () => {
   device.floating = true;
   const selected: string[] = [];
   const composed = vi.fn();
   const screen = await mount(
-    scaffold({ onSelect: (id) => selected.push(id), onCompose: composed }),
+    <AndroidNavigationSurface
+      visible
+      activeId="windows"
+      onSelect={(id) => selected.push(id)}
+      onCompose={composed}
+    >
+      <div />
+    </AndroidNavigationSurface>,
   );
   await act(async () => query(screen.container, "navigation-destination-windows")?.click());
   await act(async () => query(screen.container, "navigation-compose")?.click());
   expect(selected).toEqual(["windows"]);
   expect(composed).toHaveBeenCalledTimes(1);
-  await screen.unmount();
-});
-
-it("marks the active destination", async () => {
-  device.floating = false;
-  device.width = 800;
-  const screen = await mount(scaffold({ activeId: "windows" }));
   expect(
     query(screen.container, "navigation-destination-windows")?.getAttribute("aria-selected"),
   ).toBe("true");
