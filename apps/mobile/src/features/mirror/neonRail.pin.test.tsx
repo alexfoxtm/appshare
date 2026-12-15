@@ -41,6 +41,26 @@ import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
+/** Round chrome buttons shrink through Animated.timing; the pins assert order and presence. */
+const press = vi.hoisted(() => {
+  class Value {
+    current: number;
+    constructor(initial: number) {
+      this.current = initial;
+    }
+    setValue = (value: number) => {
+      this.current = value;
+    };
+    stopAnimation = () => {};
+  }
+  return {
+    Value,
+    timing: vi.fn((value: Value, config: { toValue: number; duration: number }) => ({
+      start: () => value.setValue(config.toValue),
+    })),
+  };
+});
+
 const dismissCapture = vi.hoisted(() => ({
   start: null as null | (() => boolean),
   release: null as null | (() => void),
@@ -48,6 +68,12 @@ const dismissCapture = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
+  Animated: { Value: press.Value, timing: press.timing },
+  Easing: { out: (easing: unknown) => easing, quad: "quad" },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   View: ({
     children,
     style,

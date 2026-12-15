@@ -256,9 +256,27 @@ vi.mock("react-native", () => {
       {children}
     </div>
   );
+  // The chrome's round buttons shrink through timing; the popover cases never press them.
+  class AnimatedValue {
+    current: number;
+    constructor(initial: number) {
+      this.current = initial;
+    }
+    setValue = (value: number) => {
+      this.current = value;
+    };
+    stopAnimation = () => {};
+  }
   return {
     View,
-    Animated: { View: AnimatedView },
+    Animated: {
+      View: AnimatedView,
+      Value: AnimatedValue,
+      timing: (value: AnimatedValue, config: { toValue: number }) => ({
+        start: () => value.setValue(config.toValue),
+      }),
+    },
+    Easing: { out: (easing: unknown) => easing, quad: "quad" },
     ScrollView: ({
       children,
       ref,

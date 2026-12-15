@@ -18,6 +18,53 @@ const native = vi.hoisted(() => ({
   OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as "ios" | "android",
 }));
 
+/**
+ * The platform reduce-motion answer RoundButton reads: known off here, so a
+ * press shrinks; a case flips it (or emits the change) for the tint-only path.
+ */
+const motion = vi.hoisted(() => {
+  const listeners = new Map<string, (enabled: boolean) => void>();
+  const state = { enabled: false };
+  return {
+    listeners,
+    state,
+    accessibility: {
+      isReduceMotionEnabled: async () => state.enabled,
+      addEventListener(event: string, listener: (enabled: boolean) => void) {
+        listeners.set(event, listener);
+        return { remove: () => listeners.delete(event) };
+      },
+    },
+  };
+});
+
+/**
+ * The Animated press driver: RoundButton shrinks through timing, so the
+ * calls pin the target and duration instead of a duration-less CSS class.
+ */
+const press = vi.hoisted(() => {
+  /** Animated.timing configs per start, in order: press-in shrinks, release restores. */
+  const configs: Array<{ toValue: number; duration: number }> = [];
+  class Value {
+    current: number;
+    constructor(initial: number) {
+      this.current = initial;
+    }
+    setValue = (value: number) => {
+      this.current = value;
+    };
+    stopAnimation = () => {};
+  }
+  return {
+    configs,
+    Value,
+    timing: vi.fn((value: Value, config: { toValue: number; duration: number }) => {
+      configs.push({ toValue: config.toValue, duration: config.duration });
+      return { start: () => value.setValue(config.toValue) };
+    }),
+  };
+});
+
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => {
   const a11y = (props: {
@@ -84,6 +131,8 @@ vi.mock("react-native", () => {
       className,
       disabled,
       onPress,
+      onPressIn,
+      onPressOut,
       ...rest
     }: {
       children?: ReactNode;
@@ -91,6 +140,8 @@ vi.mock("react-native", () => {
       className?: string;
       disabled?: boolean;
       onPress?: () => void;
+      onPressIn?: () => void;
+      onPressOut?: () => void;
       accessibilityRole?: string;
       accessibilityLabel?: string;
       accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
@@ -100,11 +151,16 @@ vi.mock("react-native", () => {
         data-style={JSON.stringify(style ?? null)}
         disabled={disabled}
         onClick={disabled ? undefined : onPress}
+        onMouseDown={disabled ? undefined : onPressIn}
+        onMouseUp={disabled ? undefined : onPressOut}
         {...a11y({ ...rest, disabled })}
       >
         {children}
       </button>
     ),
+    Animated: { Value: press.Value, timing: press.timing },
+    Easing: { out: (easing: unknown) => easing, quad: "quad" },
+    AccessibilityInfo: motion.accessibility,
   };
 });
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -172,6 +228,10 @@ const menuIconSize = platform === "android" ? 20 : 16;
 
 function setup() {
   native.OS = platform;
+  motion.state.enabled = false;
+  motion.listeners.clear();
+  press.configs.length = 0;
+  press.timing.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -258,12 +318,59 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
     expect(overflowIcon.getAttribute("data-tint")).toBe("accent-secondary-foreground");
 
-    // Every enabled button morphs and lifts on press (still under Reduce Motion).
+    // Every enabled button morphs and tints on press; the 0.96 shrink is an
+    // Animated 120 ms ease-out now (a class-based active: carries no
+    // duration), so no scale class stays on the button itself.
     for (const label of ["Disconnect", "More options"]) {
       const pressed = screen.cls(screen.button(label));
       expect(pressed).toContain("active:rounded-2xl");
-      expect(pressed).toContain("active:scale-[0.96]");
+      expect(pressed).toContain("active:opacity-70");
+      expect(pressed).not.toContain("scale-");
     }
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a round chrome press shrinks to 0.96 over 120 ms, and holds still under Reduce Motion", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    // The platform answered reduce-motion off, so a press animates.
+    await act(async () => {});
+    const overflow = screen.button("More options") as HTMLElement;
+    expect(press.timing).not.toHaveBeenCalled();
+
+    act(() => overflow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(press.timing).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: 0.96, duration: 120, useNativeDriver: true }),
+    );
+    act(() => overflow.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+    expect(press.timing).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: 1, duration: 120, useNativeDriver: true }),
+    );
+    expect(press.configs).toEqual([
+      { toValue: 0.96, duration: 120 },
+      { toValue: 1, duration: 120 },
+    ]);
+
+    // Reduce Motion on: the press only deepens the tint, never moves the button.
+    press.timing.mockClear();
+    press.configs.length = 0;
+    act(() => motion.listeners.get("reduceMotionChanged")?.(true));
+    act(() => overflow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    act(() => overflow.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+    expect(press.timing).not.toHaveBeenCalled();
+    expect(screen.cls(overflow)).toContain("active:opacity-70");
+    expect(screen.cls(overflow)).not.toContain("scale-");
   } finally {
     await screen.dispose();
   }

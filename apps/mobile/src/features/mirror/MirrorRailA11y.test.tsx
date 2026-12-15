@@ -28,6 +28,27 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+
+/** RoundButton shrinks through Animated.timing; these cases assert the tree, never a press. */
+const press = vi.hoisted(() => {
+  class Value {
+    current: number;
+    constructor(initial: number) {
+      this.current = initial;
+    }
+    setValue = (value: number) => {
+      this.current = value;
+    };
+    stopAnimation = () => {};
+  }
+  return {
+    Value,
+    timing: vi.fn((value: Value, config: { toValue: number; duration: number }) => ({
+      start: () => value.setValue(config.toValue),
+    })),
+  };
+});
+
 vi.mock("react-native", () => {
   const a11yState = (state?: {
     disabled?: boolean;
@@ -82,6 +103,12 @@ vi.mock("react-native", () => {
     ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     ActivityIndicator: () => null,
     BackHandler: {
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    Animated: { Value: press.Value, timing: press.timing },
+    Easing: { out: (easing: unknown) => easing, quad: "quad" },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
       addEventListener: () => ({ remove: () => {} }),
     },
     Pressable: ({
