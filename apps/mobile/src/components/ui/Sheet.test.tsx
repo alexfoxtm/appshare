@@ -1,0 +1,178 @@
+/**
+ * A sheet on the iPhone Duo keeps its title on top and moves Close onto its
+ * own right-edge rail; elsewhere Close stays in the header.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+
+const env = vi.hoisted(() => ({
+  hinge: true,
+  header: null as null | { headerRightBarButtonItems?: ReadonlyArray<{ onPress: () => void }> },
+}));
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios", isPad: false, Version: "27.1" },
+  useWindowDimensions: () => ({ width: 900, height: 1350, fontScale: 1 }),
+  View: ({
+    children,
+    testID,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    style?: object;
+  }) => (
+    <div data-testid={testID} style={style}>
+      {children}
+    </div>
+  ),
+  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
+  SafeAreaProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  SafeAreaView: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+vi.mock("react-native-screens", () => ({
+  FormSheet: ({ children, isOpen }: { children?: ReactNode; isOpen: boolean }) =>
+    isOpen ? <section data-sheet="open">{children}</section> : null,
+  ScreenStack: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="screen-stack">{children}</div>
+  ),
+}));
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
+vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
+vi.mock("../../native/sheet-surface", () => ({ formSheetDetents: () => [0.5, 0.9] }));
+vi.mock("../../native/ThemedScreenStack", () => ({
+  NativeScreen: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="native-screen">{children}</div>
+  ),
+  NativeHeader: (props: { headerRightBarButtonItems?: ReadonlyArray<{ onPress: () => void }> }) => {
+    env.header = props;
+    return <div data-testid="native-header" />;
+  },
+}));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => ({ hasHinge: env.hinge }),
+}));
+vi.mock("./AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+}));
+vi.mock("./Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button aria-label={label} onClick={onPress} />
+  ),
+}));
+vi.mock("./AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
+}));
+vi.mock("./GlassSurface", () => ({
+  GlassSurface: ({
+    children,
+    testID,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    style?: object;
+  }) => (
+    <div data-testid={testID} style={style}>
+      {children}
+    </div>
+  ),
+}));
+
+import { Sheet } from "./Sheet";
+
+// The react project compiles Platform.OS per test platform.
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
+afterEach(() => {
+  env.hinge = true;
+  env.header = null;
+  vi.unstubAllGlobals();
+});
+
+async function render(node: ReactNode) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(node));
+  return { container, dispose: () => act(async () => root.unmount()) };
+}
+
+test("on the Duo, Close sits on the sheet's own edge rail, not in the header", async () => {
+  if (isAndroid) return;
+  const onClose = vi.fn();
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={onClose}>
+      <p>Steps</p>
+    </Sheet>,
+  );
+  try {
+    expect(env.header!.headerRightBarButtonItems).toEqual([]);
+    const rail = ui.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]')!;
+    // Beside the screen stack, which holds screens only, and flush to the sheet's top.
+    expect(rail.closest('[data-testid="screen-stack"]')).toBeNull();
+    expect(rail.style.paddingTop).toBe("8px");
+    const close = rail.querySelector<HTMLButtonElement>('button[aria-label="Close Add Mac"]')!;
+    // The content stops short of the rail.
+    const body = ui.container.querySelector("p")!.parentElement!;
+    expect(body.style.marginRight).toBe("56px");
+    await act(async () => close.click());
+    // Close closes the sheet; the presenter hears about it on dismiss.
+    expect(ui.container.querySelector('[data-sheet="open"]')).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("Close on the rail is disabled while the sheet can't be dismissed", async () => {
+  if (isAndroid) return;
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={() => {}} dismissDisabled>
+      <p>Scanning</p>
+    </Sheet>,
+  );
+  try {
+    const close = ui.container.querySelector<HTMLButtonElement>(
+      '[data-testid="sheet-duo-rail"] button[aria-label="Close Add Mac"]',
+    )!;
+    expect(close.disabled).toBe(true);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("off the Duo the header keeps Close and there is no rail", async () => {
+  if (isAndroid) return;
+  env.hinge = false;
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={() => {}}>
+      <p>Steps</p>
+    </Sheet>,
+  );
+  try {
+    expect(env.header!.headerRightBarButtonItems).toHaveLength(1);
+    expect(ui.container.querySelector('[data-testid="sheet-duo-rail"]')).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});

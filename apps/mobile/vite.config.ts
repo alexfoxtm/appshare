@@ -20,6 +20,9 @@ const reactTests = [
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/components/ui/DuoEdgeRail.test.tsx",
+  "src/features/connection/ConnectionsDuoRail.test.tsx",
+  "src/features/settings/components/SettingsScreen.test.tsx",
+  "src/components/ui/Sheet.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

@@ -31,6 +31,36 @@ vi.mock("react-native", () => ({
     </div>
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean; disabled?: boolean };
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      aria-label={accessibilityLabel}
+      role={accessibilityRole}
+      aria-selected={accessibilityState?.selected}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  ),
+}));
+vi.mock("./AppSymbol", () => ({
+  SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
+    <i data-icon={name} data-tint={tintColorClassName} />
+  ),
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => env.insets }));
 vi.mock("../../native/native-layout-metrics", () => ({
@@ -54,7 +84,7 @@ vi.mock("./GlassSurface", () => ({
   ),
 }));
 
-import { DuoEdgeRail, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
+import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
 
 afterEach(() => {
   env.platform = { OS: "ios", isPad: false };
@@ -137,6 +167,54 @@ test("stops at the software keyboard and covers the right safe inset", async () 
     expect(rail.style.paddingRight).toBe("44px");
     // No bottom group without a pinned item.
     expect(rail.querySelector('[data-testid="duo-edge-rail-bottom"]')).toBeNull();
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("a sheet's rail starts its buttons at the padding it passes", async () => {
+  const view = await render(
+    <DuoEdgeRail topPadding={8}>
+      <button aria-label="Close" />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    expect(rail.style.paddingTop).toBe("8px");
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("rail buttons are plain buttons, or tabs with a filled square when selected", async () => {
+  const onPress = vi.fn();
+  const view = await render(
+    <>
+      <DuoEdgeRailButton label="Search" icon="magnifyingglass" onPress={onPress} />
+      <DuoEdgeRailButton label="Devices" icon="desktopcomputer" selected onPress={onPress} />
+      <DuoEdgeRailButton label="Windows" icon="macwindow" selected={false} onPress={onPress} />
+      <DuoEdgeRailButton label="Close" icon="xmark" disabled onPress={onPress} />
+    </>,
+  );
+  try {
+    const button = (label: string) =>
+      view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    expect(button("Search").getAttribute("role")).toBe("button");
+    expect(button("Devices").getAttribute("role")).toBe("tab");
+    expect(button("Devices").getAttribute("aria-selected")).toBe("true");
+    expect(button("Devices").querySelector("[data-class]")!.getAttribute("data-class")).toContain(
+      "bg-subtle-strong",
+    );
+    expect(button("Devices").querySelector("i")!.getAttribute("data-tint")).toBe(
+      "accent-primary-text",
+    );
+    expect(button("Windows").getAttribute("aria-selected")).toBe("false");
+    expect(button("Windows").querySelector("i")!.getAttribute("data-tint")).toBe(
+      "accent-foreground",
+    );
+    expect(button("Close").disabled).toBe(true);
+    act(() => button("Search").click());
+    expect(onPress).toHaveBeenCalledTimes(1);
   } finally {
     await view.dispose();
   }

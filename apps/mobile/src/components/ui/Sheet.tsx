@@ -10,6 +10,7 @@ import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
+import { DUO_EDGE_RAIL_WIDTH, DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail } from "./DuoEdgeRail";
 import { SheetOpenContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
@@ -34,6 +35,8 @@ export function Sheet(props: SheetProps) {
     if (!props.dismissDisabled) setIsOpen(false);
   };
 
+  // On the Duo, Close moves from the header to the sheet's own edge rail.
+  const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
   const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
   return (
@@ -42,7 +45,7 @@ export function Sheet(props: SheetProps) {
       detents={formSheetDetents(initialDetent, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
-      // The header holds the close button, so the Duo needs no rail inside this sheet.
+      // The header keeps the title on top; on the Duo, Close is on the sheet's edge rail.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
       onDismiss={props.onClose}
@@ -77,7 +80,13 @@ export function Sheet(props: SheetProps) {
               scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
               className="flex-1 bg-sheet"
             >
-              {content}
+              {duoRail ? (
+                <View collapsable={false} style={{ flex: 1, marginRight: DUO_EDGE_RAIL_WIDTH }}>
+                  {content}
+                </View>
+              ) : (
+                content
+              )}
               <NativeHeader
                 backgroundColor="rgba(0,0,0,0)"
                 tintColorClassName="accent-foreground"
@@ -88,20 +97,35 @@ export function Sheet(props: SheetProps) {
                 titleFontSize={18}
                 titleFontWeight="800"
                 translucent
-                headerRightBarButtonItems={[
-                  {
-                    type: "button",
-                    icon: { name: "xmark", type: "sfSymbol" },
-                    accessibilityLabel: gt`Close ${{ title: props.title }}`,
-                    identifier: `app-sheet-close-${screenId}`,
-                    disabled: props.dismissDisabled,
-                    onPress: close,
-                  },
-                ]}
+                headerRightBarButtonItems={
+                  duoRail
+                    ? []
+                    : [
+                        {
+                          type: "button",
+                          icon: { name: "xmark", type: "sfSymbol" },
+                          accessibilityLabel: gt`Close ${{ title: props.title }}`,
+                          identifier: `app-sheet-close-${screenId}`,
+                          disabled: props.dismissDisabled,
+                          onPress: close,
+                        },
+                      ]
+                }
               />
             </NativeScreen>
           </ScreenStack>
         )}
+        {/* Outside the ScreenStack, which holds screens only. */}
+        {duoRail ? (
+          <DuoEdgeRail testID="sheet-duo-rail" topPadding={8}>
+            <DuoEdgeRailButton
+              label={gt`Close ${{ title: props.title }}`}
+              icon="xmark"
+              disabled={props.dismissDisabled}
+              onPress={close}
+            />
+          </DuoEdgeRail>
+        ) : null}
       </View>
     </FormSheet>
   );

@@ -1,9 +1,10 @@
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { GlassSurface } from "./GlassSurface";
 
 /** The rail's button column, as on the Mirror screen. */
@@ -26,6 +27,56 @@ export function useDuoEdgeRailInset(): number {
   return useDuoEdgeRail() ? DUO_EDGE_RAIL_WIDTH + insets.right : 0;
 }
 
+/**
+ * One rail control. `selected` marks the current tab of a tab group (role tab,
+ * a filled square behind the icon); `children` replaces the icon.
+ */
+export function DuoEdgeRailButton(props: {
+  readonly label: string;
+  readonly icon?: AppSymbolName;
+  readonly onPress: () => void;
+  readonly selected?: boolean;
+  readonly disabled?: boolean;
+  readonly children?: ReactNode;
+}) {
+  const tab = props.selected !== undefined;
+  return (
+    <Pressable
+      accessibilityLabel={props.label}
+      accessibilityRole={tab ? "tab" : "button"}
+      accessibilityState={
+        tab
+          ? { selected: props.selected, disabled: !!props.disabled }
+          : { disabled: !!props.disabled }
+      }
+      disabled={props.disabled}
+      hitSlop={2}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        width: 44,
+        height: 44,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: props.disabled ? 0.36 : pressed ? 0.58 : 1,
+      })}
+    >
+      <View
+        className={props.selected ? "rounded-xl bg-subtle-strong" : undefined}
+        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+      >
+        {props.children ??
+          (props.icon ? (
+            <SymbolView
+              name={props.icon}
+              size={22}
+              tintColorClassName={props.selected ? "accent-primary-text" : "accent-foreground"}
+            />
+          ) : null)}
+      </View>
+    </Pressable>
+  );
+}
+
 /** The thin line between the rail's groups. */
 export function DuoEdgeRailDivider() {
   return (
@@ -46,6 +97,8 @@ export function DuoEdgeRail(props: {
   readonly children: ReactNode;
   readonly bottom?: ReactNode;
   readonly keyboardHeight?: number;
+  /** Space above the first button; a sheet, with no status pill, passes its own. */
+  readonly topPadding?: number;
   readonly testID?: string;
 }) {
   const gt = useGT();
@@ -62,7 +115,7 @@ export function DuoEdgeRail(props: {
         bottom: keyboardHeight,
         width: DUO_EDGE_RAIL_WIDTH + insets.right,
         borderRadius: 0,
-        paddingTop: insets.top + DUO_STATUS_PILL_ROW + 8,
+        paddingTop: props.topPadding ?? insets.top + DUO_STATUS_PILL_ROW + 8,
         paddingBottom: keyboardHeight > 0 ? 8 : Math.max(insets.bottom, 8),
         paddingRight: insets.right,
         zIndex: 20,

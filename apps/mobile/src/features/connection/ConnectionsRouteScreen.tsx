@@ -12,12 +12,18 @@ import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import {
+  DUO_EDGE_RAIL_WIDTH,
+  useDuoEdgeRail,
+  useDuoEdgeRailInset,
+} from "../../components/ui/DuoEdgeRail";
 import { home } from "../../connection/homePairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
+import { ConnectionsDuoRail } from "./ConnectionsDuoRail";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
@@ -87,6 +93,8 @@ export function ConnectionsRouteScreen({
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const duoRail = useDuoEdgeRail();
+  const railInset = useDuoEdgeRailInset();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const pinIntent = useRef<PinIntent | null>(null);
@@ -196,91 +204,106 @@ export function ConnectionsRouteScreen({
         style={{
           paddingTop: insets.top + 6,
           paddingLeft: insets.left + HEADER_HORIZONTAL_PADDING,
-          paddingRight: insets.right + HEADER_HORIZONTAL_PADDING,
+          paddingRight: duoRail
+            ? HEADER_HORIZONTAL_PADDING
+            : insets.right + HEADER_HORIZONTAL_PADDING,
+          marginRight: railInset,
         }}
       >
-        <View
-          style={{
-            minHeight: 48,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 12,
-          }}
-        >
-          {canGoBack ? (
-            <Pressable
-              accessibilityLabel={gt`Back`}
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => navigation.goBack()}
-              style={{ width: 36, height: HEADER_ICON_SIZE, justifyContent: "center" }}
-            >
-              <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
-            </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityLabel={gt`Appearance settings`}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => navigation.navigate("SettingsAppearance")}
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 16,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: AMBER,
-            }}
-          >
-            <PersonGlyph />
-          </Pressable>
+        {duoRail ? (
+          // The Duo keeps only the heading up here: every control is on the rail.
           <Text
             accessibilityRole="header"
             className="font-t3-bold"
             numberOfLines={1}
-            style={{ flexShrink: 1, fontSize: 24, color: foregroundColor }}
+            style={{ minHeight: 48, fontSize: 24, lineHeight: 48, color: foregroundColor }}
           >
             {gt`Devices`}
           </Text>
-          <View style={{ flex: 1 }} />
-          <Pressable
-            accessibilityLabel={gt`AppShare Network`}
-            accessibilityRole="button"
-            hitSlop={6}
-            onPress={() => navigation.navigate("SettingsAppShareNetwork")}
-            style={iconButton}
+        ) : (
+          <View
+            style={{
+              minHeight: 48,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+            }}
           >
-            <SymbolView
-              name="point.3.connected.trianglepath.dotted"
-              size={22}
-              tintColor={foregroundColor}
-            />
-          </Pressable>
-          {offerPairing ? (
+            {canGoBack ? (
+              <Pressable
+                accessibilityLabel={gt`Back`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => navigation.goBack()}
+                style={{ width: 36, height: HEADER_ICON_SIZE, justifyContent: "center" }}
+              >
+                <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
+              </Pressable>
+            ) : null}
             <Pressable
-              accessibilityLabel={gt`Add Mac`}
+              accessibilityLabel={gt`Appearance settings`}
               accessibilityRole="button"
               hitSlop={8}
-              onPress={openPairing}
+              onPress={() => navigation.navigate("SettingsAppearance")}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: AMBER,
+              }}
+            >
+              <PersonGlyph />
+            </Pressable>
+            <Text
+              accessibilityRole="header"
+              className="font-t3-bold"
+              numberOfLines={1}
+              style={{ flexShrink: 1, fontSize: 24, color: foregroundColor }}
+            >
+              {gt`Devices`}
+            </Text>
+            <View style={{ flex: 1 }} />
+            <Pressable
+              accessibilityLabel={gt`AppShare Network`}
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => navigation.navigate("SettingsAppShareNetwork")}
               style={iconButton}
             >
-              <SymbolView name="plus" size={24} tintColor={foregroundColor} />
+              <SymbolView
+                name="point.3.connected.trianglepath.dotted"
+                size={22}
+                tintColor={foregroundColor}
+              />
             </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={toggleSearch}
-            style={iconButton}
-          >
-            <SymbolView
-              name={searchOpen ? "xmark" : "magnifyingglass"}
-              size={23}
-              tintColor={foregroundColor}
-            />
-          </Pressable>
-        </View>
+            {offerPairing ? (
+              <Pressable
+                accessibilityLabel={gt`Add Mac`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={openPairing}
+                style={iconButton}
+              >
+                <SymbolView name="plus" size={24} tintColor={foregroundColor} />
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={toggleSearch}
+              style={iconButton}
+            >
+              <SymbolView
+                name={searchOpen ? "xmark" : "magnifyingglass"}
+                size={23}
+                tintColor={foregroundColor}
+              />
+            </Pressable>
+          </View>
+        )}
         {searchOpen ? (
           <View style={{ marginTop: 2, marginBottom: 6 }}>
             <TextInput
@@ -302,7 +325,7 @@ export function ConnectionsRouteScreen({
               value={query}
             />
           </View>
-        ) : (
+        ) : duoRail ? null : (
           <View style={{ flexDirection: "row", marginTop: 2, marginBottom: 4 }}>
             <Pressable
               accessibilityLabel={layout === "grid" ? gt`Show list view` : gt`Show grid view`}
@@ -327,6 +350,8 @@ export function ConnectionsRouteScreen({
       </View>
       <ConnectionScrollView
         className="flex-1"
+        // Its own safe-area padding already covers the right inset.
+        style={duoRail ? { marginRight: DUO_EDGE_RAIL_WIDTH } : undefined}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingBottom: 18 + navigationClearance,
@@ -449,7 +474,34 @@ export function ConnectionsRouteScreen({
             : null}
         </View>
       </ConnectionScrollView>
-      {hostedRootNavigation ? null : (
+      {duoRail ? (
+        <ConnectionsDuoRail
+          onBack={canGoBack ? () => navigation.goBack() : null}
+          tab={tab}
+          onChangeTab={selectTab}
+          searchOpen={searchOpen}
+          onToggleSearch={toggleSearch}
+          layout={layout}
+          onToggleLayout={() => toggleLayout()}
+          onAddMac={offerPairing ? openPairing : null}
+          onNetwork={() => navigation.navigate("SettingsAppShareNetwork")}
+          onAppearance={() => navigation.navigate("SettingsAppearance")}
+          appearanceGlyph={
+            <View
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: AMBER,
+              }}
+            >
+              <PersonGlyph />
+            </View>
+          }
+        />
+      ) : hostedRootNavigation ? null : (
         <ConnectionsTabBar
           bottomInset={insets.bottom}
           dark={dark}

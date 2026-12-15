@@ -1,9 +1,20 @@
 import { useRoute } from "@react-navigation/native";
-import type { ReactNode } from "react";
-import { View } from "react-native";
+import { useGT } from "gt-react-native";
+import { useState, type ReactNode } from "react";
+import { TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AppBarProps } from "../../../components/ui/AppBar.types";
 import { AppBar } from "../../../components/ui/AppBar";
+import type { AppBarSearch } from "../../../components/ui/AppBar.types";
+import { AppText as Text } from "../../../components/ui/AppText";
+import {
+  DuoEdgeRail,
+  DuoEdgeRailButton,
+  DuoEdgeRailDivider,
+  useDuoEdgeRail,
+  useDuoEdgeRailInset,
+} from "../../../components/ui/DuoEdgeRail";
 import { ScreenContent as SettingsScreenContent } from "../../../components/ui/ScreenContent";
 import { useWorkspaceTabControls } from "../../layout/workspace/WorkspaceTabsContext";
 import { useDeviceType } from "../../../native/native-layout-metrics";
@@ -35,6 +46,24 @@ export function SettingsScreen(
   const workspaceRoot = props.workspaceRoot || (workspace !== null && route.name === "Settings");
 
   const surfaceClassName = workspaceRoot || cover ? "bg-screen" : "bg-sheet";
+  const duoRail = useDuoEdgeRail();
+  const onBack = workspaceRoot ? undefined : back;
+
+  // On the Duo every control sits on the edge rail. Pages with a refresh,
+  // menus or trailing items keep the system header until the rail has them.
+  if (duoRail && !props.refresh && !props.menus?.length && !props.trailing) {
+    return (
+      <SettingsDuoPage
+        title={props.title}
+        onBack={onBack}
+        search={props.search}
+        actions={props.actions}
+        surfaceClassName={surfaceClassName}
+      >
+        {props.children}
+      </SettingsDuoPage>
+    );
+  }
 
   return (
     <View collapsable={false} className={`flex-1 ${surfaceClassName}`}>
@@ -54,6 +83,98 @@ export function SettingsScreen(
           <SettingsScreenContent>{props.children}</SettingsScreenContent>
         </ScreenScrollViewSurface>
       </ScreenScrollViewBottomInset>
+    </View>
+  );
+}
+
+/** A Settings page on the Duo: a plain heading, the content, and the edge rail. */
+function SettingsDuoPage(props: {
+  readonly title: string;
+  readonly onBack: (() => void) | undefined;
+  readonly search: AppBarSearch | undefined;
+  readonly actions: AppBarProps["actions"];
+  readonly surfaceClassName: string;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const railInset = useDuoEdgeRailInset();
+  const [searchOpen, setSearchOpen] = useState(() => (props.search?.value ?? "") !== "");
+  const search = props.search;
+  const toggleSearch = () => {
+    if (!search) return;
+    if (searchOpen) {
+      search.onChangeText("");
+      search.onClear?.();
+    }
+    setSearchOpen(!searchOpen);
+  };
+  return (
+    <View collapsable={false} className={`flex-1 ${props.surfaceClassName}`}>
+      <View
+        style={{
+          paddingTop: insets.top + 6,
+          paddingLeft: insets.left + 20,
+          paddingRight: 20,
+          marginRight: railInset,
+        }}
+      >
+        <Text
+          accessibilityRole="header"
+          className="font-t3-bold text-foreground"
+          numberOfLines={1}
+          style={{ minHeight: 48, fontSize: 24, lineHeight: 48 }}
+        >
+          {props.title}
+        </Text>
+        {search && searchOpen ? (
+          <TextInput
+            ref={search.inputRef}
+            accessibilityLabel={search.accessibilityLabel ?? search.placeholder}
+            autoCapitalize="none"
+            autoFocus
+            className="mb-2 min-h-11 rounded-xl bg-subtle px-3.5 text-base text-foreground"
+            onChangeText={search.onChangeText}
+            onSubmitEditing={search.onSubmit}
+            placeholder={search.placeholder}
+            returnKeyType="search"
+            value={search.value}
+          />
+        ) : null}
+      </View>
+      <View style={{ flex: 1, marginRight: railInset }}>
+        <ScreenScrollViewBottomInset value={0}>
+          <ScreenScrollViewSurface value={props.surfaceClassName}>
+            <SettingsScreenContent>{props.children}</SettingsScreenContent>
+          </ScreenScrollViewSurface>
+        </ScreenScrollViewBottomInset>
+      </View>
+      <DuoEdgeRail testID="settings-duo-rail">
+        {props.onBack ? (
+          <DuoEdgeRailButton label={gt`Back`} icon="chevron.left" onPress={props.onBack} />
+        ) : null}
+        {props.onBack && (search || props.actions?.length) ? <DuoEdgeRailDivider /> : null}
+        {search ? (
+          <DuoEdgeRailButton
+            label={
+              searchOpen
+                ? (search.clearAccessibilityLabel ?? gt`Clear search`)
+                : (search.accessibilityLabel ?? search.placeholder)
+            }
+            icon={searchOpen ? "xmark" : "magnifyingglass"}
+            onPress={toggleSearch}
+          />
+        ) : null}
+        {props.actions?.map((action) => (
+          <DuoEdgeRailButton
+            key={action.accessibilityLabel}
+            label={action.accessibilityLabel}
+            icon={action.icon}
+            disabled={action.disabled || action.loading}
+            onPress={action.onPress}
+          />
+        ))}
+      </DuoEdgeRail>
     </View>
   );
 }
