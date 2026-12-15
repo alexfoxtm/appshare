@@ -612,12 +612,71 @@ it("guards the post-disconnect call: disconnect runs exactly once", async () => 
   });
   await harness.settle(
     (async () => {
-      expect(await harness.latest().stopAndDisconnect()).toBe(
-        "This Mac is no longer connected. Nothing was sent.",
-      );
+      // Already closed: leaving is the outcome, not a failed send.
+      expect(await harness.latest().stopAndDisconnect()).toBeNull();
     })(),
   );
   expect(harness.api.calls.filter((call) => call === "disconnect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("keeps a user's leave through a retry that changes the link under it", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  // The confirmation captured this token, then the link dropped and native
+  // started a retry: the captured generation no longer matches.
+  const token = harness.latest().captureToken();
+  await act(async () => {
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "reconnecting",
+      macId: MAC_A,
+      attempt: 2,
+    });
+  });
+
+  let stopPromise!: Promise<string | null>;
+  await act(async () => {
+    stopPromise = harness.latest().stopAndDisconnect(token);
+  });
+  await harness.settle(
+    (async () => {
+      harness.api.gates.stopSharing.resolve();
+      harness.api.gates.disconnect.resolve();
+      expect(await stopPromise).toBeNull();
+    })(),
+  );
+  expect(harness.api.attemptCalls).toEqual(["stopSharing:attempt-a", "disconnect:attempt-a"]);
+  expect(harness.latest().leaving).toBe(true);
+  await harness.dispose();
+});
+
+it("still reports a native failure during teardown", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  harness.api.stopSharingRoute = async () => {
+    throw { code: "notConnected", message: "raw bridge text" };
+  };
+
+  let result: unknown;
+  await harness.settle(
+    harness
+      .latest()
+      .stopAndDisconnect()
+      .then((message) => {
+        result = message;
+      }),
+  );
+  expect(result).toBe("Not connected to this Mac.");
+  // A failed teardown keeps the normal recovery surface.
+  expect(harness.latest().leaving).toBe(false);
+  expect(harness.api.calls.filter((call) => call === "disconnect")).toHaveLength(0);
   await harness.dispose();
 });
 
