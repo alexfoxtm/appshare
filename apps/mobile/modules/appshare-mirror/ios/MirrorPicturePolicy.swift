@@ -24,6 +24,20 @@ struct MirrorPictureGrantTag: Equatable {
   var scope: String
   var request: String?
   var windowId: UInt32?
+  /// The display this picture was accepted for. Nil for a window picture,
+  /// whose identity is its window id. A screen grant outlives neither of the
+  /// two identities the catalog gave it: a replacement display under the
+  /// same scope is a different picture, never a continuation.
+  var display: String?
+}
+
+extension MirrorMirrorGrant {
+  /// Whether this catalog still names the exact picture a grant was accepted
+  /// for. Display and picture scope are one identity: a reused scope on
+  /// another display admits nothing.
+  func names(_ grant: MirrorPictureGrantTag) -> Bool {
+    display == grant.display && pictureScope == grant.scope
+  }
 }
 
 /// No UIKit, no main actor, no locks held while awaiting: the ingress owns

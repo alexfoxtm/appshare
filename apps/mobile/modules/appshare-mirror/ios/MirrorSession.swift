@@ -1106,7 +1106,7 @@ final class MirrorSession {
 
   private func applyHostState(_ modes: MirrorViewerModeState, owner: Int) {
     let mirror = modes.active == "mirror" ? modes.mirror : nil
-    if let accepted = pendingShare?.grant, mirror?.pictureScope != accepted.scope {
+    if let accepted = pendingShare?.grant, mirror?.names(accepted) != true {
       // A positive replacement already retired the running attachment.
       closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
       return
@@ -1115,7 +1115,9 @@ final class MirrorSession {
       ContinuousClock.now < pending.deadline, modes.generation != pending.request.generation
     {
       if modes.note != nil {
-        guard mirror?.pictureScope == runningPicture?.scope, mirror == nil || runningPicture != nil else {
+        guard mirror?.pictureScope == runningPicture?.scope,
+          mirror?.display == runningPicture?.display, mirror == nil || runningPicture != nil
+        else {
           closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
           return
         }
@@ -1132,7 +1134,8 @@ final class MirrorSession {
       } else if let mirror, let scope = mirror.pictureScope, scope != runningPicture?.scope,
         matches(mirror, request: pending.request)
       {
-        let grant = PictureGrant(owner: owner, generation: pending.generation, scope: scope)
+        let grant = PictureGrant(
+          owner: owner, generation: pending.generation, scope: scope, display: mirror.display)
         pendingShare?.grant = grant
         if updatePictureBinding?(grant) == false {
           closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
@@ -1143,14 +1146,15 @@ final class MirrorSession {
     if let pending = pendingRegrant, pending.sent, pending.picture == runningPicture,
       ContinuousClock.now < pending.deadline, modes.generation != pending.request.generation
     {
-      if let mirror, mirror.pictureScope == pending.picture.scope, matches(mirror, request: pending.request) {
+      if let mirror, mirror.names(pending.picture), matches(mirror, request: pending.request) {
         settleRegrant(nil)
       } else if modes.note != nil {
         settleRegrant(.notOffered)
       }
     }
-    // Before positive acceptance, the previous scope must still be active.
-    if let runningPicture, pendingShare?.grant == nil, mirror?.pictureScope != runningPicture.scope {
+    // Before positive acceptance, both identities of the previous picture
+    // must still be active: the same scope on a replacement display is not it.
+    if let runningPicture, pendingShare?.grant == nil, mirror?.names(runningPicture) != true {
       closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
     }
   }
@@ -1189,7 +1193,7 @@ final class MirrorSession {
       if selected && runningPicture == nil { request.display = nil }
       guard let payload = try? JSONEncoder().encode(request) else { throw MirrorModuleError.notOffered }
       if let picture = runningPicture, let modes = list.viewerModes, modes.active == "mirror",
-        let mirror = modes.mirror, mirror.pictureScope == picture.scope, request.display == mirror.display
+        let mirror = modes.mirror, mirror.names(picture), request.display == mirror.display
       {
         guard pendingShare == nil, pendingRegrant == nil else { throw MirrorModuleError.notOffered }
         reservedGeneration = request.generation
@@ -1527,13 +1531,14 @@ final class MirrorSession {
       if let pendingShare, offerNow() >= pendingShare.deadline { return nil }
       return grant
     }
-    guard modes.active == "mirror", let scope = modes.mirror?.pictureScope else { return nil }
+    guard modes.active == "mirror", let mirror = modes.mirror else { return nil }
     if let pendingShare {
       guard ContinuousClock.now < pendingShare.deadline, let grant = pendingShare.grant,
-        grant.owner == owner, grant.scope == scope else { return nil }
+        grant.owner == owner, mirror.names(grant) else { return nil }
       return grant
     }
-    guard let runningPicture, runningPicture.owner == owner, runningPicture.scope == scope else { return nil }
+    guard let runningPicture, runningPicture.owner == owner, mirror.names(runningPicture)
+    else { return nil }
     return runningPicture
   }
 
