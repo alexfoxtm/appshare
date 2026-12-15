@@ -15,6 +15,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  APP_SHARE_SAMPLE_FRESH_MS,
   createAppShareNetworkManagement,
   type AppShareNetworkManagement,
   type AppShareSignInResult,
@@ -631,6 +632,87 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Round trip")).toBe(false);
   } finally {
     await page.dispose();
+  }
+});
+
+it("expires a shown sample after the freshness window and shows a refreshed one again", async () => {
+  vi.useFakeTimers();
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
+          stale: false,
+          rttMs: 24,
+          sampleAgeMs: 800,
+          transport: "tcp",
+        },
+      },
+    });
+    expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+    expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
+
+    // One millisecond short of the window the reported sample still stands.
+    await act(async () => {
+      vi.advanceTimersByTime(APP_SHARE_SAMPLE_FRESH_MS - 800 - 1);
+    });
+    expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
+
+    // Crossing it drops the sample and the addresses; the path reads stale.
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(page.hasText("800 ms")).toBe(false);
+    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(false);
+    expect(page.hasText("Mac: 192.168.1.20")).toBe(false);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+
+    // A refresh is a new observation: the display is fresh again.
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
+          stale: false,
+          rttMs: 20,
+          sampleAgeMs: 300,
+          transport: "tcp",
+        },
+      },
+    });
+    expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
+    expect(page.hasText("Round trip: 20 ms")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Not confirmed")).toBe(false);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+  } finally {
+    await page.dispose();
+    vi.useRealTimers();
   }
 });
 
