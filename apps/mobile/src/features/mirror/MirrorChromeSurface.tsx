@@ -91,6 +91,8 @@ function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
 function RoundButton(props: {
   readonly buttonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly label: string;
+  /** The current choice the button opens, read after the label. */
+  readonly value?: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
   readonly disabled?: boolean;
@@ -102,6 +104,7 @@ function RoundButton(props: {
       ref={props.buttonRef}
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      accessibilityValue={props.value === undefined ? undefined : { text: props.value }}
       accessibilityState={{ disabled: props.disabled === true, selected: props.active === true }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -165,6 +168,7 @@ export function MirrorTopBar(
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`Open display options`}
+        accessibilityValue={{ text: props.displayName }}
         accessibilityState={{ disabled: props.displayDisabled }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
@@ -261,6 +265,7 @@ export function MirrorDuoRail(
         <RoundButton
           buttonRef={props.displayButtonRef}
           label={gt`Open display options`}
+          value={props.displayName}
           icon="desktopcomputer"
           onPress={props.onOpenDisplay}
           disabled={props.displayDisabled}
@@ -397,6 +402,7 @@ export function MirrorMenuPanel(props: {
   return (
     <View
       accessibilityRole="menu"
+      accessibilityLabel={props.title || gt`More options`}
       accessibilityViewIsModal
       style={{
         position: "absolute",
@@ -444,11 +450,13 @@ export function MirrorMenuRow(props: {
   readonly destructive?: boolean;
   readonly onPress: () => void;
 }) {
+  const gt = useGT();
   return (
     <Pressable
       accessibilityRole="menuitem"
       accessibilityLabel={props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
+      accessibilityHint={props.chevron === true ? gt`Opens submenu` : undefined}
       accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -617,6 +625,10 @@ export function MirrorHelpPopover(props: {
       <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
       <View
         testID="mirror-help"
+        accessible
+        accessibilityLabel={
+          props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`
+        }
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
         className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
       >

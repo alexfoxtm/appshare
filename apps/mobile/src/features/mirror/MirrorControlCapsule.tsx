@@ -257,7 +257,7 @@ export function MirrorControlCapsule(props: MirrorControlCapsuleProps) {
   return (
     <View
       accessibilityRole="toolbar"
-      accessibilityLabel="Mirror controls"
+      accessibilityLabel={gt`Mirror controls`}
       onLayout={(event) => props.onHeight?.(event.nativeEvent.layout.height)}
       style={{
         borderRadius: MOBILE_SHAPE.glass,
@@ -286,6 +286,7 @@ export function MirrorControlCapsule(props: MirrorControlCapsuleProps) {
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`${{ name: props.displayName }}. Open options`}
+        accessibilityState={{ disabled: shareDisabled }}
         onPress={props.onOpenDisplay}
         disabled={shareDisabled}
         {...chipFocus("display")}
@@ -316,8 +317,11 @@ export function MirrorControlCapsule(props: MirrorControlCapsuleProps) {
       {props.spaces ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Spaces, desktop ${props.spaces.current} of ${props.spaces.count}`}
-          accessibilityHint="Choose a desktop on the Mac"
+          accessibilityLabel={
+            gt`Spaces, desktop ${{ current: props.spaces.current }} of ${{ count: props.spaces.count }}`
+          }
+          accessibilityHint={gt`Choose a desktop on the Mac`}
+          accessibilityState={{ disabled: shareDisabled }}
           onPress={props.spaces.onOpen}
           disabled={shareDisabled}
           {...chipFocus("spaces")}
@@ -438,7 +442,7 @@ export function MirrorControlCapsule(props: MirrorControlCapsuleProps) {
             ? gt`Disconnect from ${{ name: props.macName.name }}`
             : gt`Disconnect from this Mac`
         }
-        accessibilityHint="Stops sharing and goes back"
+        accessibilityHint={gt`Stops sharing and goes back`}
         onPress={() => {
           // Capture ownership when the confirmation opens; the confirm
           // re-checks it, so a replacement in between fails closed.
@@ -505,11 +509,7 @@ export function MirrorControlHandle(props: { readonly onShow: () => void }) {
       >
         <View className="shrink flex-row items-center gap-2 rounded-full bg-secondary px-3 py-1.5">
           <View className="h-1 w-5 shrink-0 rounded-full bg-secondary-foreground/80" />
-          <AppText
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            className="shrink text-sm font-t3-medium text-secondary-foreground"
-          >
+          <AppText className="shrink text-sm font-t3-medium text-secondary-foreground">
             {label}
           </AppText>
         </View>

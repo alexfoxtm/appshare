@@ -19,6 +19,7 @@
  * sheet's job.
  */
 
+import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Platform, ScrollView, View } from "react-native";
 
@@ -42,8 +43,6 @@ import {
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
 
-const STALE_NOTE = "The Mac’s desktops changed. Choose the desktop again.";
-
 export function MirrorSpacesRow(props: {
   readonly spaces: Spaces | undefined;
   /** Native capability for this exact session; the row hides without it. */
@@ -57,6 +56,8 @@ export function MirrorSpacesRow(props: {
   /** Row width inside the popover; the strip scrolls when it is narrow. */
   readonly availableWidth: number;
 }) {
+  const gt = useGT();
+  const staleNote = gt`The Mac’s desktops changed. Choose the desktop again.`;
   const sizing = useAndroidControlSizing();
   const chipSize = Platform.OS === "android" ? sizing.buttonSize : MIRROR_SPACE_CHIP_MIN_WIDTH;
   const [note, setNote] = useState<string | null>(null);
@@ -77,12 +78,12 @@ export function MirrorSpacesRow(props: {
     chipWidth: chipSize,
   });
   return (
-    <View className="gap-2">
+    <View accessibilityRole="radiogroup" accessibilityLabel={gt`Spaces`} className="gap-2">
       <AppText
         accessibilityRole="header"
         className="px-2 text-xs font-t3-bold uppercase text-foreground-muted"
       >
-        Spaces
+        {gt`Spaces`}
       </AppText>
       <ScrollView
         horizontal
@@ -98,10 +99,14 @@ export function MirrorSpacesRow(props: {
           return (
             <RowPressable
               key={id}
-              accessibilityRole="button"
-              accessibilityLabel={`Space ${number ?? "?"}${current ? ", current" : ""}`}
-              accessibilityHint={current ? undefined : "Shows this desktop on the Mac"}
-              accessibilityState={{ selected: current, disabled: current }}
+              accessibilityRole="radio"
+              accessibilityLabel={
+                current
+                  ? gt`Space ${{ number: number ?? "?" }}, current`
+                  : gt`Space ${{ number: number ?? "?" }}`
+              }
+              accessibilityHint={current ? undefined : gt`Shows this desktop on the Mac`}
+              accessibilityState={{ checked: current, disabled: current }}
               disabled={current}
               onPress={() => {
                 // Synchronous duplicate guard: no state, no pending UI.
@@ -122,7 +127,7 @@ export function MirrorSpacesRow(props: {
                     inFlight.current = false;
                     // Only a returned stale gets a note; sent is dispatch
                     // only and unavailable is not an invented error.
-                    setNote(showsStaleNote(answer) ? STALE_NOTE : null);
+                    setNote(showsStaleNote(answer) ? staleNote : null);
                   },
                   () => {
                     inFlight.current = false;

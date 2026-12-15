@@ -6,6 +6,7 @@
  */
 
 import { ActivityIndicator, View } from "react-native";
+import { useGT } from "gt-react-native";
 
 import type { HostSettings, QualityField } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
@@ -42,7 +43,11 @@ function QualityRow(props: {
       accessibilityRole="button"
       accessibilityLabel={props.label}
       accessibilityHint={props.hint}
-      accessibilityState={{ selected: props.selected, disabled: props.disabled }}
+      accessibilityState={{
+        selected: props.selected,
+        disabled: props.disabled,
+        busy: props.waiting === true,
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
       className={
@@ -85,6 +90,8 @@ export function MirrorQualitySection(props: {
   /** This device's remembered pick per row, shown until the Mac pins one. */
   readonly remembered?: MirrorQualityMemory;
 }) {
+  const gt = useGT();
+  const qualityTitle = gt`Quality`;
   const settings = props.settings;
   if (settings === null || !settings.supported) return null;
   const selection: QualitySelection = qualitySelection(settings);
@@ -102,7 +109,7 @@ export function MirrorQualitySection(props: {
     const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
     const waiting = qualityFieldPending(settings, field);
     const name = field === "maxFPS" ? maxFPSName : captureScaleName;
-    const title = field === "maxFPS" ? "Frame rate" : "Resolution";
+    const title = field === "maxFPS" ? gt`Frame rate` : gt`Resolution`;
     const currentName = current === null ? null : name(current);
     const currentReason = qualityFieldCurrentReason(settings, field);
     return (
@@ -156,7 +163,7 @@ export function MirrorQualitySection(props: {
           accessibilityRole="header"
           className="text-xs font-t3-bold uppercase text-foreground-muted"
         >
-          Quality
+          {qualityTitle}
         </AppText>
         {props.busy ? (
           <ActivityIndicator accessibilityLabel="Changing quality" size="small" />

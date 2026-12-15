@@ -151,9 +151,28 @@ export function ConnectionEnvironmentRow(props: {
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
           accessibilityRole="button"
           accessibilityLabel={toggleLabel}
-          // Android would advertise separate expand/collapse actions that this button doesn't handle.
+          // iOS announces the expanded state on its own. Android would
+          // advertise separate expand/collapse actions that must do what the
+          // press does, so they are declared explicitly here.
+          accessibilityActions={
+            Platform.OS === "android" && !props.opensDetails
+              ? [{ name: props.expanded ? "collapse" : "expand" }]
+              : undefined
+          }
+          onAccessibilityAction={
+            Platform.OS === "android" && !props.opensDetails
+              ? (event) => {
+                  if (
+                    event.nativeEvent.actionName === "expand" ||
+                    event.nativeEvent.actionName === "collapse"
+                  ) {
+                    props.onToggle();
+                  }
+                }
+              : undefined
+          }
           accessibilityState={
-            Platform.OS === "ios" && !props.opensDetails ? { expanded: props.expanded } : undefined
+            props.opensDetails ? undefined : { expanded: props.expanded }
           }
           onPress={props.onToggle}
         >

@@ -1499,7 +1499,7 @@ export function MirrorStage(props: {
               </AppText>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Dismiss notice"
+                accessibilityLabel={gt`Dismiss notice`}
                 onPress={() => {
                   setNotice(null);
                   setErrorDismissed(true);
@@ -1942,11 +1942,7 @@ function ExitHandle(props: { readonly onShow: () => void; readonly onExit: () =>
       >
         <View className="shrink flex-row items-center gap-2 rounded-full bg-secondary px-3 py-1.5">
           <View className="h-1 w-5 shrink-0 rounded-full bg-secondary-foreground/80" />
-          <AppText
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            className="shrink text-sm font-t3-medium text-secondary-foreground"
-          >
+          <AppText className="shrink text-sm font-t3-medium text-secondary-foreground">
             {label}
           </AppText>
         </View>

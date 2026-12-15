@@ -353,6 +353,7 @@ export function MirrorDisplayPopover(props: {
                   ? [
                       <AppText
                         key="window-notice"
+                        accessibilityLiveRegion="polite"
                         className="px-3 py-1 text-xs text-foreground-muted"
                       >
                         {windowNotice}
@@ -458,7 +459,7 @@ export function MirrorDisplayPopover(props: {
         <View className="gap-2 pl-5 pr-2 pt-2">
           <View className="flex-row items-center justify-between gap-3">
             <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
-              Display
+              {gt`Display`}
             </AppText>
             {/* Dismissal is not cancellation: this stays enabled while a share
                 action is in flight, exactly like the scrim behind it. */}
@@ -509,7 +510,10 @@ export function MirrorDisplayPopover(props: {
 
               {showWindowSection ? (
                 <View className="gap-2">
-                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
+                  <AppText
+                    accessibilityRole="header"
+                    className="px-2 text-xs font-t3-bold uppercase text-foreground-muted"
+                  >
                     {gt`Window`}
                   </AppText>
                   {props.currentWindowLabel ? (
@@ -527,7 +531,10 @@ export function MirrorDisplayPopover(props: {
               {windowOffered || liveWindowOffer !== undefined ? (
                 <View className="gap-2">
                   {windowNotice ? (
-                    <AppText className="px-2 py-1 text-xs text-foreground-muted">
+                    <AppText
+                      accessibilityLiveRegion="polite"
+                      className="px-2 py-1 text-xs text-foreground-muted"
+                    >
                       {windowNotice}
                     </AppText>
                   ) : null}
@@ -708,6 +715,7 @@ function WindowChooserSheet(props: {
     page?: number;
   }) => Promise<WindowOffer>;
 }) {
+  const gt = useGT();
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -754,7 +762,7 @@ function WindowChooserSheet(props: {
   const hasActionable = rows.some((row) => isOfferActionable(row.phase));
 
   return (
-    <Sheet title="Share a window" onClose={props.onClose}>
+    <Sheet title={gt`Share a window`} onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
         {loading && rows.length === 0 ? (
           <ActivityIndicator accessibilityLabel="Loading windows" />
