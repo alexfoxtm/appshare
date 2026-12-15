@@ -77,14 +77,21 @@ class MirrorSamplePathSourceTest {
   @Test
   fun aSampleReachesSetTransformOnlyThroughTheChangeGate() {
     val surface = source(surfaceOwner)
-    val apply = body(surface, "fun applyTransform(")
-    val gate = apply.indexOf("MirrorSurfaceTransform.Change.UNCHANGED -> return")
-    val set = apply.indexOf("texture.setTransform(")
-    assertTrue("applyTransform must branch on the change gate", gate >= 0)
-    assertTrue("the gate must come before setTransform", gate < set)
+    val driver = source("android/src/main/java/expo/modules/appsharemirror/MirrorSurfaceTransform.kt")
+    assertTrue(body(surface, "fun applyTransform(").contains("transformDriver.apply("))
+    // The gate: duplicates return without drawing or invalidating.
+    assertTrue(body(driver, "internal class MirrorTransformDriver(").contains(
+      "MirrorSurfaceTransform.Change.UNCHANGED -> Unit",
+    ))
+    val drive = body(driver, "fun apply(")
+    val draw = drive.indexOf("target.draw(transform)")
+    val invalidate = drive.indexOf("target.invalidate()")
+    assertTrue("the driver must draw", draw >= 0)
+    assertTrue("the driver must invalidate after drawing", draw < invalidate)
     // One reused Matrix: setTransform copies it, so no per-sample Matrix.
     assertTrue(surface.contains("private val matrix = Matrix()"))
-    assertFalse(apply.contains("Matrix()"))
+    assertTrue(body(surface, "override fun invalidate()").contains("texture.invalidate()"))
+    assertTrue(body(surface, "override fun draw(").contains("texture.setTransform(matrix)"))
   }
 
   @Test

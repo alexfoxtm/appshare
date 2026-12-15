@@ -26,6 +26,7 @@ def sources = files(
     include 'MirrorGeometryTest.kt',
       'MirrorPinchTransformTest.kt',
       'MirrorSurfaceTransformTest.kt',
+      'MirrorTransformDriverTest.kt',
       'MirrorPinchSmoothnessTest.kt',
       'MirrorSamplePathSourceTest.kt',
       'FrameTimeHistogram.kt'
