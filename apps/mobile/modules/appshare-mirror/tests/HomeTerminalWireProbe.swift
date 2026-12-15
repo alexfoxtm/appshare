@@ -199,6 +199,23 @@ private struct HomeTerminalWireProbe {
     precondition(stall.isEmpty && stall.bytes == 0 && stall.count == 0)
     precondition(stall.popFirst() == nil)
 
+    // Consumed slots must release their chunks immediately. A stalled queue of
+    // many large entries drains past the compaction threshold while the dead
+    // prefix waits, so retained storage must track the live byte count, not the
+    // sum of every chunk ever appended.
+    var pressure = HomeTerminalPendingInput()
+    let large = 4096
+    let entries = 128
+    for _ in 0..<entries { pressure.append(Data(repeating: 0x61, count: large)) }
+    precondition(pressure.bytes == entries * large)
+    precondition(pressure.retainedBytes == pressure.bytes)
+    for _ in 0..<(entries - 1) {
+      _ = pressure.popFirst()
+      precondition(pressure.retainedBytes == pressure.bytes, "consumed slots must release their chunks")
+    }
+    _ = pressure.popFirst()
+    precondition(pressure.isEmpty && pressure.bytes == 0 && pressure.retainedBytes == 0)
+
     // removeAll resets ordering and accounting exactly.
     var reset = HomeTerminalPendingInput()
     reset.append(Data(repeating: 0x61, count: 4096))
