@@ -1455,6 +1455,7 @@ export function MirrorStage(props: {
                 session.control.phase === "stopping"
               }
               liveOffer={session.sources.window.offer}
+              reconnecting={retrying}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;

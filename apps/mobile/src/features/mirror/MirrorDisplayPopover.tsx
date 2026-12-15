@@ -26,7 +26,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ElementRef,
@@ -34,7 +33,6 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
-  ActivityIndicator,
   findNodeHandle,
   Platform,
   Pressable,
@@ -80,6 +78,12 @@ export function MirrorDisplayPopover(props: {
    * and a superseded `ready` row must not stay tappable.
    */
   readonly liveOffer?: WindowOffer;
+  /**
+   * Native owns a retry in flight (a reconnecting link or a close that will
+   * retry): the window section states that instead of reading the cleared
+   * publication as "nothing offered", and draws no competing action.
+   */
+  readonly reconnecting?: boolean;
   readonly onShareScreen: (displayId?: string, label?: string) => void;
   readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
@@ -120,12 +124,12 @@ export function MirrorDisplayPopover(props: {
     liveOfferRef.current = props.liveOffer;
   });
   /** A refused stale pick explains itself until the next offer arrives. */
-  const [windowNotice, setWindowNotice] = useState<string | null>(null);
+  const [windowStale, setWindowStale] = useState(false);
   const liveOfferId = props.liveOffer?.offerId;
   // The notice belongs to the superseded offer; a new one clears it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new offer retires the stale-pick notice
   useEffect(() => {
-    setWindowNotice(null);
+    setWindowStale(false);
   }, [liveOfferId]);
   useLayoutEffect(() => {
     // Setup restores the flag: an effect replay (cleanup then setup) must not
@@ -253,20 +257,44 @@ export function MirrorDisplayPopover(props: {
   /** Preselection only: the remembered pick never shares on its own. */
   const effectiveCurrentDisplayId = props.currentDisplayId ?? props.rememberedDisplayId;
   /**
-   * A ready offer lists its choices right in the card: no extra
-   * "Share a window" step while the Mac's offer is already shareable. Both
-   * native publishers send offered:false beside a ready window.offer, so
-   * the list keys off the live offer itself, never the legacy flag.
+   * A reconnect is a new link: the old publication and its offer are gone, so
+   * the section names the retry instead of reading the empty catalog as
+   * "nothing offered". Native owns that retry, so no competing action is drawn.
    */
-  const liveWindowOffer = props.liveOffer;
+  const reconnecting = props.reconnecting === true;
+  const liveWindowOffer = reconnecting ? undefined : props.liveOffer;
   const showWindowSection =
-    windowOffered || props.currentWindowLabel !== null || liveWindowOffer !== undefined;
+    reconnecting ||
+    windowOffered ||
+    props.currentWindowLabel !== null ||
+    liveWindowOffer !== undefined;
+  /**
+   * A ready offer lists its choices right in the card: no extra "Share a
+   * window" step while the Mac's offer is already shareable. Both native
+   * publishers send offered:false beside a ready window.offer, so the list
+   * keys off the live offer itself, never the legacy flag.
+   */
   const inlineOffer =
     liveWindowOffer !== undefined &&
     liveWindowOffer.phase === "ready" &&
     liveWindowOffer.choices.length > 0
       ? liveWindowOffer
       : null;
+  /**
+   * What the section says when it has no inline choices. `waiting` is an
+   * absent offer, `pending` one the Mac is still preparing; each names only
+   * what the held publication proves.
+   */
+  const offerState =
+    liveWindowOffer === undefined
+      ? ("waiting" as const)
+      : liveWindowOffer.phase === "denied"
+        ? ("refused" as const)
+        : liveWindowOffer.phase === "ready"
+          ? liveWindowOffer.choices.length > 0
+            ? ("choices" as const)
+            : ("empty" as const)
+          : ("pending" as const);
   /**
    * Pick-time validation mirrors the chooser: the row acts only while its
    * offer is still the live one, the opening still owns the route and the
@@ -282,7 +310,7 @@ export function MirrorDisplayPopover(props: {
       props.windowEpoch !== props.getWindowEpoch() ||
       !props.isOpeningLive()
     ) {
-      setWindowNotice(gt`The window list changed. Pick again.`);
+      setWindowStale(true);
       return;
     }
     props.onShareWindowChoice({ offerId, choiceId });
@@ -331,113 +359,10 @@ export function MirrorDisplayPopover(props: {
           }),
         ]
       : [];
-  const windowRows = [
-    ...(props.onRequestWindow
-      ? [
-          <PickerRow
-            key="request-window"
-            icon="macwindow"
-            text={requestWindowLabel}
-            disabled={props.disabled}
-            onPress={props.onRequestWindow}
-          />,
-        ]
-      : []),
-    ...(showWindowSection
-      ? [
-          ...(props.currentWindowLabel
-            ? [
-                <PickerRow
-                  key="current-window"
-                  icon="macwindow"
-                  text={props.currentWindowLabel}
-                  label={props.currentWindowLabel}
-                />,
-              ]
-            : []),
-          ...(windowOffered || liveWindowOffer !== undefined
-            ? [
-                ...(windowNotice
-                  ? [
-                      <AppText
-                        key="window-notice"
-                        className="px-3 py-1 text-xs text-foreground-muted"
-                      >
-                        {windowNotice}
-                      </AppText>,
-                    ]
-                  : []),
-                ...props.sources.siblings.map((sibling) => (
-                  <PickerRow
-                    key={`sibling-${sibling.windowId}`}
-                    icon="macwindow"
-                    text={`${sibling.app} — ${sibling.title}`}
-                    label={`Share ${sibling.app}, ${sibling.title}`}
-                    disabled={props.disabled}
-                    onPress={() => props.onShareWindowId(sibling.windowId)}
-                  />
-                )),
-                ...(inlineOffer !== null
-                  ? inlineOffer.choices.map((choice) => (
-                      <PickerRow
-                        key={`${inlineOffer.offerId}:${choice.id}`}
-                        icon="macwindow"
-                        text={choice.title}
-                        detail={[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                        label={`Share ${choice.app}, ${choice.title}`}
-                        disabled={props.disabled}
-                        onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
-                      />
-                    ))
-                  : [
-                      ...(liveWindowOffer === undefined ||
-                      liveWindowOffer.phase === "pending" ||
-                      liveWindowOffer.phase === "available"
-                        ? [
-                            <View
-                              key="window-loading"
-                              className="flex-row items-center gap-2 px-3 py-2"
-                            >
-                              <ActivityIndicator accessibilityLabel="Loading windows" />
-                              <AppText className="text-sm text-foreground-muted">
-                                {gt`Loading windows…`}
-                              </AppText>
-                            </View>,
-                          ]
-                        : liveWindowOffer.phase === "denied"
-                          ? [
-                              <AppText
-                                key="window-denied"
-                                className="px-3 py-2 text-sm text-foreground-muted"
-                              >
-                                {gt`The Mac did not allow window sharing.`}
-                              </AppText>,
-                            ]
-                          : [
-                              <AppText
-                                key="window-empty"
-                                className="px-3 py-2 text-sm text-foreground-muted"
-                              >
-                                {gt`No windows are available.`}
-                              </AppText>,
-                            ]),
-                      <PickerRow
-                        key="open-chooser"
-                        ref={shareWindowRowRef}
-                        icon="macwindow"
-                        text={gt`Share a window…`}
-                        label="Share a window"
-                        hint="Opens the window chooser"
-                        disabled={props.disabled}
-                        onPress={openChooser}
-                      />,
-                    ]),
-              ]
-            : []),
-        ]
-      : []),
-  ];
-  const hasSections = screenRows.length > 0 || windowRows.length > 0;
+  // The window section is drawn from the live publication below, not from a
+  // second row model: one state has one source, so the card can never show a
+  // state the chooser would not.
+  const hasSections = screenRows.length > 0 || props.onRequestWindow !== null || showWindowSection;
   const sectionLabel = (text: string) => (
     <AppText
       accessibilityRole="header"
@@ -530,85 +455,98 @@ export function MirrorDisplayPopover(props: {
                       </AppText>
                     </View>
                   ) : null}
-                </View>
-              ) : null}
-              {windowOffered || liveWindowOffer !== undefined ? (
-                <View className="gap-2">
-                  {windowNotice ? (
-                    <AppText className="px-2 py-1 text-xs text-foreground-muted">
-                      {windowNotice}
-                    </AppText>
-                  ) : null}
-                  {props.sources.siblings.map((sibling) => (
-                    <RowPressable
-                      key={sibling.windowId}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
-                      disabled={props.disabled}
-                      onPress={() => props.onShareWindowId(sibling.windowId)}
-                      className="rounded-2xl bg-secondary px-4 py-3"
-                    >
-                      <AppText
-                        numberOfLines={1}
-                        className="text-base text-secondary-foreground"
-                      >{`${sibling.app} — ${sibling.title}`}</AppText>
-                    </RowPressable>
-                  ))}
-                  {inlineOffer !== null ? (
-                    inlineOffer.choices.map((choice) => (
-                      <RowPressable
-                        key={`${inlineOffer.offerId}:${choice.id}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
-                        disabled={props.disabled}
-                        onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
-                        className="rounded-2xl bg-secondary px-4 py-3"
-                      >
-                        <View className="gap-0.5">
-                          <AppText className="text-base font-t3-medium text-secondary-foreground">
-                            {choice.title}
-                          </AppText>
-                          <AppText className="text-xs text-foreground-muted">
-                            {[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                          </AppText>
-                        </View>
-                      </RowPressable>
-                    ))
-                  ) : (
-                    <>
-                      {liveWindowOffer === undefined ||
-                      liveWindowOffer.phase === "pending" ||
-                      liveWindowOffer.phase === "available" ? (
-                        <View className="flex-row items-center gap-2 px-2 py-3">
-                          <ActivityIndicator accessibilityLabel="Loading windows" />
-                          <AppText className="text-sm text-foreground-muted">
-                            {gt`Loading windows…`}
-                          </AppText>
-                        </View>
-                      ) : liveWindowOffer.phase === "denied" ? (
-                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
-                          {gt`The Mac did not allow window sharing.`}
-                        </AppText>
+                  {reconnecting ? (
+                    <WindowState
+                      title={gt`Reconnecting…`}
+                      detail={gt`The connection to the Mac dropped.`}
+                    />
+                  ) : windowOffered || liveWindowOffer !== undefined ? (
+                    <View className="gap-2">
+                      {windowStale ? (
+                        <WindowState
+                          title={gt`The window list changed`}
+                          detail={gt`The list you saw is no longer live.`}
+                        />
+                      ) : null}
+                      {props.sources.siblings.map((sibling) => (
+                        <RowPressable
+                          key={sibling.windowId}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
+                          disabled={props.disabled}
+                          onPress={() => props.onShareWindowId(sibling.windowId)}
+                          className="rounded-2xl bg-secondary px-4 py-3"
+                        >
+                          <AppText
+                            numberOfLines={1}
+                            className="text-base text-secondary-foreground"
+                          >{`${sibling.app} — ${sibling.title}`}</AppText>
+                        </RowPressable>
+                      ))}
+                      {inlineOffer !== null ? (
+                        inlineOffer.choices.map((choice) => (
+                          <RowPressable
+                            key={`${inlineOffer.offerId}:${choice.id}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
+                            disabled={props.disabled}
+                            onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
+                            className="rounded-2xl bg-secondary px-4 py-3"
+                          >
+                            <View className="gap-0.5">
+                              <AppText className="text-base font-t3-medium text-secondary-foreground">
+                                {choice.title}
+                              </AppText>
+                              <AppText className="text-xs text-foreground-muted">
+                                {[choice.app, choice.detail].filter(Boolean).join(" · ")}
+                              </AppText>
+                            </View>
+                          </RowPressable>
+                        ))
                       ) : (
-                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
-                          {gt`No windows are available.`}
-                        </AppText>
+                        <>
+                          {offerState === "waiting" ? (
+                            <WindowState
+                              title={gt`Waiting for windows`}
+                              detail={gt`Choose Share a window to ask the Mac.`}
+                            />
+                          ) : offerState === "pending" ? (
+                            <WindowState
+                              title={gt`Waiting for the Mac`}
+                              detail={gt`The Mac is preparing its window list.`}
+                            />
+                          ) : offerState === "empty" ? (
+                            <WindowState
+                              title={gt`No windows to share`}
+                              detail={gt`The Mac isn’t offering any windows right now.`}
+                            />
+                          ) : (
+                            <WindowState
+                              title={gt`Can’t list windows`}
+                              detail={gt`The Mac did not allow window sharing.`}
+                            />
+                          )}
+                          {/* One action that can run now: asking the Mac for
+                              its list needs a live window offer. */}
+                          {windowOffered ? (
+                            <RowPressable
+                              ref={shareWindowRowRef}
+                              accessibilityRole="button"
+                              accessibilityLabel="Share a window"
+                              accessibilityHint="Opens the window chooser"
+                              disabled={props.disabled}
+                              onPress={openChooser}
+                              className="items-center rounded-2xl border border-border px-4 py-3"
+                            >
+                              <AppText className="text-base font-t3-medium text-foreground">
+                                Share a window…
+                              </AppText>
+                            </RowPressable>
+                          ) : null}
+                        </>
                       )}
-                      <RowPressable
-                        ref={shareWindowRowRef}
-                        accessibilityRole="button"
-                        accessibilityLabel="Share a window"
-                        accessibilityHint="Opens the window chooser"
-                        disabled={props.disabled}
-                        onPress={openChooser}
-                        className="items-center rounded-2xl border border-border px-4 py-3"
-                      >
-                        <AppText className="text-base font-t3-medium text-foreground">
-                          Share a window…
-                        </AppText>
-                      </RowPressable>
-                    </>
-                  )}
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
             </View>
@@ -635,6 +573,48 @@ export function MirrorDisplayPopover(props: {
         />
       ) : null}
     </OverlayPortal>
+  );
+}
+
+/**
+ * One window-surface state in the house pattern: a short title announced as a
+ * header in a polite live region, one honest detail line (the cause only when
+ * the app holds it, otherwise the next step), and at most one runnable action.
+ */
+function WindowState(props: {
+  readonly title: string;
+  readonly detail: string;
+  readonly actionLabel?: string;
+  readonly actionHint?: string;
+  readonly actionDisabled?: boolean;
+  readonly onAction?: () => void;
+}) {
+  return (
+    <View className="gap-1 px-3 py-2">
+      <AppText
+        accessibilityRole="header"
+        accessibilityLiveRegion="polite"
+        className="text-sm font-t3-medium text-foreground"
+      >
+        {props.title}
+      </AppText>
+      <AppText className="text-xs text-foreground-muted">{props.detail}</AppText>
+      {props.actionLabel !== undefined && props.onAction !== undefined ? (
+        <RowPressable
+          accessibilityRole="button"
+          accessibilityLabel={props.actionLabel}
+          accessibilityHint={props.actionHint}
+          accessibilityState={{ disabled: props.actionDisabled }}
+          disabled={props.actionDisabled}
+          onPress={props.onAction}
+          className="mt-1 min-h-[44px] items-center justify-center rounded-full bg-secondary px-4 py-2"
+        >
+          <AppText className="text-sm font-t3-medium text-secondary-foreground">
+            {props.actionLabel}
+          </AppText>
+        </RowPressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -716,25 +696,37 @@ function WindowChooserSheet(props: {
     page?: number;
   }) => Promise<WindowOffer>;
 }) {
+  const gt = useGT();
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const liveOfferId = props.liveOffer?.offerId;
 
   const fetchPage = (page: number, reset: boolean) => {
     if (!props.isLive()) return;
     setLoading(true);
-    void props.requestWindowChoices({ page }).then((offer) => {
-      if (!props.isLive()) return;
-      const next: WindowOfferPage = {
-        offerId: offer.offerId,
-        phase: offer.phase,
-        choices: offer.choices,
-      };
-      setPages((prev) => (reset ? [next] : [...prev, next]));
-      setPageCount(offer.pageCount);
-      setLoading(false);
-    });
+    setLoadFailed(false);
+    void props
+      .requestWindowChoices({ page })
+      .then((offer) => {
+        if (!props.isLive()) return;
+        const next: WindowOfferPage = {
+          offerId: offer.offerId,
+          phase: offer.phase,
+          choices: offer.choices,
+        };
+        setPages((prev) => (reset ? [next] : [...prev, next]));
+        setPageCount(offer.pageCount);
+        setLoading(false);
+      })
+      .catch(() => {
+        // A failed page is stated, never retried on its own: the pager asks
+        // again only when the person presses Try again.
+        if (!props.isLive()) return;
+        setLoading(false);
+        setLoadFailed(true);
+      });
   };
 
   // Initial open and every later offer: page 0 of the current offer.
@@ -748,71 +740,119 @@ function WindowChooserSheet(props: {
     if (loading || loadedPages >= pageCount) return;
     fetchPage(loadedPages, false);
   };
+  const retry = () => {
+    if (loading) return;
+    fetchPage(loadedPages, loadedPages === 0);
+  };
 
-  const rows = useMemo(() => {
-    const live = props.liveOffer;
-    return flattenOfferPages(
-      live === undefined
-        ? pages
-        : pages.map((page) =>
-            page.offerId === live.offerId ? { ...page, phase: live.phase } : page,
-          ),
-    );
-  }, [pages, props.liveOffer]);
+  const live = props.liveOffer;
+  // Choice ids are offer-scoped: a page from a superseded offer never renders
+  // beside the live one, where its rows could still look tappable.
+  const livePages =
+    live === undefined ? pages : pages.filter((page) => page.offerId === live.offerId);
+  const rows = flattenOfferPages(
+    livePages.map((page) => (live === undefined ? page : { ...page, phase: live.phase })),
+  );
   const hasActionable = rows.some((row) => isOfferActionable(row.phase));
+  // The live offer may have replaced every page this sheet holds; page 0 is
+  // being fetched for it, so read as loading, not as an empty list.
+  const refreshing = live !== undefined && pages.length > 0 && livePages.length === 0;
+  const waiting = loading || refreshing;
+  const phase = live?.phase ?? livePages.at(-1)?.phase;
+  // Phase first, then the rows it produced: a refusal or a pending offer is
+  // stated even while old rows are still drawn (disabled), and a failure is
+  // never hidden behind either.
+  const state = loadFailed
+    ? {
+        title: gt`Couldn’t load more windows`,
+        detail: gt`The rest of the window list didn’t arrive.`,
+        retry: true,
+      }
+    : waiting && rows.length === 0
+      ? { title: gt`Loading windows…`, detail: gt`Waiting for the Mac to answer.`, retry: false }
+      : phase === "denied"
+        ? {
+            title: gt`Can’t list windows`,
+            detail: gt`The Mac did not allow window sharing.`,
+            retry: false,
+          }
+        : phase === "pending" || phase === "available"
+          ? {
+              title: gt`Waiting for the Mac`,
+              detail: gt`The Mac is preparing its window list.`,
+              retry: false,
+            }
+          : rows.length === 0
+            ? phase === "ready"
+              ? {
+                  title: gt`No windows to share`,
+                  detail: gt`The Mac isn’t offering any windows right now.`,
+                  retry: false,
+                }
+              : {
+                  title: gt`No windows to share`,
+                  detail: gt`The Mac hasn’t offered any windows.`,
+                  retry: false,
+                }
+            : !hasActionable
+              ? {
+                  title: gt`Windows aren’t ready`,
+                  detail: gt`The Mac hasn’t made them shareable yet.`,
+                  retry: false,
+                }
+              : null;
 
   return (
-    <Sheet title="Share a window" onClose={props.onClose}>
+    <Sheet title={gt`Share a window`} onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
-        {loading && rows.length === 0 ? (
-          <ActivityIndicator accessibilityLabel="Loading windows" />
-        ) : rows.length === 0 ? (
-          <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            No windows are offered right now.
-          </AppText>
-        ) : (
-          rows.map((row) => {
-            const actionable = isOfferActionable(row.phase);
-            return (
-              <RowPressable
-                key={`${row.offerId}:${row.choice.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  actionable
-                    ? `Share ${row.choice.app}, ${row.choice.title}`
-                    : `${row.choice.app}, ${row.choice.title} (not ready)`
-                }
-                accessibilityState={{ disabled: !actionable }}
-                disabled={!actionable}
-                onPress={() => props.onPick(row.offerId, row.choice.id)}
-                className="rounded-2xl bg-secondary px-4 py-3"
-              >
-                <View className="gap-0.5">
-                  <AppText className="text-base font-t3-medium text-secondary-foreground">
-                    {row.choice.title}
-                  </AppText>
-                  <AppText className="text-xs text-foreground-muted">
-                    {[row.choice.app, row.choice.detail].filter(Boolean).join(" · ")}
-                  </AppText>
-                </View>
-              </RowPressable>
-            );
-          })
-        )}
-        {!hasActionable && !loading && rows.length > 0 ? (
-          <AppText className="px-2 py-1 text-xs text-foreground-muted">
-            The Mac has not made these windows ready to share yet.
-          </AppText>
+        {rows.map((row) => {
+          const actionable = isOfferActionable(row.phase);
+          return (
+            <RowPressable
+              key={`${row.offerId}:${row.choice.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={
+                actionable
+                  ? `Share ${row.choice.app}, ${row.choice.title}`
+                  : `${row.choice.app}, ${row.choice.title} (not ready)`
+              }
+              accessibilityState={{ disabled: !actionable }}
+              disabled={!actionable}
+              onPress={() => props.onPick(row.offerId, row.choice.id)}
+              className="rounded-2xl bg-secondary px-4 py-3"
+            >
+              <View className="gap-0.5">
+                <AppText className="text-base font-t3-medium text-secondary-foreground">
+                  {row.choice.title}
+                </AppText>
+                <AppText className="text-xs text-foreground-muted">
+                  {[row.choice.app, row.choice.detail].filter(Boolean).join(" · ")}
+                </AppText>
+              </View>
+            </RowPressable>
+          );
+        })}
+        {state ? (
+          <WindowState
+            title={state.title}
+            detail={state.detail}
+            actionLabel={state.retry ? gt`Try again` : undefined}
+            actionHint={state.retry ? gt`Asks the Mac for the list again.` : undefined}
+            actionDisabled={loading}
+            onAction={state.retry ? retry : undefined}
+          />
         ) : null}
-        {loadedPages < pageCount ? (
+        {!loadFailed && loadedPages < pageCount ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Load more windows"
+            accessibilityLabel={gt`Load more windows`}
+            accessibilityState={{ disabled: loading }}
+            disabled={loading}
             onPress={loadMore}
             className="items-center rounded-full bg-secondary px-4 py-3"
           >
             <AppText className="text-sm font-t3-medium text-secondary-foreground">
-              Load more
+              {gt`Load more`}
             </AppText>
           </Pressable>
         ) : null}

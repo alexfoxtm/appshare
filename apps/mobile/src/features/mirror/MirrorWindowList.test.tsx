@@ -21,7 +21,7 @@ vi.mock("react-native", () => {
     View,
     ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     ActivityIndicator: () => null,
-    Platform: { OS: "ios" },
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => false,
@@ -81,7 +81,19 @@ vi.mock("../../lib/useHoverGesture", () => ({
 }));
 
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    accessibilityRole,
+    accessibilityLiveRegion,
+  }: {
+    children?: ReactNode;
+    accessibilityRole?: string;
+    accessibilityLiveRegion?: "assertive" | "off" | "polite";
+  }) => (
+    <span role={accessibilityRole} aria-live={accessibilityLiveRegion}>
+      {children}
+    </span>
+  ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({
@@ -150,6 +162,7 @@ async function renderCard(overrides: Partial<CardProps> = {}) {
     onSplitChange: () => {},
     disabled: false,
     liveOffer: undefined,
+    reconnecting: false,
     onShareScreen: () => {},
     onRequestWindow: null,
     onShareWindowId: () => {},
@@ -184,6 +197,19 @@ async function renderCard(overrides: Partial<CardProps> = {}) {
       vi.unstubAllGlobals();
     },
   };
+}
+
+/**
+ * One window state in the house pattern: a short title with the header role
+ * in a polite live region, and one detail line under it.
+ */
+function expectState(container: HTMLElement, title: string, detail: string) {
+  const heading = [...container.querySelectorAll<HTMLElement>("[role='header']")].find(
+    (candidate) => candidate.textContent === title,
+  );
+  expect(heading, title).toBeDefined();
+  expect(heading!.getAttribute("aria-live")).toBe("polite");
+  expect(heading!.parentElement?.textContent).toContain(detail);
 }
 
 it("lists a ready offer inline and validates the pick at delivery", async () => {
@@ -244,7 +270,7 @@ it("refuses a superseded offer with an honest notice and serves the fresh one", 
     stalePick();
   });
   expect(onShareWindowChoice).not.toHaveBeenCalled();
-  expect(ui.container.textContent).toContain("The window list changed. Pick again.");
+  expectState(ui.container, "The window list changed", "The list you saw is no longer live.");
   await ui.press("Share Second, Plan");
   expect(onShareWindowChoice).toHaveBeenCalledExactlyOnceWith({
     offerId: "offer-b",
@@ -277,21 +303,102 @@ it("preselects the remembered display without sharing on open", async () => {
   expect(onShareScreen).not.toHaveBeenCalled();
 });
 
-it("names the loading, empty and refused window states", async () => {
-  await using loading = await renderCard({ liveOffer: undefined });
-  expect(loading.container.textContent).toContain("Loading windows…");
-  expect(loading.button("Share a window")).not.toBeNull();
+it("names an absent window offer with its one next step", async () => {
+  await using ui = await renderCard();
+  expectState(ui.container, "Waiting for windows", "Choose Share a window to ask the Mac.");
+  // The chooser row is the one action that can run without an offer.
+  expect(ui.button("Share a window")).not.toBeNull();
+});
 
-  await using pending = await renderCard({
+it("names a pending offer without inventing a cause", async () => {
+  await using ui = await renderCard({
     liveOffer: { ...offerA, offerId: "offer-pending", phase: "pending", choices: [] },
   });
-  expect(pending.container.textContent).toContain("Loading windows…");
+  expectState(ui.container, "Waiting for the Mac", "The Mac is preparing its window list.");
+});
 
-  await using empty = await renderCard({
+it("names a ready offer that lists no windows", async () => {
+  await using ui = await renderCard({
     liveOffer: { ...offerA, offerId: "offer-empty", choices: [] },
   });
-  expect(empty.container.textContent).toContain("No windows are available.");
+  expectState(ui.container, "No windows to share", "The Mac isn’t offering any windows right now.");
+});
 
-  await using refused = await renderCard({ liveOffer: deniedOffer });
-  expect(refused.container.textContent).toContain("The Mac did not allow window sharing.");
+it("names a refused offer and keeps one action that can run", async () => {
+  await using ui = await renderCard({ liveOffer: deniedOffer });
+  expectState(ui.container, "Can’t list windows", "The Mac did not allow window sharing.");
+  expect(ui.button("Try again")).toBeNull();
+  expect(ui.button("Share a window")).not.toBeNull();
+});
+
+it("names a reconnect as native's retry and draws no competing action", async () => {
+  await using ui = await renderCard({ reconnecting: true, liveOffer: offerA });
+  expectState(ui.container, "Reconnecting…", "The connection to the Mac dropped.");
+  // The held offer belongs to the dead link: neither its rows nor the chooser
+  // row may compete with the retry native already owns.
+  expect(ui.button("Share Fixture, Draft")).toBeNull();
+  expect(ui.button("Share a window")).toBeNull();
+  expect(ui.button("Try again")).toBeNull();
+});
+
+const pagedOffer: WindowOffer = {
+  offerId: "offer-paged",
+  phase: "ready",
+  catalog: "running",
+  choices: [{ id: "choice-1", app: "Fixture", title: "Draft", kind: "window" }],
+  page: 0,
+  pageCount: 2,
+};
+
+it("states a failed page load and retries only when asked", async () => {
+  const requestWindowChoices = vi
+    .fn<() => Promise<WindowOffer>>()
+    .mockResolvedValueOnce(pagedOffer)
+    .mockRejectedValueOnce(new Error("native refused"))
+    .mockResolvedValueOnce({
+      ...pagedOffer,
+      page: 1,
+      choices: [{ id: "choice-2", app: "Fixture", title: "Notes", kind: "window" }],
+    });
+  await using ui = await renderCard({ requestWindowChoices });
+  await ui.press("Share a window");
+  expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+  await ui.press("Load more windows");
+  expectState(
+    ui.container,
+    "Couldn’t load more windows",
+    "The rest of the window list didn’t arrive.",
+  );
+  // No automatic retry: the failure stands until the person acts.
+  expect(requestWindowChoices).toHaveBeenCalledTimes(2);
+  await act(async () => {});
+  expect(requestWindowChoices).toHaveBeenCalledTimes(2);
+  await ui.press("Try again");
+  expect(requestWindowChoices).toHaveBeenCalledTimes(3);
+  expect(requestWindowChoices).toHaveBeenLastCalledWith({ page: 1 });
+  expect(ui.button("Share Fixture, Notes")).not.toBeNull();
+});
+
+it("names the chooser's waiting, empty and refused offers", async () => {
+  await using pending = await renderCard({
+    requestWindowChoices: async () => ({ ...offerA, phase: "pending", choices: [] }),
+  });
+  await pending.press("Share a window");
+  expectState(pending.container, "Waiting for the Mac", "The Mac is preparing its window list.");
+
+  await using empty = await renderCard({
+    requestWindowChoices: async () => ({ ...offerA, offerId: "chooser-empty", choices: [] }),
+  });
+  await empty.press("Share a window");
+  expectState(
+    empty.container,
+    "No windows to share",
+    "The Mac isn’t offering any windows right now.",
+  );
+
+  await using refused = await renderCard({
+    requestWindowChoices: async () => deniedOffer,
+  });
+  await refused.press("Share a window");
+  expectState(refused.container, "Can’t list windows", "The Mac did not allow window sharing.");
 });
