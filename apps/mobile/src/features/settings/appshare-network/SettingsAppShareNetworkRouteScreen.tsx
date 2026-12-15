@@ -569,6 +569,15 @@ export function SettingsAppShareNetworkRouteScreen({
     !pendingSignOut &&
     (status.state === "starting" || status.state === "needsApproval" || status.state === "running");
   const retrying = status?.state === "error";
+  // The one action the button will actually offer, so the state detail below
+  // can never tell someone to Start when only Sign In is on screen.
+  const primaryAction = !canSignIn
+    ? null
+    : retrying
+      ? "retry"
+      : accountKind === "signed-in"
+        ? "start"
+        : "signIn";
   // One honest state detail. Causes the native side never reported (a taken
   // port, a down tunnel) are not named; the engine only says it failed.
   const accountFooter = !status
@@ -578,7 +587,11 @@ export function SettingsAppShareNetworkRouteScreen({
       : status.state === "starting"
         ? gt`Connecting to AppShare Network…`
         : status.state === "stopped"
-          ? gt`AppShare Network is stopped. Start it to connect this device.`
+          ? primaryAction === "start"
+            ? gt`AppShare Network is stopped. Start it to connect this device.`
+            : primaryAction === "signIn"
+              ? gt`Sign in to connect AppShare Network.`
+              : gt`AppShare Network is stopped.`
           : status.state === "error"
             ? gt`AppShare Network reported an error.`
             : accountKind === "signed-out"
@@ -694,15 +707,19 @@ export function SettingsAppShareNetworkRouteScreen({
             )}
             {status ? <ConnectionPathSection path={status.path} /> : null}
             {status ? <ConnectionQualitySection path={status.path} /> : null}
-            {canSignIn ? (
+            {primaryAction ? (
               <Button
                 label={
-                  retrying ? gt`Try again` : accountKind === "signed-in" ? gt`Start` : gt`Sign In`
+                  primaryAction === "retry"
+                    ? gt`Try again`
+                    : primaryAction === "start"
+                      ? gt`Start`
+                      : gt`Sign In`
                 }
                 accessibilityHint={
-                  retrying
+                  primaryAction === "retry"
                     ? gt`Starts AppShare Network again.`
-                    : accountKind === "signed-in"
+                    : primaryAction === "start"
                       ? gt`Starts AppShare Network with your saved account.`
                       : gt`Opens your browser to sign in.`
                 }

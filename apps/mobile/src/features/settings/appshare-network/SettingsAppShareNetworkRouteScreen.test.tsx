@@ -796,6 +796,8 @@ function withEngineActions(overrides: Partial<AppShareNetworkManagement> = {}) {
 
 it("states checking as a live header with no action", async () => {
   const page = setup();
+  // Real engine actions exist; checking still offers none.
+  withEngineActions();
   try {
     await page.mount();
     expect(page.labelState("Checking AppShare Network…")).toEqual({
@@ -810,6 +812,8 @@ it("states checking as a live header with no action", async () => {
 
 it("states an unavailable build once, as a live header and detail, with no action", async () => {
   const page = setup();
+  // Real engine actions exist; an unavailable build still offers none.
+  withEngineActions();
   try {
     await page.mount();
     await page.focus();
@@ -887,6 +891,67 @@ it("states a stopped engine while signed in and offers Start", async () => {
   }
 });
 
+it("matches a stopped footer to the action actually offered", async () => {
+  const page = setup();
+  withEngineActions();
+  try {
+    await page.mount();
+    await page.focus();
+    // A cancelled first sign-in leaves the engine stopped with no account:
+    // the button is Sign In, so the footer must not tell the user to Start.
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "stopped", accountSaved: false },
+    });
+    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
+    expect(page.hasText("Start it to connect")).toBe(false);
+    expect(page.button("Sign In")).not.toBeNull();
+
+    // With a saved account the same state offers Start, and the footer says so.
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        account: "ada@example.com",
+        tailnet: "example.ts.net",
+        accountSaved: true,
+      },
+    });
+    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
+      "polite",
+    );
+    expect(page.button("Start")).not.toBeNull();
+    expect(page.button("Sign In")).toBeNull();
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("does not tell a stopped device to Start when no Start action exists", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        account: "ada@example.com",
+        tailnet: "example.ts.net",
+        accountSaved: true,
+      },
+    });
+    expect(page.footerLive("AppShare Network is stopped.")).toBe("polite");
+    expect(page.hasText("Start it to connect")).toBe(false);
+    expect(page.button("Start")).toBeNull();
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("states an engine error honestly and retries it instead of claiming a cause", async () => {
   // A taken port or a down tunnel both reach JS as the engine's error state:
   // native reports no cause, so the screen must not name one.
@@ -942,14 +1007,16 @@ it("marks a stale path as unconfirmed and never as relay or direct", async () =>
           ...SIGNED_IN.status.path,
           kind: "local",
           interface: "wifi",
-          via: "direct",
+          via: "derp",
+          region: "fra",
           stale: true,
         },
       },
     });
     expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Path: DERP")).toBe(false);
+    expect(page.hasText("fra")).toBe(false);
     expect(page.hasText("Path: Direct")).toBe(false);
-    expect(page.hasText("DERP")).toBe(false);
     expect(page.footerLive("This path was observed earlier and may be out of date.")).toBe(
       "polite",
     );
