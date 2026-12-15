@@ -142,6 +142,8 @@ const captured = vi.hoisted(() => ({
 let live = false;
 let owner = "fixture-owner";
 let connectCalls = 0;
+/** Native event listeners still attached; a remove detaches for real here. */
+const activeNativeListeners = new Set<unknown>();
 const connected = () => ({
   phase: "connected",
   macId: "fixture-mac",
@@ -575,7 +577,12 @@ async function openPopover(options: PopoverEnvironment = {}) {
     if (event === "onSourcesChanged") emit = listener;
     if (event === "onShareStateChanged") share = listener;
     if (event === "onHostSettingsChanged") hostSettings = listener;
-    return { remove() {} };
+    activeNativeListeners.add(listener);
+    return {
+      remove: () => {
+        activeNativeListeners.delete(listener);
+      },
+    };
   });
   native.getSources.mockResolvedValue(available);
   native.getShareState.mockResolvedValue({ phase: "none" });
@@ -721,6 +728,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       await press("Open display options");
     },
     container,
+    routeInactive,
     callback: (label: string) => captured.presses.get(button(label)!)!,
     // The Display card is also a dialog; the chooser sheet is the <section>.
     sheet: () => container.querySelector('section[role="dialog"]'),
@@ -2944,4 +2952,56 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     keyboard.visible = false;
     keyboard.height = 0;
   }
+});
+
+/**
+ * The stage's teardown ledger: every native listener detached, every Back
+ * handler removed, the route-inactive subscription released and the delayed
+ * focus restore cancelled. Twenty lifetimes, so a per-mount leak accumulates
+ * instead of hiding in one mount's noise.
+ */
+it("releases listeners and cancels the focus frame across twenty stage lifetimes", async () => {
+  const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
+  const stubFrames = () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      const id = frames.next++;
+      frames.pending.set(id, callback);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      frames.pending.delete(id);
+    });
+  };
+  for (let cycle = 0; cycle < 20; cycle++) {
+    frames.next = 1;
+    frames.pending.clear();
+    const ui = await openPopover();
+    stubFrames();
+    // Closing the card arms one delayed focus restore.
+    await ui.press("Close display options");
+    expect(frames.pending.size).toBe(1);
+    await ui[Symbol.asyncDispose]();
+    // The unmount cancels it and detaches everything the stage subscribed.
+    expect(frames.pending.size).toBe(0);
+    expect(captured.back).toHaveLength(0);
+    expect(activeNativeListeners.size).toBe(0);
+    expect(ui.routeInactive.retire).toBeNull();
+  }
+});
+
+it("cancels the chooser focus frame when the card unmounts before it runs", async () => {
+  const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
+  const ui = await openPopover();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    const id = frames.next++;
+    frames.pending.set(id, callback);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.pending.delete(id));
+  await ui.press("Share a window");
+  // The sheet's ordinary dismissal queues one delayed focus restore.
+  await act(async () => captured.dismiss.mock.lastCall![0]());
+  expect(frames.pending.size).toBe(1);
+  await ui[Symbol.asyncDispose]();
+  expect(frames.pending.size).toBe(0);
 });

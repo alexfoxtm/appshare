@@ -110,9 +110,12 @@ function makeApi() {
     onSourcesChanged: [],
     onShareStateChanged: [],
   };
+  /** Native subscriptions: a remove that actually detaches, so a leak shows. */
+  const listenerStats = { added: 0, removed: 0 };
+  const routeInactive = { active: false };
   const calls: string[] = [];
   const attemptCalls: string[] = [];
-  let currentAttempt: string | null = "attempt-a";
+  let currentAttempt: string | null = null;
   const holdConnect = { value: false };
   const flags = { active: true, foreground: undefined as boolean | undefined };
   const rejectShare: { value: unknown } = { value: null };
@@ -176,8 +179,10 @@ function makeApi() {
     },
     subscribeToRouteInactive: (retire: () => void) => {
       onRouteInactive = retire;
+      routeInactive.active = true;
       return () => {
         onRouteInactive = undefined;
+        routeInactive.active = false;
       };
     },
     blur: () => onRouteInactive?.(),
@@ -228,8 +233,22 @@ function makeApi() {
     getShareState: () => snapshot.share.promise,
     addListener: (event: string, listener: Listener) => {
       listeners[event]?.push(listener);
-      return { remove: () => {} };
+      listenerStats.added += 1;
+      let live = true;
+      return {
+        remove: () => {
+          if (!live) return;
+          live = false;
+          listenerStats.removed += 1;
+          const index = listeners[event]?.indexOf(listener) ?? -1;
+          if (index >= 0) listeners[event]!.splice(index, 1);
+        },
+      };
     },
+    listenerCount: () =>
+      Object.values(listeners).reduce((count, entries) => count + entries.length, 0),
+    listenerStats,
+    routeInactiveActive: () => routeInactive.active,
     emit: (event: string, payload: unknown) => {
       for (const listener of listeners[event] ?? []) listener(payload as never);
     },
@@ -1330,4 +1349,65 @@ it("explains a locked or borrowed Mac instead of naming the state", async () => 
   await act(async () => harness.api.emit("onSourcesChanged", emptySources));
   expect(harness.latest().unavailableNotice).toBeNull();
   await harness.dispose();
+});
+
+/**
+ * The teardown ledger for one session lifetime: native listeners still
+ * registered, the route-inactive subscription, the route focus and the
+ * attempt. Every field must return to its empty value on unmount, whether the
+ * session was live or still waiting on its first native snapshot.
+ */
+function expectReleased(api: ReturnType<typeof makeApi>) {
+  expect(api.listenerCount()).toBe(0);
+  expect(api.listenerStats.removed).toBe(api.listenerStats.added);
+  expect(api.routeInactiveActive()).toBe(false);
+  expect(api.focus.current).toBeUndefined();
+  expect(api.focus.starts).toBe(api.focus.ends.length);
+  expect(api.currentAttempt()).toBeNull();
+}
+
+it("releases every listener, subscription, focus and attempt across twenty session lifetimes", async () => {
+  vi.useFakeTimers();
+  try {
+    // Even cycles retire a live share; odd cycles retire while the native
+    // snapshot getters are still pending, so the late answers must not
+    // re-register anything either.
+    for (let cycle = 0; cycle < 20; cycle++) {
+      const harness = setup();
+      await harness.ready();
+      await harness.render();
+      if (cycle % 2 === 0) {
+        await resolveSnapshot({ api: harness.api });
+        harness.api.live.connection = connectedA;
+        await act(async () => {
+          void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+        });
+        await act(async () => harness.api.gates.shareScreen.resolve());
+        expect(harness.api.focus.starts).toBe(1);
+        // Every fourth lifetime also sees the native close before the route
+        // goes: the close retires the share and consent, the unmount releases
+        // the rest.
+        if (cycle % 4 === 0) {
+          await act(async () => harness.api.emit("onConnectionStateChanged", closedA));
+        }
+      }
+      await harness.dispose();
+      if (cycle % 2 !== 0) {
+        await act(async () => {
+          harness.api.snapshot.connection.resolve({ phase: "idle" });
+          harness.api.snapshot.sources.resolve(emptySources);
+          harness.api.snapshot.share.resolve({ phase: "none" } as ShareState);
+        });
+      }
+      expectReleased(harness.api);
+      expect(vi.getTimerCount()).toBe(0);
+      // A retired session's events reach nothing: its listeners are gone.
+      const calls = [...harness.api.calls];
+      harness.api.emit("onConnectionStateChanged", connectedA);
+      harness.api.emit("onShareStateChanged", { phase: "switching" } as ShareState);
+      expect(harness.api.calls).toEqual(calls);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

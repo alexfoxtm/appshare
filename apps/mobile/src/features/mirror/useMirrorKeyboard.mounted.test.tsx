@@ -454,6 +454,25 @@ test("unmounting mid-lift cancels the animation and leaves no timer or listener"
   expect(native.values[0]!.current).toBe(atUnmount);
 });
 
+test("twenty mount and unmount cycles leave no listener, timer or running animation", async () => {
+  for (let cycle = 0; cycle < 20; cycle++) {
+    vi.useFakeTimers();
+    native.reset();
+    const rail = await mountRail();
+    expect(native.listeners.size).toBe(4);
+    await rail.emit("keyboardWillShow", { height: 300 + cycle, duration: 250 });
+    advance(100);
+    // The lift is mid-flight when the stage goes away.
+    expect(native.animations.at(-1)!.done).toBe(false);
+    await rail.unmount();
+    // Every subscription detached, the animation stopped and its timer gone.
+    expect(native.listeners.size).toBe(0);
+    expect(native.animations.at(-1)!.cancelled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  }
+});
+
 test("a hardware keyboard never lifts: no software keyboard, no animation", async () => {
   vi.useFakeTimers();
   const rail = await mountRail();
