@@ -117,6 +117,9 @@ internal class LanSessionAttempt(
       val timeoutMs = TimeUnit.NANOSECONDS.toMillis(remaining).toInt().coerceAtLeast(1)
       raw.setSoLinger(false, 0)
       raw.tcpNoDelay = true
+      // Reads stay unbounded because an idle Mirror link is healthy; bounded
+      // keepalive is what errors a peer that silently stops answering.
+      LanKeepalive.enable(raw)
       raw.connect(route.endpoint, timeoutMs)
       val handshakeBudget = deadline - System.nanoTime()
       if (handshakeBudget <= 0) throw LanSessionOpenError(Reason.TIMEOUT)

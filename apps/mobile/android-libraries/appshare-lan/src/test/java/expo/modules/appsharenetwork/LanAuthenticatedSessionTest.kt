@@ -274,6 +274,28 @@ class LanAuthenticatedSessionTest {
     assertTrue(store.currentOwners().isEmpty())
   }
 
+  @Test fun openedSocketEnablesBoundedKeepalive() {
+    LanTlsFixture(mac, phone, LanTlsConstants.SESSION_ALPN).use { door ->
+      door.serve { }
+      var raw: Socket? = null
+      attempt(route(door.port, bind = { raw = it }), pair, { pair }, { true }, { phone }).use { attempt ->
+        attempt.open().use { session ->
+          assertNotNull(session.socketIfCurrent())
+          assertEquals("a silent peer must not hold the reads forever", true, raw?.keepAlive)
+        }
+      }
+    }
+  }
+
+  @Test fun keepaliveTimersBoundASilentPeer() {
+    val options = LinkedHashMap<Int, Int>()
+    LanKeepalive.tune { name, value -> options[name] = value }
+    // Literal tcp(7) values: keepalive idle and interval in seconds, probe
+    // count, and the user timeout in milliseconds (15 s).
+    assertEquals(mapOf(4 to 5, 5 to 2, 6 to 3, 18 to 15_000), options)
+    assertEquals("the liveness bound is the 15 s drop window", 15, LanKeepalive.BOUND_SECONDS)
+  }
+
   private fun attempt(
     route: LanSessionRoute,
     saved: LanOwner,

@@ -41,6 +41,8 @@ internal object LanPinnedTls {
         socket.session.localCertificates?.firstOrNull() != identity.certificate) {
         throw LanSessionOpenError(Reason.TRANSPORT)
       }
+      // An idle Mirror link is healthy, so reads stay unbounded; the bounded
+      // TCP keepalive enabled by the dialer is what errors a silent peer.
       socket.soTimeout = 0
       return socket
     } catch (error: Exception) {

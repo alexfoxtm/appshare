@@ -85,6 +85,10 @@ internal object AndroidLanSession {
         } else {
           Os.setsockoptInt(descriptor.fileDescriptor, OsConstants.IPPROTO_IP, OsConstants.IP_TTL, 1)
         }
+        // Bound how long a silent peer can hold the socket open.
+        LanKeepalive.tune { name, value ->
+          Os.setsockoptInt(descriptor.fileDescriptor, OsConstants.IPPROTO_TCP, name, value)
+        }
       }
     }
 
