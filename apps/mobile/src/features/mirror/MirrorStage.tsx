@@ -745,12 +745,12 @@ export function MirrorStage(props: {
    * The window list was live once for this opening: its later absence is a
    * close, not an eternal wait. Reset when the opening retires.
    */
-  const windowOfferSeen = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the opening's history outlives a render
-  useEffect(() => {
-    if (session.pendingWindow === null) windowOfferSeen.current = false;
-    else if (session.pendingOffer !== undefined) windowOfferSeen.current = true;
-  }, [session.pendingWindow, session.pendingOffer]);
+  const [windowOfferSeen, setWindowOfferSeen] = useState(false);
+  if (session.pendingWindow === null) {
+    if (windowOfferSeen) setWindowOfferSeen(false);
+  } else if (session.pendingOffer !== undefined && !windowOfferSeen) {
+    setWindowOfferSeen(true);
+  }
   /**
    * The window list's one state while the chooser waits. A list that was live
    * and is gone is closed; a held error is a failure; the offer's own phase
@@ -758,9 +758,7 @@ export function MirrorStage(props: {
    */
   const chooserState = windowListState(session.pendingOffer, {
     closed:
-      windowOfferSeen.current &&
-      session.sourcePublication !== null &&
-      session.pendingOffer === undefined,
+      windowOfferSeen && session.sourcePublication !== null && session.pendingOffer === undefined,
     failed: session.error !== null,
   });
   const waitingLabel = session.choosing

@@ -762,11 +762,8 @@ function WindowChooserSheet(props: {
    * (live offer gone) from one that was never live, so the sheet can name the
    * close instead of keeping stale rows tappable.
    */
-  const lastLiveOfferId = useRef<string | undefined>(undefined);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the live offer across its disappearance
-  useEffect(() => {
-    if (liveOfferId !== undefined) lastLiveOfferId.current = liveOfferId;
-  }, [liveOfferId]);
+  const [lastLiveOfferId, setLastLiveOfferId] = useState<string | undefined>(undefined);
+  if (liveOfferId !== undefined && liveOfferId !== lastLiveOfferId) setLastLiveOfferId(liveOfferId);
 
   const fetchPage = (page: number, reset: boolean) => {
     if (!props.isLive()) return;
@@ -832,8 +829,7 @@ function WindowChooserSheet(props: {
         },
     {
       failed: failedPage !== null,
-      closed:
-        pages.length > 0 && liveOfferId === undefined && lastLiveOfferId.current !== undefined,
+      closed: pages.length > 0 && liveOfferId === undefined && lastLiveOfferId !== undefined,
     },
   );
 
