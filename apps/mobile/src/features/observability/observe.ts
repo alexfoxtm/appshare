@@ -1,17 +1,20 @@
 import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo";
-import { Platform } from "react-native";
+
+import { isObserveConfigured } from "../../../plugins/lib/observeConfig.cjs";
 
 // expo-observe requires its native module and installs a global error handler on import.
-const Observe =
-  Platform.OS === "android" && !requireOptionalNativeModule("ExpoObserve")
-    ? null
-    : (require("expo-observe") as typeof import("expo-observe")).Observe;
-const relayUrl: unknown = Constants.expoConfig?.extra?.relay?.url;
+// Android drops the module from autolinking without a valid EAS project ID; checking the
+// module on both platforms keeps one rule instead of a per-platform special case.
+const Observe = requireOptionalNativeModule("ExpoObserve")
+  ? (require("expo-observe") as typeof import("expo-observe")).Observe
+  : null;
 const appVariant: unknown = Constants.expoConfig?.extra?.appVariant;
 
+// The native module builds its dispatch endpoints from extra.eas.projectId, so a relay
+// alone must not advertise reporting that could never send.
 export const crashReportingAvailable =
-  Observe !== null && typeof relayUrl === "string" && relayUrl.trim() !== "";
+  Observe !== null && isObserveConfigured(Constants.expoConfig?.extra);
 
 interface PromiseRejectionTracker {
   readonly enablePromiseRejectionTracker?: (options: {
