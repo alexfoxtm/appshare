@@ -113,13 +113,16 @@ final class SettingsTabController: NSViewController {
 
     init(model: AppModel) {
         self.model = model
-        selection = SettingsSelection(model.settings.settingsTab)
+        let selection = SettingsSelection(model.settings.settingsTab)
+        self.selection = selection
         sidebar = NSHostingController(rootView: SettingsSidebar(selection: selection))
-        detail = NSHostingController(rootView: SettingsPane(tab: model.settings.settingsTab, model: model))
+        detail = NSHostingController(rootView: SettingsPane(tab: model.settings.settingsTab, model: model,
+                                                           openTab: { tab in selection.tab = tab }))
         super.init(nibName: nil, bundle: nil)
         watch = selection.$tab.dropFirst().sink { [weak self] tab in
             guard let self else { return }
-            detail.rootView = SettingsPane(tab: tab, model: model)
+            detail.rootView = SettingsPane(tab: tab, model: model,
+                                           openTab: { tab in selection.tab = tab })
             // Only while the window is on screen: it opens on the saved tab, and saving that
             // would reopen Settings on it every launch.
             if view.window?.isVisible == true {

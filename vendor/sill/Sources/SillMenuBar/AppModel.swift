@@ -546,8 +546,11 @@ final class AppModel {
         return nil
     }
 
-    func renameDevice(_ id: String, to name: String) {
-        remote?.rename(fingerprint: id, to: name)
+    /// Renames a paired device. Nil when saved; otherwise why not, for the row to show and retry.
+    @discardableResult
+    func renameDevice(_ id: String, to name: String) -> String? {
+        guard let remote else { return "The host is unavailable." }
+        return remote.rename(fingerprint: id, to: name)
     }
 
     /// The pairing window's Turn On Remote Access: the Mac user's click. A pairing never turns it

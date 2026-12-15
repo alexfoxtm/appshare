@@ -53,7 +53,7 @@ struct DevicesPane: View {
         var pair: () -> Void = {}
         /// Nil when the device was removed; otherwise why it is still paired.
         var remove: (String) -> String? = { _ in nil }
-        var rename: (String, String) -> Void = { _, _ in }
+        var rename: (String, String) -> String? = { _, _ in nil }
         var allowFiles: ((PairedDeviceSummary, Bool) -> String?)?
     }
 
@@ -269,10 +269,12 @@ struct PairedDeviceRow: View {
     let device: PairedDeviceSummary
     let now: Date?
     let remove: () -> Void
-    let rename: (String) -> Void
+    /// Nil when the store saved the name; otherwise why not, and the row stays editable.
+    let rename: (String) -> String?
 
     @State private var editing = false
     @State private var text = ""
+    @State private var problem: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -281,13 +283,19 @@ struct PairedDeviceRow: View {
                 .appShareSecondaryAction()
         } label: {
             if editing {
-                TextField("Name", text: $text)
-                    .focused($focused)
-                    .onSubmit {
-                        rename(text)
-                        editing = false
+                VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+                    TextField("Name", text: $text)
+                        .focused($focused)
+                        .onSubmit { save() }
+                        .onExitCommand { cancel() }
+                        .onChange(of: text) { _, _ in problem = nil }
+                    if let problem {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .onExitCommand { editing = false }
+                }
             } else {
                 Text(device.name)
                     .onTapGesture(count: 2) { startEditing() }
@@ -299,8 +307,30 @@ struct PairedDeviceRow: View {
 
     private func startEditing() {
         text = device.name
+        problem = nil
         editing = true
         focused = true
+    }
+
+    /// Return: a blank name is refused here; a name the store did not keep leaves the draft
+    /// editable with the reason, so the same Return retries it.
+    private func save() {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            problem = "Enter a name."
+            return
+        }
+        if rename(clean) != nil {
+            problem = "Couldn’t save the name. Try again."
+        } else {
+            problem = nil
+            editing = false
+        }
+    }
+
+    private func cancel() {
+        problem = nil
+        editing = false
     }
 
     /// "Paired Sep 25 over the USB cable · last connected 2 minutes ago over Wi‑Fi", "Paired Sep 24
