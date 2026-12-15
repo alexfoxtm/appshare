@@ -312,7 +312,8 @@ class MirrorBaseScaleTest {
     assertTrue(
       "a resize must lift a Fill drawing at the base floor, or a fold " +
         "would leave it under the new cover",
-      resolve.contains("base == MirrorBaseScale.FILL && raw.zoom < cover"),
+      resolve.contains("val floor = if (base == MirrorBaseScale.FILL) cover") &&
+        resolve.contains("MirrorZoomRebase.rebase("),
     )
     // Prove the lift numerically through the view's own branch order — zoom 1
     // first, old-cover retarget, clamp, then the Fill floor — on a Fill

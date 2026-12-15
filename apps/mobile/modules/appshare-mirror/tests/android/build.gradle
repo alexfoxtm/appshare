@@ -23,7 +23,7 @@ def moduleRoot = file('../..')
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
-      'MirrorFrameCoalescer.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeymap.kt',
+      'MirrorFrameCoalescer.kt', 'MirrorDoubleTap.kt', 'MirrorZoomRebase.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeymap.kt',
       'HomeTerminalProtocol.kt', 'TerminalJson.kt', 'HomeTerminalResizeCoalescer.kt',
       'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt', 'MirrorKeyframeThrottle.kt',
       'MirrorSpaces.kt'
@@ -42,6 +42,8 @@ def sources = files(
       'MirrorTransformGenerationTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
+      'MirrorDoubleTapTest.kt',
+      'MirrorZoomRebaseTest.kt',
       'MirrorPinchTraceTest.kt',
       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
       'HomeTerminalInputBudgetTest.kt', 'HomeTerminalInputFenceTest.kt',

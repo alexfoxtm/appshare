@@ -243,6 +243,103 @@ final class MirrorTwoFingerGesture {
   }
 }
 
+/// Double-tap detection for the Mirror picture: the second of two quick,
+/// close single-finger taps resets the zoom to Fit (§4.4).
+///
+/// Pure: the view owns the touch stream, the tap wire and the Fit command;
+/// this type only decides whether a completed tap lift finishes a double.
+/// It is fed exactly the taps the existing classifier committed as taps — a
+/// stationary single-finger down + up. Drags, holds, two-finger strokes,
+/// three-finger cancels, trackpad contacts and letterbox touches never reach
+/// it: the view cancels or simply does not feed those, so the pinch/scroll
+/// decisions are untouched. The two taps' wire is untouched as well: both
+/// already travelled as clicks; the reset is local only, through the
+/// existing Fit path, with no new wire message.
+///
+/// The window is `timeoutMs` after the previous tap's lift and within `slop`
+/// of its position. A completing second tap consumes the pair, so a triple
+/// tap reads as tap, double, tap — never double, double.
+final class MirrorDoubleTap {
+  /// The second lift must land inside this window after the first one.
+  static let timeoutMs: Int64 = 300
+  /// How far the second lift may wander from the first, in points.
+  /// Generous tap wobble (~3x the drag slop), tight enough to stay
+  /// deliberate on both platforms.
+  static let slop = 24.0
+
+  private let timeoutMs: Int64
+  private let slop: Double
+  private var lastUpMs: Int64?
+  private var lastPoint = MirrorGeometry.Point.zero
+
+  init(timeoutMs: Int64 = MirrorDoubleTap.timeoutMs, slop: Double = MirrorDoubleTap.slop) {
+    self.timeoutMs = timeoutMs
+    self.slop = slop
+  }
+
+  /// A committed tap lifted at `point` at `nowMs` (monotonic ms): true when
+  /// this lift completes a double-tap. Degenerate positions never complete,
+  /// and a clock that runs backwards starts a fresh pair instead of
+  /// completing a stale one.
+  func tap(x: Double, y: Double, nowMs: Int64) -> Bool {
+    guard x.isFinite, y.isFinite else { return false }
+    if let last = lastUpMs, nowMs >= last, nowMs - last <= timeoutMs,
+      hypot(x - lastPoint.x, y - lastPoint.y) <= slop
+    {
+      lastUpMs = nil
+      return true
+    }
+    lastUpMs = nowMs
+    lastPoint = MirrorGeometry.Point(x: x, y: y)
+    return false
+  }
+
+  /// A non-tap lift, a second finger, a system cancel, a share change, a mode
+  /// change or a resize: forget the first tap so nothing later pairs with it.
+  func cancel() {
+    lastUpMs = nil
+  }
+}
+
+/// Mid-zoom rebase for a pane or picture size change (§5.5): fold, unfold,
+/// rotation, Stage Manager, the keyboard, or a Mac-side window resize.
+///
+/// This is the iOS port of the focal model's `withViewSize` with the
+/// re-derived base: the logical gesture zoom is kept exactly — never a jump
+/// to 1 from a stale reading — and the pan is held to the new pan limits —
+/// never a stale pan. A degenerate zoom sanitises to the floor instead. The
+/// floor is the base mode: gesture zoom 1 for Fit, the new cover for Fill,
+/// so a Fill drawing never drops under its new cover.
+///
+/// The view resolves the §5.5 ordering (fit-first, cover retarget, Fill
+/// floor) to a candidate zoom first and finishes through here; an active
+/// stroke is cancelled before it, so the stroke's frozen base can never go
+/// stale mid-gesture.
+enum MirrorZoomRebase {
+  static func rebase(
+    zoom: Double, pan: MirrorGeometry.Point,
+    pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
+    floor: Double, ceiling: Double
+  ) -> (zoom: Double, pan: MirrorGeometry.Point) {
+    let safeFloor = floor.isFinite && floor > 0 ? floor : MirrorGeometry.minZoom
+    let safeCeiling = ceiling.isFinite && ceiling >= safeFloor ? ceiling : safeFloor
+    let kept: Double
+    if zoom.isFinite && zoom > 0 {
+      kept = min(max(zoom, safeFloor), safeCeiling)
+    } else {
+      kept = safeFloor
+    }
+    let safePan = MirrorGeometry.Point(
+      x: pan.x.isFinite ? pan.x : 0,
+      y: pan.y.isFinite ? pan.y : 0)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    return (
+      kept,
+      MirrorGeometry.clampPan(
+        safePan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: kept)))
+  }
+}
+
 /// The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
 ///
 /// It never gates the native transform: the view applies that on every sample
