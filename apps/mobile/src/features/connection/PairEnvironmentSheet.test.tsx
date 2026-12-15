@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
+import { home, type Copy } from "../../connection/homePairing";
 
 const harness = vi.hoisted(() => ({
   platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
@@ -463,12 +464,15 @@ it("starts only the native local chooser on Find and retires its exact request o
     "choose",
     "compare",
     "decline",
+    "discovering",
     "permission",
     "scan",
     "unconfirmed",
     "unverified",
     "waiting",
   ]);
+  // The empty native chooser explains discovery and how to make the Mac visible.
+  expect(request.copy.discovering).toContain("Pair Device");
   expect(sheet.onSaved).toHaveBeenCalledOnce();
   expect(closed).toHaveBeenCalledOnce();
   expect(harness.scanCalls).toHaveLength(0);
@@ -719,4 +723,33 @@ it("leaves discovery, comparison and waiting to the native presenter, with no pr
   // Launching pairing marks nothing complete in JS: the native sheet owns it now.
   expect(sheet.container.querySelectorAll('[aria-label^="Step "]')).toHaveLength(0);
   await act(async () => settle({ status: "cancelled" }));
+});
+
+it("accepts exactly the bridge copy contract and refuses an unrecognized key", async () => {
+  harness.local = true;
+  harness.present.mockClear();
+  harness.present.mockResolvedValueOnce({ status: "cancelled" });
+  const copy = {
+    choose: "Choose",
+    unverified: "Unverified",
+    scan: "Scan",
+    cancel: "Cancel",
+    permission: "Permission",
+    compare: "Compare",
+    accept: "Accept",
+    decline: "Decline",
+    waiting: "Waiting",
+    discovering: "Discovering",
+    unconfirmed: "Unconfirmed",
+  };
+  const request = { anchorTag: 42, mountToken: "mount", requestId: "request" };
+  await expect(home.presentHomePairing({ ...request, copy })).resolves.toEqual({
+    status: "cancelled",
+  });
+  expect(harness.present).toHaveBeenCalledOnce();
+  // One extra key is outside the contract: it is refused before native sees it.
+  expect(
+    await home.presentHomePairing({ ...request, copy: { ...copy, future: "x" } as unknown as Copy }),
+  ).toEqual({ status: "failed", code: "unavailable" });
+  expect(harness.present).toHaveBeenCalledOnce();
 });

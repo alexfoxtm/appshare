@@ -121,7 +121,7 @@ internal class HomePresentation private constructor(
     private val module = AtomicReference<AppShareHomeModule?>()
     private var active: HomePresentation? = null
     private val keys = setOf("choose","unverified","scan","cancel","permission","compare","accept",
-      "decline","waiting","unconfirmed")
+      "decline","waiting","discovering","unconfirmed")
 
     fun register(owner: AppShareHomeModule) {
       module.set(owner)

@@ -334,6 +334,7 @@ export function PairEnvironmentSheet(props: {
       accept: gt`Codes Match`,
       decline: gt`Don't Match`,
       waiting: gt`Waiting for Mac`,
+      discovering: gt`Looking for Macs on your local network… Open Pair Device on your Mac.`,
       unconfirmed: gt`Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.`,
     };
     const result = await home.presentHomePairing({ anchorTag, mountToken, requestId, copy });

@@ -9,7 +9,7 @@ export type Row = Readonly<{
 export type Snapshot = { status: "ready"; rows: Row[] } |
   { status: "locked" | "unreadable" | "unavailable" };
 export type Copy = Readonly<Record<"choose" | "unverified" | "scan" | "cancel" |
-  "permission" | "compare" | "accept" | "decline" | "waiting" | "unconfirmed", string>>;
+  "permission" | "compare" | "accept" | "decline" | "waiting" | "discovering" | "unconfirmed", string>>;
 type Request = { anchorTag: number; mountToken: string; requestId: string; copy: Copy };
 const failures = ["local-denied", "no-wifi", "none", "ambiguous", "camera-denied",
   "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
@@ -102,7 +102,7 @@ export const home: Home = {
     async presentHomePairing(input) {
       if (!raw || !available() || !shape(input, "anchorTag mountToken requestId copy") ||
           !isPairingAnchorTag(input.anchorTag) || !token(input.mountToken) || !token(input.requestId) ||
-          !shape(input.copy, "choose unverified scan cancel permission compare accept decline waiting unconfirmed") ||
+          !shape(input.copy, "choose unverified scan cancel permission compare accept decline waiting discovering unconfirmed") ||
           !Object.values(input.copy).every(v => clean(v, 256))) {
         return {status:"failed",code:"unavailable"};
       }

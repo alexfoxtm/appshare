@@ -30,7 +30,7 @@ struct HomeRequest {
               let mount = raw["mountToken"] as? String, token(mount),
               let copy = raw["copy"] as? [String: String],
               Set(copy.keys) == ["choose", "unverified", "scan", "cancel", "permission",
-                                 "compare", "accept", "decline", "waiting", "unconfirmed"],
+                                 "compare", "accept", "decline", "waiting", "discovering", "unconfirmed"],
               copy.values.allSatisfy({ $0.utf16.count <= 256 &&
                   !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   $0.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil })
@@ -311,6 +311,16 @@ private struct HomeSheet: View {
                     switch model.phase {
                     case .choosing:
                         Text(model.text("choose")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        if model.choices.isEmpty {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                ProgressView()
+                                Text(model.text("discovering"))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(minHeight: 44, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                        }
                         ForEach(model.choices) { choice in
                             Button { model.select(choice) } label: {
                                 HStack {
