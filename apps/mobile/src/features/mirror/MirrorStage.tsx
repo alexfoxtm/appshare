@@ -663,6 +663,12 @@ export function MirrorStage(props: {
       resolve(msg("Mac window"))
     : null;
   const shareTitle = session.shownScreen?.label;
+  // The remembered pick is a preselection for starting a share; once one is
+  // in flight, native's current display is the identity the picker marks.
+  const rememberedDisplayId =
+    session.share === null || session.share.phase === "none" || session.share.phase === "ended"
+      ? props.rememberedDisplayId
+      : undefined;
   const choices = session.pendingOffer?.phase === "ready" ? session.pendingOffer.choices : null;
   const waitingLabel = session.choosing
     ? resolve(msg("Opening window…"))
@@ -1448,7 +1454,7 @@ export function MirrorStage(props: {
               windowEpoch={session.windowEpoch}
               getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
-              rememberedDisplayId={props.rememberedDisplayId}
+              rememberedDisplayId={rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               disabled={

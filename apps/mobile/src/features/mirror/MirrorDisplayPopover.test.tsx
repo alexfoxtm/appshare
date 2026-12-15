@@ -493,6 +493,8 @@ type PopoverEnvironment = {
   connectError?: unknown;
   /** Called when the route asks to close, e.g. the recovery panel's Cancel. */
   onClose?: () => void;
+  /** The Mac's remembered display, passed to the stage for preselection. */
+  rememberedDisplayId?: string;
 };
 
 async function openPopover(options: PopoverEnvironment = {}) {
@@ -606,6 +608,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
+      rememberedDisplayId={options.rememberedDisplayId}
       inputDeck={environment.inputDeck}
     />
   );
@@ -1562,6 +1565,20 @@ it("lists each Mac screen with a checkmark on the active one", async () => {
   expect(inactive).not.toBeNull();
   expect(inactive!.getAttribute("aria-selected")).toBe("false");
   expect(inactive!.querySelector('[data-symbol="checkmark"]')).toBeNull();
+});
+
+it("marks native's current display while sharing, never the remembered pick", async () => {
+  await using ui = await openPopover({ rememberedDisplayId: "a" });
+  await act(async () => ui.emit(screens));
+  // Before sharing, the remembered display is only a preselection.
+  expect(ui.button("Studio, selected")).not.toBeNull();
+  await act(async () => ui.share(sharing));
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, currentDisplayId: "b" } }),
+  );
+  // Native shares B: the remembered A must not stay marked as the active row.
+  expect(ui.button("1. Desk, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("Studio, selected")).toBeNull();
 });
 
 it("lists window rows only when the Mac offers windows", async () => {

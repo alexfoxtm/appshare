@@ -1511,12 +1511,27 @@ export function useMirrorSession(
     [isActionCurrent],
   );
 
+  /**
+   * The display native reports as sharing, named by the catalog it publishes.
+   * A direct start supplies no display ID, so this is the only identity such a
+   * share has; the remembered pick is never one.
+   */
+  const nativeShownScreen = ((): ScreenPicture | null => {
+    const screen = snapshot.sources?.screen;
+    const current = screen?.currentDisplayId;
+    if (renderedOwner === undefined || screen === undefined || current === undefined) return null;
+    const display = screen.displays.find((entry) => entry.id === current);
+    return display === undefined
+      ? null
+      : { owner: renderedOwner, id: display.id, label: display.name };
+  })();
   const shownScreen =
-    confirmed?.owner === renderedOwner &&
     isConnectionActionable(snapshot.connection, macId) &&
     snapshot.share?.phase === "sharing" &&
     snapshot.share.target === "screen"
-      ? confirmed
+      ? confirmed?.owner === renderedOwner
+        ? confirmed
+        : nativeShownScreen
       : null;
 
   // Settlement and the picker continuation run in separate microtasks.
