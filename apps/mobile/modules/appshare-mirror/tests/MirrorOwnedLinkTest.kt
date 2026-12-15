@@ -174,7 +174,7 @@ class MirrorOwnedLinkTest {
       link.writeHold = null
       assertEquals(listOf(640), link.viewportWidths())
       val frame = session.lastFrame
-      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+      assertEquals(MirrorSession.Share.SharingScreen(displayA, size), session.share)
 
       val regrant = async { session.shareScreen(displayA, true) }
       runCurrent()
@@ -207,6 +207,8 @@ class MirrorOwnedLinkTest {
       session.surfaceAccepted(newGrant, 1, size)
       accepted.await()
       runCurrent()
+      // Equal-sized display switch: same picture size, distinct display identity.
+      assertEquals(MirrorSession.Share.SharingScreen(displayB, size), session.share)
       assertEquals(listOf(640, 680, 680), link.viewportWidths())
 
       val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
@@ -349,7 +351,7 @@ class MirrorOwnedLinkTest {
       link.list(offer(2))
       session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
       sharing.await()
-      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+      assertEquals(MirrorSession.Share.SharingScreen(displayA, size), session.share)
       assertEquals(owner, session.ownerToken)
       assertEquals(0, link.closeStarts)
       session.disconnect()
@@ -408,7 +410,7 @@ class MirrorOwnedLinkTest {
         runCurrent()
         assertEquals("cancelled", (queued.await().exceptionOrNull() as MirrorModuleError).code)
         assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
-        assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+        assertEquals(MirrorSession.Share.SharingScreen(displayA, size), session.share)
 
         val retry = async { session.shareScreenRoute(owner, newFocus, displayA) }
         runCurrent()
@@ -469,7 +471,7 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
       assertEquals(listOf(800), link.viewportWidths())
-      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+      assertEquals(MirrorSession.Share.SharingScreen(displayA, size), session.share)
       link.list(legacyList)
       runCurrent()
       assertFalse(session.sources.screenOffered)

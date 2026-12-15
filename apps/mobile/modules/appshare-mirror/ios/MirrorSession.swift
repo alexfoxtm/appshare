@@ -14,7 +14,7 @@ final class MirrorSession {
   enum Share: Equatable {
     case none
     case starting(target: String)
-    case sharingScreen(picture: MirrorGeometry.Size)
+    case sharingScreen(displayId: String?, picture: MirrorGeometry.Size)
     case sharingWindow(app: String, title: String, picture: MirrorGeometry.Size)
     case switching
     case ended(reason: String)
@@ -1559,7 +1559,16 @@ final class MirrorSession {
       confirmed = .sharingWindow(app: window.appName, title: window.title, picture: size)
     } else {
       target = .screen
-      confirmed = .sharingScreen(picture: size)
+      // The accepted display is what the admitted request named; a later
+      // resize keeps the live one. Without it, two equal-sized displays
+      // share one Share value and a display switch never publishes.
+      let display: String? =
+        pendingShare?.request.display
+        ?? {
+          if case let .sharingScreen(existing, _) = share { return existing }
+          return nil
+        }()
+      confirmed = .sharingScreen(displayId: display, picture: size)
     }
     if pendingShare != nil {
       let id = frameId
@@ -1576,7 +1585,8 @@ final class MirrorSession {
       publishControlChange()
     } else if let last = lastFrame, let pictureSequence, sequence > pictureSequence {
       self.pictureSequence = sequence
-      guard last.size != size else { return true }
+      // A display switch with identical dimensions is still a new share.
+      guard last.size != size || share != confirmed else { return true }
       lastFrame = (last.id, size, last.target)
       share = confirmed
       if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }

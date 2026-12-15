@@ -490,7 +490,7 @@ struct MirrorOwnedLinkProbe {
     }
     session.surfaceAccepted(grant, sequence: 1, size: size)
     try await start.value
-    check(session.share == .sharingScreen(picture: size), "Current surface acknowledgment")
+    check(session.share == .sharingScreen(displayId: displayA, picture: size), "Current surface acknowledgment")
     if layoutsBeforeAck {
       await link.heldWriteEntered.wait()
       check(viewportWidths(link).isEmpty, "Viewport waits for the held link")
@@ -553,6 +553,9 @@ struct MirrorOwnedLinkProbe {
     link.didWrite = { kind in if kind == .viewport { acceptedReplay.fire() } }
     session.surfaceAccepted(newGrant, sequence: 1, size: size)
     try await acceptedSwitch.value
+    check(
+      session.share == .sharingScreen(displayId: displayB, picture: size),
+      "Equal-sized display switch publishes the accepted display")
     await acceptedReplay.wait()
     check(viewportWidths(link) == [640, 680, 680], "New grant replays the same pane exactly once")
     link.didWrite = nil
