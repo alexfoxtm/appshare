@@ -7,13 +7,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  CAPTURE_SCALE_CHOICES,
   PRESETS,
   VECTORS,
   WINDOW_POINTS,
   awayQuality,
+  encoderTargetMbps,
   evenPixels,
   kind16Text,
+  settingsChoices,
   streamAt,
 } from "./fixtures.mjs";
 import {
@@ -133,17 +134,18 @@ describe.each(VECTORS)("$id", (vector) => {
     // The restart is the running line's readback.
     restart(rig.host, rig.model);
     expectBack(rig.model, vector, { bitrate: PRESETS.high, pinnedBitrate: PRESETS.high });
-    expect(readback(rig.model).running.mbps).toBe(
-      Math.floor((PRESETS.high * vector.fps) / 60 / 1_000_000),
-    );
     // Bitrate alone: the rate and the encoded size did not move.
     expect(readback(rig.model).running.fps).toBe(vector.fps);
     expect(readback(rig.model).target.captureScale).toBe(vector.captureScale);
   });
 
   it("a refusal keeps the target, the running line and the kept preset", async () => {
-    // An older Mac that predates Ultra and Extreme: it refuses them.
-    const rig = open(vector, { maxBitrate: PRESETS.pro });
+    // An older Mac that predates Ultra and Extreme, and does not advertise
+    // its choices: the device falls back to its own list and asks anyway.
+    const rig = open(vector, {
+      sendChoices: false,
+      bitrateChoices: [PRESETS.low, PRESETS.efficient, PRESETS.balanced, PRESETS.high, PRESETS.pro],
+    });
     await pin(rig, PRESETS.high);
     expectBack(rig.model, vector, { bitrate: PRESETS.high, pinnedBitrate: PRESETS.high });
 
@@ -203,7 +205,7 @@ describe.each(VECTORS)("$id", (vector) => {
     expect(back.running.width).toBe(evenPixels(WINDOW_POINTS.width * other));
     expect(back.running.height).toBe(evenPixels(WINDOW_POINTS.height * other));
     expect(back.running.fps).toBe(vector.fps);
-    expect(back.running.mbps).toBe(Math.floor((PRESETS.low * vector.fps) / 60 / 1_000_000));
+    expect(back.running.mbps).toBe(PRESETS.low / 1_000_000);
   });
 });
 
@@ -223,11 +225,29 @@ describe("frame rate", () => {
       restart(rig.host, rig.model);
 
       const after = readback(rig.model).running;
-      // A 60 Hz panel still gets 60; a 120 Hz one gets 120 and the double bitrate.
+      // A 60 Hz panel still gets 60; a 120 Hz one gets 120. The published
+      // Mbps is the preset either way; only the encoder target scales.
       expect(after.fps).toBe(vector.fps);
-      expect(after.mbps).toBe(Math.floor((PRESETS.low * vector.fps) / 60 / 1_000_000));
+      expect(after.mbps).toBe(PRESETS.low / 1_000_000);
+      expect(encoderTargetMbps(PRESETS.low, after.fps)).toBe(after.fps === 120 ? 8 : 4);
       expect(after.width).toBe(before.width);
       expect(after.height).toBe(before.height);
+    }
+  });
+
+  it("kind 16 publishes the preset; the encoder target scales with the rate", async () => {
+    for (const vector of VECTORS) {
+      const rig = open(vector);
+      // Low: the line says 4 at either rate, the encoder gets 4 or 8.
+      expect(readback(rig.model).running.mbps).toBe(4);
+      expect(encoderTargetMbps(PRESETS.low, vector.fps)).toBe(vector.fps === 120 ? 8 : 4);
+      await pin(rig, PRESETS.high);
+      // High: the line says 25 at either rate, the encoder gets 25 or 50.
+      expect(readback(rig.model).running.mbps).toBe(25);
+      expect(encoderTargetMbps(PRESETS.high, vector.fps)).toBe(vector.fps === 120 ? 50 : 25);
+      if (vector.fps === 120) {
+        expect(readback(rig.model).running.mbps).not.toBe(encoderTargetMbps(PRESETS.high, 120));
+      }
     }
   });
 });
@@ -374,12 +394,22 @@ describe("the native rules around a change", () => {
     });
   });
 
-  it("offers the Mac's own choices when it sends them", () => {
+  it("offers the Mac's own choices when it sends them, not this build's copy", async () => {
     const vector = VECTORS[0];
-    const { model } = open(vector, { sendChoices: true });
+    const { model } = open(vector, {
+      choices: settingsChoices({
+        maxFPS: [30, 60],
+        captureScale: [1.5, 1],
+        bitrate: [PRESETS.low, PRESETS.balanced],
+      }),
+    });
     const snapshot = model.snapshot();
-    expect(snapshot.presets).toEqual(Object.values(PRESETS));
-    expect(snapshot.maxFPSChoices).toEqual([60, 120]);
-    expect(snapshot.captureScaleChoices).toEqual(CAPTURE_SCALE_CHOICES);
+    expect(snapshot.maxFPSChoices).toEqual([30, 60]);
+    expect(snapshot.captureScaleChoices).toEqual([1.5, 1]);
+    expect(snapshot.presets).toEqual([PRESETS.low, PRESETS.balanced]);
+    // The gate is the Mac's list: High is in this build's copy but not here.
+    await expect(model.change("bitrate", PRESETS.high)).rejects.toMatchObject({
+      code: "notOffered",
+    });
   });
 });

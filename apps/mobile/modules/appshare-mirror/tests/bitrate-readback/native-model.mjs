@@ -407,15 +407,18 @@ export class MacHost {
       bitrate = 4_000_000,
       maxFPS = vector.fps,
       captureScale = vector.captureScale,
-      maxBitrate = 150_000_000,
+      bitrateChoices = QUALITY_PRESETS,
+      choices = settingsChoices(),
       sendChoices = true,
       away = null,
       stream = null,
     } = options;
     this.vector = vector;
     this.config = { bitrate, maxFPS, captureScale };
-    /** What this host refuses above: an older Mac that predates newer presets. */
-    this.maxBitrate = maxBitrate;
+    /** What this host really accepts: an older Mac's set is smaller than the presets. */
+    this.bitrateChoices = bitrateChoices;
+    /** What it advertises in kind 16's `choices`, when it sends them. */
+    this.choices = choices;
     this.sendChoices = sendChoices;
     this.away = away;
     this.stream = stream ?? this.streamFor(this.config);
@@ -437,7 +440,7 @@ export class MacHost {
         stream,
         answering,
         away: this.away,
-        choices: this.sendChoices ? settingsChoices() : null,
+        choices: this.sendChoices ? this.choices : null,
       }),
     );
   }
@@ -453,13 +456,9 @@ export class MacHost {
     for (const field of QUALITY_FIELDS) {
       const value = change[FIELD_KEY[field]];
       if (value === undefined) continue;
-      const accepted =
-        field === "bitrate"
-          ? value <= this.maxBitrate
-          : field === "maxFPS"
-            ? MAX_FPS_CHOICES.includes(value)
-            : CAPTURE_SCALE_CHOICES.includes(value);
-      if (!accepted) continue;
+      // DeviceSettings.accepted: exact membership in the Mac's own choices.
+      const offered = field === "bitrate" ? this.bitrateChoices : this.choices[field];
+      if (!offered.includes(value)) continue;
       if (this.config[field] !== value) {
         this.config[field] = value;
         restartNeeded = true;
