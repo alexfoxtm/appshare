@@ -240,8 +240,9 @@ test("draws a flush, full-height edge panel with the buttons under the status pi
     // An edge panel, not a floating pill: square corners and a left hairline.
     expect(surface.style.borderRadius).toBe("0px");
     expect(surface.getAttribute("data-class")).toContain("border-l");
-    // The button column starts under the pill row and ends at the safe bottom.
-    expect(screen.padding()).toEqual({ top: 72, bottom: 20, left: 0, right: 0 });
+    // The button column starts under the pill row and ends at the safe bottom,
+    // less the 1 pt border GlassSurface draws inside the panel.
+    expect(screen.padding()).toEqual({ top: 71, bottom: 19, left: 0, right: 0 });
     const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
     expect(scroll?.getAttribute("data-align")).toBe("center");
     expect(scroll?.getAttribute("data-gap")).toBe("4");
@@ -335,7 +336,7 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     });
     // The panel stops at the IME; Keyboard is the column's last item above it.
     expect(screen.rect()).toEqual({ x: 844, y: 0, width: 56, height: 950 });
-    expect(screen.padding().bottom).toBe(8);
+    expect(screen.padding().bottom).toBe(7);
     expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
     const keyboard = screen.button("Hide keyboard")!;
     expect(keyboard.getAttribute("aria-selected")).toBe("true");

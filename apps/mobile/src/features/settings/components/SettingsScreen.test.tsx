@@ -242,8 +242,8 @@ test("the Duo rail is one flush 56 pt column with the spec's rects, actions in o
     expect(rail.style.bottom).toBe("0px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    expect(rail.style.paddingTop).toBe("72px");
-    expect(rail.style.paddingBottom).toBe("20px");
+    expect(rail.style.paddingTop).toBe("71px");
+    expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     const buttons = [...rail.querySelectorAll("button")];
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([

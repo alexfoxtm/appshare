@@ -1,11 +1,7 @@
-// @vitest-environment jsdom
-
 /**
- * The Neon rail styling contract (spec §3.1, §6.1–§6.2): exact sizes,
- * spacing, radii, tonal colors, icon sizes and state treatments for the top
- * bar, corner buttons, Duo rail, overflow rows and key strip. These are
- * snapshot-like token assertions — the class/style tokens per state — not
- * behavior tests; structure and props stay identical.
+ * The Neon rail styling contract (spec §3.1, §6.1–§6.2): exact sizes, spacing,
+ * radii, colors, icon sizes and state treatments per surface, as snapshot-like
+ * token assertions rather than behavior tests; structure and props stay identical.
  */
 
 import { act, type ReactNode } from "react";
@@ -405,8 +401,9 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
       width: 56,
       height: 1350,
       borderRadius: 0,
-      paddingTop: 72,
-      paddingBottom: 20,
+      // 72 pt column top and 20 pt safe floor, less GlassSurface's 1 pt border.
+      paddingTop: 71,
+      paddingBottom: 19,
     });
     expect(screen.cls(rail)).toContain("border-l");
     const labels = [...rail.querySelectorAll("button")].map((button) =>
@@ -703,7 +700,11 @@ test("a short window keeps every root row reachable in a bounded scroll with Bac
   const rows = ["Display", "Quality", "Keys", "Clipboard", "Gestures & help", "Reset view"];
   try {
     await screen.mount(
-      <MirrorMenuPanel rect={{ x: 8, y: 72, width: 280, height: 280 }} title="Options" onBack={() => {}}>
+      <MirrorMenuPanel
+        rect={{ x: 8, y: 72, width: 280, height: 280 }}
+        title="Options"
+        onBack={() => {}}
+      >
         {rows.map((title) => (
           <MirrorMenuRow key={title} icon="keyboard" title={title} onPress={() => {}} />
         ))}

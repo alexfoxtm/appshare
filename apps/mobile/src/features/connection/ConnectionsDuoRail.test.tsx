@@ -173,9 +173,10 @@ test("draws the exact edge column: 56 pt flush panel, 44 pt buttons, 4 pt gaps",
     expect(rail.style.bottom).toBe("0px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    // Status pill row (32) + 8 under the 32 pt safe top; 20 pt safe bottom.
-    expect(rail.style.paddingTop).toBe("72px");
-    expect(rail.style.paddingBottom).toBe("20px");
+    // Status pill row (32) + 8 under the 32 pt safe top; 20 pt safe bottom,
+    // less the 1 pt border GlassSurface draws inside the panel.
+    expect(rail.style.paddingTop).toBe("71px");
+    expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     const scroll = rail.querySelector<HTMLElement>('[data-scroll="true"]')!;
     expect(scroll.getAttribute("data-align")).toBe("center");

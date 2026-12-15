@@ -32,6 +32,7 @@ const reactTests = [
   "src/features/terminal/TerminalAccessory.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/components/ui/DuoEdgeRail.test.tsx",
+  "src/components/ui/DuoEdgeRail.rects.test.tsx",
   "src/features/connection/ConnectionsDuoRail.test.tsx",
   "src/features/connection/ConnectionsRouteScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.test.tsx",

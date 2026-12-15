@@ -13,6 +13,7 @@ import {
   DUO_RAIL_GAP,
   DUO_RAIL_OUTER_MARGIN,
   duoRailItemsTop,
+  duoRailPadding,
 } from "../../lib/duoRail";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
@@ -132,11 +133,12 @@ export function DuoEdgeRail(props: {
         bottom: keyboardHeight,
         width: DUO_RAIL_COLUMN_WIDTH + insets.right,
         borderRadius: DUO_RAIL_CORNER_RADIUS,
-        paddingTop: props.topPadding ?? duoRailItemsTop(insets.top),
-        paddingBottom:
+        paddingTop: duoRailPadding(props.topPadding ?? duoRailItemsTop(insets.top)),
+        paddingBottom: duoRailPadding(
           keyboardHeight > 0
             ? DUO_RAIL_BOTTOM_CLEARANCE
             : Math.max(insets.bottom, DUO_RAIL_BOTTOM_CLEARANCE),
+        ),
         paddingRight: insets.right,
         zIndex: 20,
       }}
