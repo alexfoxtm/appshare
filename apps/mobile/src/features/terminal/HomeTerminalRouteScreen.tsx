@@ -3,6 +3,7 @@ import type { NavigationProp, RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -174,6 +175,31 @@ export function HomeTerminalRouteScreen({
   const refusedLive = live !== null && incomingKey !== null && !resumes;
   const refused = refusedLive && dismissed !== selection;
   const effective = resumes || (refusedLive && dismissed === selection) ? mounted : selection;
+  const restoreHeldOwner = useCallback(() => {
+    // This route holds the reservation: Back restores it as the viewer
+    // instead of popping the one Terminal that is running.
+    if (holdsLive && mounted !== undefined) {
+      setDismissed(selection);
+      // ownsRoute() reads the route params, so dismissing only locally
+      // would leave keys and End refused for the rejected Mac. Put the
+      // held owner back; never replace another route's live owner.
+      navigation.setParams({ selection: mounted });
+      return true;
+    }
+    return false;
+  }, [holdsLive, mounted, navigation, selection]);
+  // System Back (Android) removes the route without touching the visible
+  // Back button. While the held-owner refusal is shown, popping would
+  // unmount the owning route and retire the live reservation. Intercept the
+  // removal and run the same restoration instead; a normal viewer pops.
+  useEffect(() => {
+    if (!refused || !holdsLive) return;
+    const unsubscribe = navigation.addListener("beforeRemove", (e) => {
+      e.preventDefault();
+      restoreHeldOwner();
+    });
+    return unsubscribe;
+  }, [navigation, refused, holdsLive, restoreHeldOwner]);
   if (!refused && visit.selection !== effective) {
     setVisit({ selection: effective, index: visit.index + 1 });
     return null;
@@ -202,16 +228,7 @@ export function HomeTerminalRouteScreen({
       {refused ? (
         <TerminalRefusal
           onLeave={() => {
-            // This route holds the reservation: Back restores it as the viewer
-            // instead of popping the one Terminal that is running.
-            if (holdsLive && mounted !== undefined) {
-              setDismissed(selection);
-              // ownsRoute() reads the route params, so dismissing only locally
-              // would leave keys and End refused for the rejected Mac. Put the
-              // held owner back; never replace another route's live owner.
-              navigation.setParams({ selection: mounted });
-              return;
-            }
+            if (restoreHeldOwner()) return;
             if (navigation.canGoBack()) navigation.goBack();
             else navigation.navigate("Connections");
           }}
