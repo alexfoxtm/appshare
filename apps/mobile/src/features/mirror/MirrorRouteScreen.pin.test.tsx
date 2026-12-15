@@ -13,16 +13,15 @@
  *    capability read is still pending; loading never removes the exit.
  * 4. A11y roles and labels of the key controls — the status text is a polite
  *    live region, the reason is a header, and the action is a named button.
- * 5. No centered-modal trap — no dialog/aria-modal surface, and Back actually
- *    leaves: it pops when there is history and opens Connections when there
- *    is none.
+ * 5. No centered-modal trap — no dialog/aria-modal/modal-view surface, and
+ *    Back still leaves: with no history it opens Connections.
  *
  * Already pinned elsewhere, so not repeated here (skipped):
  * - Stage admission when the Mirror gate is disabled/rejected/missing
  *   (`mirrorAvailability.test.ts`).
  * - Keeping the stage through a foreground interruption, retiring on
- *   background or blur, and the unavailable copy with Back
- *   (`mirrorRoutePresence.test.tsx`).
+ *   background or blur, the unavailable copy with Back, and Back popping
+ *   with history (`mirrorRoutePresence.test.tsx`).
  * - Rail items, menus, grant gating and anchored (never centered) panels
  *   (`neonRail.pin.test.tsx`, `MirrorDisplayPopover.test.tsx`).
  */
@@ -53,8 +52,18 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 vi.mock("react-native", () => ({
-  View: ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div data-class={className}>{children}</div>
+  View: ({
+    children,
+    className,
+    accessibilityViewIsModal,
+  }: {
+    children?: ReactNode;
+    className?: string;
+    accessibilityViewIsModal?: boolean;
+  }) => (
+    <div data-class={className} data-view-is-modal={accessibilityViewIsModal ? "true" : undefined}>
+      {children}
+    </div>
   ),
   ActivityIndicator: () => <i data-indicator />,
   AppState: {
@@ -85,8 +94,23 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button aria-label={label} onClick={onPress}>
+  Button: ({
+    label,
+    onPress,
+    disabled,
+    loading,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+    loading?: boolean;
+  }) => (
+    <button
+      aria-label={label}
+      aria-busy={loading || undefined}
+      disabled={disabled || loading}
+      onClick={disabled || loading ? undefined : onPress}
+    >
       {label}
     </button>
   ),
@@ -147,10 +171,14 @@ it("states the pending read as a polite status with one enabled exit and no trap
     );
     // One action per state, and it is the exit: enabled while loading.
     expect(ui.buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Back"]);
-    expect(ui.button("Back")!.disabled).toBe(false);
-    // No centered-modal trap: no dialog surface, and the stage is not up yet.
+    const back = ui.button("Back")!;
+    expect(back.disabled).toBe(false);
+    expect(back.getAttribute("aria-busy")).toBeNull();
+    // No centered-modal trap: no dialog surface, no modal view, and the stage
+    // is not up yet.
     expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
     expect(ui.container.querySelector('[aria-modal="true"]')).toBeNull();
+    expect(ui.container.querySelector('[data-view-is-modal="true"]')).toBeNull();
     expect(state.stageMounts).toBe(0);
 
     // The read settles unavailable: a header reason, the same single exit.
@@ -161,35 +189,24 @@ it("states the pending read as a polite status with one enabled exit and no trap
       "Mirror isn’t available",
     );
     expect(ui.buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Back"]);
+    expect(ui.button("Back")!.disabled).toBe(false);
     expect(state.stageMounts).toBe(0);
   } finally {
     await ui.dispose();
   }
 });
 
-it("leaves the route: Back pops with history and opens Connections without it", async () => {
+it("opens Connections when Back has no history to pop", async () => {
   reset();
   // No selection can be admitted: the fallback is up synchronously.
   state.consumed = false;
-  state.canGoBack = true;
-  const withHistory = await mount();
-  try {
-    act(() => withHistory.button("Back")!.click());
-    expect(state.goBack).toHaveBeenCalledTimes(1);
-    expect(state.navigate).not.toHaveBeenCalled();
-  } finally {
-    await withHistory.dispose();
-  }
-
-  reset();
-  state.consumed = false;
   state.canGoBack = false;
-  const withoutHistory = await mount();
+  const ui = await mount();
   try {
-    act(() => withoutHistory.button("Back")!.click());
+    act(() => ui.button("Back")!.click());
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith("Connections");
     expect(state.goBack).not.toHaveBeenCalled();
   } finally {
-    await withoutHistory.dispose();
+    await ui.dispose();
   }
 });

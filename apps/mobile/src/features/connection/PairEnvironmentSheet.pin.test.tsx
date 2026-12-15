@@ -4,8 +4,8 @@
  * The sheet keeps one stable frame in every state:
  *
  * 1. Title and primary rows — the native sheet is titled "Add Mac", and when
- *    Wi-Fi pairing is available the three Find/Compare/Done step headers draw
- *    in that order as headers with their exact spoken labels.
+ *    Wi-Fi pairing is available the three Find/Compare/Done step rows draw in
+ *    that order, each with the header role.
  * 2. One primary action per state — an available Wi-Fi route offers exactly
  *    one primary ("Find nearby Macs"); a build with no pairing route offers
  *    none. A second primary, or a state with none where one is required,
@@ -15,9 +15,7 @@
  *    when it settles.
  * 4. A11y roles and labels of the key controls — the Find press is a button
  *    named by its text with a disabled state, and the step rows are headers.
- * 5. No centered-modal trap — every state keeps exactly one exit, and the
- *    native presentation is dismissible whenever no attempt owns it (it is
- *    held only while busy, with the exit still drawn).
+ * 5. No centered-modal trap — every state keeps exactly one exit.
  *
  * Already pinned elsewhere, so not repeated here (skipped):
  * - No text ingress, the unavailable copy, and the Android Close flow
@@ -26,6 +24,8 @@
  *   request shape (`PairEnvironmentSheet.test.tsx`).
  * - Step label text and state changes, the one local button, error copy and
  *   stale-completion ownership (`PairEnvironmentSheet.test.tsx`).
+ * - Dismissal held while an attempt runs and released after
+ *   (`PairEnvironmentSheet.test.tsx`).
  * - The Duo sheet's Close rail (`components/ui/Sheet.test.tsx`).
  */
 
@@ -54,7 +54,6 @@ const harness = vi.hoisted(() => ({
   },
   anchorTag: null as unknown,
   pending: undefined as Promise<unknown> | undefined,
-  sheetDismissDisabled: [] as Array<boolean | undefined>,
   headerTitles: [] as Array<string | undefined>,
 }));
 
@@ -81,7 +80,6 @@ afterEach(() => {
   harness.discovery.stop.mockReset();
   harness.anchorTag = null;
   harness.pending = undefined;
-  harness.sheetDismissDisabled.length = 0;
   harness.headerTitles.length = 0;
 });
 
@@ -266,10 +264,9 @@ vi.mock("../../native/ThemedScreenStack", () => ({
 }));
 
 vi.mock("react-native-screens", () => ({
-  FormSheet: (props: { children: ReactNode; isOpen: boolean; preventNativeDismiss?: boolean }) => {
-    harness.sheetDismissDisabled.push(props.preventNativeDismiss);
-    return <div data-open={props.isOpen}>{props.children}</div>;
-  },
+  FormSheet: (props: { children: ReactNode; isOpen: boolean }) => (
+    <div data-open={props.isOpen}>{props.children}</div>
+  ),
   ScreenStack: ({ children }: { children: ReactNode }) => <div data-stack>{children}</div>,
 }));
 
@@ -319,16 +316,13 @@ function setup() {
     [...container.querySelectorAll("button")].filter(
       (candidate) => candidate.getAttribute("aria-label") === "Scan AppShare Network QR",
     );
-  const stepHeaders = () =>
-    [...container.querySelectorAll('[role="header"][aria-label^="Step "]')].map((header) =>
-      header.getAttribute("aria-label"),
-    );
+  const steps = () => [...container.querySelectorAll('[aria-label^="Step "]')];
   return {
     container,
     exit,
     primary,
     scan,
-    stepHeaders,
+    steps,
     text: () => container.textContent ?? "",
     [Symbol.dispose]: () => act(() => root.unmount()),
   };
@@ -355,12 +349,11 @@ it("keeps the Add Mac title, one exit and exactly the state's primary action", (
   // An available Wi-Fi route: exactly one primary, still one exit.
   expect(local.primary()).toHaveLength(1);
   expect(local.exit()).toHaveLength(1);
-  // The rows are Find, Compare, Done, each a header with its spoken label.
-  expect(local.stepHeaders()).toEqual([
-    "Step 1 of 3: Find. Now.",
-    "Step 2 of 3: Compare. Next.",
-    "Step 3 of 3: Done. Next.",
-  ]);
+  // Every step row carries the header role (its label text is pinned by
+  // PairEnvironmentSheet.test.tsx).
+  const steps = local.steps();
+  expect(steps).toHaveLength(3);
+  for (const step of steps) expect(step.getAttribute("role")).toBe("header");
   // The primary is a real button, enabled while idle.
   const find = local.primary()[0]!;
   expect(find.getAttribute("role")).toBe("button");
@@ -392,11 +385,7 @@ it("keeps Find, Scan and the exit drawn but disabled while pairing runs", async 
   expect(sheet.exit()[0]!.disabled).toBe(true);
   expect(sheet.scan()).toHaveLength(harness.platform === "ios" ? 1 : 0);
   for (const scan of sheet.scan()) expect(scan.disabled).toBe(true);
-  // The native presentation is held only while busy, never undismissable
-  // without an exit drawn.
-  expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
 
   await act(async () => settle({ status: "cancelled" }));
   expect(sheet.primary()[0]!.disabled).toBe(false);
-  expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
 });
