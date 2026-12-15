@@ -255,6 +255,9 @@ export function MirrorStage(props: {
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const {
+    isReady: preferencesReady,
+    mirrorGatherOnMatch,
+    setMirrorGatherOnMatch,
     mirrorFrameRate,
     setMirrorFrameRate,
     mirrorMaxStreamLongEdge,
@@ -1106,6 +1109,30 @@ export function MirrorStage(props: {
     macNameRef.current = macName;
   });
 
+  const onlyDisplay =
+    session.control.phase === "active" &&
+    session.share?.phase === "sharing" &&
+    session.share.target === "screen" &&
+    session.share.displayId === session.sources.screen.currentDisplayId
+      ? session.sources.screen.onlyDisplay
+      : undefined;
+  // The session exposes onlyDisplay exclusively for an authorized Match. Spend the
+  // default once per route press, even if the Mac later restores its windows.
+  const gatherHandled = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply the saved default when the Mac first confirms Match control
+  useEffect(() => {
+    if (gatherHandled.current || onlyDisplay === undefined) return;
+    if (!onlyDisplay && !preferencesReady) return;
+    gatherHandled.current = true;
+    if (onlyDisplay || !mirrorGatherOnMatch) return;
+    const current = sessionRef.current;
+    void current.setOnlyDisplay(true).then((error) => {
+      if (error && sessionRef.current.control.presentationKey === current.control.presentationKey) {
+        setNotice(error);
+      }
+    });
+  }, [onlyDisplay, preferencesReady, mirrorGatherOnMatch]);
+
   // Leaving the route while this route owns a live session goes through the
   // same scoped Disconnect confirmation. The one navigation that follows a
   // successful owned disconnect is allowed without re-confirmation, even
@@ -1827,6 +1854,11 @@ export function MirrorStage(props: {
                 },
                 remembered: props.rememberedQuality,
               }}
+              gatherOnMatch={
+                preferencesReady && session.sources.screen.offered
+                  ? { value: mirrorGatherOnMatch, onChange: setMirrorGatherOnMatch }
+                  : null
+              }
               resolution={
                 session.share?.phase === "sharing" && session.share.target === "screen"
                   ? { value: mirrorMaxStreamLongEdge ?? 0, onChange: setMirrorMaxStreamLongEdge }
@@ -1837,6 +1869,25 @@ export function MirrorStage(props: {
                 disabled: session.share?.phase === "sharing" && session.share.target === "window",
                 onChange: setMirrorFrameRate,
               }}
+              audio={
+                session.sources.screen.mirrorAudio &&
+                session.share?.phase === "sharing" &&
+                session.share.target === "screen"
+                  ? {
+                      state: session.sources.screen.mirrorAudio,
+                      onChange: (feature, enabled) => {
+                        const revision = session.sources.screen.mirrorAudio?.revision;
+                        const current = () =>
+                          sessionRef.current.sources.screen.mirrorAudio?.revision === revision;
+                        if (!revision || !current() || !canDispatch()) return;
+                        setNotice(null);
+                        void session.setMirrorAudio(feature, enabled).then((error) => {
+                          if (error && current()) setNotice(error);
+                        });
+                      },
+                    }
+                  : undefined
+              }
               keys={{
                 open: keysOpen || keyboardVisible,
                 available: keyControl !== null,
@@ -1973,14 +2024,7 @@ export function MirrorStage(props: {
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               displayNotice={bannerText}
-              onlyDisplay={
-                session.control.phase === "active" &&
-                session.share?.phase === "sharing" &&
-                session.share.target === "screen" &&
-                session.share.displayId === session.sources.screen.currentDisplayId
-                  ? session.sources.screen.onlyDisplay
-                  : undefined
-              }
+              onlyDisplay={onlyDisplay}
               onOnlyDisplay={async (enabled: boolean) => {
                 const current = () =>
                   isOpeningLive() &&
@@ -1990,6 +2034,7 @@ export function MirrorStage(props: {
                 if (!canDispatch() || !current() || sessionRef.current.sources !== session.sources)
                   return;
                 setNotice(null);
+                gatherHandled.current = true;
                 const error = await session.setOnlyDisplay(enabled);
                 if (!current()) return;
                 if (error) setNotice(error);

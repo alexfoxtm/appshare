@@ -38,6 +38,7 @@ final class MirrorSession {
     var displayId: String?
     var displays: [MirrorMirrorGrant.Display] = []
     var onlyDisplay: Bool?
+    var mirrorAudio: MirrorAudio.Snapshot?
     var canControl = false
     var inputPaused = false
     var devicePicker = false
@@ -668,6 +669,8 @@ final class MirrorSession {
     transportTurn?.cancel()
     let owned = link
     link = nil
+    retireAudio()
+    audioSuspended = false
     wireTurn = nil
     offerWait?.timeout.cancel()
     offerWait = nil
@@ -859,6 +862,8 @@ final class MirrorSession {
 
   private func receive(_ inbound: MirrorInbound) {
     guard isCurrent(owner: inbound.owner) else { return }
+    if inbound.kind == .audio { audio?.sound(inbound.payload); return }
+    if inbound.kind == .hostSettings { audio?.settings(inbound.payload); return }
     if inbound.kind == .scopedFieldFocus {
       guard let lease = controlLease, !lease.singleWindow, focusKeyboardPermits(),
         windowList?.viewerModes?.mirror?.fieldTap == 1,
@@ -979,6 +984,94 @@ final class MirrorSession {
       && owner.selection?.current() == true
   }
 
+  private var audio: MirrorAudio?
+  private var audioSuspended = false
+  private var audioAppActive: @MainActor () -> Bool = { false }
+  var makeAudioDevice: () -> MirrorAudioDevice? = {
+    #if os(iOS)
+      MirrorAudioEngine()
+    #else
+      nil
+    #endif
+  }
+
+  private func retireAudio() {
+    let previous = audio
+    audio = nil
+    audioAppActive = { false }
+    previous?.stopAll()
+    if sources.mirrorAudio != nil { sources.mirrorAudio = nil }
+  }
+
+  private func refreshAudio() {
+    guard let picture = runningPicture, picture.windowId == nil, pendingShare == nil,
+      windowFocus == nil, let presentation = picturePresentation, presentation == viewCallbackOwner,
+      let focus = eligibleControlFocus, isCurrent(owner: picture.owner),
+      let list = windowList, let offer = list.mirrorAudio,
+      list.isDesktopActive, list.locked != true, list.offConsole != true,
+      list.viewerModes?.active == "mirror", list.viewerModes?.mirror?.names(picture) == true,
+      offer.version == 1, offer.scope == picture.scope,
+      MirrorMirrorGrant.isNonzeroUUID(offer.scope), offer.sound != .unavailable
+    else { retireAudio(); return }
+    if audio?.picture != picture || audio?.focus !== focus || audio?.presentation != presentation {
+      retireAudio()
+      guard let device = makeAudioDevice() else { return }
+      audio = MirrorAudio(session: self, picture: picture, presentation: presentation,
+        focus: focus, device: device)
+    }
+    audio?.reconcile(list, offer)
+  }
+
+  func audioChanged(_ source: MirrorAudio) {
+    guard audio === source, sources.mirrorAudio != source.snapshot else { return }
+    sources.mirrorAudio = source.snapshot
+  }
+
+  // Admission and focus are held by enqueueWrite at commit. Only the ordinary
+  // read path may reacquire those locks.
+  private func audioPresentationCurrent(_ source: MirrorAudio) -> Bool {
+    audio === source && !audioSuspended && audioAppActive()
+      && source.picture == runningPicture && pendingShare == nil
+      && picturePresentation == source.presentation && viewCallbackOwner == source.presentation
+      && registrationFocus === source.focus && canPresentControl?() == true
+  }
+
+  func audioCurrent(_ source: MirrorAudio) -> Bool {
+    audioPresentationCurrent(source) && source.focus.isActive && isCurrent(owner: source.picture.owner)
+  }
+
+  func setMirrorAudio(
+    owner: String, focus: MirrorRouteFocus, revision: String, feature: String, enabled: Bool,
+    isAppActive: @escaping @MainActor () -> Bool
+  ) async throws {
+    guard ownerToken == owner, let audio, audio.focus === focus, focus === eligibleControlFocus,
+      revision == audio.snapshot.revision else { throw MirrorModuleError.superseded }
+    guard let feature = MirrorAudio.Feature(rawValue: feature) else { throw MirrorModuleError.notOffered }
+    audioAppActive = isAppActive
+    try await audio.set(feature, enabled: enabled)
+  }
+
+  func writeAudio(
+    _ source: MirrorAudio, kind: MirrorWireKind, payload: Data, allowed: @escaping () -> Bool,
+    committed: @escaping () -> Void, failed: @escaping () -> Void
+  ) {
+    guard audioCurrent(source) else { failed(); return }
+    enqueueWrite(kind, payload: payload, focus: source.focus, isAppActive: audioAppActive,
+      authorize: { session, committing in
+        guard session.audioPresentationCurrent(source), allowed() else { return false }
+        if committing { committed() }
+        return true
+      }, onRejected: { _ in failed() }, onFailure: { _ in failed() })
+  }
+
+  // End messages contain only the retiring request, never samples. They can
+  // still withdraw it after a blur, but cannot cross a connection replacement.
+  func endAudio(_ source: MirrorAudio, kind: MirrorWireKind, payload: Data) {
+    let owner = source.picture.owner
+    guard link != nil, isCurrent(owner: owner) else { return }
+    enqueueWrite(kind, payload: payload, authorize: { session, _ in session.ownerIsCurrent(owner) })
+  }
+
   private var onlyDisplay: Bool? {
     guard let lease = controlLease, !lease.singleWindow,
       lease.display == MirrorMirrorGrant.virtualDisplayID,
@@ -994,6 +1087,7 @@ final class MirrorSession {
       return
     }
     let eligibility = mirrorEligibility(windowList)
+    refreshAudio()
     refreshControlRevision()
     let control = controlPhase
     let keyboard = control == .active && controlKeyboard
@@ -1002,6 +1096,7 @@ final class MirrorSession {
       screenOffered: eligibility.share == .viewerMode, displayId: eligibility.displayId,
       displays: eligibility.displays,
       onlyDisplay: control == .active ? onlyDisplay : nil,
+      mirrorAudio: audio?.snapshot,
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
@@ -1437,6 +1532,7 @@ final class MirrorSession {
       id: id, generation: shareGeneration, request: request,
       deadline: deadline, continuation: continuation, timeout: timeout, focus: focus,
       isAppActive: isAppActive)
+    retireAudio()
     if window { sources = Sources() }
     else if sources.devicePicker { sources.devicePicker = false }
     if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
@@ -1648,6 +1744,7 @@ final class MirrorSession {
       let id = frameId
       frameId += 1
       runningPicture = grant
+      audioSuspended = false
       pictureSequence = sequence
       lastFrame = (id, size, target)
       settleShare(nil)
@@ -2520,6 +2617,8 @@ final class MirrorSession {
   func pauseControlForPictureLoss(owner: Int) {
     guard !controlPausedForPictureLoss else { return }
     guard isCurrent(owner: owner) else { return }
+    audioSuspended = true
+    audio?.suspend()
     guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
     else { return }
     controlPausedForPictureLoss = true
@@ -2534,6 +2633,9 @@ final class MirrorSession {
   /// otherwise the caller keeps the pause and nothing arms.
   @discardableResult
   func resumeControlAfterPictureLoss(owner: Int, grant: PictureGrant) -> Bool {
+    if isCurrent(owner: owner), pictureForAdmittedOwner(owner) == grant {
+      audioSuspended = false
+    }
     guard controlPausedForPictureLoss else { return true }
     guard isCurrent(owner: owner), pictureForAdmittedOwner(owner) == grant,
       let lease = controlLease, lease.picture == grant,
@@ -3091,11 +3193,13 @@ final class MirrorSession {
   private func publishControlChange() {
     refreshInputMode()
     refreshControlRevision()
+    refreshAudio()
     let state = controlPhase.sourceState
     let confirmedOnlyDisplay = state == "active" ? onlyDisplay : nil
     let keyboard = state == "active" && controlKeyboard
       && keyboardPresentation == viewCallbackOwner
     guard sources.controlState != state || sources.controlKeyboard != keyboard
+      || sources.mirrorAudio != audio?.snapshot
       || sources.controlRevision != controlRevision || sources.onlyDisplay != confirmedOnlyDisplay
     else { return }
     var next = sources
@@ -3103,6 +3207,7 @@ final class MirrorSession {
     next.controlKeyboard = keyboard
     next.controlRevision = controlRevision
     next.onlyDisplay = confirmedOnlyDisplay
+    next.mirrorAudio = audio?.snapshot
     sources = next
     onControlChanged?()
   }

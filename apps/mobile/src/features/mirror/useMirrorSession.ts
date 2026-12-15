@@ -21,6 +21,7 @@ import {
   isRouteControlAvailable,
   type ConnectionState,
   type ControlState,
+  type MirrorAudioFeature,
   type MirrorInputMode,
   type HostSettings,
   type MirrorStartOutcome,
@@ -374,7 +375,17 @@ function isControlState(value: unknown): value is ControlState {
   return value === "available" || value === "pending" || value === "active";
 }
 
-/** Strip control consent and all state scoped to the grant. */
+function isAudioState(value: unknown): boolean {
+  return value === "off" || value === "pending" || value === "on" || value === "denied";
+}
+
+function withoutMirrorAudio(sources: Sources): Sources {
+  return sources.screen.mirrorAudio === undefined
+    ? sources
+    : { ...sources, screen: { ...sources.screen, mirrorAudio: undefined } };
+}
+
+/** An audio permission prompt can retire input consent without ending the picture. */
 function withoutControlConsent(sources: Sources): Sources {
   if (
     sources.screen.controlState === undefined &&
@@ -575,6 +586,7 @@ export function useMirrorSession(
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
   const onlyDisplayOpRef = useRef(0);
+  const audioOps = useRef({ sound: 0, mic: 0 });
   /** The one keyboard call in flight, readable without a stale render. */
   const keyboardInFlightRef = useRef<number | null>(null);
   /** Fences quality settlements: a connection change retires the old change. */
@@ -617,11 +629,14 @@ export function useMirrorSession(
     setKeyboardBusy(false);
   }, []);
 
-  /** Remove a consent the live route can no longer trust from the drawn sources. */
-  const clearControlConsent = useCallback(() => {
+  /** A retired picture loses both its input grant and its audio offer. */
+  const clearPictureConsent = useCallback(() => {
+    const raw = rawSourcesRef.current;
+    if (raw) rawSourcesRef.current = withoutMirrorAudio(withoutControlConsent(raw));
     const current = sourcesRef.current;
-    if (current?.screen.controlState === undefined) return;
-    const next = withoutControlConsent(current);
+    if (!current) return;
+    const next = withoutMirrorAudio(withoutControlConsent(current));
+    if (next === current) return;
     sourcesRef.current = next;
     setSnapshot((prev) => (prev.sources === current ? { ...prev, sources: next } : prev));
   }, []);
@@ -739,7 +754,7 @@ export function useMirrorSession(
     // A withdrawn route owns no consent UI: pending asks, stops and the
     // keyboard intent all die with it, before any asynchronous teardown.
     retireControl();
-    clearControlConsent();
+    clearPictureConsent();
     pendingRetryRef.current = null;
     feedbackRef.current = null;
     genRef.current += 1;
@@ -749,7 +764,7 @@ export function useMirrorSession(
     const attempt = attemptRef.current;
     attemptRef.current = null;
     if (attempt !== null) releaseAttempt(attempt);
-  }, [retireShare, retireDirect, retireControl, clearControlConsent, diagnosis]);
+  }, [retireShare, retireDirect, retireControl, clearPictureConsent, diagnosis]);
 
   const retire = useCallback(() => {
     retireRouteFocus();
@@ -893,7 +908,7 @@ export function useMirrorSession(
         // reconnect or replacement retires the ask, the keyboard intent and
         // the drawn consent before a later event can reuse the old screen.
         retireControl();
-        clearControlConsent();
+        clearPictureConsent();
         rawSourcesRef.current = null;
       }
       if (connection.phase !== "connected" && sourcesRef.current?.window.devicePicker) {
@@ -908,15 +923,7 @@ export function useMirrorSession(
      * unmatched display, a closed link or a value outside the three literals
      * carries none.
      */
-    const consentLive = (candidate: Sources): boolean => {
-      const consent = candidate.screen.controlState;
-      if (!isControlState(consent) || !isControlRevision(candidate.screen.controlRevision))
-        return false;
-      if (
-        candidate.screen.controlKeyboard !== undefined &&
-        typeof candidate.screen.controlKeyboard !== "boolean"
-      )
-        return false;
+    const pictureLive = (candidate: Sources): boolean => {
       if (candidate.window.offered || candidate.siblings.length !== 0) return false;
       if (candidate.unavailable !== undefined) return false;
       // A window projection and a display offer never describe one consent.
@@ -948,7 +955,7 @@ export function useMirrorSession(
           token === windowChoice.current &&
           token.owner === attemptRef.current &&
           token.gen === genRef.current &&
-          consent === "active" &&
+          candidate.screen.controlState === "active" &&
           !candidate.screen.offered &&
           candidate.screen.displays.length === 0 &&
           display === undefined &&
@@ -969,6 +976,25 @@ export function useMirrorSession(
       }
       return getOptionalAppShareMirrorView() !== null;
     };
+    const consentLive = (candidate: Sources) =>
+      isControlState(candidate.screen.controlState) &&
+      isControlRevision(candidate.screen.controlRevision) &&
+      (candidate.screen.controlKeyboard === undefined ||
+        typeof candidate.screen.controlKeyboard === "boolean") &&
+      pictureLive(candidate);
+    const audioLive = (candidate: Sources) => {
+      const audio = candidate.screen.mirrorAudio;
+      const share = shareStateRef.current;
+      return (
+        typeof audio?.revision === "string" &&
+        audio.revision.trim() !== "" &&
+        isAudioState(audio.sound) &&
+        (audio.mic === "unavailable" || isAudioState(audio.mic)) &&
+        share?.phase === "sharing" &&
+        share.target === "screen" &&
+        pictureLive(candidate)
+      );
+    };
     const samePresentationTarget = (presentation: ControlPresentation, candidate: Sources) =>
       presentation.owner === ownerOf(connectionRef.current) &&
       presentation.owner === attemptRef.current &&
@@ -982,6 +1008,9 @@ export function useMirrorSession(
     const acceptSources = (incoming: Sources) => {
       // Check the original projection before discarding any malformed window data.
       let sources = consentLive(incoming) ? incoming : withoutControlConsent(incoming);
+      if (sources.screen.mirrorAudio !== undefined && !audioLive(incoming)) {
+        sources = withoutMirrorAudio(sources);
+      }
       const share = shareStateRef.current;
       if (
         sources.screen.onlyDisplay !== undefined &&
@@ -1048,14 +1077,13 @@ export function useMirrorSession(
         unavailableNotice: unavailableLine(admitted),
       }));
     };
-    // Native can publish the keyboard state before the picture event or the window getter.
+    // Native can publish audio or keyboard state before the picture event.
     const reconcilePicture = () => {
       const raw = rawSourcesRef.current;
       if (
         raw !== null &&
-        raw.screen.controlState !== undefined &&
-        sourcesRef.current?.screen.controlState === undefined &&
-        consentLive(raw)
+        ((sourcesRef.current?.screen.controlState === undefined && consentLive(raw)) ||
+          (sourcesRef.current?.screen.mirrorAudio === undefined && audioLive(raw)))
       ) {
         acceptSources(raw);
       }
@@ -1088,7 +1116,7 @@ export function useMirrorSession(
         if (shouldInvalidatePending(connectionRef.current, connection, macId) || leftConnected) {
           genRef.current += 1;
           retireControl();
-          clearControlConsent();
+          clearPictureConsent();
           rawSourcesRef.current = null;
           // Quality belongs to the connection: a replacement or reconnect
           // starts from the Mac's own next kind 16, and an old change never
@@ -1199,20 +1227,14 @@ export function useMirrorSession(
             // A new picture or display is a new presentation: never rebind the
             // consent drawn over the old one, nor re-admit it from the raw offer.
             retireControl();
-            clearControlConsent();
-            if (rawSourcesRef.current !== null) {
-              rawSourcesRef.current = withoutControlConsent(rawSourcesRef.current);
-            }
+            clearPictureConsent();
           }
           if (!replacedPresentation) reconcilePicture();
         } else {
           // No live whole-display picture: an ask, stop or keyboard intent has
           // nothing left to address, and a stale consent must not be redrawn.
           retireControl();
-          clearControlConsent();
-          if (rawSourcesRef.current !== null) {
-            rawSourcesRef.current = withoutControlConsent(rawSourcesRef.current);
-          }
+          clearPictureConsent();
         }
         if (share.phase === "none" || share.phase === "ended") {
           const attempt = directAttemptRef.current;
@@ -1404,7 +1426,7 @@ export function useMirrorSession(
     diagnosis,
     retireRouteFocus,
     retireControl,
-    clearControlConsent,
+    clearPictureConsent,
   ]);
 
   const renderedOwner = ownerOf(snapshot.connection);
@@ -1871,7 +1893,7 @@ export function useMirrorSession(
       // A teardown owns no consent: drop the ask, stop and keyboard intent
       // before the native disconnect can race their settlements.
       retireControl();
-      clearControlConsent();
+      clearPictureConsent();
       if (macWindowRef.current) retireShare();
       else silenceShare();
       setDisconnecting(true);
@@ -1894,7 +1916,7 @@ export function useMirrorSession(
       isActionCurrent,
       macId,
       retireControl,
-      clearControlConsent,
+      clearPictureConsent,
       retireDirect,
       retireShare,
       silenceShare,
@@ -2209,7 +2231,7 @@ export function useMirrorSession(
     sameControlPresentation(controlRequest.presentation, controlPresentation)
       ? controlRequest.kind
       : null;
-  const viewerEligible =
+  const pictureEligible =
     active &&
     !acting &&
     !disconnecting &&
@@ -2237,8 +2259,8 @@ export function useMirrorSession(
       snapshot.sources?.screen.currentDisplayId === snapshot.share.displayId) &&
     snapshot.connection?.phase === "connected" &&
     isConnectionActionable(snapshot.connection, macId) &&
-    getOptionalAppShareMirrorView() !== null &&
-    isRouteControlAvailable();
+    getOptionalAppShareMirrorView() !== null;
+  const viewerEligible = pictureEligible && isRouteControlAvailable();
   const controlEligible = viewerEligible && controlPresentation !== null;
   const controlPhase: MirrorControlPhase = !controlEligible
     ? "unavailable"
@@ -2344,6 +2366,55 @@ export function useMirrorSession(
     disconnecting,
     controlStopping: controlAttemptRef.current?.kind === "stop",
   });
+
+  const setMirrorAudio = async (
+    feature: MirrorAudioFeature,
+    enabled: boolean,
+  ): Promise<string | null> => {
+    const audio = shownSources?.screen.mirrorAudio;
+    if (
+      !pictureEligible ||
+      snapshot.share.target !== "screen" ||
+      !audio ||
+      (feature !== "sound" && feature !== "mic") ||
+      typeof enabled !== "boolean" ||
+      audio[feature] === "unavailable" ||
+      (audio[feature] === "pending" && enabled)
+    )
+      return null;
+    const current = () => {
+      const live = sourcesRef.current?.screen.mirrorAudio;
+      const connection = connectionRef.current;
+      return (
+        mayAct() &&
+        !teardownRef.current &&
+        shareRef.current === null &&
+        viewerGeneration === genRef.current &&
+        renderedOwner === attemptRef.current &&
+        renderedFocus === routeFocusRef.current &&
+        connection?.phase === "connected" &&
+        ownerOf(connection) === renderedOwner &&
+        isConnectionActionable(connection, macId) &&
+        shareKeyOf(shareStateRef.current) === shareKeyOf(snapshot.share) &&
+        live?.revision === audio.revision &&
+        live[feature] === audio[feature]
+      );
+    };
+    if (!current()) return null;
+    const op = ++audioOps.current[feature];
+    try {
+      await getAppShareMirror().setMirrorAudio(
+        renderedOwner,
+        renderedFocus,
+        audio.revision,
+        feature,
+        enabled,
+      );
+      return null;
+    } catch (value) {
+      return op === audioOps.current[feature] && current() ? toMessage(value) : null;
+    }
+  };
 
   const setOnlyDisplay = async (enabled: boolean): Promise<string | null> => {
     const presentation = controlPresentation;
@@ -2483,6 +2554,7 @@ export function useMirrorSession(
     shareRoute,
     selectDisplay,
     setOnlyDisplay,
+    setMirrorAudio,
     requestWindowChoices,
     stopAndDisconnect,
     generation: genRef.current,

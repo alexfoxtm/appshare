@@ -135,6 +135,7 @@ session_sources() {
     HomeTerminalWire.swift \
     MirrorRemoteLiveness.swift \
     MirrorLiveTransport.swift \
+    MirrorAudio.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
     MirrorFocusPolicy.swift \

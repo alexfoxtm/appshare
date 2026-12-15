@@ -4,6 +4,8 @@ import { View } from "react-native";
 
 import type {
   HostSettings,
+  MirrorAudio,
+  MirrorAudioFeature,
   MirrorInputMode,
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
@@ -53,6 +55,10 @@ export function MirrorOverflowMenu(props: {
     readonly changeField?: (field: QualityField, value: number | null) => void;
     readonly remembered?: MirrorQualityMemory;
   } | null;
+  readonly gatherOnMatch?: {
+    readonly value: boolean;
+    readonly onChange: (enabled: boolean) => void;
+  } | null;
   readonly resolution?:
     | {
         readonly value: MirrorMaxStreamLongEdge;
@@ -64,6 +70,10 @@ export function MirrorOverflowMenu(props: {
     readonly disabled: boolean;
     readonly onChange: (value: "auto" | 30 | 60 | 120) => void;
   } | null;
+  readonly audio?: {
+    readonly state: MirrorAudio;
+    readonly onChange: (feature: MirrorAudioFeature, enabled: boolean) => void;
+  };
   readonly keys?: {
     readonly open: boolean;
     readonly available: boolean;
@@ -138,6 +148,15 @@ export function MirrorOverflowMenu(props: {
               onSelect={(value) => props.frameRate?.onChange(value)}
             />
           ) : null}
+          {props.gatherOnMatch ? (
+            <MirrorMenuRow
+              icon="macwindow"
+              title={gt`Gather windows on Match`}
+              value={props.gatherOnMatch.value ? gt`On` : gt`Off`}
+              checked={props.gatherOnMatch.value}
+              onPress={() => props.gatherOnMatch?.onChange(!props.gatherOnMatch.value)}
+            />
+          ) : null}
           {props.resolution ? (
             <MirrorMenuChoiceRow
               icon="desktopcomputer"
@@ -184,6 +203,34 @@ export function MirrorOverflowMenu(props: {
               }}
             />
           ) : null}
+          {props.audio
+            ? (["sound", "mic"] as const).map((feature) => {
+                const audio = props.audio!;
+                const status = audio.state[feature];
+                const active = status === "on" || status === "pending";
+                return (
+                  <MirrorMenuRow
+                    key={feature}
+                    icon={feature === "sound" ? "speaker.wave.2" : "mic"}
+                    title={feature === "sound" ? gt`Mac audio` : gt`Phone mic for Codex`}
+                    value={
+                      status === "pending"
+                        ? gt`Cancel request`
+                        : status === "denied"
+                          ? gt`Try again`
+                          : status === "unavailable"
+                            ? gt`Unavailable`
+                            : active
+                              ? gt`On`
+                              : gt`Off`
+                    }
+                    disabled={status === "unavailable"}
+                    checked={status === "on"}
+                    onPress={() => audio.onChange(feature, !active)}
+                  />
+                );
+              })
+            : null}
           {props.keys ? (
             <MirrorMenuRow
               icon="keyboard"

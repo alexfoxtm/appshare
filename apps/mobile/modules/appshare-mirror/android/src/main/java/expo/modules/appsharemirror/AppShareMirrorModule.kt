@@ -1,6 +1,9 @@
 package expo.modules.appsharemirror
 
+import android.Manifest
 import android.os.Handler
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import android.os.Looper
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.bridge.WindowFocusChangeListener
@@ -172,6 +175,18 @@ class AppShareMirrorModule : Module() {
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
       session.stopControlRoute(token, focus, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("setMirrorAudio").Coroutine {
+        token: String, focusId: String, revision: String, feature: String, enabled: Boolean ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.setMirrorAudio(token, focus, revision, feature, enabled) {
+        val permissions = appContext.permissions ?: throw MirrorModuleError("notOffered", "Microphone unavailable.")
+        suspendCancellableCoroutine { result ->
+          permissions.askForPermissions({ result.resume(Unit) }, Manifest.permission.RECORD_AUDIO)
+        }
+      }
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("setOnlyDisplay").Coroutine { token: String, focusId: String, revision: String, enabled: Boolean ->
@@ -626,6 +641,9 @@ class AppShareMirrorModule : Module() {
       }
       put("controlKeyboard", sources.controlKeyboard)
       sources.onlyDisplay?.let { put("onlyDisplay", it) }
+      sources.mirrorAudio?.let { audio ->
+        put("mirrorAudio", mapOf("revision" to audio.revision, "sound" to audio.sound, "mic" to audio.mic))
+      }
       sources.displayId?.let { put("currentDisplayId", it) }
     }
     return buildMap {

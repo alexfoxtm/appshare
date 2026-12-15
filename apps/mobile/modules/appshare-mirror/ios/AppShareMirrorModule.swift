@@ -344,6 +344,26 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("setMirrorAudio") {
+      (owner: String, focusId: String, revision: String, feature: String, enabled: Bool, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.setMirrorAudio(
+            owner: owner, focus: focus, revision: revision, feature: feature, enabled: enabled,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("notOffered", MirrorModuleError.notOffered.message)
+        }
+      }
+    }
+
     AsyncFunction("setOnlyDisplay") {
       (owner: String, focusId: String, revision: String, enabled: Bool, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
@@ -723,6 +743,11 @@ public final class AppShareMirrorModule: Module {
     ]
     if let displayId = sources.displayId { screen["currentDisplayId"] = displayId }
     if let onlyDisplay = sources.onlyDisplay { screen["onlyDisplay"] = onlyDisplay }
+    if let audio = sources.mirrorAudio {
+      screen["mirrorAudio"] = [
+        "revision": audio.revision, "sound": audio.sound.rawValue, "mic": audio.mic.rawValue,
+      ]
+    }
     if let control = sources.controlState {
       screen["controlState"] = control
       if let revision = sources.controlRevision { screen["controlRevision"] = revision }

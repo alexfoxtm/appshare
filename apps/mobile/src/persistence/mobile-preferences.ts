@@ -162,6 +162,7 @@ export interface Preferences {
   readonly darkThemeId?: MobileThemeId;
   readonly themeMode?: MobileThemeMode;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
+  readonly mirrorGatherOnMatch?: boolean;
   /** Mirror stream cap; unset means Auto, which follows the display. */
   readonly mirrorFrameRate?: MirrorFrameRate;
   readonly mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
@@ -290,6 +291,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
+    mirrorGatherOnMatch?: boolean;
     mirrorFrameRate?: MirrorFrameRate;
     mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
     baseFontSize?: number;
@@ -401,6 +403,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
+  }
+  if (typeof parsed.mirrorGatherOnMatch === "boolean") {
+    preferences.mirrorGatherOnMatch = parsed.mirrorGatherOnMatch;
   }
   if (isMirrorFrameRate(parsed.mirrorFrameRate)) {
     preferences.mirrorFrameRate = parsed.mirrorFrameRate;

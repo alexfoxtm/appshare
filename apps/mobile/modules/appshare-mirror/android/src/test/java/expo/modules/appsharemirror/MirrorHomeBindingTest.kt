@@ -1364,6 +1364,149 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun primaryAudioNeedsItsOwnGrantAndMicWaitsForInUse() = onMain {
+    Peer().use { peer ->
+      val packets = windowPackets.first()
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      val played = CompletableDeferred<Int>()
+      val captures = AtomicInteger()
+      val stopped = CompletableDeferred<Unit>()
+      var permission = false
+      session.audioDevice = object : MirrorAudioDevice {
+        override fun permitted() = permission
+        override fun acquire(interrupted: () -> Unit) = AutoCloseable {}
+        override suspend fun play(
+          scope: String, id: String, data: kotlinx.coroutines.channels.ReceiveChannel<ByteArray>, current: () -> Boolean,
+        ) {
+          val format = requireNotNull(MirrorAudioWire.soundFormat(data.receive(), scope, id))
+          val frame = MirrorAudioWire.soundPackets(data.receive())
+          if (current() && frame.epoch == format.epoch) played.complete(frame.packets.single().size)
+          kotlinx.coroutines.awaitCancellation()
+        }
+        override suspend fun record(current: () -> Boolean, send: suspend (ByteArray, Double) -> Unit) {
+          try {
+            if (current()) captures.incrementAndGet()
+            send(ByteArray(960), 1234.5)
+            kotlinx.coroutines.awaitCancellation()
+          } finally { stopped.complete(Unit) }
+        }
+      }
+      val scope = packets.scope
+      fun catalog(sound: String? = null, mic: String? = null) {
+        val audio = JSONObject().put("version", 1).put("scope", scope)
+          .put("sound", if (sound == null) "off" else "on").put("soundRequest", sound)
+          .put("mic", if (mic == null) "off" else "on").put("micRequest", mic)
+        val body = JSONObject("""
+          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+           "viewerModes":{"generation":"${packets.waitingId}","offered":["mirror"],"active":"mirror",
+           "mirror":{"display":"${packets.fresh}","displays":[{"id":"${packets.fresh}","name":"Screen"}],
+           "pictureScope":"$scope","canControl":false}}}
+        """).put("mirrorAudio", audio)
+        if (sound != null) body.put("scopedAudio", scope)
+        if (mic != null) body.put("microphone", 1).put("scopedMic", mic)
+        peer.send(2, body.toString().toByteArray())
+      }
+      suspend fun barrier() {
+        peer.send(1, byteArrayOf(1))
+        viewer.sink.submitted.receive()
+      }
+      suspend fun read(kind: Int) = withContext(Dispatchers.IO) { peer.read(kind) }
+      suspend fun microphone(id: String): ByteArray {
+        val (time, bytes) = withContext(Dispatchers.IO) { peer.raw(48) }
+        assertEquals(id, bytes.decodeToString(0, 36))
+        assertTrue(time > 0)
+        if (bytes[36].toInt() == 2) assertEquals(1234.5, time, 0.0)
+        return bytes.copyOfRange(36, bytes.size)
+      }
+      try {
+        viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+        read(216)
+        catalog()
+        barrier()
+        val sink = viewer.sink
+        val observer = requireNotNull(sink.onRendered)
+        observer.deliver(MirrorRendered(
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+        ) { true })
+        start.await()
+        val notice = viewer.notice.await()
+        val surface = notice.presentation
+        surface.visible = true
+        surface.focused = true
+        surface.displayedFrameId = notice.frameId
+        surface.displayedReadiness = notice.readiness
+        session.pictureDisplayed(surface, notice.frameId)
+        settle()
+        assertNull(session.controlLease)
+        val status = requireNotNull(session.sources.mirrorAudio)
+        assertEquals("off", status.sound)
+        assertEquals("off", status.mic)
+        assertFalse(status.revision == scope)
+        suspend fun set(feature: String, enabled: Boolean, allow: Boolean = true) =
+          session.setMirrorAudio(viewer.owner, viewer.focus, status.revision, feature, enabled) { permission = allow }
+        val permissionReply = CompletableDeferred<Unit>()
+        val enable = async(start = CoroutineStart.UNDISPATCHED) {
+          expectError("superseded") {
+            session.setMirrorAudio(viewer.owner, viewer.focus, status.revision, "mic", true) {
+              permissionReply.await()
+              permission = true
+            }
+          }
+        }
+        assertEquals("pending", session.sources.mirrorAudio?.mic)
+        set("mic", false)
+        permissionReply.complete(Unit)
+        enable.await()
+        assertEquals("off", session.sources.mirrorAudio?.mic)
+        permission = false
+        expectError("denied") { set("mic", true, allow = false) }
+        assertEquals("denied", session.sources.mirrorAudio?.mic)
+        assertEquals(0, captures.get())
+        set("sound", true)
+        val sound = read(223).getString("request")
+        catalog(sound)
+        assertPacket("""{"grant":"$scope","subscription":"$sound","listen":true}""", read(204))
+        val format = """{"grant":"$scope","subscription":"$sound","source":"desktop","codec":"aac-eld","sampleRate":48000,"channels":2,"epoch":1,"framesPerPacket":480,"primingFrames":0,"cookie":"+OZQAA=="}"""
+        peer.send(43, byteArrayOf(1) + format.toByteArray())
+        peer.send(43, byteArrayOf(2,0,1,0,0,0,0,1,1,0,1,42))
+        assertEquals(1, played.await())
+        set("mic", true)
+        val mic = read(223).getString("request")
+        assertFalse(mic == sound)
+        catalog(sound, mic)
+        assertTrue(microphone(mic).contentEquals(byteArrayOf(1) + """{"claim":true}""".toByteArray()))
+        fun state(value: String) = peer.send(16,
+          """{"scopedMic":"$mic","microphone":{"state":"$value","codecs":["pcm-s16le"]}}""".toByteArray())
+        state("idle")
+        barrier()
+        assertEquals(0, captures.get())
+        state("inUse")
+        val config = JSONObject(microphone(mic).decodeToString(1))
+        assertEquals("pcm-s16le", config.getString("codec"))
+        assertEquals(48000, config.getInt("sampleRate"))
+        assertEquals(960, MirrorAudioWire.soundPackets(microphone(mic)).packets.single().size)
+        assertEquals(1, captures.get())
+        state("idle")
+        stopped.await()
+        set("sound", false)
+        assertPacket("""{"grant":"$scope","subscription":"$sound","listen":false}""", read(204))
+        assertPacket("""{"scope":"$scope","request":"$sound","feature":"sound","enabled":false}""", read(223))
+        surface.focused = false
+        session.presentationStateChanged(surface)
+        assertTrue(microphone(mic).contentEquals(byteArrayOf(3)))
+        assertPacket("""{"scope":"$scope","request":"$mic","feature":"mic","enabled":false}""", read(223))
+        state("inUse")
+        barrier()
+        assertNull(session.sources.mirrorAudio)
+        assertEquals(1, captures.get())
+      } finally { session.disconnect() }
+    }
+  }
+
   private suspend fun CoroutineScope.requestWindow(
     viewer: WindowViewer, peer: Peer, packets: WindowPackets, waiting: Boolean = true,
   ): Deferred<Result<Unit>> {
@@ -1724,13 +1867,15 @@ class MirrorHomeBindingTest {
       input = DataInputStream(host.getInputStream())
     }
 
-    fun read(kind: Int): JSONObject {
+    fun read(kind: Int): JSONObject = JSONObject(raw(kind).second.toString(Charsets.UTF_8))
+
+    fun raw(kind: Int): Pair<Double, ByteArray> {
       val header = ByteArray(14)
       input.readFully(header)
       assertEquals(kind, header[0].toInt() and 255)
       val payload = ByteArray(ByteBuffer.wrap(header).getInt(10))
       input.readFully(payload)
-      return JSONObject(payload.toString(Charsets.UTF_8))
+      return ByteBuffer.wrap(header).getDouble(1) to payload
     }
 
     fun send(kind: Int, bytes: ByteArray) {

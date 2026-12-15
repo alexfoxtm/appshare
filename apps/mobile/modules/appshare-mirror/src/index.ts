@@ -40,6 +40,7 @@ export type {
   HostSettings,
   Mac,
   MacId,
+  MirrorAudio,
   MirrorError,
   Point,
   QualityChange,
@@ -56,6 +57,7 @@ export type {
 } from "./types.ts";
 
 export type ShareTarget = "screen" | "window";
+export type MirrorAudioFeature = "sound" | "mic";
 
 /**
  * How touches become Mac input. Direct Touch maps the finger itself and is
@@ -143,6 +145,13 @@ export type AppShareMirrorModule = {
     owner: string,
     focusID: string,
     revision: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  setMirrorAudio: (
+    owner: string,
+    focusId: string,
+    revision: string,
+    feature: MirrorAudioFeature,
     enabled: boolean,
   ) => Promise<void>;
   /** Show or hide the native keyboard while the exact grant is active. */
@@ -325,6 +334,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("stopRouteControl", [owner, focus, revision]),
     setOnlyDisplay: (owner, focusID, revision, enabled) =>
       invoke("setOnlyDisplay", [owner, focusID, revision, enabled]),
+    setMirrorAudio: (owner, focusId, revision, feature, enabled) =>
+      invoke("setMirrorAudio", [owner, focusId, revision, feature, enabled]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
     sendRouteKey: (owner, focus, hidUsage, modifiers, revision) =>

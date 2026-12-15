@@ -325,11 +325,16 @@ private class MirrorLiveSocket(
   }
 
   suspend fun sendHello(payload: ByteArray, deadline: Long) {
-    write(MirrorWireKind.HELLO, payload, deadline) { true }
+    write(MirrorWireKind.HELLO, payload, deadline, { true })
   }
 
   override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
     sendBefore(kind, payload, deadlineAfter(writeTimeoutMillis), authorize)
+  }
+
+  override suspend fun sendMic(payload: ByteArray, sampleTime: Double, authorize: suspend () -> Boolean) {
+    require(channel == MirrorLiveChannel.MIRROR)
+    write(MirrorWireKind.MICROPHONE, payload, deadlineAfter(writeTimeoutMillis), authorize, sampleTime)
   }
 
   override suspend fun sendBefore(
@@ -349,13 +354,14 @@ private class MirrorLiveSocket(
 
   private suspend fun write(
     kind: MirrorWireKind, payload: ByteArray?, deadline: Long, authorize: suspend () -> Boolean,
+    sampleTime: Double = 0.0,
   ) {
     currentCoroutineContext().ensureActive()
     if (stopped) throw IOException("Mirror connection closed")
     val length = payload?.size ?: 0
     require(length <= MAX_CLIENT_PAYLOAD)
     val packet = ByteBuffer.allocate(HEADER_LENGTH + length)
-      .put(kind.value.toByte()).putLong(0).put(0).putInt(length)
+      .put(kind.value.toByte()).putDouble(sampleTime).put(0).putInt(length)
     if (payload != null) packet.put(payload)
 
     val result = CompletableDeferred<Unit>()
@@ -543,6 +549,12 @@ private class MirrorLiveSocket(
 
       val kind = when (first) {
         MirrorWireKind.WINDOW_LIST.value -> MirrorWireKind.WINDOW_LIST
+        MirrorWireKind.AUDIO.value -> MirrorWireKind.AUDIO.takeIf {
+          channel == MirrorLiveChannel.MIRROR && length <= MirrorAudioWire.MAX_SOUND_BYTES
+        }
+        MirrorWireKind.HOST_SETTINGS.value -> MirrorWireKind.HOST_SETTINGS.takeIf {
+          channel == MirrorLiveChannel.MIRROR && length <= 65536
+        }
         MirrorWireKind.SCOPED_FIELD_FOCUS.value -> MirrorWireKind.SCOPED_FIELD_FOCUS.takeIf {
           channel == MirrorLiveChannel.MIRROR && length <= MirrorFieldFocus.MAX_BYTES
         }

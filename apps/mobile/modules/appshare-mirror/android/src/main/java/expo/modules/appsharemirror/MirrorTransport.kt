@@ -33,6 +33,10 @@ enum class MirrorWireKind(val value: Int) {
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
   SCOPED_FIELD_FOCUS(207), // in: Mac reply to a tagged desktop tap
+  AUDIO(43), // in: scoped desktop AAC-ELD
+  MICROPHONE(48), // out: scoped mic claim, PCM and end
+  AUDIO_LISTEN(204),
+  MIRROR_AUDIO(223),
   WINDOW_PICKER(202), // out: ask for / choose from the window list
   VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
   TERMINAL(210), // in/out: Mac Terminal attachment on the dedicated channel
@@ -123,6 +127,7 @@ data class MirrorWindowList(
   val active: MirrorActiveSource? = null,
   /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
   val hostVersion: String? = null,
+  val mirrorAudio: MirrorAudioOffer? = null,
 )
 
 sealed interface MirrorSingleWindow {
@@ -237,6 +242,7 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   val active = parseActiveSource(root)
   MirrorWindowList(
     macName = root.strictString("macName"),
+    mirrorAudio = MirrorAudioOffer.parse(root),
     windows = parseMirrorWindows(root.getJSONArray("windows")),
     viewerModes = state,
     singleWindow = single,
@@ -294,7 +300,7 @@ private const val MAX_WINDOW_CHOICES = 64
 private const val MAX_WINDOW_APP_BYTES = 128
 private const val MAX_WINDOW_TITLE_BYTES = 256
 
-private fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
+internal fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
   var offset = 0
   fun whitespace() {
     while (offset < text.length && text[offset] in " \t\r\n") offset++
@@ -729,6 +735,8 @@ sealed interface MirrorInput {
  */
 interface MirrorLink {
   suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean)
+  suspend fun sendMic(payload: ByteArray, sampleTime: Double, authorize: suspend () -> Boolean) =
+    send(MirrorWireKind.MICROPHONE, payload, authorize)
   /**
    * Send with an absolute deadline instead of the link's ordinary write
    * timeout. A caller that already holds a shorter handshake deadline bounds

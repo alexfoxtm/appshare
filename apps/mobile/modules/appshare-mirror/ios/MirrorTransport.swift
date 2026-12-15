@@ -22,6 +22,10 @@ enum MirrorWireKind: Int {
   case goodbye = 22 // in: why the host is closing this session
   case hello = 23 // out, first: who this device is
   case macPointer = 26 // in: where the Mac's pointer is
+  case audio = 43
+  case microphone = 48
+  case scopedAudio = 204
+  case mirrorAudio = 223
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
@@ -54,6 +58,19 @@ struct MirrorWindowList: Decodable {
   /// The host chose the one window. A list with this and no viewer modes is
   /// not a legacy host: kind 6 needs the recipient's current grant.
   var scopedWindow: Bool?
+  struct Audio: Decodable {
+    enum State: String, Decodable { case off, pending, on, denied, unavailable }
+    let version: Int
+    let scope: String
+    let sound: State
+    let mic: State
+    let soundRequest: String?
+    let micRequest: String?
+  }
+  let mirrorAudio: Audio?
+  let scopedAudio: String?
+  let scopedMic: String?
+  let microphone: Int?
   let isPreOfferWaitingList: Bool
   let isEmptyModeOffer: Bool
   // The Desktop, not a window and not the idle placeholder: the control
@@ -75,6 +92,7 @@ struct MirrorWindowList: Decodable {
   }
 
   private enum CodingKeys: String, CodingKey {
+    case mirrorAudio, scopedAudio, scopedMic, microphone
     case macName, windows, viewerModes, locked, offConsole, scopedWindow, active, launchID, hostVersion
     case protocolVersion = "protocol"
   }
@@ -87,6 +105,10 @@ struct MirrorWindowList: Decodable {
     locked = try fields.decodeIfPresent(Bool.self, forKey: .locked)
     offConsole = try fields.decodeIfPresent(Bool.self, forKey: .offConsole)
     scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
+    mirrorAudio = try? fields.decode(Audio.self, forKey: .mirrorAudio)
+    scopedAudio = try? fields.decode(String.self, forKey: .scopedAudio)
+    scopedMic = try? fields.decode(String.self, forKey: .scopedMic)
+    microphone = try? fields.decode(Int.self, forKey: .microphone)
     isDesktopActive =
       (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["desktop": [:]]
     // Read once for every catalog: present must be a string (explicit null is

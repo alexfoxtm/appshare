@@ -180,7 +180,7 @@ enum HomeTerminalDelivery {
     if wireKind == 2 { return true } // window list / catalog
     if wireKind == 22 { return true } // goodbye
     if terminalMode { return wireKind == 210 }
-    if wireKind == 207 { return true }
+    if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
     return pictureGranted && (wireKind == 0 || wireKind == 1)
   }
 }

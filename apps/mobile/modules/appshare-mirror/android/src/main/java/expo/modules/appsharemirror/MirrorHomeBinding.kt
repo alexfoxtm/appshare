@@ -132,6 +132,7 @@ internal object MirrorHomeBinding {
       return MirrorSession()
     }
     return createSession(true, info.versionName, info.longVersionCode, Build.MODEL, source) { MirrorHevcDecoder() }
+      .also { it.audioDevice = AndroidMirrorAudio(context.applicationContext) }
   }
 
   internal fun <D> createSession(

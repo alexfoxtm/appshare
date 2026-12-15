@@ -114,6 +114,8 @@ const native = vi.hoisted(() => ({
     vi.fn<(owner: string, focus: string, selection: RouteShareSelection) => Promise<void>>(),
   requestRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
   stopRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
+  setOnlyDisplay:
+    vi.fn<(owner: string, focus: string, revision: string, enabled: boolean) => Promise<void>>(),
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
   setRouteInputMode:
@@ -163,6 +165,7 @@ const captured = vi.hoisted(() => ({
 }));
 
 let live = false;
+let gatherOnMatch = true;
 let owner = "fixture-owner";
 let connectCalls = 0;
 /** Native event listeners still attached; a remove detaches for real here. */
@@ -184,6 +187,11 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { baseFontSize: 16 },
+    isReady: true,
+    mirrorGatherOnMatch: gatherOnMatch,
+    setMirrorGatherOnMatch: (value: boolean) => {
+      gatherOnMatch = value;
+    },
     mirrorFrameRate: "auto" as const,
     setMirrorFrameRate: () => {},
   }),
@@ -642,6 +650,7 @@ type PopoverEnvironment = {
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
+  gatherOnMatch = true;
   live = false;
   connectCalls = 0;
   owner = "fixture-owner";
@@ -727,6 +736,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.stopSharingRoute.mockResolvedValue(undefined);
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
+  native.setOnlyDisplay.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
@@ -1913,6 +1923,91 @@ const activeControl: Sources = {
     controlKeyboard: false,
   },
 };
+
+const matchDisplay = { id: "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231", name: "Match this device" };
+const matchedControl: Sources = {
+  ...activeControl,
+  screen: {
+    ...activeControl.screen,
+    displays: [...screens.screen.displays, matchDisplay],
+    currentDisplayId: matchDisplay.id,
+    onlyDisplay: false,
+  },
+};
+
+it("gathers once on an authorized Match and respects Mac window restoration", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+  );
+  expect(native.setOnlyDisplay).not.toHaveBeenCalled();
+  native.stopRouteControl.mockImplementationOnce(async () => {
+    ui.emit({
+      ...matchedControl,
+      screen: {
+        ...matchedControl.screen,
+        currentDisplayId: "a",
+        controlState: "available",
+        controlRevision: "22222222-2222-4222-8222-222222222222",
+      },
+    });
+  });
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
+    target: "screen",
+    displayId: matchDisplay.id,
+  });
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  expect(native.setOnlyDisplay).not.toHaveBeenCalled();
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledExactlyOnceWith(
+    "fixture-owner",
+    "fixture-focus",
+    matchedControl.screen.controlRevision,
+    true,
+  );
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
+  );
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(1);
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+});
+
+it("keeps Match multi-display when gathering is off and still allows a manual gather", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit(screens));
+  await ui.press("More options");
+  await ui.press("Gather windows on Match");
+  await ui.rerender();
+  expect(ui.button("Gather windows on Match")?.getAttribute("aria-checked")).toBe("false");
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+  );
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: [matchDisplay] } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).not.toHaveBeenCalled();
+  await ui.press("Open display options");
+  await ui.press("Use only this display");
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Restore Mac windows");
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);
+});
 
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();

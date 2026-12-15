@@ -107,6 +107,14 @@ export type WindowOffer = {
   note?: string;
 };
 
+type MirrorAudioState = "off" | "pending" | "on" | "denied";
+
+export type MirrorAudio = {
+  revision: string;
+  sound: MirrorAudioState;
+  mic: MirrorAudioState | "unavailable";
+};
+
 export type Sources = {
   screen: {
     offered: boolean;
@@ -114,6 +122,8 @@ export type Sources = {
     currentDisplayId?: string;
     /** The Mac's confirmed setting for the virtual display. Absent when unavailable. */
     onlyDisplay?: boolean;
+    /** The Mac's audio readback for this picture. A resolved call never enables audio locally. */
+    mirrorAudio?: MirrorAudio;
     canControl: boolean;
     /**
      * The Mac's control consent for the shown display. Absent when the host

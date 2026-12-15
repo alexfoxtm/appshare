@@ -77,6 +77,8 @@ interface AppearancePreferencesContextValue {
   readonly themeMode: MobileThemeMode;
   readonly androidNavigationStyle: AndroidNavigationStyle;
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
+  readonly mirrorGatherOnMatch: boolean;
+  readonly setMirrorGatherOnMatch: (value: boolean) => void;
   readonly mirrorFrameRate: MirrorFrameRate;
   readonly setMirrorFrameRate: (value: MirrorFrameRate) => void;
   readonly mirrorMaxStreamLongEdge: MirrorMaxStreamLongEdge;
@@ -332,6 +334,9 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const setAndroidNavigationStyle = (value: AndroidNavigationStyle) =>
     updatePreferences({ androidNavigationStyle: value });
 
+  const mirrorGatherOnMatch = storedPreferences?.mirrorGatherOnMatch ?? true;
+  const setMirrorGatherOnMatch = (value: boolean) =>
+    updatePreferences({ mirrorGatherOnMatch: value });
   const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);
   const setMirrorFrameRate = (value: MirrorFrameRate) =>
     updatePreferences({ mirrorFrameRate: value });
@@ -382,6 +387,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
+      mirrorGatherOnMatch,
+      setMirrorGatherOnMatch,
       mirrorFrameRate,
       setMirrorFrameRate,
       mirrorMaxStreamLongEdge,
@@ -420,6 +427,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
+      mirrorGatherOnMatch,
+      setMirrorGatherOnMatch,
       mirrorFrameRate,
       setMirrorFrameRate,
       mirrorMaxStreamLongEdge,

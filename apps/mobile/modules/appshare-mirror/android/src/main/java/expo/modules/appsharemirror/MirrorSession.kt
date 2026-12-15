@@ -74,6 +74,7 @@ class MirrorSession internal constructor(
     /** True only with active control and the live keyboard responder. */
     val controlKeyboard: Boolean = false,
     val onlyDisplay: Boolean? = null,
+    val mirrorAudio: MirrorAudioStatus? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
   )
@@ -126,6 +127,8 @@ class MirrorSession internal constructor(
     private set
   var transport: MirrorTransport? = null
   internal var homeTransport: MirrorHomeTransport? = null
+  internal var audioDevice: MirrorAudioDevice? = null
+  private var audioSession: MirrorAudioSession? = null
 
   data class PictureGrant(
     val owner: Int, val generation: Int, val scope: String,
@@ -781,6 +784,8 @@ class MirrorSession internal constructor(
       transportTurn?.cancel()
       pendingHome = null
     }
+    audioSession?.close(tellMac = false)
+    audioSession = null
     if (!keepOwner) foreground = null
     val owned = link
     link = null
@@ -996,6 +1001,15 @@ class MirrorSession internal constructor(
   }
 
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
+    if (home && (inbound.kind == MirrorWireKind.AUDIO || inbound.kind == MirrorWireKind.HOST_SETTINGS)) {
+      shareMutex.withLock {
+        val audio = audioSession ?: return
+        if (inbound.owner != connectEpoch || !audioCurrentLocked(audio)) return
+        if (inbound.kind == MirrorWireKind.AUDIO) audio.sound(inbound.payload) else audio.settings(inbound.payload)
+        if (audio.status != sources.mirrorAudio) publishSourcesLocked()
+      }
+      return
+    }
     if (inbound.kind == MirrorWireKind.SCOPED_FIELD_FOCUS) {
       if (!home) return
       val hint = MirrorFieldFocus.parse(inbound.payload) ?: return
@@ -1212,6 +1226,7 @@ class MirrorSession internal constructor(
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
       controlKeyboard = controlKeyboardLocked(),
       onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
+      mirrorAudio = syncAudioLocked(),
       hostVersion = list.hostVersion,
     )
   }
@@ -1664,7 +1679,7 @@ class MirrorSession internal constructor(
     val offer = windowOfferLocked()
     if (sources.controlState == state && sources.controlRevision == controlPresentationRevision.takeIf { state != null } &&
       sources.controlKeyboard == keyboard && sources.windowOffer == offer &&
-      sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked)
+      sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked) && sources.mirrorAudio == syncAudioLocked()
     ) return
     publishSourcesLocked()
   }
@@ -2007,6 +2022,129 @@ class MirrorSession internal constructor(
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
       }
       publishControlSourcesLocked()
+    }
+  }
+
+  private fun audioCurrentLocked(audio: MirrorAudioSession): Boolean {
+    val list = windowList ?: return false
+    return audioSession === audio && audio.focus.isCurrent && !closing && pendingShare == null &&
+      queuedSelection == null && audio.picture == pictureGrantLocked(connectEpoch) &&
+      audio.picture.scope == list.mirrorAudio?.scope && list.active == MirrorActiveSource.Desktop &&
+      audio.presentation === pictureBinding?.presentation && audio.readiness == currentReadiness() &&
+      presentationDisplayedLocked(audio.presentation)
+  }
+
+  private fun syncAudioLocked(): MirrorAudioStatus? {
+    audioSession?.let { previous ->
+      if (!audioCurrentLocked(previous)) {
+        audioSession = null
+        previous.close(tellMac = true)
+      }
+    }
+    val device = audioDevice ?: return null
+    val list = windowList ?: return null
+    val offer = list.mirrorAudio ?: return null
+    val picture = runningPicture ?: return null
+    val focus = foreground?.currentFocus() ?: return null
+    val presentation = pictureBinding?.presentation ?: return null
+    val token = ownerToken ?: return null
+    if (homeTransport?.requiresRevision != true || routeOwner == null || pendingShare != null || queuedSelection != null ||
+      focus.macId != (connection as? Connection.Connected)?.macId || picture.window != null || windowFocus != null ||
+      picture != pictureGrantLocked(connectEpoch) || picture.scope != offer.scope ||
+      list.active != MirrorActiveSource.Desktop || !presentationDisplayedLocked(presentation)
+    ) return null
+    val readiness = currentReadiness()
+    if (audioSession == null) {
+      lateinit var audio: MirrorAudioSession
+      audio = MirrorAudioSession(
+        picture, focus, presentation, readiness, device, scope,
+        live = {
+          focus.foreground.ownsFocus(focus) && pictureAccess.display == picture && presentation.visible &&
+            presentation.focused && presentation.displayedReadiness == readiness && currentReadiness() == readiness
+        },
+        dispatch = { action ->
+          scope.launch(Dispatchers.Main) {
+            shareMutex.withLock {
+              if (audioSession === audio) {
+                action()
+                if (sources.mirrorAudio != audio.status) publishSourcesLocked()
+              }
+            }
+          }
+        },
+        write = { message -> sendAudioLocked(audio, RouteShare(token, focus), message) },
+      )
+      audioSession = audio
+    }
+    val audio = requireNotNull(audioSession)
+    audio.update(offer)
+    return audio.status
+  }
+
+  private fun sendAudioLocked(audio: MirrorAudioSession, route: RouteShare, message: MirrorAudioWrite) {
+    fun failed() {
+      message.failed()
+      if (audioSession === audio && sources.mirrorAudio != audio.status) publishSourcesLocked()
+    }
+    val queued = enqueueWriteLocked(
+      message.kind, message.bytes, route = route.takeUnless { message.stop },
+      authorize = { committing ->
+        val allowed = message.stop || (audioCurrentLocked(audio) && message.allowed())
+        if (allowed && committing) message.commit()
+        allowed
+      },
+      onFailure = ::failed, onSkipped = ::failed, onFinished = message.finished, sampleTime = message.sampleTime,
+    )
+    if (!queued) {
+      failed()
+      message.finished()
+    }
+  }
+
+  internal suspend fun setMirrorAudio(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, revision: String, feature: String, enabled: Boolean,
+    requestPermission: suspend () -> Unit,
+  ) {
+    fun current(): MirrorAudioSession {
+      requireRouteShareLocked(RouteShare(owner, focus))
+      requireSelectedHomeLocked()
+      val audio = audioSession ?: throw error("notOffered")
+      if (audio.focus !== focus || audio.revision != revision) throw error("superseded")
+      if (!audioCurrentLocked(audio) || !audio.accepts(feature, enabled)) throw error("notOffered")
+      return audio
+    }
+    val ticket = Any()
+    val requesting = shareMutex.withLock {
+      coroutineContext.ensureActive()
+      val audio = current()
+      if (!enabled || feature != "mic" || audioDevice?.permitted() == true) {
+        audio.set(feature, enabled)
+        publishSourcesLocked()
+        return
+      }
+      audio.awaitPermission(ticket)
+      publishSourcesLocked()
+      audio
+    }
+    try {
+      requestPermission()
+      shareMutex.withLock {
+        coroutineContext.ensureActive()
+        val denied = audioDevice?.permitted() != true
+        if (!requesting.finishPermission(ticket, denied)) throw error("superseded")
+        if (denied) {
+          publishSourcesLocked()
+          throw MirrorModuleError("denied", "Microphone permission denied.")
+        }
+        current().set(feature, enabled)
+        publishSourcesLocked()
+      }
+    } finally {
+      withContext(NonCancellable) {
+        shareMutex.withLock {
+          if (requesting.finishPermission(ticket, refused = false)) publishSourcesLocked()
+        }
+      }
     }
   }
 
@@ -2989,6 +3127,7 @@ class MirrorSession internal constructor(
   }
 
   private fun retireRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus) {
+    if (audioSession?.focus === focus) publishControlSourcesLocked()
     if (windowFocus === focus) {
       closeConnectionLocked(connectEpoch, "userDisconnected")
       return
@@ -3043,6 +3182,7 @@ class MirrorSession internal constructor(
     if (controlWithdrawal != null) {
       if (queuedSelection != null) throw error("notOffered")
       queuedSelection = QueuedSelection(id, request, runningPicture, deferred, admitted, route, true, connectEpoch)
+      if (audioSession != null) publishControlSourcesLocked()
       return
     }
     settleRegrantLocked(error("superseded"))
@@ -3063,6 +3203,7 @@ class MirrorSession internal constructor(
       }
     }
     pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, route?.focus)
+    if (audioSession != null) publishControlSourcesLocked()
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
     if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
@@ -3148,6 +3289,7 @@ class MirrorSession internal constructor(
     onFailure: (() -> Unit)? = null,
     onFinished: (() -> Unit)? = null,
     onSkipped: (() -> Unit)? = null,
+    sampleTime: Double? = null,
   ): Boolean {
     val owned = link ?: return false
     val owner = connectEpoch
@@ -3174,13 +3316,16 @@ class MirrorSession internal constructor(
         }
         if (!ready) return@launch
         try {
-          owned.send(kind, payload) {
+          val commit: suspend () -> Boolean = {
             shareMutex.withLock {
               // Commit against exact focus and foreground revocation here. The writer performs
               // blocking socket I/O after this callback releases both locks.
               authorizeWrite(true).also { if (!it) settleRevokedRouteFocusLocked(route?.focus) }
             }
           }
+          if (kind == MirrorWireKind.MICROPHONE) {
+            owned.sendMic(requireNotNull(payload), sampleTime ?: (System.currentTimeMillis() / 1000.0), commit)
+          } else owned.send(kind, payload, commit)
         } catch (failure: Exception) {
           shareMutex.withLock {
             // This exception precedes the socket write. A retired editor's
