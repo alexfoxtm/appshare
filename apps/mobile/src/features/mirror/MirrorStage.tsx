@@ -228,10 +228,9 @@ export function MirrorStage(props: {
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
-  const {
-    height: keyboardHeight,
-    reservedHeight: keyboardReservedHeight,
-  } = useMirrorKeyboard(insets.bottom);
+  const { height: keyboardHeight, reservedHeight: keyboardReservedHeight } = useMirrorKeyboard(
+    insets.bottom,
+  );
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
@@ -286,6 +285,8 @@ export function MirrorStage(props: {
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** Which control opened Help; at close it resolves against the live layout. */
+  const helpOriginRef = useRef<"help" | "more">("help");
   /** The More trigger; a Display card opened from its menu belongs to it. */
   const overflowRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The control that opened the current card: focus returns to this ref. */
@@ -344,16 +345,7 @@ export function MirrorStage(props: {
         dockedCapsule: { height: MIRROR_CAPSULE_HEIGHT, pad: MIRROR_DOCKED_TOP_PAD },
         inputDeck: trackpadDeck,
       }),
-    [
-      width,
-      height,
-      insets,
-      hinge,
-      screenReader,
-      keyboardHeight,
-      splitAtFold,
-      trackpadDeck,
-    ],
+    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, trackpadDeck],
   );
 
   const actionable =
@@ -596,6 +588,27 @@ export function MirrorStage(props: {
           railScroll,
         )
       : null;
+  // The top bar draws its trailing round targets at the platform's round
+  // size, with the bar's own gap and edge inset. The anchors read that same
+  // geometry instead of guessing from the bar's right edge: index 0 is More,
+  // index 1 is the `?` to its left.
+  const roundChromeSize = Platform.OS === "android" ? 48 : 44;
+  const barInset = Platform.OS === "android" ? 12 : 16;
+  const chromeGap = 4;
+  const topBarTrailing = (index: number): MirrorRect | null =>
+    railChrome.topBar === null
+      ? null
+      : {
+          x:
+            railChrome.topBar.x +
+            railChrome.topBar.width -
+            barInset -
+            roundChromeSize * (index + 1) -
+            chromeGap * index,
+          y: railChrome.topBar.y,
+          width: roundChromeSize,
+          height: railChrome.topBar.height,
+        };
   const displayAnchor: MirrorRect =
     duoSlots !== null
       ? duoSlots.display
@@ -610,36 +623,14 @@ export function MirrorStage(props: {
   const overflowAnchor: MirrorRect =
     duoSlots !== null
       ? duoSlots.overflow
-      : railChrome.topBar !== null
-        ? {
-            x:
-              railChrome.topBar.x +
-              railChrome.topBar.width -
-              (Platform.OS === "android" ? 12 : 16) -
-              48,
-            y: railChrome.topBar.y,
-            width: 48,
-            height: railChrome.topBar.height,
-          }
-        : { x: insets.left, y: insets.top, width: 0, height: 0 };
+      : (topBarTrailing(0) ?? { x: insets.left, y: insets.top, width: 0, height: 0 });
   // Help anchors to its own button, or to More when the bar folded it there.
   const helpAnchor: MirrorRect =
     duoSlots !== null
       ? (duoSlots.help ?? duoSlots.overflow)
-      : railChrome.topBar !== null
-        ? !helpButtonVisible
-          ? overflowAnchor
-          : {
-              x:
-                railChrome.topBar.x +
-                railChrome.topBar.width -
-                (Platform.OS === "android" ? 12 : 16) -
-                96,
-              y: railChrome.topBar.y,
-              width: 44,
-              height: railChrome.topBar.height,
-            }
-        : { x: insets.left, y: insets.top, width: 0, height: 0 };
+      : !helpButtonVisible
+        ? overflowAnchor
+        : (topBarTrailing(1) ?? { x: insets.left, y: insets.top, width: 0, height: 0 });
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
   // Anchored menus never extend behind the IME or its accessory strip.
   const chromeBottom = Math.min(
@@ -651,7 +642,9 @@ export function MirrorStage(props: {
   // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
   // More, and never taller than the room the IME leaves.
   const iphoneMenuTop =
-    railChrome.topBar !== null ? railChrome.topBar.y + railChrome.topBar.height + 8 : insets.top + 8;
+    railChrome.topBar !== null
+      ? railChrome.topBar.y + railChrome.topBar.height + 8
+      : insets.top + 8;
   const iphoneMenuHeight = Math.max(0, Math.min(440, chromeBottom - iphoneMenuTop - 8));
   // Below the trigger when it is roomy enough, otherwise above it when that
   // side is roomier: a cramped Duo never gets an 8 pt menu.
@@ -674,7 +667,9 @@ export function MirrorStage(props: {
       ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
       : {
           x: menuX,
-          y: menuBelowFirst ? menuBelow : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
+          y: menuBelowFirst
+            ? menuBelow
+            : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
           width: menuWidth,
           height: menuHeight,
         };
@@ -1053,16 +1048,18 @@ export function MirrorStage(props: {
   };
 
   /**
-   * The help sheet's one dismissal: Close, the escape gesture, the scrim and
-   * Back. Focus returns to the `?` after the sheet is gone; opened from the
-   * overflow row there is no trigger left to return to.
+   * Help's one dismissal: focus returns to the control that opened it,
+   * resolved against the layout at close time, so a folded `?` hands focus
+   * to More instead of a trigger that is no longer drawn.
    */
   const closeHelp = useCallback(() => {
     setHelpOpen(false);
+    const origin = helpOriginRef.current;
     requestAnimationFrame(() => {
+      const target = origin === "help" && helpButtonVisible ? helpRef : overflowRef;
       let tag: number | null = null;
       try {
-        tag = findNodeHandle(helpRef.current) ?? null;
+        tag = findNodeHandle(target.current) ?? null;
       } catch {
         tag = null;
       }
@@ -1073,7 +1070,13 @@ export function MirrorStage(props: {
         // Best effort: no focus API, no trap.
       }
     });
-  }, []);
+  }, [helpButtonVisible]);
+
+  /** Open Help and remember which control did it, for the focus restore. */
+  const openHelp = (origin: "help" | "more") => {
+    helpOriginRef.current = origin;
+    setHelpOpen(true);
+  };
 
   // Android hardware Back pops one overflow submenu level before closing the
   // anchored surface, and closes the help sheet first. A listener left from a
@@ -1311,7 +1314,7 @@ export function MirrorStage(props: {
               displayOpen={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
-              onHelp={() => setHelpOpen(true)}
+              onHelp={() => openHelp("help")}
               onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
@@ -1331,7 +1334,7 @@ export function MirrorStage(props: {
               displayOpen={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
-              onHelp={() => setHelpOpen(true)}
+              onHelp={() => openHelp("help")}
               onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
@@ -1376,6 +1379,9 @@ export function MirrorStage(props: {
             window={{ width, height }}
             safeArea={insets}
             bottomBound={chromeBottom}
+            imeVisible={keyboardVisible}
+            onDismissIme={dismissIme}
+            fontScale={fontScale}
             onClose={closeHelp}
           />
         ) : null}
@@ -1462,7 +1468,7 @@ export function MirrorStage(props: {
                   ? { value: splitAtFold, onChange: setSplitAtFold }
                   : null
               }
-              help={helpButtonVisible ? null : () => setHelpOpen(true)}
+              help={helpButtonVisible ? null : () => openHelp("more")}
             />
           </>
         ) : null}
@@ -1926,4 +1932,3 @@ export function InactiveMirrorPanel(props: {
     </View>
   );
 }
-

@@ -1,9 +1,4 @@
-import {
-  act,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { act, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -18,11 +13,8 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
-import {
-  deriveMirrorLayout,
-  derivePopoverSlot,
-  type MirrorRect,
-} from "./mirrorLayout.ts";
+import { helpPanelMinimums } from "./MirrorChromeSurface";
+import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
 
 /** The inlined Platform.OS of this transform, as other platform tests read it. */
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
@@ -43,6 +35,8 @@ const environment = vi.hoisted(() => ({
   keyboardReserved: null as number | null,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  /** The system font scale the stage lays out at. */
+  fontScale: 1,
   /** The form factor Platform reports: pad by default, phone for iPhone cases. */
   isPad: true,
   /** The gesture lane's trackpad deck rect; null is no deck. */
@@ -330,8 +324,7 @@ vi.mock("react-native", () => {
     },
     // Distinct native tags per control, so a focus restore can be traced back
     // to the control that opened the card; no handle stays no handle.
-    findNodeHandle: (node?: { tag?: number } | null) =>
-      node == null ? null : (node.tag ?? 42),
+    findNodeHandle: (node?: { tag?: number } | null) => (node == null ? null : (node.tag ?? 42)),
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => environment.screenReader,
       // Reduce motion is known off here, so zoom commands animate; the lane's
@@ -353,7 +346,10 @@ vi.mock("react-native", () => {
         };
       },
     },
-    useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
+    useWindowDimensions: () => ({
+      ...environment.window,
+      fontScale: environment.fontScale,
+    }),
     Pressable: ({
       accessibilityActions,
       accessibilityHint,
@@ -562,6 +558,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
+  environment.fontScale = 1;
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.isPad = options.isPad ?? true;
   environment.inputDeck = options.inputDeck ?? null;
@@ -2760,6 +2757,91 @@ it("closes the help sheet from its Close button and returns focus to the ?", asy
   expect(frame).toHaveBeenCalledTimes(1);
   frame.mock.lastCall![0](0);
   expect(captured.focus).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it("returns focus to More when Help was opened from its menu", async () => {
+  const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  vi.stubGlobal("requestAnimationFrame", frame);
+  // A narrow bar folds `?` into More, so the menu row is the only Help entry.
+  await using ui = await openPopover({ openDisplay: false, window: { width: 320, height: 568 } });
+  await ui.press("More options");
+  await ui.press("Gestures & help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await ui.press("Close help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  expect(frame).toHaveBeenCalledTimes(1);
+  frame.mock.lastCall![0](0);
+  // More opened it, so More takes the focus back: the `?` is not drawn.
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+});
+
+it("resolves Help's focus target against the layout at close, not at open", async () => {
+  const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  vi.stubGlobal("requestAnimationFrame", frame);
+  await using ui = await openPopover({ openDisplay: false, window: { width: 900, height: 1350 } });
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  // A rotation or the keyboard folding the bar happens while the sheet is
+  // open: `?` is gone by the time it closes.
+  environment.window = { width: 320, height: 568 };
+  await ui.rerender();
+  expect(ui.button("Gestures and help")).toBeNull();
+  await ui.press("Close help");
+  frame.mock.lastCall![0](0);
+  // The origin is re-resolved at close: More, the control still drawn.
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+});
+
+it("keeps Help's Close and last row reachable at max type with the keyboard nearly full", async () => {
+  await using ui = await openPopover({ window: { width: 320, height: 568 } });
+  // A live control grant lets the cramped sheet drop the IME.
+  await startSharedControl(ui);
+  environment.fontScale = 3.12;
+  keyboard.visible = true;
+  keyboard.height = 540;
+  try {
+    await ui.rerender();
+    await ui.press("More options");
+    await ui.press("Gestures & help");
+    const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+    expect(help).not.toBeNull();
+    // The panel keeps its floor: header plus one readable row, never zero.
+    const floor = helpPanelMinimums(3.12);
+    expect(Number.parseFloat(help.style.maxHeight || "0")).toBeGreaterThanOrEqual(floor.readable);
+    // Close sits outside the scroller, and the rows scroll under it, so the
+    // last gesture stays reachable however short the pane is.
+    const close = ui.button("Close help")!;
+    expect(help.contains(close)).toBe(true);
+    const scroller = help.querySelector<HTMLElement>('[data-scroll="true"]')!;
+    expect(scroller.textContent).toContain("Pinch = local zoom (Fit resets)");
+    expect(help.contains(scroller)).toBe(true);
+    expect(scroller.contains(close)).toBe(false);
+    // The guaranteed floor never runs off the window.
+    expect(
+      Number.parseFloat(help.style.top || "0") + Number.parseFloat(help.style.maxHeight || "0"),
+    ).toBeLessThanOrEqual(568);
+    // Cramped with the IME up: the sheet drops it through the live grant.
+    expect(native.setRouteKeyboard).toHaveBeenCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      false,
+      activeControl.screen.controlRevision,
+    );
+    // None of that reached the Mac as input.
+    expect(native.sendRouteKey).not.toHaveBeenCalled();
+    // With the IME gone the layout recomputes and the sheet presents full.
+    keyboard.visible = false;
+    keyboard.height = 0;
+    await ui.rerender();
+    const settled = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+    expect(Number.parseFloat(settled.style.maxHeight || "0")).toBeGreaterThanOrEqual(
+      floor.readable,
+    );
+  } finally {
+    environment.fontScale = 1;
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });
 
 it("closes the help sheet on the assistive escape gesture", async () => {

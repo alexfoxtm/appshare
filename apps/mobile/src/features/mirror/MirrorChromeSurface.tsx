@@ -180,15 +180,11 @@ function RoundButton(props: {
         // M3 Expressive selected shape: the circle morphs to a squircle.
         props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
         // Secondary-destructive tonal rose; a press deepens it, never to red.
-        props.destructive
-          ? "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]"
-          : "",
+        props.destructive ? "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]" : "",
         // The 2 pt focus ring for hardware keyboards and switch control.
         "focus:border-2 focus:border-[#0A84FF]",
         // Disabled washes to 0.38 with no press feedback at all.
-        props.disabled
-          ? "opacity-[0.38]"
-          : "active:rounded-2xl active:opacity-70",
+        props.disabled ? "opacity-[0.38]" : "active:rounded-2xl active:opacity-70",
       ].join(" ")}
     >
       <HiddenIcon>
@@ -747,6 +743,28 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   );
 }
 
+/** One help row's line box: text-sm plus the 2 pt vertical padding. */
+const HELP_ROW_HEIGHT = 24;
+/** The panel's p-3 padding on each edge. */
+const HELP_PANEL_PADDING = 12;
+/** The gap-1 between the header and the rows. */
+const HELP_GAP = 4;
+/** The Close target's minimum square, so it is always tappable. */
+const HELP_HEADER_TARGET = 44;
+
+/**
+ * The panel's floor at a font scale: the header with its Close target, and
+ * one readable gesture row under it. The text scales with the system font,
+ * so the floor does too (capped at the platform's 3x ceiling).
+ */
+export function helpPanelMinimums(fontScale: number) {
+  const scale = Math.min(3, Math.max(1, fontScale));
+  const header = Math.max(HELP_HEADER_TARGET, Math.round(20 * scale));
+  const row = Math.round(HELP_ROW_HEIGHT * scale);
+  // The header plus one full gesture row; the header alone keeps Close reachable.
+  return { readable: HELP_PANEL_PADDING * 2 + header + HELP_GAP + row };
+}
+
 /** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;
@@ -760,6 +778,12 @@ export function MirrorHelpPopover(props: {
   };
   /** The IME-safe bottom: the sheet never extends behind the keyboard. */
   readonly bottomBound?: number;
+  /** The IME is up: a panel with no room asks for it to drop first. */
+  readonly imeVisible?: boolean;
+  /** Drops the IME through the live control grant, once per cramped opening. */
+  readonly onDismissIme?: () => void;
+  /** The system font scale, so the floor keeps one readable row at any size. */
+  readonly fontScale?: number;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -781,13 +805,34 @@ export function MirrorHelpPopover(props: {
     props.bottomBound ?? Number.POSITIVE_INFINITY,
   );
   const topLimit = props.safeArea.top + 8;
+  const windowBottom = props.window.height - props.safeArea.bottom;
   const roomBelow = Math.max(0, bottom - 8 - below);
   const roomAbove = Math.max(0, props.anchor.y - 6 - topLimit);
   // Below the trigger when it is roomy enough, otherwise above it when that
   // side is roomier: the sheet never collapses into the IME.
   const belowFirst = roomBelow >= Math.min(height, 160) || roomBelow >= roomAbove;
-  const panelHeight = Math.max(0, Math.min(height, belowFirst ? roomBelow : roomAbove));
-  const top = belowFirst ? below : Math.max(topLimit, props.anchor.y - 6 - panelHeight);
+  const room = belowFirst ? roomBelow : roomAbove;
+  const minimums = helpPanelMinimums(props.fontScale ?? 1);
+  const windowRoom = Math.max(0, windowBottom - topLimit);
+  // Never below the header plus one readable row, even in a tiny pane: the
+  // rows scroll while Close stays outside the scroller and reachable.
+  const panelHeight = Math.max(Math.min(minimums.readable, windowRoom), Math.min(height, room));
+  const top = belowFirst
+    ? Math.min(below, Math.max(topLimit, windowBottom - panelHeight))
+    : Math.max(topLimit, props.anchor.y - 6 - panelHeight);
+  // A cramped pane with the IME up drops the IME once instead of drawing a
+  // sliver: the layout recomputes when it hides and the panel presents full.
+  const cramped = room < minimums.readable;
+  const imeDismissalAsked = useRef(false);
+  useEffect(() => {
+    if (!cramped || props.imeVisible !== true) {
+      imeDismissalAsked.current = false;
+      return;
+    }
+    if (imeDismissalAsked.current) return;
+    imeDismissalAsked.current = true;
+    props.onDismissIme?.();
+  }, [cramped, props.imeVisible, props.onDismissIme]);
   const rows =
     props.mode === "touchpad"
       ? [
@@ -795,14 +840,14 @@ export function MirrorHelpPopover(props: {
           gt`Tap = click`,
           gt`2-finger tap = right-click`,
           gt`2-finger drag = scroll`,
-          gt`Pinch = local zoom (double-tap resets)`,
+          gt`Pinch = local zoom (Fit resets)`,
         ]
       : [
           gt`Tap = click where you point`,
           gt`Hold & drag = drag`,
           gt`2-finger tap = right-click`,
           gt`2-finger drag = scroll`,
-          gt`Pinch = local zoom (double-tap resets)`,
+          gt`Pinch = local zoom (Fit resets)`,
         ];
   return (
     <>
@@ -817,27 +862,32 @@ export function MirrorHelpPopover(props: {
         className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
       >
         <View className="flex-row items-center justify-between gap-2">
-          <AppText accessibilityRole="header" className="shrink text-sm font-t3-bold text-foreground">
+          <AppText
+            accessibilityRole="header"
+            className="shrink text-sm font-t3-bold text-[#F5F5F5]"
+          >
             {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
           </AppText>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Close help`}
             onPress={props.onClose}
-            className={`items-center justify-center ${HIT_TARGET}`}
+            className={`items-center justify-center rounded-full active:bg-white/10 focus:border-2 focus:border-[#0A84FF] ${HIT_TARGET}`}
           >
             <HiddenIcon>
               <SymbolView
                 name={{ ios: "xmark", android: "close" }}
                 size={MENU_ICON_SIZE}
-                tintColorClassName="accent-foreground-muted"
+                tintColorClassName="accent-[#BFC1C7]"
               />
             </HiddenIcon>
           </Pressable>
         </View>
-        <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
+        {/* The rows scroll, and the native indicator says so, when the panel
+            is at its floor: the last row stays reachable, never clipped. */}
+        <ScrollView bounces={false} showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} className="py-0.5 text-sm text-foreground-muted">
+            <AppText key={row} className="py-0.5 text-sm text-[#BFC1C7]">
               {row}
             </AppText>
           ))}
