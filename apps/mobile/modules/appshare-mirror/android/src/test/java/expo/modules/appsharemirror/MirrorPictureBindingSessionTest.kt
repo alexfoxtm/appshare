@@ -2,8 +2,10 @@ package expo.modules.appsharemirror
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -20,7 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.coroutines.CoroutineContext
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
 class MirrorPictureBindingSessionTest {
   @Test
   fun heldRenderCannotSettleReplacementAndEqualSizeRemountWaitsForLayout() = runTest {
@@ -406,14 +408,20 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  /** Main.immediate runs inline on the fixture thread, while Main queues normal delivery. */
-  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher() {
+  /**
+   * Main.immediate runs inline on the fixture thread, while Main queues normal
+   * delivery. Both keep the queued dispatcher's [Delay] so a delayed coroutine
+   * waits on the test clock, as it does on the real main looper.
+   */
+  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher(),
+    Delay by (queued as Delay) {
     private val mainThread = Thread.currentThread()
     private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
     var hold = false
     val hasHeld get() = held.isNotEmpty()
 
-    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher() {
+    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher(),
+      Delay by (queued as Delay) {
       override val immediate get() = this
       override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== mainThread
       override fun dispatch(context: CoroutineContext, block: Runnable) =
