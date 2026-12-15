@@ -94,11 +94,13 @@ class MirrorPinchGestureTest {
       MirrorTwoFingerGesture.Mode.PINCH,
       gesture.sample(160.0, MirrorGeometry.Point(400.0, 400.0)),
     )
-    // A re-landing re-baselines but never reopens a decided stroke.
-    gesture.rebaseline(400.0, MirrorGeometry.Point(400.0, 400.0))
+    // A re-landing re-baselines but never reopens a decided stroke. The
+    // spacing is unchanged while the midpoint moves far: a reopened
+    // classifier would classify this as scroll, so PINCH proves the lock.
+    gesture.rebaseline(160.0, MirrorGeometry.Point(400.0, 400.0))
     assertEquals(
       MirrorTwoFingerGesture.Mode.PINCH,
-      gesture.sample(100.0, MirrorGeometry.Point(200.0, 400.0)),
+      gesture.sample(160.0, MirrorGeometry.Point(200.0, 400.0)),
     )
   }
 
@@ -502,10 +504,15 @@ class MirrorPinchGestureTest {
   @Test
   fun thePinchSendsNoRemoteInputAndChangesNoResolution() {
     val view = source(androidView)
-    for (signature in listOf("private fun startPinch(", "private fun applyPinchSample(")) {
+    for (signature in listOf(
+      "private fun startPinch(",
+      "private fun applyPinchEvent(",
+      "private fun applyPinchSample(",
+    )) {
       val member = body(view, signature)
       for (forbidden in listOf(
-        "MirrorInput", ".send(", "scroll(", "paneDidChange", "beginControlStroke", "session.",
+        "MirrorInput", ".send(", "scroll(", "sendControlScroll", "sendTwoFingerScroll",
+        "paneDidChange", "beginControlStroke", "session.",
       )) {
         assertFalse("$signature must stay local: found $forbidden", member.contains(forbidden))
       }

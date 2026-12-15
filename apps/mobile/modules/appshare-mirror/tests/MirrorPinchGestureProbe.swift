@@ -164,10 +164,12 @@ private struct MirrorPinchGestureProbe {
     expect(
       gesture.sample(spacing: 160, mid: MirrorGeometry.Point(x: 400, y: 400)) == .pinch,
       "a decided pinch never flips")
-    // A re-landing re-baselines but never reopens a decided stroke.
-    gesture.rebaseline(spacing: 400, mid: MirrorGeometry.Point(x: 400, y: 400))
+    // A re-landing re-baselines but never reopens a decided stroke. The
+    // spacing is unchanged while the midpoint moves far: a reopened
+    // classifier would classify this as scroll, so .pinch proves the lock.
+    gesture.rebaseline(spacing: 160, mid: MirrorGeometry.Point(x: 400, y: 400))
     expect(
-      gesture.sample(spacing: 100, mid: MirrorGeometry.Point(x: 200, y: 400)) == .pinch,
+      gesture.sample(spacing: 160, mid: MirrorGeometry.Point(x: 200, y: 400)) == .pinch,
       "a re-landing never reopens a decided stroke")
   }
 
