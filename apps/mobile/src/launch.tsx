@@ -110,8 +110,16 @@ export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry
     loader.loaded === null ? LOADING_STATE : loadedState(loader.loaded),
   );
 
+  // The entry point warms the app module while the splash is up. When it was already
+  // warm on mount, the initial state renders it directly and there is nothing to settle:
+  // resolving again here could overwrite crash recovery and remount a crashing app.
+  // Snapshot at mount: a load that finishes between the first render and this effect
+  // still needs settling, so checking inside the effect would hang on the loading screen.
+  const [warmedAtMount] = useState(() => loader.loaded !== null);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app module loads outside React; this settles its result into the launch UI while mounted
   useEffect(() => {
+    if (warmedAtMount) return;
     let active = true;
     loader.load().then(
       (app) => {
@@ -126,7 +134,7 @@ export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry
     return () => {
       active = false;
     };
-  }, [loader]);
+  }, [loader, warmedAtMount]);
 
   switch (state.status) {
     case "loaded":
