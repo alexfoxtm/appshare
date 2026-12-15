@@ -64,6 +64,10 @@ final class ScopedPublication: @unchecked Sendable {
     private var captureInterrupted = false
     /// Mirror input rotates independently of the display capture and audio subscription.
     private var mirrorInput: String?
+    /// View-only watchers of the live Mirror picture, each mapped to the grant generation it
+    /// watches. They never hold the grant: no input, consent, audio, clipboard, settings answer or
+    /// field focus reaches them, and the owner's own state is unchanged by their arrival or leave.
+    private var spectators: [ObjectIdentifier: UUID] = [:]
     /// The grant whose recipient said `listen` true (kind 204), and that arm's subscription: every format and
     /// packet is stamped with both and goes only while they are current. Cleared with every new or revoked grant.
     private var listening: (generation: UUID, subscription: UUID)?
@@ -78,6 +82,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureEpoch = nil
             captureInterrupted = false
             mirrorInput = nil
+            spectators = [:]
         }
     }
 
@@ -112,7 +117,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureInterrupted = true
             live = false
             mirrorInput = nil
-            if !recoverable || value?.singleWindowID != nil { value = nil; listening = nil }
+            if !recoverable || value?.singleWindowID != nil { value = nil; listening = nil; spectators = [:] }
             return true
         }
     }
@@ -140,10 +145,38 @@ final class ScopedPublication: @unchecked Sendable {
 
     func allowsMirror(display: UInt32, generation: UUID?, epoch: UUID?, to recipient: ObjectIdentifier) -> Bool {
         lock.withLock {
-            live && epoch != nil && captureEpoch == epoch && value?.generation == generation &&
-                value?.recipient == recipient && value?.mirrorDisplay == display
+            guard live, epoch != nil, captureEpoch == epoch, value?.generation == generation,
+                  value?.mirrorDisplay == display else { return false }
+            return value?.recipient == recipient || spectators[recipient] == generation
         }
     }
+
+    /// Adds one authenticated viewer to the live Mirror picture as a view-only spectator. It never
+    /// becomes the grant's recipient, so the owner's control, consent and per-viewer state stay its
+    /// own. False unless the grant is live, is a Mirror, and belongs to someone else.
+    @discardableResult
+    func addSpectator(_ id: ObjectIdentifier, generation: UUID) -> Bool {
+        lock.withLock {
+            guard live, let grant = value, grant.generation == generation, grant.mirrorDisplay != nil,
+                  grant.recipient != id, captureEpoch != nil, !captureInterrupted else { return false }
+            spectators[id] = generation
+            return true
+        }
+    }
+
+    func removeSpectator(_ id: ObjectIdentifier) {
+        lock.withLock { spectators[id] = nil }
+    }
+
+    func isSpectator(_ id: ObjectIdentifier, generation: UUID? = nil) -> Bool {
+        lock.withLock {
+            guard let watched = spectators[id] else { return false }
+            return generation == nil || watched == generation
+        }
+    }
+
+    /// Every current spectator, for ending them when their shared picture stops.
+    var spectatorIDs: [ObjectIdentifier] { lock.withLock { Array(spectators.keys) } }
 
     func setMirrorInput(_ enabled: Bool, generation: UUID, epoch: UUID) -> Bool {
         lock.withLock {
@@ -163,7 +196,15 @@ final class ScopedPublication: @unchecked Sendable {
 
     func allows(_ kind: StreamMessageKind, to recipient: ObjectIdentifier, generation: UUID? = nil) -> Bool {
         lock.withLock {
-            guard live, let grant = value, grant.recipient == recipient else { return false }
+            guard live, let grant = value else { return false }
+            if grant.recipient != recipient {
+                // A spectator gets the shared picture and its parameter sets, and the list that
+                // carries its view-only Mirror state. Nothing else: no input, audio, clipboard,
+                // menu, field focus or settings answer.
+                guard spectators[recipient] == grant.generation else { return false }
+                guard kind == .frame || kind == .parameterSets || kind == .windowList else { return false }
+                return generation == nil || generation == grant.generation
+            }
             if grant.singleWindowID != nil {
                 return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
@@ -201,6 +242,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureEpoch = nil
             captureInterrupted = true
             mirrorInput = nil
+            spectators = [:]
         }
     }
 
@@ -274,6 +316,7 @@ final class ScopedPublication: @unchecked Sendable {
             captureEpoch = nil
             captureInterrupted = true
             mirrorInput = nil
+            spectators = [:]
             return true
         }
     }

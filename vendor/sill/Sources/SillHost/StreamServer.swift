@@ -3081,6 +3081,10 @@ final class StreamServer {
                     } else if let grant = publication.grant, !arrived.locked,
                        client.viewerModes == nil || client.viewerModes?.activeMode == (grant.mirrorDisplay == nil ? .windows : .mirror),
                        grant.permits(header.kind, from: id) ||
+                       (header.kind == .keyframeRequest && grant.mirrorDisplay != nil
+                        && client.scopedPictureGeneration == grant.generation
+                        && publication.isSpectator(id, generation: grant.generation)
+                        && client.pickerForeground() != nil) ||
                        (grant.mirrorDisplay != nil && header.kind == .input
                         && payload.count <= 65_536
                         && publication.mirrorInputScope(for: id, generation: grant.generation).map({
@@ -3503,9 +3507,11 @@ final class StreamServer {
     private func admitsMirror(display: UInt32, generation: UUID?, epoch: UUID?, client: Client) -> Bool {
         let id = ObjectIdentifier(client.connection)
         let console = lockGate.snapshot
+        let spectator = scopedPublication?.isSpectator(id, generation: generation) == true
         guard console.reading == .unlocked, !client.revoked, !client.evicted, client.pickerForeground() != nil,
               client.route.encrypted, client.route.admitsNewViewerProfile,
-              client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
+              spectator ? client.viewerModes?.admitsMirrorSpectator(at: console.revision) == true
+                        : client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
               CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0 else { return false }
         return scopedPublication?.allowsMirror(display: display, generation: generation, epoch: epoch, to: id) == true
     }
@@ -3589,11 +3595,18 @@ final class StreamServer {
             defer { if wantKeyframe { onKeyframeNeeded?() } }
             for client in clients.values where client.connection.state == .ready && !client.evicted {
                 if message.kind == .macInfo, client.route.tailscaleIngress != nil { continue }
-                if let restricted, (client.revoked || ObjectIdentifier(client.connection) != restricted.recipient
+                let clientID = ObjectIdentifier(client.connection)
+                if let restricted, (client.revoked
+                                     || !(clientID == restricted.recipient
+                                          || scopedPublication?.isSpectator(clientID, generation: restricted.generation) == true)
                                      || client.scopedPictureGeneration != restricted.generation
                                      || scopedPublication?.grant != restricted) { continue }
                 if let restricted, let modes = client.viewerModes,
                    modes.activeMode != (restricted.mirrorDisplay == nil ? .windows : .mirror) { continue }
+                if let restricted, let display = restricted.mirrorDisplay, clientID != restricted.recipient {
+                    guard admitsMirror(display: display, generation: restricted.generation,
+                                       epoch: captureEpoch, client: client) else { continue }
+                }
                 if message.kind == .parameterSets, client.credit != nil { continue }
                 guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
@@ -4036,7 +4049,8 @@ final class StreamServer {
         guard streaming, !client.evicted, !client.revoked, !client.backgroundPaused,
               client.pacing.recoveryRequestDue(uptime: uptime, early: early) else { return false }
         let id = ObjectIdentifier(client.connection)
-        if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
+        if let scopedPublication, scopedPublication.grant?.recipient != id,
+           !scopedPublication.isSpectator(id) { return false }
         if let credit = client.credit {
             guard credit.confirmed, credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
             let lastRequest = max(lastRemoteKeyframeRequest, homeRequests.lastRequestAt ?? 0)

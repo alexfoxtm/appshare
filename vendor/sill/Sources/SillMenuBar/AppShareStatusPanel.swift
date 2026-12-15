@@ -679,11 +679,11 @@ struct LiveAppShareStatusPanel: View {
         }
         if let viewer = coordinator.mirrorRecipientName {
             let controlling = coordinator.mirrorControlActive
-            return .init(access: .sharing, title: "Full Screen Mirror",
-                         detail: controlling
-                             ? "\(StatusText.shortName(viewer)) can view and control this display."
-                             : "\(StatusText.shortName(viewer)) can view this display.",
-                         symbol: "display")
+            let owner = StatusText.shortName(viewer)
+            let detail = controlling ? "\(owner) can view and control this display." : "\(owner) can view this display."
+            let others = coordinator.mirrorViewOnlyNames.map { StatusText.shortName($0) }
+            let note = others.isEmpty ? "" : " Also viewing: " + others.joined(separator: ", ") + "."
+            return .init(access: .sharing, title: "Full Screen Mirror", detail: detail + note, symbol: "display")
         }
         if coordinator.virtualDesktopActive {
             // A start claims the display before its capture is armed: Stop Sharing stays, but

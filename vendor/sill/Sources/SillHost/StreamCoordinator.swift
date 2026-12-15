@@ -559,6 +559,10 @@ package final class StreamCoordinator {
 
     package var terminalConsentApprovalPending: Bool { terminalSessions.contains(where: \.pending) }
 
+    package var mirrorViewOnlyNames: [String] {
+        publication.spectatorIDs.map { routes[$0]?.pairedName ?? "Paired device" }.sorted()
+    }
+
     package var mirrorRecipientName: String? {
         guard let mirror = mirrorCapture, publication.grant?.generation == mirror.generation else { return nil }
         return routes[mirror.recipient]?.pairedName
@@ -10178,7 +10182,14 @@ extension StreamCoordinator {
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if let session = viewerModes[id], let connection = connections[id] {
             let mirror: ViewerMirrorState? = mirrorCapture.flatMap { capture in
-                guard capture.recipient == id, session.activeMode == .mirror else { return nil }
+                let spectator = publication.isSpectator(id, generation: capture.generation)
+                guard capture.recipient == id || spectator, session.activeMode == .mirror else { return nil }
+                if spectator {
+                    // The same picture, with none of the owner's control, consent or per-viewer state.
+                    return ViewerMirrorState(displays: capture.displays.filter { $0.id == capture.displayUUID }, display: capture.displayUUID,
+                                             canControl: false,
+                                             pictureScope: session.selected?.id.uuidString.lowercased())
+                }
                 // A viewer that never negotiated the consent marker is never told it can control,
                 // however trusted this Mac is. A paired local device's marked ask is granted by
                 // the coordinator's own rechecks, with no question at the Mac.
@@ -10362,7 +10373,11 @@ extension StreamCoordinator {
         let offer = list.windowPicker?.offer.flatMap(UUID.init(uuidString:))
         let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                     payload: Wire.encode(list))
-        let mirror = mirrorCapture.flatMap { $0.recipient == id && list.viewerModes?.active == .mirror ? $0.generation : nil }
+        let mirror: UUID? = mirrorCapture.flatMap { capture in
+            guard list.viewerModes?.active == .mirror else { return nil }
+            return capture.recipient == id || publication.isSpectator(id, generation: capture.generation)
+                ? capture.generation : nil
+        }
         server.sendScoped(message, to: connection, generation: share?.publication.generation ?? mirror, offer: offer,
                           listLock: snapshot, uploadGrant: list.uploadGrant.flatMap(UUID.init(uuidString:)),
                           signInFence: list.screenSignIn != nil || list.screenSignInStatus != nil ? fence : nil, modeState: list.viewerModes)
@@ -12150,6 +12165,17 @@ extension StreamCoordinator {
             }
             return
         }
+        // A spectator may ask for a fresh keyframe of the shared picture and nothing else: no
+        // settings change, no input, no owner state.
+        if let mirror = mirrorCapture, publication.isSpectator(id, generation: mirror.generation) {
+            if message.kind == .keyframeRequest, publication.grant?.generation == mirror.generation, let encoder {
+                let now = CFAbsoluteTimeGetCurrent()
+                if let last = keyframeRequestAt[id], now >= last, now - last < Self.keyframeRequestSpacing { return }
+                keyframeRequestAt[id] = now
+                capture.recoverKeyframe(using: encoder)
+            }
+            return
+        }
         // A stamped event was admitted under a Virtual Desktop grant. It is checked against that grant
         // even after the grant ended and an ordinary share took the connection. It never falls through
         // to that share's input below.
@@ -12522,6 +12548,10 @@ extension StreamCoordinator {
 
     private func offeredViewerModes(to connection: NWConnection) -> [ViewerMode] {
         let id = ObjectIdentifier(connection)
+        // A second viewer may watch the live Mirror picture (view-only) while its owner keeps the
+        // one control grant. It is never offered anything else on that picture.
+        let watchingMirror = mirrorCapture != nil && publication.grant?.mirrorDisplay != nil
+        let mirrorOwnerElsewhere = watchingMirror && viewerModeOwner != nil && viewerModeOwner != id
         guard scopedWindowMode, !synthetic, !shuttingDown, lockGate.established, lockReading == .unlocked,
               connections[id] === connection, connection.state == .ready, !revoked.contains(id),
               let route = routes[id], route.encrypted,
@@ -12538,8 +12568,7 @@ extension StreamCoordinator {
             guard route.admitsNewViewerProfile else { return [] }
             return offersTerminal ? [.terminal] : []
         }
-        // Visual modes keep their one owner and their one shared capture: a second viewer waits.
-        guard viewerModeOwner == nil || viewerModeOwner == id,
+        guard viewerModeOwner == nil || viewerModeOwner == id || mirrorOwnerElsewhere,
               scopedShare == nil || scopedShare?.connection === connection,
               virtualDesktopGrant == nil, virtualDesktopAttempt == nil, manualGrantsInFlight == 0,
               !screenSignInHandoffHeld, !pickerBroker.inProgress || viewerModeOwner == id else { return [] }
@@ -12548,8 +12577,9 @@ extension StreamCoordinator {
             // legacy Terminal, a bare picker, or a later profile this predicate has not named.
             guard viewerModes[id]?.mirrorControlConsent == true,
                   viewerModes[id]?.supportsSingleWindow == true else { return [] }
-            return [.mirror, .windows]
+            return mirrorOwnerElsewhere ? [.mirror] : [.mirror, .windows]
         }
+        if mirrorOwnerElsewhere { return [.mirror] }
         return offersTerminal ? [.mirror, .windows, .terminal] : [.mirror, .windows]
     }
 
@@ -12569,7 +12599,11 @@ extension StreamCoordinator {
             connections[id]?.cancel()
             return
         }
-        guard viewerModeOwner == id else { return }
+        guard viewerModeOwner == id else {
+            // A spectator holds no owner slot, but its watch of another viewer's picture ends here.
+            stopMirror(for: id)
+            return
+        }
         viewerModeOwner = nil
         if single {
             singleWindowWatch?.cancel()
@@ -12598,7 +12632,24 @@ extension StreamCoordinator {
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
+        // A spectator leaving ends only its own watch: the owner's picture, control and state stay.
+        if publication.isSpectator(id) {
+            publication.removeSpectator(id)
+            lastPublished[id] = nil
+            return
+        }
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
+        // Second viewers watch this picture: they end with it, never the owner with them.
+        // The transport may already have revoked the publication on loss of foreground.
+        let spectators = viewerModes.compactMap { key, mode in
+            key != id && mode.activeMode == .mirror ? key : nil
+        }
+        func endSpectators() {
+            for spectator in spectators {
+                resetViewerMode(spectator, note: "The Mac display stopped sharing.")
+                publishPicker(spectator)
+            }
+        }
         retireMirrorControl(capture: mirror)
         publication.revoke(mirror.generation)
         injector.stopRepeating()
@@ -12623,6 +12674,7 @@ extension StreamCoordinator {
             // The previous grant is already revoked. Leave only the SCK session available for retarget.
             capture.clearFrameHandler(owned: stream)
             audioFollow()
+            endSpectators()
             return
         }
         mirrorCapture = nil
@@ -12630,6 +12682,7 @@ extension StreamCoordinator {
         lastPublished[id] = nil
         audioFollow()
         finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
+        endSpectators()
     }
 
     private var canRequestSingleWindow: Bool {
@@ -13056,6 +13109,12 @@ extension StreamCoordinator {
             publishPicker(id)
             return
         }
+        if let mirror = mirrorCapture, publication.isSpectator(id, generation: mirror.generation) {
+            // Reselecting the watched display rotates the offer, never the active picture scope.
+            if !session.regrantMirrorControl(request, at: lock.revision) { session.rejected(request) }
+            publishPicker(id)
+            return
+        }
         if request.mode == .mirror, let control = request.control, let mirror = mirrorCapture,
            mirror.recipient == id, request.display == mirror.displayUUID, session.activeMode == .mirror {
             if control {
@@ -13102,6 +13161,12 @@ extension StreamCoordinator {
             if request.control != true { session.rejected(request) }
             publishPicker(id)
             if let encoder { capture.recoverKeyframe(using: encoder) }
+            return
+        }
+        // A second viewer of the running picture: the owner keeps the grant and any control; this
+        // session watches only, on the same display, and never becomes viewerModeOwner.
+        if request.mode == .mirror, let mirror = mirrorCapture, mirror.recipient != id {
+            joinMirrorSpectator(next, session: session, connection: connection, lock: lock, foreground: foreground)
             return
         }
         viewerModeOwner = id
@@ -13478,6 +13543,30 @@ extension StreamCoordinator {
         injector.stopRepeating()
         injector.releaseKeys(of: id, revoked: true)
         publishPicker(id)
+    }
+
+    /// A second authenticated viewer joins the live Mirror picture without taking the owner's
+    /// grant: the same display, view-only, with no consent question and no input. A refusal leaves
+    /// the viewer able to choose again, and the owner's picture, control and state are unchanged.
+    private func joinMirrorSpectator(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
+                                     connection: NWConnection, lock: LockGate.Snapshot,
+                                     foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        guard let mirror = mirrorCapture, mirror.recipient != id,
+              selection.mode == .mirror,
+              selection.display == nil || selection.display == mirror.displayUUID,
+              publication.allowsMirror(display: mirror.display, generation: mirror.generation,
+                                       epoch: mirror.epoch, to: mirror.recipient),
+              captureAllowed(), lockGate.snapshot == lock, foreground(),
+              session.activate(selection),
+              publication.addSpectator(id, generation: mirror.generation) else {
+            resetViewerMode(id, note: "The Mac display is not available. Choose Full Screen Mirror again.")
+            publishPicker(id)
+            return
+        }
+        publishPicker(id)
+        // A still display may have no new frames after a second viewer joins.
+        if let encoder { capture.recoverKeyframe(using: encoder) }
     }
 
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
