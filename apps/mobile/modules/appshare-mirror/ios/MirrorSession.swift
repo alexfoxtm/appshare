@@ -424,7 +424,10 @@ final class MirrorSession {
   }
 
   func stopSharingRoute(_ token: String) async {
-    guard ownerToken == token, pendingShare != nil || runningPicture != nil else { return }
+    guard ownerToken == token else { return }
+    // A Stop during a retry window still owns the same route: without it a
+    // userDisconnected Stop would silently no-op while the retry redials.
+    if case .reconnecting = connection { } else if pendingShare == nil && runningPicture == nil { return }
     await closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")?.value
   }
 

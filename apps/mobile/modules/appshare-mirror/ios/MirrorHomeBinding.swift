@@ -48,7 +48,10 @@ final class MirrorHomeBinding {
       return MirrorHomeSelection(
         revision: revision, current: { ticket.isCurrent },
         observe: { ticket.observe($0) }, removed: { ticket.removed() },
-        savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork })
+        savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork },
+        // A transport loss retries only while the exact saved row is still
+        // current. A stale true costs at most one bounded attempt.
+        canReconnect: { ticket.isCurrent })
     } catch let error as HomeMirrorRouteError { throw failure(error) }
   }
 

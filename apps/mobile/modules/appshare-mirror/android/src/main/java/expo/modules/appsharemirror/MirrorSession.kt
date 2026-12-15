@@ -724,7 +724,11 @@ class MirrorSession internal constructor(
   private suspend fun stopSharing(expectedEpoch: Int?, expectedOwner: String?) = withContext(NonCancellable) {
     val close = shareMutex.withLock {
       if (expectedOwner != null && ownerToken != expectedOwner) return@withLock null
-      if (pendingShare == null && runningPicture == null) return@withLock null
+      // A Stop during a retry window still owns the same route: without it a
+      // userDisconnected Stop would silently no-op while the retry redials.
+      if (pendingShare == null && runningPicture == null && connection !is Connection.Reconnecting) {
+        return@withLock null
+      }
       closeConnectionLocked(expectedEpoch, "userDisconnected")
     }
     close?.join()

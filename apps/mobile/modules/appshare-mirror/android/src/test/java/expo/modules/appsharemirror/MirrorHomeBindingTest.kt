@@ -5,6 +5,7 @@ import java.io.FilterInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1012,6 +1015,211 @@ class MirrorHomeBindingTest {
     }
   }
 
+  /**
+   * A network change that kills the socket retries through the one bounded
+   * reconnect owner: exactly one Reconnecting(1), one fresh dial to the same
+   * peer, the old link closed once, and no share or input leaking forward.
+   */
+  @Test
+  fun networkChangeRetriesOnceWithAFreshDialAndNoSecondSession() = onMain {
+    Peer().use { first ->
+      Peer().use { second ->
+        val firstTicket = Ticket(first)
+        val secondTicket = Ticket(second)
+        val tickets = ArrayDeque(listOf(firstTicket, secondTicket))
+        val captures = mutableListOf<String>()
+        val source = object : MirrorHomeRouteSource {
+          override fun captureTicket(
+            macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean,
+          ): MirrorHomeRouteSource.Ticket =
+            synchronized(tickets) { tickets.removeFirst() }.also { captures += macId }
+          override fun canRetry(macId: String, revision: String?) = true
+        }
+        val session = makeSession(source = source)
+        session.reconnect = MirrorReconnectPolicy(delay = { Duration.ZERO })
+        val lifetime = MirrorModuleLifetime {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "saved")))
+        try {
+          val attempt = session.prepareRoute("saved", foreground)
+          session.connectRoute("saved", attempt, foreground)
+          withContext(Dispatchers.IO) { first.read(23) }
+          assertEquals(attempt, session.ownerToken)
+
+          val offered = CompletableDeferred<Unit>()
+          val reoffered = CompletableDeferred<Unit>()
+          session.onSources = {
+            if (it.screenOffered) {
+              if (!offered.isCompleted) offered.complete(Unit) else reoffered.complete(Unit)
+            }
+          }
+          first.list(granted = false)
+          offered.await()
+
+          // A share request is on the wire when the network change kills the socket.
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
+          withContext(Dispatchers.IO) { first.read(216) }
+
+          val events = mutableListOf<MirrorSession.Connection>()
+          val reconnecting = CompletableDeferred<MirrorSession.Connection.Reconnecting>()
+          val connected = CompletableDeferred<MirrorSession.Connection.Connected>()
+          session.onConnection = {
+            events += it
+            if (it is MirrorSession.Connection.Reconnecting) reconnecting.complete(it)
+            if (it is MirrorSession.Connection.Connected) connected.complete(it)
+          }
+
+          first.close()
+          assertEquals(1, reconnecting.await().attempt)
+
+          // The retry retired everything the dead link held: no share, no
+          // offer and no armed input survive onto the fresh dial.
+          assertEquals(MirrorSession.Share.None, session.share)
+          assertFalse(session.sources.screenOffered)
+          assertNull(session.controlLease)
+
+          // One fresh dial to the same peer, carrying only its hello.
+          withContext(Dispatchers.IO) { second.read(23) }
+          assertEquals(listOf("saved", "saved"), captures)
+          withContext(Dispatchers.IO) { second.expectQuiet() }
+          second.list(granted = false)
+          reoffered.await()
+          val reconnected = withTimeout(2_000) { connected.await() }
+          assertEquals("saved", reconnected.macId)
+          assertEquals(attempt, session.ownerToken)
+
+          // Exactly one bounded retry, the old link closed once, no duplicate socket.
+          assertEquals(1, events.filterIsInstance<MirrorSession.Connection.Reconnecting>().size)
+          assertEquals(2, captures.size)
+          firstTicket.closed.await()
+          assertEquals(1, firstTicket.closes.get())
+          assertEquals(0, secondTicket.closes.get())
+          assertTrue(share.await().isFailure)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  /** A manual Stop while the retry waits cancels it: no fresh dial follows. */
+  @Test
+  fun manualStopDuringRetryCancelsWithoutAFreshDial() = onMain {
+    Peer().use { first ->
+      Peer().use { second ->
+        val tickets = ArrayDeque(listOf(Ticket(first), Ticket(second)))
+        val captures = mutableListOf<String>()
+        val source = object : MirrorHomeRouteSource {
+          override fun captureTicket(
+            macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean,
+          ): MirrorHomeRouteSource.Ticket =
+            synchronized(tickets) { tickets.removeFirst() }.also { captures += macId }
+          override fun canRetry(macId: String, revision: String?) = true
+        }
+        val session = makeSession(source = source)
+        session.reconnect = MirrorReconnectPolicy(delay = { 60.seconds })
+        val lifetime = MirrorModuleLifetime {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "saved")))
+        try {
+          val attempt = session.prepareRoute("saved", foreground)
+          session.connectRoute("saved", attempt, foreground)
+          withContext(Dispatchers.IO) { first.read(23) }
+
+          val offered = CompletableDeferred<Unit>()
+          session.onSources = { if (it.screenOffered) offered.complete(Unit) }
+          first.list(granted = false)
+          offered.await()
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
+          withContext(Dispatchers.IO) { first.read(216) }
+
+          val reconnecting = CompletableDeferred<MirrorSession.Connection.Reconnecting>()
+          val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+          session.onConnection = {
+            if (it is MirrorSession.Connection.Reconnecting) reconnecting.complete(it)
+            if (it is MirrorSession.Connection.Closed) closed.complete(it)
+          }
+
+          first.close()
+          assertEquals(1, reconnecting.await().attempt)
+
+          session.stopSharingRoute(attempt)
+          val terminal = withTimeout(2_000) { closed.await() }
+          assertEquals("userDisconnected", terminal.reason)
+          assertFalse(terminal.willRetry)
+
+          // The armed retry never dials: one capture, no second opening.
+          settle()
+          assertEquals(listOf("saved"), captures)
+          assertFalse(tickets[0].opening.isCompleted)
+          assertNull(session.ownerToken)
+          assertTrue(share.await().isFailure)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  /**
+   * An old host without the retry capability keeps the plain closed state:
+   * a transport loss is terminal, never a Reconnecting, with no fresh dial.
+   */
+  @Test
+  fun transportLossWithoutRetryCapabilityKeepsThePlainClosedState() = onMain {
+    Peer().use { first ->
+      val ticket = Ticket(first)
+      val captures = mutableListOf<String>()
+      // The default source admits no retry: canRetry stays false.
+      val source = MirrorHomeRouteSource { macId, _, _, _ ->
+        captures += macId
+        ticket
+      }
+      val session = makeSession(source = source)
+      session.reconnect = MirrorReconnectPolicy(delay = { Duration.ZERO })
+      val lifetime = MirrorModuleLifetime {}
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      val foreground = lifetime.foreground(module)
+      try {
+        val attempt = session.prepareRoute("saved", foreground)
+        session.connectRoute("saved", attempt, foreground)
+        withContext(Dispatchers.IO) { first.read(23) }
+
+        val offered = CompletableDeferred<Unit>()
+        session.onSources = { if (it.screenOffered) offered.complete(Unit) }
+        first.list(granted = false)
+        offered.await()
+
+        val events = mutableListOf<MirrorSession.Connection>()
+        val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+        session.onConnection = {
+          events += it
+          if (it is MirrorSession.Connection.Closed) closed.complete(it)
+        }
+
+        first.close()
+        val terminal = withTimeout(2_000) { closed.await() }
+        assertEquals("networkLost", terminal.reason)
+        assertFalse(terminal.willRetry)
+        assertNull(terminal.message)
+
+        settle()
+        assertTrue(events.none { it is MirrorSession.Connection.Reconnecting })
+        assertEquals(listOf("saved"), captures)
+        assertNull(session.ownerToken)
+        ticket.closed.await()
+        assertEquals(1, ticket.closes.get())
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
   private suspend fun CoroutineScope.requestWindow(
     viewer: WindowViewer, peer: Peer, packets: WindowPackets, waiting: Boolean = true,
   ): Deferred<Result<Unit>> {
@@ -1404,6 +1612,24 @@ class MirrorHomeBindingTest {
     }
 
     fun expectEof() { assertEquals(-1, input.read()) }
+
+    /**
+     * Nothing more crosses this socket within the window: no second dial and
+     * no leaked share or input write on the fresh link.
+     */
+    fun expectQuiet(timeoutMillis: Int = 300) {
+      val previous = host.soTimeout
+      host.soTimeout = timeoutMillis
+      try {
+        val header = ByteArray(14)
+        input.readFully(header)
+        error("expected a quiet socket but received kind ${header[0].toInt() and 255}")
+      } catch (_: SocketTimeoutException) {
+        // The fresh socket carried only what the test already read.
+      } finally {
+        host.soTimeout = previous
+      }
+    }
 
     override fun close() {
       client.close()
