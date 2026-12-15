@@ -35,6 +35,7 @@ const reactTests = [
   "src/features/connection/ConnectionsRouteScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.pin.test.tsx",
+  "src/features/settings/appearance/sections/ThemeAppearanceSection.test.tsx",
   "src/components/ui/Sheet.test.tsx",
 ];
 
