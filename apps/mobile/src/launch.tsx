@@ -3,6 +3,7 @@ import { createElement, useEffect, useState, type ComponentType } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { isDevelopmentBuild } from "./dev-mode";
 import { reloadApp } from "./reload";
 
 /** The app module, loaded once; a failed attempt is forgotten so the next call retries. */
@@ -43,6 +44,31 @@ export function createAppLoader(load: () => ComponentType | Promise<ComponentTyp
   };
 }
 
+/**
+ * Failure categories are a closed set: shipped logs name one of these instead of the raw
+ * exception, which can carry paths, tokens or other user data.
+ */
+type LaunchFailureCategory =
+  | "error"
+  | "type-error"
+  | "reference-error"
+  | "range-error"
+  | "syntax-error"
+  | "non-error";
+
+const ERROR_NAME_CATEGORIES: ReadonlyMap<string, LaunchFailureCategory> = new Map([
+  ["Error", "error"],
+  ["TypeError", "type-error"],
+  ["ReferenceError", "reference-error"],
+  ["RangeError", "range-error"],
+  ["SyntaxError", "syntax-error"],
+]);
+
+function launchFailureCategory(error: unknown): LaunchFailureCategory {
+  if (!(error instanceof Error)) return "non-error";
+  return ERROR_NAME_CATEGORIES.get(error.name) ?? "error";
+}
+
 type LaunchState =
   | { readonly status: "loading" }
   | {
@@ -63,8 +89,17 @@ function failedState(error: unknown): LaunchState {
   return { status: "failed", error, retrying: false, reloadError: null };
 }
 
+function reportFailure(phase: "load" | "reload", error: unknown): void {
+  const category = launchFailureCategory(error);
+  if (isDevelopmentBuild()) {
+    console.error(`[launch] the app failed to ${phase}`, category, error);
+  } else {
+    console.error(`[launch] the app failed to ${phase}`, category);
+  }
+}
+
 function reportLaunchFailure(error: unknown) {
-  console.error("[launch] the app failed to load", error);
+  reportFailure("load", error);
   // The splash is dismissed inside the loaded app, so a failure must dismiss it here.
   void SplashScreen.hideAsync().catch(() => {});
 }
@@ -114,7 +149,7 @@ export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry
           );
           props.onRetry?.();
           reloadApp().catch((error: unknown) => {
-            console.error("[launch] the app could not reload", error);
+            reportFailure("reload", error);
             setState((current) =>
               current.status === "failed"
                 ? { ...current, retrying: false, reloadError: error }
@@ -144,6 +179,15 @@ const DARK_COLORS = {
   buttonLabel: "#0a0a0a",
 } as const;
 
+const FAILURE_DESCRIPTION =
+  "Something went wrong while starting the app. Try again, or close and reopen it.";
+
+/** Raw exception text is only shown in development builds; shipped builds get fixed copy. */
+function failureDetail(error: unknown): string {
+  if (!isDevelopmentBuild()) return FAILURE_DESCRIPTION;
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Deliberately plain: the app's providers and design system live in the module that failed. */
 function LaunchFailure(props: {
   readonly error: unknown;
@@ -152,7 +196,7 @@ function LaunchFailure(props: {
   readonly onRetry: () => void;
 }) {
   const colors = useColorScheme() === "dark" ? DARK_COLORS : LIGHT_COLORS;
-  const detail = props.error instanceof Error ? props.error.message : String(props.error);
+  const detail = failureDetail(props.error);
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>

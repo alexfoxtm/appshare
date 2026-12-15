@@ -11,6 +11,12 @@ const mocks = vi.hoisted(() => ({
   resetEarlyStartup: vi.fn(),
 }));
 
+const devMode = vi.hoisted(() => ({ enabled: false }));
+
+// The bundler folds `__DEV__` to a constant before this file runs, so tests switch the
+// environment through the module that reads it instead of a global.
+vi.mock("./dev-mode", () => ({ isDevelopmentBuild: () => devMode.enabled }));
+
 vi.mock("expo-splash-screen", () => ({ hideAsync: mocks.hideSplash }));
 vi.mock("expo-updates", () => ({ reloadAsync: mocks.updateReload }));
 
@@ -48,6 +54,7 @@ vi.mock("react-native", async () => {
 });
 
 afterEach(() => {
+  devMode.enabled = false;
   vi.clearAllMocks();
 });
 
@@ -95,16 +102,34 @@ it("forgets a failed load so the next call tries again", async () => {
   expect(attempts).toBe(2);
 });
 
-it("dismisses the splash and shows the error when loading fails", async () => {
-  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+it("dismisses the splash and shows fixed copy with only a category in a shipped build", async () => {
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const loader = createAppLoader(() => {
-    throw new Error("bundle failed");
+    throw new Error("bundle failed at /Users/alex/secret.ts?token=abc");
   });
 
   await using screen = await renderLaunch(loader);
   expect(screen.text()).toContain("The app couldn't start");
-  expect(screen.text()).toContain("bundle failed");
+  expect(screen.text()).toContain(
+    "Something went wrong while starting the app. Try again, or close and reopen it.",
+  );
+  expect(screen.text()).not.toContain("bundle failed");
+  expect(screen.text()).not.toContain("secret");
   expect(mocks.hideSplash).toHaveBeenCalled();
+  expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error"]]);
+});
+
+it("shows and logs the error details in development", async () => {
+  devMode.enabled = true;
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new Error("bundle failed");
+  const loader = createAppLoader(() => {
+    throw failure;
+  });
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("bundle failed");
+  expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error", failure]]);
 });
 
 it("reloads the runtime on retry instead of requiring the failed module again", async () => {
@@ -124,7 +149,7 @@ it("reloads the runtime on retry instead of requiring the failed module again", 
 });
 
 it("says to reopen the app when a shipped build cannot reload", async () => {
-  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
   mocks.updateReload.mockRejectedValueOnce(new Error("updates disabled"));
   const loader = createAppLoader(() => {
     throw new Error("bundle failed");
@@ -134,11 +159,16 @@ it("says to reopen the app when a shipped build cannot reload", async () => {
   await screen.press("Try again");
   expect(mocks.updateReload).toHaveBeenCalledOnce();
   expect(screen.text()).toContain("The app couldn't reload. Close and reopen it to try again.");
-  expect(screen.text()).toContain("bundle failed");
+  expect(screen.text()).not.toContain("updates disabled");
   expect(screen.button("Try again")).not.toBeNull();
+  expect(errors.mock.calls).toEqual([
+    ["[launch] the app failed to load", "error"],
+    ["[launch] the app failed to reload", "error"],
+  ]);
 });
 
 it("keeps a very long error message and the retry action reachable", async () => {
+  devMode.enabled = true;
   using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const longMessage = `bundle failed: ${"the app module could not be evaluated. ".repeat(200)}`;
   const loader = createAppLoader(() => {
@@ -154,5 +184,5 @@ it("keeps a very long error message and the retry action reachable", async () =>
   expect(scroller?.querySelector("button")?.textContent).toBe("Try again");
 
   await screen.press("Try again");
-  expect(mocks.updateReload).toHaveBeenCalledOnce();
+  expect(mocks.devReload).toHaveBeenCalledOnce();
 });

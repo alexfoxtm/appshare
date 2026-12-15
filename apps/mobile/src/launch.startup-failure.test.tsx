@@ -61,6 +61,6 @@ it("shows the recovery UI when startup throws synchronously", async () => {
     root.render(<LaunchRoot loader={loader} />);
   });
   expect(container.textContent).toContain("The app couldn't start");
-  expect(container.textContent).toContain("startup failed");
+  expect(container.textContent).toContain("Something went wrong while starting the app.");
   await act(async () => root.unmount());
 });
