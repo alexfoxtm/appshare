@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
+import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsScreen } from "./components/SettingsScreen";
 
 import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
@@ -53,6 +54,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   const messages = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const search = {
     value: query,
@@ -95,7 +97,9 @@ export function SettingsOpenSourceLicensesRouteScreen() {
         className="flex-1"
         contentContainerStyle={{
           paddingBottom:
-            searchInset + (Platform.OS === "ios" ? 18 : Math.max(insets.bottom, 18) + 18),
+            searchInset +
+            (Platform.OS === "ios" ? 18 : Math.max(insets.bottom, 18) + 18) +
+            navigationClearance,
         }}
         contentInsetAdjustmentBehavior="automatic"
         data={filteredEntries}
@@ -167,6 +171,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
   const gt = useGT();
   const messages = useMessages();
   const insets = useSafeAreaInsets();
+  const navigationClearance = useNavigationContentClearance();
   const manifest = useMobileThirdPartyLicenses();
   const entry = manifest
     ? findThirdPartyLicenseEntry(manifest.entries, route.params.entryKey)
@@ -191,7 +196,9 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-5 px-5 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 18) + 18 + navigationClearance,
+        }}
         showsVerticalScrollIndicator={false}
       >
         <View className="gap-2 px-1">

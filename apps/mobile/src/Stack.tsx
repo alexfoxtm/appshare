@@ -22,7 +22,7 @@ import {
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 
 export type RootStackParamList = {
-  Connections: undefined;
+  Connections: { compose?: number } | undefined;
   Mirror: { selection: HomeSelection };
   HomeTerminal: { selection: TerminalSelection };
   SettingsAppearance: undefined;

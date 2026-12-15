@@ -49,6 +49,41 @@ it.effect("keeps a valid Mirror frame rate and drops one the app no longer offer
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
 });
 
+it.effect("keeps a valid Android navigation style and drops one the app no longer offers", () => {
+  let stored: Option.Option<{ payload: string; updatedAt: number }> = Option.some({
+    payload: '{"androidNavigationStyle":"one-ui"}',
+    updatedAt: 1,
+  });
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.suspend(() =>
+      Option.isSome(stored) ? Effect.succeedSome(stored.value) : Effect.succeedNone,
+    ),
+    savePreferencesJson: (payload: string, updatedAt: number) =>
+      Effect.sync(() => {
+        stored = Option.some({ payload, updatedAt });
+      }),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+    setItem: () => Effect.void,
+    removeItem: () => Effect.void,
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    expect(yield* store.load).toEqual({ androidNavigationStyle: "one-ui" });
+
+    yield* store.savePatch({ androidNavigationStyle: "material" });
+    expect(JSON.parse(Option.getOrThrow(stored).payload)).toMatchObject({
+      androidNavigationStyle: "material",
+    });
+    expect(yield* store.load).toEqual({ androidNavigationStyle: "material" });
+
+    yield* store.savePatch({ androidNavigationStyle: "windows" as never });
+    expect(yield* store.load).toEqual({});
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
 it.effect("rejects preference updates before transforming an incomplete snapshot", () => {
   const row = { payload: '{"baseFontSize":21}', updatedAt: 1 };
   const fallback = JSON.stringify({ payload: '{"themeMode":"dark"}', updatedAt: 2 });
