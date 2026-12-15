@@ -221,6 +221,36 @@ class MirrorHevcDecoderTest {
   }
 
   @Test
+  fun annexBConversionRefusesOutputOverTheGivenLimit() {
+    // The limit is decided on the summed size, before the copy: one byte over
+    // is refused even though the default framing cap would admit it.
+    val units = MirrorHevc.nalUnits(pAccessUnit, 4)!!
+    val exact = units.sumOf { MirrorHevc.START_CODE.size + it.length }
+    assertNotNull(MirrorHevc.toAnnexB(pAccessUnit, units, exact))
+    assertNull(MirrorHevc.toAnnexB(pAccessUnit, units, exact - 1))
+    assertNotNull(MirrorHevc.toAnnexB(pAccessUnit, units))
+  }
+
+  @Test
+  fun oversizedDeltaIsRefusedBeforeTheAnnexBCopy() {
+    // The feed admits one keyframe up to the framing cap but keeps deltas
+    // bounded at 8 MiB, so a delta over that budget can never be admitted and
+    // must be refused before the Annex B copy allocates up to 32 MiB.
+    assertEquals(8 shl 20, MirrorHevcDecoder.maxAnnexBBytes(false))
+    assertEquals(MirrorHevc.MAX_FRAME_PAYLOAD, MirrorHevcDecoder.maxAnnexBBytes(true))
+    val nal = ByteArray((8 shl 20) + 1).also {
+      it[0] = 0x02 // TRAIL_R: never an IRAP
+      it[1] = 0x01
+    }
+    val frame = lengthPrefixed(nal)
+    val units = MirrorHevc.nalUnits(frame, 4)!!
+    assertFalse(MirrorHevc.hasIrap(frame, units))
+    assertNull(MirrorHevc.toAnnexB(frame, units, MirrorHevcDecoder.maxAnnexBBytes(false)))
+    // A keyframe of the same size stays admissible: recovery may need it.
+    assertNotNull(MirrorHevc.toAnnexB(frame, units, MirrorHevcDecoder.maxAnnexBBytes(true)))
+  }
+
+  @Test
   fun orderedDeltaBehindAdmittedIdrIsKept() {
     val queue = FeedQueue(capacity = 3, byteBudget = 1024)
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(1), true, 10)))
@@ -670,6 +700,15 @@ class MirrorHevcDecoderTest {
   private fun wire(kind: Int, keyframe: Boolean, payload: ByteArray): ByteArray =
     filledHeader(kind, payload.size, keyframe).also { header ->
       payload.copyInto(header, MirrorStreamMessage.HEADER_LENGTH)
+    }
+
+  private fun lengthPrefixed(nal: ByteArray): ByteArray =
+    ByteArray(4 + nal.size).also { frame ->
+      frame[0] = (nal.size ushr 24).toByte()
+      frame[1] = (nal.size ushr 16).toByte()
+      frame[2] = (nal.size ushr 8).toByte()
+      frame[3] = nal.size.toByte()
+      nal.copyInto(frame, 4)
     }
 
   private fun filledHeader(kind: Int, payloadSize: Int, keyframe: Boolean = false): ByteArray {

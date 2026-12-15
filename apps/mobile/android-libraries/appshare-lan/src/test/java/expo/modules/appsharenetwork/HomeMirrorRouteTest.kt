@@ -148,18 +148,53 @@ class HomeMirrorRouteTest {
   }
 
   @Test
-  fun retryPreflightRequiresTheExactCurrentOwnerAndARunningFallback() {
-    val fallback = FakeFallback(running = true)
+  fun retryPreflightUsesTheExactCurrentOwnerAndRevisionWithoutTheOverlay() {
+    val fallback = FakeFallback(running = false)
     val route = route(fallback = fallback) { error("preflight must not browse") }
+    // The overlay's engine is not a condition of the local route: a current
+    // saved row may retry over LAN whether or not the overlay runs.
     assertTrue(route.canRetry(mac.macID, null))
     assertFalse(route.canRetry("another", null))
     assertFalse(route.canRetry(mac.macID, "revision"))
     assertFalse(route(supported = false) { error("unsupported preflight browsed") }.canRetry(mac.macID, null))
-    fallback.running = false
-    assertFalse(route.canRetry(mac.macID, null))
-    fallback.running = true
     store.publish(null)
     assertFalse(route.canRetry(mac.macID, null))
+  }
+
+  @Test
+  fun stoppedOverlayRetriesOverLanFirst() {
+    val fallback = FakeFallback(running = false)
+    val attempts = AtomicInteger()
+    val sessions = AtomicInteger()
+    val selected = lease { current ->
+      attempts.incrementAndGet()
+      FakeAttempt({ session(current, sessions) })
+    }
+    val browser = FakeBrowse { _, deliver -> deliver(listOf(selected)) }
+    val route = route(fallback = fallback) { browser }
+    assertTrue(route.canRetry(mac.macID, null))
+    route.captureTicket(mac.macID, deadline) { true }.open().use { link ->
+      assertNotNull(link.socketIfCurrent())
+    }
+    assertEquals(1, attempts.get())
+    assertEquals(1, sessions.get())
+    // The stopped overlay is never dialed while the LAN lease works.
+    assertEquals(0, fallback.begins)
+    assertEquals(1, browser.closes.get())
+  }
+
+  @Test
+  fun stoppedOverlayWithoutLanEndsAtTheFallbacksUnavailable() {
+    val fallback = FakeFallback(running = false)
+    val browser = FakeBrowse(terminal = true) { _, deliver -> deliver(emptyList()) }
+    val route = route(fallback = fallback) { browser }
+    // The preflight reads memory only: it admits the bounded retry, and the
+    // attempt itself is where a stopped overlay and absent LAN end it.
+    assertTrue(route.canRetry(mac.macID, null))
+    assertFailure(Reason.UNAVAILABLE) { route.captureTicket(mac.macID, deadline) { true }.open() }
+    assertEquals(1, fallback.begins)
+    assertEquals(1, fallback.opens)
+    assertEquals(1, browser.closes.get())
   }
 
   @Test
