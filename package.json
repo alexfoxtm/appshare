@@ -7,6 +7,8 @@
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
     "lint": "vp lint --report-unused-disable-directives",
+    "knip": "knip --preprocessor ./scripts/knip-schemas.ts",
+    "knip:check": "node scripts/knip-check.ts",
     "test": "vp run -r test",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
