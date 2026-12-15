@@ -308,6 +308,7 @@ function menuProps(extra: Record<string, unknown> = {}) {
     page: "root" as const,
     onPage: noop,
     onClose: noop,
+    onEscape: noop,
     display: { name: "Studio Display 2", onOpen: noop },
     input: { mode: "touchpad" as const, enabled: true, onChange: noop },
     scaling: {

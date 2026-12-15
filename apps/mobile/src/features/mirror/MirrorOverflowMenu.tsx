@@ -27,6 +27,8 @@ export function MirrorOverflowMenu(props: {
   readonly page: MirrorMenuPage;
   readonly onPage: (page: MirrorMenuPage) => void;
   readonly onClose: () => void;
+  /** The one dismissal path: the escape gesture pops a submenu, then closes. */
+  readonly onEscape: () => void;
   readonly display: { readonly name: string; readonly onOpen: () => void };
   readonly input?: {
     readonly mode: MirrorInputMode;
@@ -101,6 +103,8 @@ export function MirrorOverflowMenu(props: {
       rect={props.rect}
       title={titles[page]}
       onBack={page === "root" ? undefined : () => setPage("root")}
+      onClose={props.onClose}
+      onEscape={props.onEscape}
     >
       {page === "root" ? (
         <>

@@ -491,11 +491,20 @@ export function MirrorDismissLayer(props: {
   );
 }
 
-/** One anchored menu panel: a dark M3 surface with an optional back header. */
+/**
+ * One anchored menu panel: a dark M3 surface with an optional header. The
+ * panel is accessibility-modal, so it owns the whole reading order while it is
+ * open: the header's labeled Close and the VoiceOver escape gesture are the
+ * ways out that never require choosing an action.
+ */
 export function MirrorMenuPanel(props: {
   readonly rect: MirrorRect;
   readonly title?: string;
   readonly onBack?: () => void;
+  /** The labeled close button; drawn in the header whenever it is given. */
+  readonly onClose?: () => void;
+  /** The accessibility escape gesture: pops a submenu before it closes. */
+  readonly onEscape?: () => void;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
@@ -504,6 +513,7 @@ export function MirrorMenuPanel(props: {
       accessibilityRole="menu"
       accessibilityLabel={props.title || gt`More options`}
       accessibilityViewIsModal
+      onAccessibilityEscape={props.onEscape}
       style={{
         position: "absolute",
         left: props.rect.x,
@@ -514,18 +524,36 @@ export function MirrorMenuPanel(props: {
       }}
       className="overflow-hidden rounded-[20px] border border-white/[0.08] bg-[#1C1D20] py-1"
     >
-      {props.onBack ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Back`}
-          onPress={props.onBack}
-          className="min-h-[48px] flex-row items-center gap-2 px-4 active:bg-white/10"
-        >
-          <HiddenIcon>
-            <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
-          </HiddenIcon>
-          <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
-        </Pressable>
+      {props.onBack !== undefined || props.onClose !== undefined ? (
+        <View className="flex-row items-center">
+          {props.onBack !== undefined ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Back`}
+              onPress={props.onBack}
+              className="min-h-[48px] flex-1 flex-row items-center gap-2 pl-4 active:bg-white/10"
+            >
+              <HiddenIcon>
+                <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
+              </HiddenIcon>
+              <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
+            </Pressable>
+          ) : (
+            <View className="flex-1" />
+          )}
+          {props.onClose !== undefined ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Close`}
+              onPress={props.onClose}
+              className="min-h-[48px] min-w-[48px] items-center justify-center active:bg-white/10"
+            >
+              <HiddenIcon>
+                <SymbolView name="xmark" size={16} tintColorClassName="accent-foreground" />
+              </HiddenIcon>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
       {/* The panel is bounded, so its rows scroll: every action stays
           reachable at any height. */}

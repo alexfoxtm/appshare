@@ -20,18 +20,26 @@ vi.mock("react-native", () => ({
     testID,
     accessibilityRole,
     accessibilityLabel,
+    accessibilityViewIsModal,
+    onAccessibilityEscape,
   }: {
     children?: ReactNode;
     style?: Record<string, number | string>;
     testID?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    accessibilityViewIsModal?: boolean;
+    onAccessibilityEscape?: () => void;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
+      aria-modal={accessibilityViewIsModal ? "true" : undefined}
       data-testid={testID}
       style={style as React.CSSProperties}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onAccessibilityEscape?.();
+      }}
     >
       {children}
     </div>
@@ -138,6 +146,7 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
     page: "root",
     onPage: noop,
     onClose: noop,
+    onEscape: noop,
     display: { name: "Display 1", onOpen: noop },
     input: { mode: "touchpad", enabled: true, onChange: noop },
     scaling: {
@@ -368,6 +377,29 @@ it("presents the menu as an anchored panel, never a centered modal", async () =>
     // No centered-modal surface: no dialog role, no full-screen scrim style.
     expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
     expect(menu!.style.transform).toBe("");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("dismisses the root menu with the escape gesture or the labeled Close", async () => {
+  const ui = setup();
+  const onClose = vi.fn();
+  const onEscape = vi.fn();
+  try {
+    await ui.render({ onClose, onEscape });
+    const menu = ui.menu()!;
+    // A modal panel must answer VoiceOver's escape gesture…
+    expect(menu.getAttribute("aria-modal")).toBe("true");
+    await act(async () => {
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onEscape).toHaveBeenCalledOnce();
+    // …and keep a labeled close button for readers who cannot perform it.
+    const close = ui.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    expect(close).not.toBeNull();
+    await act(async () => close!.click());
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }
