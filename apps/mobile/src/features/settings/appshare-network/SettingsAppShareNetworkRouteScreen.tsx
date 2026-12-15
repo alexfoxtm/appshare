@@ -221,10 +221,13 @@ export function SettingsAppShareNetworkRouteScreen({
   const [read, setRead] = useState<AppShareStatusRead | null>(null);
   /** When [read] was received from native; a reported sample ages from here. */
   const readReceivedAt = useRef(0);
+  /** Identifies the exact read an expiry timer belongs to. */
+  const observation = useRef(0);
   /** The shown sample outlived its freshness window while the screen idled. */
   const [pathExpired, setPathExpired] = useState(false);
   const [focused, setFocused] = useState(false);
   const applyRead = useCallback((next: AppShareStatusRead) => {
+    observation.current += 1;
     readReceivedAt.current = Date.now();
     setPathExpired(false);
     setRead(next);
@@ -416,9 +419,14 @@ export function SettingsAppShareNetworkRouteScreen({
     if (!focused || pathExpired) return;
     const sampleAgeMs = read?.kind === "status" ? read.status.path.sampleAgeMs : null;
     if (sampleAgeMs === null || sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS) return;
+    // The timer belongs to this observation only: a newer read owns the
+    // display even if this callback runs before React clears it.
+    const scheduled = observation.current;
     const remainingMs =
       APP_SHARE_SAMPLE_FRESH_MS - sampleAgeMs - (Date.now() - readReceivedAt.current);
-    const timer = setTimeout(() => setPathExpired(true), Math.max(0, remainingMs));
+    const timer = setTimeout(() => {
+      if (observation.current === scheduled) setPathExpired(true);
+    }, Math.max(0, remainingMs));
     return () => clearTimeout(timer);
   }, [focused, pathExpired, read]);
 
