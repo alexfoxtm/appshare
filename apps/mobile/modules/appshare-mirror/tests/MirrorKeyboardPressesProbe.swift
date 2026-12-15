@@ -43,6 +43,7 @@ private final class Probe {
     upCarriesDownModifiers()
     releaseBalancesHeld()
     forwardDeletePartitionsAsSpecial()
+    backspaceAndForwardDeleteAreDistinctEdges()
     duplicateDownIsNotASecondEdge()
     duplicateDownsInOneSetKeepFirstModifiers()
     releaseAfterDuplicateCarriesOriginalModifiers()
@@ -148,6 +149,39 @@ private final class Probe {
     let (ups, endForward) = partition.ended([special(MirrorHID.forwardDelete), ordinary()])
     check(ups == [.init(usage: MirrorHID.forwardDelete, modifiers: 0)], "the forward-delete up is sent once")
     check(endForward == [1], "the ordinary release still reaches super: \(endForward)")
+  }
+
+  /// Backspace and forward delete are different HID usages, so holding one
+  /// never balances the other: each down is sent with its own modifiers and
+  /// each up returns the modifiers of its own down, whatever order they end in.
+  private func backspaceAndForwardDeleteAreDistinctEdges() {
+    check(MirrorHID.backspace == 42, "backspace is HID 0x2A")
+    check(MirrorHID.forwardDelete == 76, "forward delete is HID 0x4C")
+    check(MirrorHID.backspace != MirrorHID.forwardDelete, "the two deletes are distinct usages")
+
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began([
+      special(MirrorHID.backspace, modifiers: MirrorHID.shift),
+      special(MirrorHID.forwardDelete),
+    ])
+    check(
+      downs == [
+        .init(usage: MirrorHID.backspace, modifiers: MirrorHID.shift),
+        .init(usage: MirrorHID.forwardDelete, modifiers: 0),
+      ], "each delete is its own down: \(downs)")
+    check(forward.isEmpty)
+
+    let (ups, endForward) = partition.ended([
+      special(MirrorHID.forwardDelete, modifiers: MirrorHID.command),
+      special(MirrorHID.backspace),
+    ])
+    check(
+      ups == [
+        .init(usage: MirrorHID.forwardDelete, modifiers: 0),
+        .init(usage: MirrorHID.backspace, modifiers: MirrorHID.shift),
+      ], "each up carries its own down's modifiers: \(ups)")
+    check(endForward.isEmpty)
+    check(partition.releaseHeldKeys().isEmpty, "both deletes are balanced")
   }
 
   /// The reported bug: a held special key's second down (the hardware

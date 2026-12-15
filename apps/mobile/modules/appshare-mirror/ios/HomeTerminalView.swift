@@ -937,6 +937,9 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
       command(UIKeyCommand.inputRightArrow),
       command("\t"),
       command("c", .control),
+      // Hardware Forward Delete is U+007F (inputDelete is Backspace); the
+      // terminal expects ESC[3~ for it.
+      command("\u{7F}"),
       // Cmd+V is paste: capture it so it never inserts a literal v or reaches
       // the host, and let hardwareKey drop it.
       command("v", .command),
@@ -956,6 +959,7 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
     case UIKeyCommand.inputRightArrow: onText?("\u{1B}[C")
     case UIKeyCommand.inputLeftArrow: onText?("\u{1B}[D")
     case "\t": onText?("\t")
+    case "\u{7F}": onText?("\u{1B}[3~")
     case "c" where command.modifierFlags.contains(.control): onText?("\u{03}")
     // Paste is never forwarded, with or without an armed modifier.
     case "v" where command.modifierFlags.contains(.command): return

@@ -34,9 +34,13 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
       super.onCreateInputConnection(outAttrs)?.let { connection ->
-        TerminalInputConnection(connection, sentText, { !readOnly }) { count ->
-          if (!readOnly) onInput(mapOf("data" to "\u007F".repeat(count)))
-        }
+        TerminalInputConnection(
+          connection,
+          sentText,
+          { !readOnly },
+          { count -> if (!readOnly) onInput(mapOf("data" to "\u007F".repeat(count))) },
+          { count -> if (!readOnly) onInput(mapOf("data" to "\u001b[3~".repeat(count))) },
+        )
       }
   }
   private val onInput by EventDispatcher()
