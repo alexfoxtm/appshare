@@ -87,10 +87,22 @@ enum MirrorGeometry {
     )
   }
 
+  /// A pan with each non-finite axis read as the centre (0). `min`/`max`
+  /// pass NaN through untouched, so a NaN anchor would otherwise be stored
+  /// as the pan while the zoom stayed valid.
+  private static func finitePan(_ pan: Point) -> Point {
+    Point(x: pan.x.isFinite ? pan.x : 0, y: pan.y.isFinite ? pan.y : 0)
+  }
+
   static func clampPan(_ pan: Point, limits: Point) -> Point {
-    Point(
-      x: min(max(pan.x, -limits.x), limits.x),
-      y: min(max(pan.y, -limits.y), limits.y)
+    let safe = finitePan(pan)
+    // A NaN limit is no bound at all: read it as the centre so the result is
+    // always a pan, never NaN. An infinite limit stays unbounded.
+    let limitX = limits.x.isNaN ? 0 : limits.x
+    let limitY = limits.y.isNaN ? 0 : limits.y
+    return Point(
+      x: min(max(safe.x, -limitX), limitX),
+      y: min(max(safe.y, -limitY), limitY)
     )
   }
 
@@ -135,7 +147,8 @@ enum MirrorGeometry {
 
   /// One pinch step (§5.4): `from` → `to` with the spacing changing by
   /// `factor`. The point under the fingers stays under them; the result is
-  /// held to `1...maxZoom` and to the pan limits.
+  /// held to `1...maxZoom` and to the pan limits. A non-finite focal, pan or
+  /// start offset recentres the pan (see `clampPan`) instead of storing NaN.
   static func pinchStep(
     zoom: Double, pan: Point, pane: Size, fitted: Size, maxZoom: Double,
     from: Point, to: Point, factor: Double
@@ -145,6 +158,8 @@ enum MirrorGeometry {
     let ratio = next / startZoom
     let cx = pane.width / 2
     let cy = pane.height / 2
+    // A non-finite anchor poisons `raw` to NaN; clampPan recentres it, so a
+    // poisoned anchor never stores NaN and never looks like a valid pan.
     let raw = Point(
       x: to.x - cx - (from.x - cx - pan.x) * ratio,
       y: to.y - cy - (from.y - cy - pan.y) * ratio
