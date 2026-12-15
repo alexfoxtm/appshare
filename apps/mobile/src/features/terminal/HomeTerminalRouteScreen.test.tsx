@@ -834,6 +834,10 @@ it("explains that dismissing the route ends a ready terminal", async () => {
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
     const event = await removeRoute();
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(lastConfirm()).toMatchObject({
@@ -851,7 +855,9 @@ it("explains that dismissing the route ends a ready terminal", async () => {
     // Dispatching is not dismissing: the navigator has not removed the route,
     // so its owner stays reserved and its surface stays mounted.
     expect(mocks.cancel).not.toHaveBeenCalled();
-    expect(surfaceOwner()).toBe(mocks.selection.owner);
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
   } finally {
     await screen.dispose();
   }
@@ -1070,6 +1076,10 @@ it("Back asks before ending a ready owner; a held dismiss retires nothing", asyn
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
     await screen.press("Back");
     // Back starts the dismissal; the removal guard holds it for an answer.
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
@@ -1080,7 +1090,9 @@ it("Back asks before ending a ready owner; a held dismiss retires nothing", asyn
     // The dispatch is the request, not the removal: while the navigator has
     // not actually removed the route, the owner must survive untouched.
     expect(mocks.cancel).not.toHaveBeenCalled();
-    expect(surfaceOwner()).toBe(mocks.selection.owner);
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
   } finally {
     await screen.dispose();
   }
@@ -1092,6 +1104,10 @@ it("a held dismissal does not bypass the next Back", async () => {
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
     const held = await removeRoute();
     expect(held.preventDefault).toHaveBeenCalledTimes(1);
     await confirmDialog();
@@ -1105,7 +1121,9 @@ it("a held dismissal does not bypass the next Back", async () => {
     expect(mocks.confirm).toHaveBeenCalledTimes(2);
     expect(lastConfirm().title).toBe("Leave terminal?");
     expect(mocks.cancel).not.toHaveBeenCalled();
-    expect(surfaceOwner()).toBe(mocks.selection.owner);
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
   } finally {
     await screen.dispose();
   }
