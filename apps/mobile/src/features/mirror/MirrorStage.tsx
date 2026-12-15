@@ -1597,9 +1597,11 @@ export function MirrorStage(props: {
             pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
             maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
-            accessible={!waitingForWindow}
-            accessibilityElementsHidden={waitingForWindow}
-            importantForAccessibility={waitingForWindow ? "no-hide-descendants" : "auto"}
+            accessible={!waitingForWindow && !dropdownOpen}
+            accessibilityElementsHidden={waitingForWindow || dropdownOpen}
+            importantForAccessibility={
+              waitingForWindow || dropdownOpen ? "no-hide-descendants" : "auto"
+            }
             accessibilityLabel={
               waitingForWindow
                 ? waitingLabel
