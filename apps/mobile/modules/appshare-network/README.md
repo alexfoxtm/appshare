@@ -232,12 +232,11 @@ cd apps/mobile/modules/appshare-network/ios
 ./provision-network-artifact.sh   # rm -rf + copy + `shasum -c` (idempotent)
 ```
 
-`artifact-shasum-manifest.txt` carries the exact P0 SHA-256 values
-(byte-for-byte from `network-libs/receipt.md`; the round-1 README strings
-were corrupt and are superseded by this manifest). Aggregate framework
-manifest: `578a312dd06ee068ad9c8d65ab84706bfd99657531764daf17356438647ff019`;
-`NetworkNotices.txt` (`cedad0855c10781656ce5bc24ffb3487512da9aee429c5963a21dc18584a3642`)
-is verified inline by the script and stays with the P0 record.
+The Apple framework is built from the network engine at `914c5ea4` with
+Go 1.27.5. Pass the Apple output directory to the provisioner. The
+`artifact-shasum-manifest.txt` file pins every framework file, including
+the slices that report interface and peer status. The provisioner also
+verifies the bundled license notices independently.
 
 The Swift sources compile without the binary via `canImport(CAppShareNetwork)`
 and report `bridge-unavailable` until it is present.
