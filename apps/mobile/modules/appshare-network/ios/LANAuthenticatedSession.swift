@@ -168,6 +168,10 @@ enum LANSessionOpener {
                                            alpn: alpn, requireChallenge: alpn == PairingWire.pairingALPN, queue: eventQueue)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
+        // A silent peer must not keep this link "connected" forever: the
+        // bounded keepalive errors the socket, and MirrorLiveTransport
+        // already reports a read failure as a lost transport.
+        LANKeepalive.configure(tcp)
         let parameters = NWParameters(tls: tls, tcp: tcp)
         guard let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options else {
             pending.fail(LANSessionOpenError.noPath)
