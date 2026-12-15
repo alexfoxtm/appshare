@@ -23,10 +23,11 @@ import {
   type ViewStyle,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import type { AndroidSymbol, SFSymbol } from "expo-symbols";
 import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
-import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { confirm } from "../../components/ui/Dialog";
@@ -41,6 +42,7 @@ import {
 import { isAppSharePairingAvailable } from "../../connection/pairing-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
+import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SetupChecklistSection } from "./SetupChecklistSection";
 import { beginView, deviceFavoriteKey, filterSavedMacRows } from "./savedMacs";
 import type { SavedMacsLayout, SavedMacsTab } from "./savedMacs";
@@ -126,6 +128,12 @@ function actionGlyphSize() {
   return Platform.OS === "android" ? 24 : 18;
 }
 
+/** The Apple SF Symbol and the Android Material symbol for one quick action. */
+type QuickActionName = {
+  readonly ios: SFSymbol;
+  readonly android: AndroidSymbol;
+};
+
 /**
  * One inline action beside the row: a bounded target with its own label, a
  * decorative glyph, and pressed/focus feedback that never moves the layout.
@@ -134,7 +142,7 @@ function SavedMacActionButton(props: {
   readonly variant: SavedMacsLayout;
   readonly label: string;
   readonly spokenLabel: string;
-  readonly name: AppSymbolName;
+  readonly name: QuickActionName;
   readonly tint: string;
   readonly selected?: boolean;
   readonly onPress: () => void;
@@ -176,7 +184,7 @@ function SavedMacActionButton(props: {
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
-        <SymbolView name={props.name} size={actionGlyphSize()} tintColor={props.tint} />
+        <QuickActionGlyph name={props.name} size={actionGlyphSize()} tintColor={props.tint} />
       </View>
     </Pressable>
   );
