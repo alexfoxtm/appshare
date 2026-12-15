@@ -575,6 +575,46 @@ function SavedMacsHeader(props: { readonly collapsed: boolean; readonly onToggle
   );
 }
 
+/**
+ * The one explanation for a tab or search with nothing to show. It serves both
+ * a saved list filtered to nothing and a section with no saved Macs at all, so
+ * the copy and Clear search cannot drift apart between the two.
+ */
+function SavedMacsFilteredEmpty(props: {
+  readonly tab: SavedMacsTab;
+  readonly query: string;
+  readonly onClearQuery?: () => void;
+}) {
+  const gt = useGT();
+  const { themeAppearance } = useAppearancePreferences();
+  const palette = paletteFor(themeAppearance === "dark");
+  const trimmedQuery = props.query.trim();
+  return (
+    <View
+      style={{
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: palette.hairline,
+        backgroundColor: palette.background,
+        padding: 16,
+      }}
+    >
+      <Text style={{ color: palette.muted, fontSize: 14 }}>
+        {!trimmedQuery
+          ? gt`No favorite Macs yet.`
+          : props.tab === "favorites"
+            ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
+            : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
+      </Text>
+      {trimmedQuery && props.onClearQuery ? (
+        <View style={{ marginTop: 12, alignItems: "flex-start" }}>
+          <Button label={gt`Clear search`} tone="secondary" onPress={props.onClearQuery} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function SavedMacsContent(props: {
   readonly rows: readonly Row[];
   readonly filtered: readonly Row[];
@@ -597,7 +637,6 @@ function SavedMacsContent(props: {
   readonly onForget: (row: Row, label: string, accessible: boolean) => void;
   readonly onClearQuery?: () => void;
 }) {
-  const gt = useGT();
   const { themeAppearance } = useAppearancePreferences();
   const palette = paletteFor(themeAppearance === "dark");
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -658,32 +697,14 @@ function SavedMacsContent(props: {
     );
   };
 
-  const trimmedQuery = props.query.trim();
   return (
     <View style={{ gap: 12 }}>
       {props.filtered.length === 0 ? (
-        <View
-          style={{
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: palette.hairline,
-            backgroundColor: palette.background,
-            padding: 16,
-          }}
-        >
-          <Text style={{ color: palette.muted, fontSize: 14 }}>
-            {!trimmedQuery
-              ? gt`No favorite Macs yet.`
-              : props.tab === "favorites"
-                ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
-                : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
-          </Text>
-          {trimmedQuery && props.onClearQuery ? (
-            <View style={{ marginTop: 12, alignItems: "flex-start" }}>
-              <Button label={gt`Clear search`} tone="secondary" onPress={props.onClearQuery} />
-            </View>
-          ) : null}
-        </View>
+        <SavedMacsFilteredEmpty
+          tab={props.tab}
+          query={props.query}
+          onClearQuery={props.onClearQuery}
+        />
       ) : props.layout === "list" ? (
         <View style={{ overflow: "hidden", backgroundColor: palette.background }}>
           {props.filtered.map(renderRow)}
@@ -1064,6 +1085,11 @@ export function SavedMacMirrorSection({
           actionLabel={gt`Retry`}
           onAction={refresh}
         />
+      ) : tab === "favorites" || query.trim() ? (
+        // Nothing is saved yet, but Favorites or a search still explains why
+        // the list is empty and how to leave the filter. Devices keeps its
+        // onboarding instead.
+        <SavedMacsFilteredEmpty tab={tab} query={query} onClearQuery={onClearQuery} />
       ) : null}
       {tab === "devices" &&
       emptyAction &&

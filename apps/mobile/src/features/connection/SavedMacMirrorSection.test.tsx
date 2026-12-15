@@ -508,6 +508,26 @@ it("keeps the saved miss copy on other tabs and clears the search on demand", as
   expect(favorites.text()).not.toContain("Clear search");
 });
 
+it("explains an empty Favorites or search even when no Mac is saved", async () => {
+  const onClearQuery = vi.fn();
+  using favorites = await setup({ tab: "favorites" });
+  expect(favorites.text()).toContain("No favorite Macs yet.");
+  expect(favorites.button("Clear search")).toBeNull();
+
+  using searching = await setup({ query: "Studio", onClearQuery });
+  expect(searching.text()).toContain("No saved Macs match “Studio”.");
+  await act(async () => searching.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+
+  using favoriteSearch = await setup({ tab: "favorites", query: "Studio" });
+  expect(favoriteSearch.text()).toContain("No favorite Macs match “Studio”.");
+
+  // Devices keeps its onboarding: no Favorites copy, and the parent's Add Mac.
+  using devices = await setup();
+  expect(devices.text()).not.toContain("No favorite Macs yet.");
+  expect(devices.button("Add Mac")).not.toBeNull();
+});
+
 it("forgets the display and quality through the reactive preferences command", async () => {
   harness.rows = [studio];
   vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
