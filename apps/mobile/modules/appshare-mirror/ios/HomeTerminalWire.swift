@@ -26,11 +26,19 @@ enum HomeTerminalLimits {
 /// connection cost O(n^2) on the main actor under the same 64 KiB cap. This
 /// keeps a head index instead and compacts the dead prefix only once it grows
 /// past a threshold, giving amortized O(1) pops while preserving FIFO order
-/// and exact byte counts.
+/// and exact byte counts. Each consumed slot is cleared on pop, so retained
+/// memory tracks `bytes` even while the dead prefix waits for compaction.
 struct HomeTerminalPendingInput {
   private var chunks: [Data] = []
   private(set) var head = 0
   private(set) var bytes = 0
+
+  /// Bytes still held by the backing storage, dead prefix included. The probe
+  /// checks that consumed slots release their chunks instead of retaining them
+  /// until compaction.
+  var retainedBytes: Int {
+    chunks.reduce(0) { $0 + $1.count }
+  }
 
   /// The dead prefix compacts once it reaches this size and holds at least
   /// half the storage, so a full stall of tiny chunks drains in amortized O(1)
@@ -48,6 +56,9 @@ struct HomeTerminalPendingInput {
   mutating func popFirst() -> Data? {
     guard head < chunks.count else { return nil }
     let chunk = chunks[head]
+    // Release the slot now: the head index alone would keep this chunk's
+    // storage alive until the dead prefix is compacted.
+    chunks[head] = Data()
     head += 1
     bytes -= chunk.count
     compactIfNeeded()
