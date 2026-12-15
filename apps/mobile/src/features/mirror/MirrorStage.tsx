@@ -79,6 +79,10 @@ import {
 import {
   deriveMirrorLayout,
   derivePopoverSlot,
+  FERRY_PICKER,
+  ferryPickerLeft,
+  ferryPickerMargin,
+  ferryPickerWidth,
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
@@ -219,10 +223,9 @@ export function MirrorStage(props: {
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
-  const {
-    height: keyboardHeight,
-    reservedHeight: keyboardReservedHeight,
-  } = useMirrorKeyboard(insets.bottom);
+  const { height: keyboardHeight, reservedHeight: keyboardReservedHeight } = useMirrorKeyboard(
+    insets.bottom,
+  );
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
@@ -327,16 +330,7 @@ export function MirrorStage(props: {
         dockedCapsule: { height: MIRROR_CAPSULE_HEIGHT, pad: MIRROR_DOCKED_TOP_PAD },
         inputDeck: trackpadDeck,
       }),
-    [
-      width,
-      height,
-      insets,
-      hinge,
-      screenReader,
-      keyboardHeight,
-      splitAtFold,
-      trackpadDeck,
-    ],
+    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, trackpadDeck],
   );
 
   const actionable =
@@ -1074,15 +1068,23 @@ export function MirrorStage(props: {
     Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
+    // The Ferry picker is one menu on Galaxy, iPhone and iPad: the host
+    // platform only chooses the safe horizontal margin.
+    const ferryPlatform = Platform.OS === "android" ? "android" : "ios";
     if (deckDocked && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the rail when
       // the deck holds it, beside the rail on a wide short deck, or in
-      // the upper pane when the keyboard covers the deck.
+      // the upper pane when the keyboard covers the deck. The Ferry card
+      // keeps its compact width inside the planned panel and centres in it.
       const card = layout.deck.panel.rect;
+      const pickerWidth =
+        card.width < FERRY_PICKER.min
+          ? card.width
+          : Math.min(FERRY_PICKER.preferred, card.width, FERRY_PICKER.max);
       const base: ViewStyle = {
         position: "absolute",
-        left: card.x,
-        width: card.width,
+        left: card.x + Math.max(0, (card.width - pickerWidth) / 2),
+        width: pickerWidth,
         maxHeight: card.height,
       };
       // Above the rail the card grows up from its trigger; a top anchor
@@ -1107,28 +1109,36 @@ export function MirrorStage(props: {
         maxHeight: sheet.height,
       };
     }
-    // The card is anchored to the same rail rect the controls draw in, so it
-    // cannot drift from its trigger, and it never grows past the safe top.
+    // The Ferry card is anchored to the same rail rect the controls draw in,
+    // so it cannot drift from its trigger, and it never grows past the safe
+    // top. One compact width (preferred 288, min 240, max 320) with the
+    // platform safe margin, one 8 pt anchor gap.
     const slot = popoverSlot.rect;
-    const slotWidth = Math.min(360, Math.max(0, slot.width - 32));
-    const left = Math.max(slot.x + 16, slot.x + (slot.width - slotWidth) / 2);
+    const pickerWidth = ferryPickerWidth(slot.width, ferryPlatform);
+    const left = ferryPickerLeft(slot.x, slot.width, pickerWidth, ferryPlatform);
     if (popoverSlot.placement === "above") {
       return {
         position: "absolute",
         left,
-        width: slotWidth,
+        width: pickerWidth,
         bottom: height - (slot.y + slot.height),
         maxHeight: slot.height,
       };
     }
     if (popoverSlot.placement === "below") {
-      return { position: "absolute", left, width: slotWidth, top: slot.y, maxHeight: slot.height };
+      return {
+        position: "absolute",
+        left,
+        width: pickerWidth,
+        top: slot.y,
+        maxHeight: slot.height,
+      };
     }
     const columnHeight = Math.min(slot.height, 520);
     return {
       position: "absolute",
-      left: slot.x + 16,
-      width: slotWidth,
+      left: slot.x + ferryPickerMargin(ferryPlatform),
+      width: pickerWidth,
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
@@ -1440,8 +1450,8 @@ export function MirrorStage(props: {
 
         {popoverOpen && showChrome && panelReachable && opening !== null ? (
           <>
-            {/* The card head owns the one close in the reading order; the
-                dismiss layer stays for sighted taps but leaves the tree. */}
+            {/* No head close: the dismiss layer owns outside taps, Back and
+                the assistive escape gesture all land on the opening below. */}
             <MirrorDismissLayer
               testID="mirror-display-scrim"
               onDismiss={() => {
@@ -1452,11 +1462,8 @@ export function MirrorStage(props: {
               key={opening.id}
               cardStyle={popoverCardStyle}
               sources={session.sources}
-              windowEpoch={session.windowEpoch}
-              getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
               rememberedDisplayId={rememberedDisplayId}
-              currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               disabled={
                 session.acting ||
@@ -1465,7 +1472,6 @@ export function MirrorStage(props: {
                 session.control.phase === "pending" ||
                 session.control.phase === "stopping"
               }
-              liveOffer={session.sources.window.offer}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
@@ -1488,60 +1494,6 @@ export function MirrorStage(props: {
                   }
                 });
               }}
-              onRequestWindow={
-                session.canRequestWindow
-                  ? () => {
-                      if (
-                        session.acting ||
-                        session.disconnecting ||
-                        !isOpeningLive() ||
-                        session.windowEpoch !== session.getWindowEpoch()
-                      )
-                        return;
-                      retireOpening();
-                      setNotice(null);
-                      void session.shareRoute({ target: "macWindow" }).then((result) => {
-                        if (
-                          result &&
-                          !result.ok &&
-                          session.isCurrentShareResult(result) &&
-                          isSameOpening(openingRef.current, held)
-                        ) {
-                          setNotice(result.message);
-                        }
-                      });
-                    }
-                  : null
-              }
-              onShareWindowId={(windowId) => {
-                if (session.acting || session.disconnecting) return;
-                if (!canDispatch()) return;
-                void session.shareRoute({ target: "windowId", windowId }).then((result) => {
-                  if (!result || !session.isCurrentShareResult(result)) return;
-                  if (!result.ok && isSameOpening(openingRef.current, held)) {
-                    setNotice(result.message);
-                  }
-                });
-              }}
-              onShareWindowChoice={({ offerId, choiceId }) => {
-                if (session.acting || session.disconnecting) return;
-                if (!canDispatch()) return;
-                void session
-                  .shareRoute({ target: "windowChoice", offerId, choiceId })
-                  .then((result) => {
-                    if (!result || !session.isCurrentShareResult(result)) return;
-                    if (!result.ok) {
-                      if (isSameOpening(openingRef.current, held)) setNotice(result.message);
-                      return;
-                    }
-                    // A confirmed choice closes only its own live opening: a
-                    // newer opener is never closed and a closed card is not
-                    // closed twice.
-                    if (held !== null) closePopover(held);
-                  });
-              }}
-              requestWindowChoices={session.requestWindowChoices}
-              isOpeningLive={isOpeningLive}
               onClose={() => {
                 if (opening !== null) closePopover(opening);
               }}
@@ -1846,4 +1798,3 @@ export function InactiveMirrorPanel(props: {
     </View>
   );
 }
-

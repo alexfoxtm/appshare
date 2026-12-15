@@ -458,13 +458,64 @@ const RAIL_EDGE = 8;
 /** Gap between the rail and the picture band, hinge or deck. */
 const RAIL_GAP = 8;
 
-
 function intersects(a: MirrorRect, b: MirrorRect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
 /** The smallest card worth opening instead of a zero-height modal. */
 export const MIRROR_POPOVER_MIN = { width: 240, height: 160 } as const;
+
+/**
+ * The Ferry Display picker: one compact screens-only menu on Galaxy Fold,
+ * iPhone and iPad, anchored to the Display chip with the anchor gap. The
+ * preferred width never exceeds what the pane holds: the safe horizontal
+ * margin (12 on Android, 16 on iOS) is reserved first, then the card takes
+ * the preferred width, shrinking to the minimum and finally to the
+ * pane-constrained remainder.
+ */
+export const FERRY_PICKER = {
+  /** Preferred card width when the pane holds it. */
+  preferred: 288,
+  /** Narrowest card before the pane itself constrains it. */
+  min: 240,
+  /** Widest the card may grow. */
+  max: 320,
+  /** Gap between the anchor (rail) and the card. */
+  anchorGap: 8,
+  /** Safe horizontal margin on Android. */
+  marginAndroid: 12,
+  /** Safe horizontal margin on iOS. */
+  marginIOS: 16,
+} as const;
+
+export function ferryPickerMargin(platform: "android" | "ios"): number {
+  return platform === "android" ? FERRY_PICKER.marginAndroid : FERRY_PICKER.marginIOS;
+}
+
+/**
+ * Width of the Ferry Display picker inside a slot of `slotWidth`: the
+ * preferred width clamped to [min, max], or the pane-constrained remainder
+ * when even the minimum does not fit between the safe margins.
+ */
+export function ferryPickerWidth(slotWidth: number, platform: "android" | "ios"): number {
+  const avail = Math.max(0, slotWidth - ferryPickerMargin(platform) * 2);
+  if (avail < FERRY_PICKER.min) return avail;
+  return Math.min(FERRY_PICKER.preferred, FERRY_PICKER.max, avail);
+}
+
+/** Centres the picker in its slot without crossing the safe margins. */
+export function ferryPickerLeft(
+  slotX: number,
+  slotWidth: number,
+  pickerWidth: number,
+  platform: "android" | "ios",
+): number {
+  const margin = ferryPickerMargin(platform);
+  const minLeft = slotX + margin;
+  const maxLeft = slotX + slotWidth - margin - pickerWidth;
+  if (maxLeft <= minLeft) return slotX + Math.max(0, (slotWidth - pickerWidth) / 2);
+  return Math.min(Math.max(slotX + (slotWidth - pickerWidth) / 2, minLeft), maxLeft);
+}
 
 /**
  * Where the Display/zoom card can actually open around the rail: the free
