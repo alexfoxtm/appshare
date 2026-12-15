@@ -6,7 +6,8 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { useEffect, useRef } from "react";
+import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -60,6 +61,15 @@ const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
  * (`#222326` surfaceContainerHigh, no heavy border).
  */
 const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full bg-[#222326]`;
+
+/** Neon spec §6.1: the press shrink for the round chrome buttons. */
+const PRESS_SCALE = 0.96;
+
+/**
+ * The press shrink runs 120 ms: a class-based `active:scale-` carries no
+ * duration, so the shrink is an Animated ease-out instead.
+ */
+const PRESS_DURATION_MS = 120;
 
 export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
@@ -126,9 +136,24 @@ function RoundButton(props: {
   readonly expanded?: boolean;
   readonly destructive?: boolean;
 }) {
-  // A press may shrink and lift only when the platform has not asked for
-  // reduced motion; the scale is the token's 0.96.
+  // A press shrinks the circle to the token's 0.96 over 120 ms with an
+  // ease-out, only when the platform has not asked for reduced motion: then
+  // the press only deepens the tint and never moves the button.
   const reduceMotion = useReduceMotion();
+  const scale = useRef(new Animated.Value(1)).current;
+  // A resize that unmounts the chrome must not keep animating a dead value.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the press animation with the unmounted chrome
+  useEffect(() => () => scale.stopAnimation(), [scale]);
+  const shrinkTo = (toValue: number) => {
+    if (props.disabled === true || reduceMotion === true) return;
+    scale.stopAnimation();
+    Animated.timing(scale, {
+      toValue,
+      duration: PRESS_DURATION_MS,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start();
+  };
   return (
     <Pressable
       ref={props.buttonRef}
@@ -142,6 +167,9 @@ function RoundButton(props: {
       }}
       disabled={props.disabled}
       onPress={props.onPress}
+      onPressIn={() => shrinkTo(PRESS_SCALE)}
+      onPressOut={() => shrinkTo(1)}
+      style={{ transform: [{ scale }] }}
       className={[
         ROUND_BUTTON,
         // M3 Expressive selected shape: the circle morphs to a squircle.
@@ -155,10 +183,7 @@ function RoundButton(props: {
         // Disabled washes to 0.38 with no press feedback at all.
         props.disabled
           ? "opacity-[0.38]"
-          : [
-              "active:rounded-2xl active:opacity-70",
-              reduceMotion === true ? "" : "active:scale-[0.96]",
-            ].join(" "),
+          : "active:rounded-2xl active:opacity-70",
       ].join(" ")}
     >
       <HiddenIcon>

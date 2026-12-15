@@ -8,8 +8,35 @@ import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+
+/** RoundButton shrinks through Animated.timing; the rail never presses here, it only draws. */
+const press = vi.hoisted(() => {
+  class Value {
+    current: number;
+    constructor(initial: number) {
+      this.current = initial;
+    }
+    setValue = (value: number) => {
+      this.current = value;
+    };
+    stopAnimation = () => {};
+  }
+  return {
+    Value,
+    timing: vi.fn((value: Value, config: { toValue: number; duration: number }) => ({
+      start: () => value.setValue(config.toValue),
+    })),
+  };
+});
+
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  Animated: { Value: press.Value, timing: press.timing },
+  Easing: { out: (easing: unknown) => easing, quad: "quad" },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   View: ({
     children,
     style,
