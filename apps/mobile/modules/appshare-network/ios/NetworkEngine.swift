@@ -191,11 +191,37 @@ enum NetworkEngine {
         case "status", "login", "stop":
             if displayName != nil { return ["ok": false, "error": "invalid-request"] }
             if op == "stop" { retireGeneration() }
-            let reply = call(["op": op])
-            return op == "status" ? projectStatus(reply) : projectManagement(reply, op: op)
+            if op == "status" {
+                let (reply, engine) = statusForActivePath()
+                return projectStatus(reply, engine: engine)
+            }
+            return projectManagement(call(["op": op]), op: op)
         default:
             return ["ok": false, "error": "not-allowed"]
         }
+    }
+
+    /// One status read scoped to the active overlay path. The peer is the exact
+    /// ID a saved-Mac dial succeeded on (`HomeMirrorRoute` records it); no name
+    /// is ever matched. The reply is released to the path projection only when
+    /// its `peerStatus` names that same peer; the projection then re-checks the
+    /// captured record under its own lock, so a peer switch or a move to LAN
+    /// after this read retires every measured fact of the earlier Mac. A LAN
+    /// record names no peer and receives no engine facts.
+    private static func statusForActivePath() -> ([String: Any], EnginePathReport?) {
+        let generation = currentGeneration
+        let wanted = HomePathStatus.enginePeer().flatMap {
+            $0.generation == generation ? $0 : nil
+        }
+        var request: [String: String] = ["op": "status"]
+        if let wanted { request["peer"] = wanted.peer }
+        let reply = call(request)
+        guard let wanted,
+              reply["ok"] as? Bool == true,
+              let peerStatus = reply["peerStatus"] as? [String: Any],
+              peerStatus["id"] as? String == wanted.peer
+        else { return (reply, nil) }
+        return (reply, EnginePathReport(status: reply, owner: wanted))
     }
 
     /// Caller display names ride along only: 1...128 chars, no controls.
@@ -229,7 +255,11 @@ enum NetworkEngine {
     /// one-shot `authURL` is never projected: interactive sign-in is
     /// native-only (`NetworkSignIn`), so a login URL cannot reach JavaScript,
     /// state, props, an error, diagnostics or the clipboard.
-    static func projectStatus(_ reply: [String: Any]) -> [String: Any] {
+    ///
+    /// `engine` is the verified reply whose measured path may accompany the
+    /// active record; nil when the record is LAN, stale or no longer the one
+    /// the read was for.
+    static func projectStatus(_ reply: [String: Any], engine: EnginePathReport? = nil) -> [String: Any] {
         var out: [String: Any] = ["ok": reply["ok"] as? Bool ?? false]
         if let error = reply["error"] as? String, out["ok"] as? Bool != true {
             out["error"] = errorCode(error)
@@ -254,7 +284,8 @@ enum NetworkEngine {
         }
         // The Home Mirror path in use, exactly as the route decision observed
         // it. Addresses stay numeric LAN literals and never enter logs.
-        if let path = HomePathStatus.payload(currentGeneration: currentGeneration) {
+        if let path = HomePathStatus.payload(currentGeneration: currentGeneration,
+                                             engine: engine) {
             out["path"] = path
         }
         for key in ["name", "displayName", "selfID", "account", "tailnet"] {

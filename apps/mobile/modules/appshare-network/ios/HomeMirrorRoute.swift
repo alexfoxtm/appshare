@@ -161,16 +161,17 @@ public final class HomeMirrorRoute: @unchecked Sendable {
             try Task.checkCancellation()
             guard keep() else { throw CancellationError() }
             guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
-            let session = try await Self.openSaved(
+            let opened = try await Self.openSaved(
                 saved: saved, macId: macId, revision: revision, deadline: deadline,
                 keep: networkCurrent, dialQueue: dialQueue)
             // The LAN window is over; only the saved connection remains.
             release(use)
             let pathToken = HomePathStatus.begin(HomePathObservation(
                 kind: .overlay, interface: "unknown",
-                localAddress: nil, peerAddress: nil, generation: generation))
+                localAddress: nil, peerAddress: nil, generation: generation,
+                peer: opened.peer))
             return HomeMirrorConnection(
-                session: session, generation: generation, pathToken: pathToken, releaseBrowser: {})
+                session: opened.session, generation: generation, pathToken: pathToken, releaseBrowser: {})
         } catch let error as LANSessionOpenError {
             release(use)
             throw Self.openFailure(error)
@@ -203,6 +204,14 @@ public final class HomeMirrorRoute: @unchecked Sendable {
 
     // MARK: - The saved pairing over the embedded network
 
+    /// One ready saved-Mac session and the exact engine peer that served it.
+    /// The peer is the dial that succeeded, whether it was the row's own
+    /// overlay peer or one resolved candidate; nothing is matched by name.
+    private struct SavedOpen {
+        let session: SessionDialerSession
+        let peer: String
+    }
+
     /// Dials the exact saved Mac without a LAN observation. A Network row uses
     /// its exact overlay peer; a row without one resolves eligible online Macs
     /// from the current running engine status and still accepts only the saved
@@ -211,7 +220,7 @@ public final class HomeMirrorRoute: @unchecked Sendable {
         saved: HomeAuthorization, macId: String, revision: String,
         deadline: ContinuousClock.Instant, keep: @escaping @Sendable () -> Bool,
         dialQueue: DispatchQueue
-    ) async throws -> SessionDialerSession {
+    ) async throws -> SavedOpen {
         try Task.checkCancellation()
         guard keep() else { throw CancellationError() }
         guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
@@ -252,7 +261,7 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                         throw HomeMirrorRouteError.unavailable
                     }
                     guard keep() else { throw CancellationError() }
-                    return session
+                    return SavedOpen(session: session, peer: peer)
                 } catch {
                     session.release()
                     throw error

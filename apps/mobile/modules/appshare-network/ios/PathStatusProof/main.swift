@@ -134,6 +134,102 @@ check("future-sample-age-recovers",
       HomePathStatus.payload(currentGeneration: 21, nowNanos: 6_000_000_000)?["sampleAgeMs"] as? UInt64 == 1_000)
 HomePathStatus.resetForProof()
 
+// An engine reply belongs to the exact record it was read for, and that is
+// re-checked in the same lock that projects the record. A same-generation
+// replacement between the read and the projection must never lend the earlier
+// Mac's endpoint, relay or tailnet address to the new record, overlay or LAN.
+// Every step here is deterministic: the replacement is made by hand between
+// the capture and the projection, exactly where another thread could.
+let peerA = "peer-a"
+let ownerToken = HomePathStatus.begin(HomePathObservation(
+    kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+    generation: 31, peer: peerA))
+let ownerA = HomePathStatus.enginePeer()
+check("engine-owner-captured",
+      ownerA?.token == ownerToken && ownerA?.generation == 31 && ownerA?.peer == peerA)
+
+let directReply: [String: Any] = [
+    "ok": true,
+    "interface": ["tailscaleIPs": ["100.64.0.2"]],
+    "peerStatus": ["id": peerA, "path": "direct", "endpoint": "100.64.0.9:41641"],
+]
+if let ownerA {
+    let reportA = EnginePathReport(status: directReply, owner: ownerA)
+    let kept = HomePathStatus.payload(currentGeneration: 31, engine: reportA)
+    check("engine-facts-attach-to-owner",
+          kept?["via"] as? String == "direct"
+            && kept?["peerEndpoint"] as? String == "100.64.0.9:41641"
+            && kept?["tailnetAddress"] as? String == "100.64.0.2")
+
+    // Same generation, different overlay peer.
+    HomePathStatus.begin(HomePathObservation(
+        kind: .overlay, interface: "cellular", localAddress: nil, peerAddress: nil,
+        generation: 31, peer: "peer-b"))
+    let swappedB = HomePathStatus.payload(currentGeneration: 31, engine: reportA)
+    check("replacement-overlay-keeps-own-record",
+          swappedB?["kind"] as? String == "overlay"
+            && swappedB?["interface"] as? String == "cellular")
+    check("replacement-overlay-drops-old-engine-facts",
+          swappedB?["via"] == nil && swappedB?["peerEndpoint"] == nil
+            && swappedB?["region"] == nil && swappedB?["tailnetAddress"] == nil)
+
+    // Same generation, moved to a LAN record: no overlay fact may describe it.
+    HomePathStatus.begin(HomePathObservation(
+        kind: .local, interface: "wifi", localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20", generation: 31))
+    let movedLan = HomePathStatus.payload(currentGeneration: 31, engine: reportA)
+    check("replacement-lan-drops-old-engine-facts",
+          movedLan?["via"] == nil && movedLan?["peerEndpoint"] == nil
+            && movedLan?["region"] == nil && movedLan?["tailnetAddress"] == nil)
+    check("replacement-lan-keeps-own-addresses",
+          movedLan?["localAddress"] as? String == "192.168.1.5"
+            && movedLan?["peerAddress"] as? String == "192.168.1.20")
+
+    // A relay reply is retired the same way: the next record never shows the
+    // earlier Mac's region, even under the same peer name.
+    HomePathStatus.begin(HomePathObservation(
+        kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+        generation: 32, peer: peerA))
+    let relayOwner = HomePathStatus.enginePeer()
+    let relayReply: [String: Any] = [
+        "ok": true,
+        "peerStatus": ["id": peerA, "path": "relay", "relay": "fra"],
+    ]
+    if let relayOwner {
+        let relayReport = EnginePathReport(status: relayReply, owner: relayOwner)
+        HomePathStatus.begin(HomePathObservation(
+            kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+            generation: 32, peer: "peer-b"))
+        let swappedRelay = HomePathStatus.payload(currentGeneration: 32, engine: relayReport)
+        check("replacement-drops-old-relay-region",
+              swappedRelay?["via"] == nil && swappedRelay?["region"] == nil)
+    }
+}
+
+// A replacement that reuses the same peer text but has a new token is still a
+// different owner: the token, not the name, decides.
+HomePathStatus.begin(HomePathObservation(
+    kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+    generation: 33, peer: peerA))
+let sameNameOwner = HomePathStatus.enginePeer()
+if let sameNameOwner {
+    let sameNameReport = EnginePathReport(status: directReply, owner: sameNameOwner)
+    HomePathStatus.begin(HomePathObservation(
+        kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+        generation: 33, peer: peerA))
+    let sameNameNext = HomePathStatus.payload(currentGeneration: 33, engine: sameNameReport)
+    check("replacement-same-peer-name-drops-old-engine-facts",
+          sameNameNext?["via"] == nil && sameNameNext?["peerEndpoint"] == nil)
+}
+
+// A LAN record is never an engine owner, so no status request can be scoped to
+// it and no overlay fact can ever describe it.
+HomePathStatus.begin(HomePathObservation(
+    kind: .local, interface: "wifi", localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20", generation: 34))
+check("lan-record-has-no-engine-owner", HomePathStatus.enginePeer() == nil)
+HomePathStatus.resetForProof()
+
 if failures > 0 {
     print("\(failures) FAILED")
     exit(1)
