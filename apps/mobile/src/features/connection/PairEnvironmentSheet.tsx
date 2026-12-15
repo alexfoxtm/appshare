@@ -425,7 +425,7 @@ export function PairEnvironmentSheet(props: {
         codesMatch: gt`Codes Match`,
         dontMatch: gt`Don't Match`,
         succeededBody: gt`This Mac is saved. You can close this screen.`,
-        failedBody: gt`Pairing didn't finish. Try again, or cancel.`,
+        failedBody: gt`Pairing didn't finish. Tap Done and reopen the scanner.`,
       },
     });
     // A completion that arrives after this sheet unmounted must not close

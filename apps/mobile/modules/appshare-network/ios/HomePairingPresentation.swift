@@ -336,7 +336,7 @@ private struct HomeSheet: View {
                         ScannerRepresentable(presentation: 1, onPayload: { _, text in model.payload(text) },
                             onStartError: { _, _ in model.fail("camera-unavailable") }, allowed: { model.canScan })
                             .frame(minHeight: 280).clipShape(RoundedRectangle(cornerRadius: 12))
-                    case .checking: Text(model.text("compare"))
+                    case .checking: Text(model.text("waiting"))
                     case .comparing(let id, let digits):
                         Text(model.text("compare")).font(.headline)
                         // Large, in two runs of three like the Mac's window, so the
