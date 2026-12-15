@@ -1,0 +1,2 @@
+12-14 11:30:12.001  4321  4321 I AppShareMirror: cap.pinch.samples=34 apply=34 emit=11 coalesced=31 maxUs=11 totalUs=261
+12-14 11:30:15.002  4321  4321 I AppShareMirror: cap.pinch.samples=51 apply=51 emit=17 coalesced=46 maxUs=9 totalUs=388
