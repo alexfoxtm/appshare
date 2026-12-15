@@ -35,16 +35,27 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     disabled,
     onPress,
+    style,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
     disabled?: boolean;
     onPress?: () => void;
-  }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
-      {children}
-    </button>
-  ),
+    style?: object | ((state: { pressed: boolean }) => object);
+  }) => {
+    const resolved = typeof style === "function" ? style({ pressed: false }) : style;
+    return (
+      <button
+        aria-label={accessibilityLabel}
+        disabled={disabled}
+        data-width={(resolved as { width?: number })?.width}
+        data-height={(resolved as { height?: number })?.height}
+        onClick={onPress}
+      >
+        {children}
+      </button>
+    );
+  },
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: env.right }),
@@ -159,6 +170,35 @@ test("sheet content clears the rail plus the right safe-area inset", async () =>
     const body = ui.container.querySelector("p")!.parentElement!;
     expect(rail.style.width).toBe("103px");
     expect(body.style.marginRight).toBe("103px");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("the sheet rail is a flush square column: 8 pt from the sheet top, 44 pt Close", async () => {
+  if (isAndroid) return;
+  env.right = 47;
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={() => {}}>
+      <p>Steps</p>
+    </Sheet>,
+  );
+  try {
+    const rail = ui.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]')!;
+    expect(rail.style.position).toBe("absolute");
+    expect(rail.style.top).toBe("0px");
+    expect(rail.style.right).toBe("0px");
+    expect(rail.style.bottom).toBe("0px");
+    // One 56 pt column beside the right safe inset, no outer margin.
+    expect(rail.style.width).toBe("103px");
+    expect(rail.style.paddingRight).toBe("47px");
+    expect(rail.style.borderRadius).toBe("0px");
+    // A sheet has no status pill: only the spec's 8 pt sheet top clearance.
+    expect(rail.style.paddingTop).toBe("8px");
+    expect(rail.style.paddingBottom).toBe("20px");
+    const buttons = [...rail.querySelectorAll("button")];
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Close Add Mac"]);
+    expect([buttons[0]!.dataset.width, buttons[0]!.dataset.height]).toEqual(["44", "44"]);
   } finally {
     await ui.dispose();
   }

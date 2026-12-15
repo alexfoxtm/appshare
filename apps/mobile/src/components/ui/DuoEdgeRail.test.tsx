@@ -21,16 +21,32 @@ vi.mock("react-native", () => ({
     children,
     testID,
     className,
+    style,
   }: {
     children?: ReactNode;
     testID?: string;
     className?: string;
+    style?: object;
   }) => (
-    <div data-testid={testID} data-class={className}>
+    <div data-testid={testID} data-class={className} style={style}>
       {children}
     </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  ScrollView: ({
+    children,
+    contentContainerStyle,
+  }: {
+    children?: ReactNode;
+    contentContainerStyle?: { alignItems?: string; gap?: number };
+  }) => (
+    <div
+      data-scroll="true"
+      data-align={contentContainerStyle?.alignItems}
+      data-gap={contentContainerStyle?.gap}
+    >
+      {children}
+    </div>
+  ),
   Pressable: ({
     children,
     accessibilityLabel,
@@ -38,6 +54,7 @@ vi.mock("react-native", () => ({
     accessibilityState,
     disabled,
     onPress,
+    style,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -45,17 +62,23 @@ vi.mock("react-native", () => ({
     accessibilityState?: { selected?: boolean; disabled?: boolean };
     disabled?: boolean;
     onPress?: () => void;
-  }) => (
-    <button
-      aria-label={accessibilityLabel}
-      role={accessibilityRole}
-      aria-selected={accessibilityState?.selected}
-      disabled={disabled}
-      onClick={onPress}
-    >
-      {children}
-    </button>
-  ),
+    style?: object | ((state: { pressed: boolean }) => object);
+  }) => {
+    const resolved = typeof style === "function" ? style({ pressed: false }) : style;
+    return (
+      <button
+        aria-label={accessibilityLabel}
+        role={accessibilityRole}
+        aria-selected={accessibilityState?.selected}
+        disabled={disabled}
+        data-width={(resolved as { width?: number })?.width}
+        data-height={(resolved as { height?: number })?.height}
+        onClick={onPress}
+      >
+        {children}
+      </button>
+    );
+  },
 }));
 vi.mock("./AppSymbol", () => ({
   SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
@@ -84,7 +107,14 @@ vi.mock("./GlassSurface", () => ({
   ),
 }));
 
-import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
+import {
+  DuoEdgeRail,
+  DuoEdgeRailButton,
+  DuoEdgeRailDivider,
+  useDuoEdgeRail,
+  useDuoEdgeRailInset,
+} from "./DuoEdgeRail";
+import { duoRailButtonClearance } from "../../lib/duoRail";
 
 afterEach(() => {
   env.platform = { OS: "ios", isPad: false };
@@ -141,14 +171,91 @@ test("draws a flush full-height panel with the buttons under the status pill", a
     expect(rail.style.bottom).toBe("0px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
+    // 32 pt status pill row + 8 pt clearance under the 32 pt safe top.
     expect(rail.style.paddingTop).toBe("72px");
     expect(rail.style.paddingBottom).toBe("20px");
+    expect(rail.style.paddingRight).toBe("0px");
     expect(rail.getAttribute("data-class")).toContain("border-l");
+    // One column, 4 pt apart.
+    const scroll = rail.querySelector<HTMLElement>('[data-scroll="true"]')!;
+    expect(scroll.getAttribute("data-align")).toBe("center");
+    expect(scroll.getAttribute("data-gap")).toBe("4");
     const bottom = rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
     expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
     expect(rail.querySelector('[data-scroll="true"] [aria-label="Back"]')).not.toBeNull();
   } finally {
     await view.dispose();
+  }
+});
+
+test("centers 44 pt buttons with 6 pt clearance beside a 24x1 group divider", async () => {
+  const view = await render(
+    <DuoEdgeRail>
+      <DuoEdgeRailButton label="Search" icon="magnifyingglass" onPress={() => {}} />
+      <DuoEdgeRailDivider />
+      <DuoEdgeRailButton label="Add" icon="plus" onPress={() => {}} />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    const buttons = [...rail.querySelectorAll("button")];
+    // Standard button 44x44 in the 56 pt column: 6 pt on each side.
+    expect(buttons.map((button) => [button.dataset.width, button.dataset.height])).toEqual([
+      ["44", "44"],
+      ["44", "44"],
+    ]);
+    expect(duoRailButtonClearance()).toBe(6);
+    // Terminal's 48 pt variant leaves the spec's 4 pt.
+    expect(duoRailButtonClearance(48)).toBe(4);
+    const divider = [...rail.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.height === "1px",
+    )!;
+    expect(divider.style.width).toBe("24px");
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("pins the bottom group below its own divider, 4 pt apart", async () => {
+  const view = await render(
+    <DuoEdgeRail bottom={<button aria-label="Keyboard" />}>
+      <button aria-label="Back" />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    const bottom = rail.querySelector<HTMLElement>('[data-testid="duo-edge-rail-bottom"]')!;
+    expect(bottom.style.gap).toBe("4px");
+    expect(bottom.style.paddingTop).toBe("4px");
+    const children = [...bottom.children] as HTMLElement[];
+    expect(children[0]!.style.width).toBe("24px");
+    expect(children[0]!.style.height).toBe("1px");
+    expect(children[1]!.getAttribute("aria-label")).toBe("Keyboard");
+    // The pinned group comes after the scrolling upper group.
+    const toolbar = rail.firstElementChild!;
+    expect([...toolbar.children].map((child) => child.getAttribute("data-testid"))).toEqual([
+      null,
+      "duo-edge-rail-bottom",
+    ]);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("the rail stays on the Duo in every posture, including the folded cover", async () => {
+  if (isAndroid) return;
+  for (const metrics of [
+    { hasHinge: true, horizontalSizeClass: "compact" },
+    { hasHinge: true, horizontalSizeClass: "regular" },
+  ]) {
+    env.metrics = metrics as { hasHinge: boolean };
+    const view = await render(<Probe />);
+    try {
+      const probe = view.container.querySelector("span")!;
+      expect(probe.getAttribute("data-on")).toBe("true");
+    } finally {
+      await view.dispose();
+    }
   }
 });
 

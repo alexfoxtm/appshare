@@ -572,6 +572,40 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
 describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
   const items = { x: 844, y: 72, width: 56, height: 1258 };
 
+  test("Astra's exact geometry: 56 column, 44 buttons at 6 pt, 4 pt gap, 24x1 divider", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 900, height: 1350 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(446, 1350),
+      }),
+    );
+    // Flush panel: no outer top/right/bottom margin, square corners.
+    expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 1258 });
+    // 32 pt status pill row + 8 pt clearance; 8 pt minimum above the safe floor.
+    expect(chrome.duoRailItems!.y).toBe(32 + 32 + 8);
+    expect(1350 - (chrome.duoRailItems!.y + chrome.duoRailItems!.height)).toBe(20);
+    const slots = duoRailSlots(chrome.duoRailItems!, {
+      inputMode: true,
+      help: true,
+      keyboard: true,
+    });
+    // 44 pt buttons in the 56 pt column: 6 pt on each side.
+    expect(slots.display.x - chrome.duoRailItems!.x).toBe(6);
+    expect(
+      chrome.duoRailItems!.x + chrome.duoRailItems!.width - (slots.display.x + slots.display.width),
+    ).toBe(6);
+    expect(slots.display.width).toBe(44);
+    expect(slots.display.height).toBe(44);
+    // Vertical gap 4; the divider is 1 pt with 4 pt on each side.
+    expect(slots.inputMode!.y - (slots.display.y + slots.display.height)).toBe(4);
+    expect(slots.display.y - (chrome.duoRailItems!.y + 44)).toBe(4 + 1 + 4);
+    // Keyboard is pinned to the column's foot, 8 pt above the safe floor.
+    expect(slots.keyboard!.y + slots.keyboard!.height).toBe(1350 - 20);
+  });
+
   test("orders Display, Direct Touch, Help, More and pins Keyboard to the bottom", () => {
     const slots = duoRailSlots(items, { inputMode: true, help: true, keyboard: true });
     // Disconnect at 72, a divider at 120 with a gap each side, then 48 pt steps.

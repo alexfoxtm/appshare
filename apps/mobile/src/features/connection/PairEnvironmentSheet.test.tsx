@@ -7,6 +7,7 @@ import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 
 const harness = vi.hoisted(() => ({
   platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+  hinge: false,
   available: false,
   local: false,
   access: "unknown" as "granted" | "denied" | "unknown",
@@ -132,17 +133,21 @@ vi.mock("react-native", async () => {
       onPress,
       disabled,
       children,
+      accessibilityLabel,
     }: {
       onPress: () => void;
       disabled?: boolean;
       children: ReactNode;
+      accessibilityLabel?: string;
     }) => (
-      <button disabled={disabled} onClick={onPress}>
+      <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
         {children}
       </button>
     ),
     View: (props: { readonly children?: ReactNode; readonly accessibilityLabel?: string }) =>
       React.createElement("div", { "aria-label": props.accessibilityLabel }, props.children),
+    ScrollView: (props: { readonly children?: ReactNode }) =>
+      React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
   };
 });
@@ -184,9 +189,25 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
-// Not a Duo: the sheet keeps Close in its header (Sheet.test covers the Duo rail).
-vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
-vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: () => null }));
+// Not a Duo by default: the sheet keeps Close in its header (Sheet.test covers the Duo rail).
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => (harness.hinge ? { hasHinge: true } : null),
+}));
+vi.mock("../../components/ui/GlassSurface", async () => {
+  const React = await import("react");
+  return {
+    GlassSurface: (props: {
+      readonly children?: ReactNode;
+      readonly testID?: string;
+      readonly style?: object;
+    }) =>
+      React.createElement(
+        "div",
+        { "data-testid": props.testID, style: props.style },
+        props.children,
+      ),
+  };
+});
 vi.mock("../../native/ThemedScreenStack", () => ({
   NativeScreen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   NativeHeader: () => <div data-native-header />,
@@ -271,6 +292,7 @@ const paired = {
 };
 
 afterEach(() => {
+  harness.hinge = false;
   harness.available = false;
   harness.local = false;
   harness.present.mockReset();
@@ -304,6 +326,26 @@ it("has no text ingress and shows neutral unavailable copy when the capability i
     expect(sheet.container.querySelector('[data-open="false"]')).not.toBeNull();
     expect(closed).not.toHaveBeenCalled();
   }
+});
+
+it("on the Duo the pairing sheet's one Close sits on the flush edge rail", async () => {
+  if (harness.platform === "android") return;
+  harness.hinge = true;
+  using sheet = setup();
+  const rail = sheet.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]');
+  expect(rail).not.toBeNull();
+  // The rail is the flush right column: no margin, square, 8 pt from the top.
+  expect(rail!.style.top).toBe("0px");
+  expect(rail!.style.right).toBe("0px");
+  expect(rail!.style.bottom).toBe("0px");
+  expect(rail!.style.width).toBe("56px");
+  expect(rail!.style.borderRadius).toBe("0px");
+  expect(rail!.style.paddingTop).toBe("8px");
+  // One Close: the header no longer draws a second one.
+  expect(
+    [...rail!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Close Add Mac"]);
+  expect(sheet.container.querySelectorAll('[aria-label="Close Add Mac"]')).toHaveLength(1);
 });
 
 it("starts only the native local chooser on Find and retires its exact request on dismissal", async () => {
@@ -368,7 +410,7 @@ networkTest("keeps nearby discovery inside the Add Mac flow as unverified inform
   using sheet = setup();
   expect(sheet.text()).toContain("Nearby Macs");
   act(() => {
-    for (const listener of [...harness.discovery.listeners]) {
+    for (const listener of harness.discovery.listeners.slice()) {
       listener({
         token: harness.discovery.token,
         phase: "ready",

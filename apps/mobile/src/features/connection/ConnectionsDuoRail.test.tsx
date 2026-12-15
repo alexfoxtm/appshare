@@ -13,38 +13,61 @@ vi.mock("react-native", () => ({
     children,
     testID,
     accessibilityRole,
+    style,
   }: {
     children?: ReactNode;
     testID?: string;
     accessibilityRole?: string;
+    style?: object;
   }) => (
-    <div data-testid={testID} role={accessibilityRole}>
+    <div data-testid={testID} role={accessibilityRole} style={style}>
       {children}
     </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+  ScrollView: ({
+    children,
+    contentContainerStyle,
+  }: {
+    children?: ReactNode;
+    contentContainerStyle?: { alignItems?: string; gap?: number };
+  }) => (
+    <div
+      data-scroll="true"
+      data-align={contentContainerStyle?.alignItems}
+      data-gap={contentContainerStyle?.gap}
+    >
+      {children}
+    </div>
+  ),
   Pressable: ({
     children,
     accessibilityLabel,
     accessibilityRole,
     accessibilityState,
     onPress,
+    style,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
-  }) => (
-    <button
-      aria-label={accessibilityLabel}
-      role={accessibilityRole}
-      aria-selected={accessibilityState?.selected}
-      onClick={onPress}
-    >
-      {children}
-    </button>
-  ),
+    style?: object | ((state: { pressed: boolean }) => object);
+  }) => {
+    const resolved = typeof style === "function" ? style({ pressed: false }) : style;
+    return (
+      <button
+        aria-label={accessibilityLabel}
+        role={accessibilityRole}
+        aria-selected={accessibilityState?.selected}
+        data-width={(resolved as { width?: number })?.width}
+        data-height={(resolved as { height?: number })?.height}
+        onClick={onPress}
+      >
+        {children}
+      </button>
+    );
+  },
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
@@ -56,8 +79,20 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={testID}>{children}</div>
+  GlassSurface: ({
+    children,
+    testID,
+    style,
+    className,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    style?: object;
+    className?: string;
+  }) => (
+    <div data-testid={testID} data-class={className} style={style}>
+      {children}
+    </div>
   ),
 }));
 
@@ -123,6 +158,41 @@ test("puts Back, the tabs, the actions and Appearance on the rail in order", asy
     expect(tabs).toHaveLength(3);
     expect(ui.button("Devices")!.getAttribute("aria-selected")).toBe("true");
     expect(ui.button("Favorites")!.getAttribute("aria-selected")).toBe("false");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("draws the exact edge column: 56 pt flush panel, 44 pt buttons, 4 pt gaps", async () => {
+  const ui = await mount();
+  try {
+    const rail = ui.rail;
+    expect(rail.style.position).toBe("absolute");
+    expect(rail.style.top).toBe("0px");
+    expect(rail.style.right).toBe("0px");
+    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.width).toBe("56px");
+    expect(rail.style.borderRadius).toBe("0px");
+    // Status pill row (32) + 8 under the 32 pt safe top; 20 pt safe bottom.
+    expect(rail.style.paddingTop).toBe("72px");
+    expect(rail.style.paddingBottom).toBe("20px");
+    expect(rail.style.paddingRight).toBe("0px");
+    const scroll = rail.querySelector<HTMLElement>('[data-scroll="true"]')!;
+    expect(scroll.getAttribute("data-align")).toBe("center");
+    expect(scroll.getAttribute("data-gap")).toBe("4");
+    const buttons = [...rail.querySelectorAll("button")];
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
+      expect([button.dataset.width, button.dataset.height]).toEqual(["44", "44"]);
+    }
+    const dividers = [...rail.querySelectorAll<HTMLElement>("div")].filter(
+      (element) => element.style.height === "1px",
+    );
+    expect(dividers.length).toBeGreaterThan(0);
+    for (const divider of dividers) expect(divider.style.width).toBe("24px");
+    const bottom = rail.querySelector<HTMLElement>('[data-testid="duo-edge-rail-bottom"]')!;
+    expect(bottom.style.gap).toBe("4px");
+    expect(bottom.style.paddingTop).toBe("4px");
   } finally {
     await ui.dispose();
   }

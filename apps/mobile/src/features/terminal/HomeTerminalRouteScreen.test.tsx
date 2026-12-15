@@ -109,18 +109,24 @@ vi.mock("react-native", async () => {
       onPress?: () => void;
       accessibilityLabel?: string;
       disabled?: boolean;
-    }) =>
-      createElement(
+      style?: object | ((state: { pressed: boolean }) => object);
+    }) => {
+      const resolved =
+        typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+      return createElement(
         "button",
         {
           "aria-label": props.accessibilityLabel,
           disabled: props.disabled,
+          "data-width": (resolved as { width?: number })?.width,
+          "data-height": (resolved as { height?: number })?.height,
           onClick: () => {
             if (!props.disabled) props.onPress?.();
           },
         },
         typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
-      ),
+      );
+    },
     StyleSheet: { absoluteFill: {}, create: (styles: unknown) => styles },
     View: forwardRef(
       (
@@ -996,6 +1002,15 @@ it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar",
       expect(rail.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
     }
     expect(screen.container.textContent).not.toContain("Terminal");
+    // Every rail target is the Terminal variant: 48x48 in the 56 pt column,
+    // so 4 pt on each side. The menu trigger draws its own 48 pt child.
+    const targets = [...rail.querySelectorAll("button")].filter(
+      (button) => button.getAttribute("data-menu") !== "true",
+    );
+    expect(targets.length).toBeGreaterThan(0);
+    for (const target of targets) {
+      expect([target.dataset.width, target.dataset.height]).toEqual(["48", "48"]);
+    }
     // Keyboard is pinned to the rail's foot.
     const bottom = rail.querySelector('[data-testid="rail-bottom"]')!;
     expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();

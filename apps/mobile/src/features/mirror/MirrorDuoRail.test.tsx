@@ -204,7 +204,7 @@ function setup() {
         .map((element) =>
           element.tagName === "BUTTON"
             ? element.getAttribute("aria-label")
-            : element.getAttribute("data-class")?.includes("h-px")
+            : element.getAttribute("data-class")?.includes("h-px") || element.style.height === "1px"
               ? "divider"
               : null,
         )
@@ -244,6 +244,16 @@ test("draws a flush, full-height edge panel with the buttons under the status pi
     expect(screen.padding()).toEqual({ top: 72, bottom: 20, left: 0, right: 0 });
     const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
     expect(scroll?.getAttribute("data-align")).toBe("center");
+    expect(scroll?.getAttribute("data-gap")).toBe("4");
+    // The group rule is the spec's 24x1, and the pinned group sits 4 pt below
+    // the upper column with its own 4 pt above the divider.
+    const divider = [...surface.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.height === "1px",
+    )!;
+    expect(divider.style.width).toBe("24px");
+    const pinned = surface.querySelector<HTMLElement>('[data-testid="mirror-rail-bottom"]')!;
+    expect(pinned.style.gap).toBe("4px");
+    expect(pinned.style.paddingTop).toBe("4px");
   } finally {
     await screen.dispose();
   }

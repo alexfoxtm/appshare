@@ -8,6 +8,7 @@ import { useResolveClassNames } from "uniwind";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
+import { DUO_RAIL_SHEET_TOP_CLEARANCE } from "../../lib/duoRail";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
@@ -118,7 +119,7 @@ export function Sheet(props: SheetProps) {
         )}
         {/* Outside the ScreenStack, which holds screens only. */}
         {duoRail ? (
-          <DuoEdgeRail testID="sheet-duo-rail" topPadding={8}>
+          <DuoEdgeRail testID="sheet-duo-rail" topPadding={DUO_RAIL_SHEET_TOP_CLEARANCE}>
             <DuoEdgeRailButton
               label={gt`Close ${{ title: props.title }}`}
               icon="xmark"
