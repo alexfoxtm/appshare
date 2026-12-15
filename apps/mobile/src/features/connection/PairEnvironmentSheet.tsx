@@ -35,6 +35,7 @@ import {
   type Copy,
   type Failure,
 } from "../../connection/homePairing";
+import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 import {
   cancelNetworkPairing,
   isAppSharePairingAvailable,
@@ -47,7 +48,7 @@ import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { PairingScanCard } from "./PairingScanCard";
-import { PairingStep, pairingStepStates } from "./PairingSteps";
+import { PairingStep, pairingStepStates, type PairingFindPhase } from "./PairingSteps";
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
@@ -189,6 +190,13 @@ export function PairEnvironmentSheet(props: {
   const [networkError, setNetworkError] = useState<SheetError | null>(null);
   const [access, setAccess] = useState(() => (local ? readLocalNetworkAccess() : "unknown"));
   const [discoveryDenied, setDiscoveryDenied] = useState(false);
+  // The latest nearby-discovery snapshot. Steps read real discovery progress
+  // from here; the pending route below stays what it is: request ownership
+  // that guards the native call, never a progress claim.
+  const [discovery, setDiscovery] = useState<HomeDiscoverySnapshot | null>(null);
+  const handleDiscoverySnapshot = useCallback((snapshot: HomeDiscoverySnapshot | null) => {
+    setDiscovery(snapshot);
+  }, []);
   const openingSettings = useRef(false);
   // Only the return from our own Settings press may retire permission feedback.
   // Returning from the native chooser must keep a denial it just reported.
@@ -511,7 +519,20 @@ export function PairEnvironmentSheet(props: {
     queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
-  const steps = pairingStepStates(pending === "local");
+  // Find completes only on a discovered Mac. A pending native attempt,
+  // a denial or a failure never marks it done: those keep it current while
+  // the existing help text names the honest state.
+  const findPhase: PairingFindPhase =
+    discovery?.phase === "ready"
+      ? discovery.names.length > 0 || discovery.unnamedCount > 0
+        ? "discovered"
+        : "starting"
+      : discovery?.phase === "policyDenied"
+        ? "denied"
+        : discovery?.phase === "failed" || discovery?.phase === "unavailable"
+          ? "failed"
+          : "starting";
+  const steps = pairingStepStates(findPhase);
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
@@ -615,7 +636,10 @@ export function PairEnvironmentSheet(props: {
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
         ) : null}
         {local && Platform.OS === "ios" ? (
-          <HomeDiscoverySection onPolicyDenied={setDiscoveryDenied} />
+          <HomeDiscoverySection
+            onPolicyDenied={setDiscoveryDenied}
+            onSnapshot={handleDiscoverySnapshot}
+          />
         ) : null}
         {local || scanAvailable ? (
           <Text className="text-sm text-foreground-muted">

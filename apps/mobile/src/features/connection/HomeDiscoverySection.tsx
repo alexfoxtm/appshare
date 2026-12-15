@@ -42,8 +42,10 @@ function discoveryStatus(gt: ReturnType<typeof useGT>, snapshot: HomeDiscoverySn
 // snapshot carries no identity. A saved Mac with the same name stays separate.
 export function HomeDiscoverySection({
   onPolicyDenied,
+  onSnapshot,
 }: {
   readonly onPolicyDenied?: (denied: boolean) => void;
+  readonly onSnapshot?: (snapshot: HomeDiscoverySnapshot | null) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -66,6 +68,7 @@ export function HomeDiscoverySection({
       if (mounted) {
         setSnapshot(null);
         onPolicyDenied?.(false);
+        onSnapshot?.(null);
       }
     };
     const start = () => {
@@ -74,6 +77,7 @@ export function HomeDiscoverySection({
       const owner: { dispose?: () => void } = {};
       current = owner;
       setSnapshot({ phase: "searching", names: [], unnamedCount: 0 });
+      onSnapshot?.({ phase: "searching", names: [], unnamedCount: 0 });
       readerOverride.current = null;
       setInitialReaderEnabled(false);
       void AccessibilityInfo.isScreenReaderEnabled()
@@ -88,11 +92,16 @@ export function HomeDiscoverySection({
             return;
           setSnapshot(next);
           onPolicyDenied?.(next.phase === "policyDenied");
+          onSnapshot?.(next);
         });
         if (current === owner) owner.dispose = dispose;
         else dispose();
       } catch {
-        if (current === owner) setSnapshot({ phase: "failed", names: [], unnamedCount: 0 });
+        if (current === owner) {
+          const failed = { phase: "failed", names: [], unnamedCount: 0 } as const;
+          setSnapshot(failed);
+          onSnapshot?.(failed);
+        }
       }
     };
     const blur = navigation.addListener("blur", stop);
@@ -110,7 +119,7 @@ export function HomeDiscoverySection({
       reader.remove();
       stop();
     };
-  }, [navigation, onPolicyDenied]);
+  }, [navigation, onPolicyDenied, onSnapshot]);
 
   const status = snapshot && discoveryStatus(gt, snapshot);
   const announcement = snapshot?.phase === "searching" ? null : status;

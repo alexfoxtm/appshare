@@ -528,7 +528,7 @@ networkTest("stays silent on an interrupt and generic on a defect", async () => 
   expect(defect.text()).not.toContain("boom");
 });
 
-it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Mac is chosen", async () => {
+it("keeps Find current while its native request starts and settles", async () => {
   harness.local = true;
   harness.available = true;
   harness.anchorTag = 42;
@@ -553,6 +553,62 @@ it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Ma
   expect(Array.from(sheet.container.querySelectorAll("button"), (b) => b.textContent)).toContain(
     "Find nearby Macs",
   );
+  // Taking request ownership starts the native chooser but discovers nothing,
+  // so Find stays current instead of claiming progress.
+  await sheet.press("Find nearby Macs");
+  expect(harness.present).toHaveBeenCalledTimes(1);
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Now.",
+    "Step 2 of 3: Compare. Next.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  await act(async () => settle({ status: "cancelled" }));
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Now.",
+    "Step 2 of 3: Compare. Next.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  expect(sheet.onSaved).not.toHaveBeenCalled();
+});
+
+networkTest("completes Find only when discovery reports a Mac", async () => {
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  let settle!: (value: unknown) => void;
+  harness.present.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  using sheet = setup();
+  const steps = () =>
+    Array.from(sheet.container.querySelectorAll('[aria-label^="Step "]'), (step) =>
+      step.getAttribute("aria-label"),
+    );
+  const discover = (event: Record<string, unknown>) =>
+    act(() => {
+      for (const listener of [...harness.discovery.listeners]) {
+        listener({ token: harness.discovery.token, names: [], unnamedCount: 0, ...event });
+      }
+    });
+  // Searching, and ready with no Macs yet, is still starting: Find stays current.
+  expect(steps()[0]).toBe("Step 1 of 3: Find. Now.");
+  discover({ phase: "ready" });
+  expect(sheet.text()).toContain("No Macs found yet");
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Now.",
+    "Step 2 of 3: Compare. Next.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  // A discovered Mac completes Find and moves Compare up, before any request.
+  discover({ phase: "ready", names: ["AppShare on Mac Studio"] });
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Done.",
+    "Step 2 of 3: Compare. Now.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  // The later request adds no further progress: Find was already done by discovery.
   await sheet.press("Find nearby Macs");
   expect(steps()).toEqual([
     "Step 1 of 3: Find. Done.",
@@ -560,4 +616,42 @@ it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Ma
     "Step 3 of 3: Done. Next.",
   ]);
   await act(async () => settle({ status: "cancelled" }));
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Done.",
+    "Step 2 of 3: Compare. Now.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+});
+
+networkTest("keeps Find honest when discovery is denied, fails or is unavailable", () => {
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  using sheet = setup();
+  const steps = () =>
+    Array.from(sheet.container.querySelectorAll('[aria-label^="Step "]'), (step) =>
+      step.getAttribute("aria-label"),
+    );
+  const discover = (event: Record<string, unknown>) =>
+    act(() => {
+      for (const listener of [...harness.discovery.listeners]) {
+        listener({ token: harness.discovery.token, names: [], unnamedCount: 0, ...event });
+      }
+    });
+  const honest: readonly string[] = [
+    "Step 1 of 3: Find. Now.",
+    "Step 2 of 3: Compare. Next.",
+    "Step 3 of 3: Done. Next.",
+  ];
+  discover({ phase: "policyDenied" });
+  expect(steps()).toEqual(honest);
+  expect(sheet.text()).toContain("Local Network access is blocked");
+  expect(sheet.text()).toContain("Find nearby Macs");
+
+  discover({ phase: "failed" });
+  expect(steps()).toEqual(honest);
+
+  discover({ phase: "unavailable" });
+  expect(steps()).toEqual(honest);
+  expect(sheet.text()).toContain("Nearby discovery is unavailable");
 });

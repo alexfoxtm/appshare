@@ -7,9 +7,16 @@ import { AppText as Text } from "../../components/ui/AppText";
 
 export type PairingStepState = "done" | "current" | "next";
 
-/** Which of Find, Compare, Done is under way, from the sheet's pending route. */
-export function pairingStepStates(comparing: boolean): readonly PairingStepState[] {
-  return comparing ? ["done", "current", "next"] : ["current", "next", "next"];
+/**
+ * What the Find step may honestly claim. Request ownership (a native
+ * attempt is in flight) is not progress: only a discovered Mac completes
+ * Find, so starting, denied and failed all keep it current.
+ */
+export type PairingFindPhase = "starting" | "discovered" | "denied" | "failed";
+
+/** Which of Find, Compare, Done is under way, from real discovery progress. */
+export function pairingStepStates(find: PairingFindPhase): readonly PairingStepState[] {
+  return find === "discovered" ? ["done", "current", "next"] : ["current", "next", "next"];
 }
 
 /**
