@@ -372,14 +372,16 @@ export function ConnectionsRouteScreen({
               emptyAction={
                 offerPairing ? (
                   <View className="gap-2">
-                    <Button
-                      fullWidth
-                      icon="plus"
-                      label={gt`Add Mac`}
-                      onPress={openPairing}
-                      scaleOnPress
-                      tone="primary"
-                    />
+                    {duoRail ? null : (
+                      <Button
+                        fullWidth
+                        icon="plus"
+                        label={gt`Add Mac`}
+                        onPress={openPairing}
+                        scaleOnPress
+                        tone="primary"
+                      />
+                    )}
                     <Text className="text-center text-sm leading-5 text-foreground-muted">
                       {local
                         ? gt`On your Mac, open AppShare → Pair Device… No account needed.`

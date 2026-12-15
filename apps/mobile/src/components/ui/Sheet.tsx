@@ -10,7 +10,7 @@ import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
-import { DUO_EDGE_RAIL_WIDTH, DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail } from "./DuoEdgeRail";
+import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
 import { SheetOpenContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
@@ -37,6 +37,7 @@ export function Sheet(props: SheetProps) {
 
   // On the Duo, Close moves from the header to the sheet's own edge rail.
   const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
+  const railInset = useDuoEdgeRailInset();
   const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
   return (
@@ -81,7 +82,7 @@ export function Sheet(props: SheetProps) {
               className="flex-1 bg-sheet"
             >
               {duoRail ? (
-                <View collapsable={false} style={{ flex: 1, marginRight: DUO_EDGE_RAIL_WIDTH }}>
+                <View collapsable={false} style={{ flex: 1, marginRight: railInset }}>
                   {content}
                 </View>
               ) : (

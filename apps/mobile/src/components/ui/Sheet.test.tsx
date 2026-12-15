@@ -9,6 +9,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 
 const env = vi.hoisted(() => ({
   hinge: true,
+  right: 0,
   header: null as null | { headerRightBarButtonItems?: ReadonlyArray<{ onPress: () => void }> },
 }));
 
@@ -46,7 +47,7 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: env.right }),
   SafeAreaProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
   SafeAreaView: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
@@ -106,6 +107,7 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 afterEach(() => {
   env.hinge = true;
+  env.right = 0;
   env.header = null;
   vi.unstubAllGlobals();
 });
@@ -139,6 +141,24 @@ test("on the Duo, Close sits on the sheet's own edge rail, not in the header", a
     await act(async () => close.click());
     // Close closes the sheet; the presenter hears about it on dismiss.
     expect(ui.container.querySelector('[data-sheet="open"]')).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("sheet content clears the rail plus the right safe-area inset", async () => {
+  if (isAndroid) return;
+  env.right = 47;
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={() => {}}>
+      <p>Steps</p>
+    </Sheet>,
+  );
+  try {
+    const rail = ui.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]')!;
+    const body = ui.container.querySelector("p")!.parentElement!;
+    expect(rail.style.width).toBe("103px");
+    expect(body.style.marginRight).toBe("103px");
   } finally {
     await ui.dispose();
   }
