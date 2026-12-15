@@ -698,6 +698,32 @@ struct MirrorOwnedLinkProbe {
     await link.closeFinished.wait()
   }
 
+  /// A screen grant is bound to both catalog identities. The exact display
+  /// and scope stay admitted; a valid replacement catalog that names another
+  /// display under the same scope is refused, never inherited.
+  private static func screenGrantIdentity() async throws {
+    let (session, _, link) = try await connected()
+    let grant = try await runShare(session, on: link)
+    check(grant.display == displayA, "Screen grant records its accepted display")
+    link.list(offer(3))
+    check(session.pictureGrant(owner: link.owner) == grant, "Exact display and scope stay admitted")
+
+    let closed = Signal()
+    session.onConnection = { connection in
+      if case .closed = connection { closed.fire() }
+    }
+    link.list(offer(4, display: displayB, scopeID: picture))
+    // Admission is synchronous: the old grant is gone before any close lands.
+    check(session.pictureGrant(owner: link.owner) == nil, "Same scope on another display admits nothing")
+    check(session.share == .none, "Same scope on another display retires the picture")
+    await closed.wait()
+    if case let .closed(_, reason, _, _) = session.connection {
+      check(reason == "refused", "Same scope on another display is refused")
+    } else {
+      check(false, "Same scope on another display closes")
+    }
+  }
+
   private static func viewOnlyRefusal() async throws {
     var now = ContinuousClock.now + .seconds(3600)
     let session = MirrorSession(viewOnly: true, offerNow: { now })
@@ -738,6 +764,7 @@ struct MirrorOwnedLinkProbe {
   static func main() async throws {
     try await retryRows()
     try await viewOnlyAdmission()
+    try await screenGrantIdentity()
     try await viewOnlyRefusal()
     try await mainPath()
     try await failurePath()
