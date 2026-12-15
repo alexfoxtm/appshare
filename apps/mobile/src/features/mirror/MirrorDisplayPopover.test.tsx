@@ -966,6 +966,52 @@ it("retires an open chooser at delivery even when React batches the revoke and r
   });
 });
 
+it("names a failed window page and waits for Retry instead of retrying", async () => {
+  await using ui = await openPopover();
+  native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
+  await ui.press("Share a window");
+  // A rejected request is a failure, not an empty (or denied) offer.
+  expect(ui.container.textContent).toContain("Couldn’t load the window list.");
+  expect(ui.container.textContent).not.toContain("No windows are offered right now.");
+  expect(ui.button("Retry loading windows")).not.toBeNull();
+  // No automatic retry: the failed page waits for the press.
+  expect(native.requestWindowChoices).toHaveBeenCalledExactlyOnceWith({ page: 0 });
+
+  await ui.press("Retry loading windows");
+  expect(native.requestWindowChoices.mock.calls).toStrictEqual([[{ page: 0 }], [{ page: 0 }]]);
+  expect(ui.button("Share Editor, Draft")).not.toBeNull();
+  expect(ui.container.textContent).not.toContain("Couldn’t load the window list.");
+});
+
+it("keeps loaded rows and retries the page that failed, not the first one", async () => {
+  await using ui = await openPopover();
+  await ui.press("Share a window");
+  native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
+  await act(async () => ui.callback("Load more windows")());
+  expect(ui.container.textContent).toContain("Couldn’t load the window list.");
+  // The first page stays listed beside the failure.
+  expect(ui.button("Share Editor, Draft")).not.toBeNull();
+  await ui.press("Retry loading windows");
+  expect(native.requestWindowChoices.mock.calls).toStrictEqual([
+    [{ page: 0 }],
+    [{ page: 1 }],
+    [{ page: 1 }],
+  ]);
+});
+
+it("shows an empty offer as the empty state, without a Retry", async () => {
+  await using ui = await openPopover();
+  native.requestWindowChoices.mockResolvedValue({
+    ...offeredWindow,
+    choices: [],
+    pageCount: 0,
+  });
+  await ui.press("Share a window");
+  expect(ui.container.textContent).toContain("No windows are offered right now.");
+  expect(ui.container.textContent).not.toContain("Couldn’t load the window list.");
+  expect(ui.button("Retry loading windows")).toBeNull();
+});
+
 it("drops queued focus, stale presses and dismissals before the reoffer commits", async () => {
   await using ui = await openPopover();
   const launch = "Share a window";

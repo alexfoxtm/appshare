@@ -17,8 +17,9 @@
  * chooser step while the Mac's offer is already shareable), validated again
  * at pick time against the live offer, the opening and the window epoch. A
  * superseded offer refuses with an honest notice, and the window states are
- * named (loading, empty, refused) instead of an empty list. Displays
- * preselect the Mac's remembered pick without ever sharing it automatically.
+ * named (loading, empty, refused, failed with a Retry for that page) instead of
+ * an empty list. Displays preselect the Mac's remembered pick without ever
+ * sharing it automatically.
  */
 
 import { useGT } from "gt-react-native";
@@ -84,6 +85,10 @@ export function MirrorDisplayPopover(props: {
   readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
+  /**
+   * One page of the Mac's window catalog. A rejected request is a failure,
+   * never an empty offer: the chooser names it and offers Retry for that page.
+   */
   readonly requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
     page?: number;
@@ -719,22 +724,35 @@ function WindowChooserSheet(props: {
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  /**
+   * A failed page is kept apart from the offer list: it is not an empty or a
+   * denied offer. Retry re-requests exactly this page, never automatically.
+   */
+  const [failedPage, setFailedPage] = useState<{ page: number; reset: boolean } | null>(null);
   const liveOfferId = props.liveOffer?.offerId;
 
   const fetchPage = (page: number, reset: boolean) => {
     if (!props.isLive()) return;
     setLoading(true);
-    void props.requestWindowChoices({ page }).then((offer) => {
-      if (!props.isLive()) return;
-      const next: WindowOfferPage = {
-        offerId: offer.offerId,
-        phase: offer.phase,
-        choices: offer.choices,
-      };
-      setPages((prev) => (reset ? [next] : [...prev, next]));
-      setPageCount(offer.pageCount);
-      setLoading(false);
-    });
+    setFailedPage(null);
+    void props.requestWindowChoices({ page }).then(
+      (offer) => {
+        if (!props.isLive()) return;
+        const next: WindowOfferPage = {
+          offerId: offer.offerId,
+          phase: offer.phase,
+          choices: offer.choices,
+        };
+        setPages((prev) => (reset ? [next] : [...prev, next]));
+        setPageCount(offer.pageCount);
+        setLoading(false);
+      },
+      () => {
+        if (!props.isLive()) return;
+        setLoading(false);
+        setFailedPage({ page, reset });
+      },
+    );
   };
 
   // Initial open and every later offer: page 0 of the current offer.
@@ -745,7 +763,7 @@ function WindowChooserSheet(props: {
 
   const loadedPages = pages.length;
   const loadMore = () => {
-    if (loading || loadedPages >= pageCount) return;
+    if (loading || failedPage !== null || loadedPages >= pageCount) return;
     fetchPage(loadedPages, false);
   };
 
@@ -764,47 +782,60 @@ function WindowChooserSheet(props: {
   return (
     <Sheet title="Share a window" onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
-        {loading && rows.length === 0 ? (
+        {rows.map((row) => {
+          const actionable = isOfferActionable(row.phase);
+          return (
+            <RowPressable
+              key={`${row.offerId}:${row.choice.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={
+                actionable
+                  ? `Share ${row.choice.app}, ${row.choice.title}`
+                  : `${row.choice.app}, ${row.choice.title} (not ready)`
+              }
+              accessibilityState={{ disabled: !actionable }}
+              disabled={!actionable}
+              onPress={() => props.onPick(row.offerId, row.choice.id)}
+              className="rounded-2xl bg-secondary px-4 py-3"
+            >
+              <View className="gap-0.5">
+                <AppText className="text-base font-t3-medium text-secondary-foreground">
+                  {row.choice.title}
+                </AppText>
+                <AppText className="text-xs text-foreground-muted">
+                  {[row.choice.app, row.choice.detail].filter(Boolean).join(" · ")}
+                </AppText>
+              </View>
+            </RowPressable>
+          );
+        })}
+        {failedPage !== null ? (
+          <View className="gap-2 px-2 py-3">
+            <AppText className="text-sm text-foreground-muted">
+              Couldn’t load the window list.
+            </AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading windows"
+              onPress={() => fetchPage(failedPage.page, failedPage.reset)}
+              className="items-center rounded-full bg-secondary px-4 py-3"
+            >
+              <AppText className="text-sm font-t3-medium text-secondary-foreground">Retry</AppText>
+            </Pressable>
+          </View>
+        ) : loading && rows.length === 0 ? (
           <ActivityIndicator accessibilityLabel="Loading windows" />
         ) : rows.length === 0 ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
             No windows are offered right now.
           </AppText>
-        ) : (
-          rows.map((row) => {
-            const actionable = isOfferActionable(row.phase);
-            return (
-              <RowPressable
-                key={`${row.offerId}:${row.choice.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  actionable
-                    ? `Share ${row.choice.app}, ${row.choice.title}`
-                    : `${row.choice.app}, ${row.choice.title} (not ready)`
-                }
-                accessibilityState={{ disabled: !actionable }}
-                disabled={!actionable}
-                onPress={() => props.onPick(row.offerId, row.choice.id)}
-                className="rounded-2xl bg-secondary px-4 py-3"
-              >
-                <View className="gap-0.5">
-                  <AppText className="text-base font-t3-medium text-secondary-foreground">
-                    {row.choice.title}
-                  </AppText>
-                  <AppText className="text-xs text-foreground-muted">
-                    {[row.choice.app, row.choice.detail].filter(Boolean).join(" · ")}
-                  </AppText>
-                </View>
-              </RowPressable>
-            );
-          })
-        )}
-        {!hasActionable && !loading && rows.length > 0 ? (
+        ) : null}
+        {!hasActionable && !loading && failedPage === null && rows.length > 0 ? (
           <AppText className="px-2 py-1 text-xs text-foreground-muted">
             The Mac has not made these windows ready to share yet.
           </AppText>
         ) : null}
-        {loadedPages < pageCount ? (
+        {failedPage === null && loadedPages < pageCount ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Load more windows"

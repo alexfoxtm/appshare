@@ -29,7 +29,6 @@ import {
   type RouteShareSelection,
   type ShareState,
   type Sources,
-  type WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
@@ -1772,22 +1771,11 @@ export function useMirrorSession(
     snapshot.sources,
   ]);
 
+  // A rejected request stays a rejection: the caller must name the failure
+  // instead of reading it as an empty (or denied) offer.
   const requestWindowChoices = useCallback(
-    async (opts?: { catalog?: "running" | "installed"; page?: number }) => {
-      const fallback: WindowOffer = {
-        offerId: "",
-        phase: "denied",
-        catalog: opts?.catalog ?? "running",
-        choices: [],
-        page: 0,
-        pageCount: 0,
-      };
-      try {
-        return await getAppShareMirror().requestWindowChoices(opts);
-      } catch {
-        return fallback;
-      }
-    },
+    (opts?: { catalog?: "running" | "installed"; page?: number }) =>
+      getAppShareMirror().requestWindowChoices(opts),
     [],
   );
 
