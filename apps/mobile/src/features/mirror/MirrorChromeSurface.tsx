@@ -859,6 +859,8 @@ export function MirrorHelpPopover(props: {
         <View className="flex-row items-center justify-between gap-2">
           <AppText
             accessibilityRole="header"
+            numberOfLines={1}
+            adjustsFontSizeToFit
             className="shrink text-sm font-t3-bold text-[#F5F5F5]"
           >
             {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
