@@ -295,3 +295,47 @@ it("names the loading, empty and refused window states", async () => {
   await using refused = await renderCard({ liveOffer: deniedOffer });
   expect(refused.container.textContent).toContain("The Mac did not allow window sharing.");
 });
+
+it("speaks the detail so same-named window choices stay distinct", async () => {
+  const onShareWindowChoice = vi.fn();
+  const detailed: WindowOffer = {
+    offerId: "offer-detail",
+    phase: "ready",
+    catalog: "running",
+    choices: [
+      { id: "choice-min", app: "Fixture", title: "Draft", detail: "Minimized", kind: "window" },
+      { id: "choice-plain", app: "Fixture", title: "Draft", kind: "window" },
+      { id: "choice-blank", app: "Fixture", title: "Draft", detail: "  ", kind: "window" },
+    ],
+    page: 0,
+    pageCount: 1,
+  };
+  await using ui = await renderCard({ liveOffer: detailed, onShareWindowChoice });
+  // The detailed choice carries its visible detail in the spoken name, while
+  // empty or blank details fall back to the plain app + title name.
+  expect(ui.button("Share Fixture, Draft, Minimized")).not.toBeNull();
+  expect(ui.container.textContent).toContain("Fixture · Minimized");
+  await ui.press("Share Fixture, Draft, Minimized");
+  expect(onShareWindowChoice).toHaveBeenCalledExactlyOnceWith({
+    offerId: "offer-detail",
+    choiceId: "choice-min",
+  });
+});
+
+it("speaks the detail in the window chooser rows too", async () => {
+  const paged: WindowOffer = {
+    offerId: "offer-paged",
+    phase: "ready",
+    catalog: "running",
+    choices: [
+      { id: "choice-min", app: "Fixture", title: "Draft", detail: "Minimized", kind: "window" },
+      { id: "choice-plain", app: "Fixture", title: "Draft", kind: "window" },
+    ],
+    page: 0,
+    pageCount: 1,
+  };
+  await using ui = await renderCard({ requestWindowChoices: async () => paged });
+  await ui.press("Share a window");
+  expect(ui.button("Share Fixture, Draft, Minimized")).not.toBeNull();
+  expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+});
