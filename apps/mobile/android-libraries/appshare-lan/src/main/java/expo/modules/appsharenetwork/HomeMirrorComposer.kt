@@ -103,6 +103,13 @@ internal fun composeHomeSource(
 private fun HomeMirrorRoute.forMirror() = object : MirrorHomeRouteSource {
   override val requiresRevision get() = this@forMirror.requiresRevision
 
+  /**
+   * A transport loss retries only while the exact saved row and revision are
+   * still current and the overlay path can run. A stale true costs at most
+   * one bounded attempt.
+   */
+  override fun canRetry(macId: String, revision: String?): Boolean = this@forMirror.canRetry(macId, revision)
+
   override fun captureTicket(macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean): MirrorHomeRouteSource.Ticket {
     val captured = mapHomeReason { this@forMirror.captureTicket(macId, deadlineNanos, revision, isCurrent) }
     return object : MirrorHomeRouteSource.Ticket {
