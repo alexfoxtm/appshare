@@ -312,6 +312,11 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
         nativeSink?.onInput(ByteArray(count) { 0x7f })
       }
     }
+    nativeInputView.onForwardDelete = { count ->
+      if (nativeInputEnabled && count > 0) {
+        nativeSink?.onInput("\u001b[3~".repeat(count).toByteArray(Charsets.UTF_8))
+      }
+    }
     container.addView(nativeInputView, FrameLayout.LayoutParams(1, 1))
     // One labeled action for the grid; the invisible editor is not a second stop.
     terminalCanvas.contentDescription = "Terminal keyboard"
@@ -326,6 +331,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     nativeSink = null
     nativeInputView.onText = null
     nativeInputView.onDelete = null
+    nativeInputView.onForwardDelete = null
     nativeInputView.enabledForInput = false
     nativeInputView.clearComposition()
     container.removeView(nativeInputView)
