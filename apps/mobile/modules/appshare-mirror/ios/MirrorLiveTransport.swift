@@ -229,6 +229,7 @@ private final class MirrorLiveSocket: MirrorLink {
   private var active: Write?
   private var queued: Write?
   private var timer: Task<Void, Never>?
+  private var probeInFlight = false
   private var probeTask: Task<Void, Never>?
   private var liveness: MirrorRemoteLiveness
   private var reading = false
@@ -286,16 +287,19 @@ private final class MirrorLiveSocket: MirrorLink {
       fail(MirrorLiveTransportError.timeout)
       return
     }
-    // A ping is best effort and never displaces an app write.
-    guard active == nil, queued == nil else { return }
+    // Keep one probe outside the application queue so a ping cannot take its last slot.
+    guard !probeInFlight, authenticated.isCurrent(), case .ready = connection.state else { return }
+    probeInFlight = true
     let payload = liveness.ping(at: now)
-    try? await write(
-      kind: .ping, payload: payload, deadline: .now.advanced(by: writeTimeout)
-    ) { [weak self] write in
-      guard let self, self.authenticated.isCurrent(), !self.closed else { return false }
-      write()
-      return true
-    }
+    connection.send(
+      content: Self.packet(kind: .ping, payload: payload),
+      completion: .contentProcessed { [weak self] error in
+        Task { @MainActor in
+          guard let self, !self.closed else { return }
+          self.probeInFlight = false
+          if let error { self.fail(error) }
+        }
+      })
   }
 
   func send(kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit)
@@ -305,6 +309,15 @@ private final class MirrorLiveSocket: MirrorLink {
     try await write(
       kind: kind, payload: payload ?? Data(), deadline: .now.advanced(by: writeTimeout),
       commit: commit)
+  }
+
+  private static func packet(kind: MirrorWireKind, payload: Data) -> Data {
+    var header = [UInt8](repeating: 0, count: headerLength)
+    header[0] = UInt8(kind.rawValue)
+    for index in 10..<14 {
+      header[index] = UInt8(truncatingIfNeeded: payload.count >> ((13 - index) * 8))
+    }
+    return Data(header) + payload
   }
 
   private func write(
@@ -318,13 +331,7 @@ private final class MirrorLiveSocket: MirrorLink {
       guard !closed else { throw MirrorLiveTransportError.closed }
       guard queued == nil else { throw MirrorLiveTransportError.busy }
       guard payload.count <= Self.maxClientPayload else { throw MirrorLiveTransportError.invalidPacket }
-      var header = [UInt8](repeating: 0, count: Self.headerLength)
-      header[0] = UInt8(kind.rawValue)
-      for index in 10..<14 {
-        header[index] = UInt8(truncatingIfNeeded: payload.count >> ((13 - index) * 8))
-      }
-      var packet = Data(header)
-      packet.append(payload)
+      let packet = Self.packet(kind: kind, payload: payload)
       try await withCheckedThrowingContinuation { continuation in
         queued = Write(
           id: id, cancellation: cancellation, bytes: packet,
