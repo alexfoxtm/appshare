@@ -98,6 +98,37 @@ class HomeMirrorRouteTest {
   }
 
   @Test
+  fun linkClearsItsPathRecordBeforeBlockingDisposalFinishes() {
+    HomePathStatus.resetForProof()
+    val disposing = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val socket = SSLContext.getInstance("TLS").apply { init(emptyArray(), emptyArray(), null) }
+      .socketFactory.createSocket() as SSLSocket
+    val blockingSession = LanAuthenticatedSession(socket, { true }) {
+      disposing.countDown()
+      await(release)
+      socket.close()
+    }
+    val attempt = FakeAttempt(
+      { blockingSession },
+      observedPath = HomePathFacts.local("wifi", "10.0.0.5", "10.0.0.20"),
+    )
+    val selected = lease { attempt }
+    val browser = FakeBrowse { _, deliver -> deliver(listOf(selected)) }
+    val link = route { browser }.captureTicket(mac.macID, deadline) { true }.open()
+    assertEquals("10.0.0.20", HomePathStatus.payload(currentGeneration = 0)?.get("peerAddress"))
+    val closing = CompletableFuture.runAsync(link::close)
+    try {
+      await(disposing)
+      assertNull(HomePathStatus.payload(currentGeneration = 0))
+    } finally {
+      release.countDown()
+    }
+    closing.get(5, SECONDS)
+    assertNull(HomePathStatus.payload(currentGeneration = 0))
+  }
+
+  @Test
   fun unsupportedMissingAndAmbiguousRoutesCannotStartAnAttempt() {
     val unsupported = route(supported = false) { error("browser started below API 34") }
     assertFailure(Reason.UNAVAILABLE) { unsupported.captureTicket(mac.macID, deadline) { true }.open() }
@@ -451,6 +482,7 @@ class HomeMirrorRouteTest {
   private class FakeAttempt(
     private val dial: () -> LanAuthenticatedSession,
     private val abort: () -> Unit = {},
+    private val observedPath: HomePathFacts = HomePathFacts.OVERLAY,
   ) : HomeMirrorRoute.Attempt {
     val closes = AtomicInteger()
     override fun open() = dial()
@@ -458,6 +490,7 @@ class HomeMirrorRouteTest {
       closes.incrementAndGet()
       abort()
     }
+    override val path get() = observedPath
   }
 
   /** A fallback whose availability the row can change between retries. */
