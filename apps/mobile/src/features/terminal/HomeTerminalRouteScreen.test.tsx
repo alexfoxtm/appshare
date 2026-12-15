@@ -26,10 +26,15 @@ const mocks = vi.hoisted(() => {
   const navigate = vi.fn();
   // What the top route currently carries, as navigate() replaces it.
   const top = { selection } as { selection: unknown };
+  // setParams updates the route that owns it, exactly as React Navigation does.
+  const setParams = vi.fn((params: { selection?: unknown }) => {
+    if (params.selection !== undefined) top.selection = params.selection;
+  });
   // One stable navigation: a new object per render would restart the screen's
   // layout effect on every render.
   const navigation = {
     isFocused: () => flags.focused,
+    setParams,
     addListener: (event: string, listener: () => void) => {
       const listeners = navListeners.get(event) ?? new Set();
       listeners.add(listener);
@@ -54,6 +59,7 @@ const mocks = vi.hoisted(() => {
     navigation,
     goBack,
     navigate,
+    setParams,
     reserve: vi.fn(() => true),
     cancel: vi.fn(),
     sendKey: vi.fn(async () => true),
@@ -435,6 +441,7 @@ function reset() {
   mocks.cancel.mockClear();
   mocks.goBack.mockClear();
   mocks.navigate.mockClear();
+  mocks.setParams.mockClear();
   mocks.sendKey.mockReset().mockResolvedValue(true);
   mocks.sendScopedKey.mockReset().mockResolvedValue(true);
   mocks.readInput.mockReset().mockResolvedValue(null);
@@ -812,6 +819,22 @@ it("refuses a different Mac while the first Terminal is hidden", async () => {
     expect(mocks.cancel).not.toHaveBeenCalled();
     expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
     expect(surfaceOwner()).toBe(mocks.selection.owner);
+    // The held owner goes back into the route params, not just the picture:
+    // ownsRoute() reads them, so a locally dismissed refusal would still
+    // refuse every key and End for the rejected Mac.
+    expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      // What the navigator now delivers: the restored owner, if it was restored.
+      params: { selection: mocks.top.selection },
+    });
+    await screen.focus();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+    await screen.press("End terminal");
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {
     await screen.dispose();
   }
