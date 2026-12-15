@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 
 import {
   DuoEdgeRail,
@@ -28,6 +29,7 @@ export function ConnectionsDuoRail(props: {
   readonly appearanceGlyph: ReactNode;
 }) {
   const gt = useGT();
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const tabs: ReadonlyArray<{
     readonly id: ConnectionsTab;
     readonly icon: "star" | "desktopcomputer" | "macwindow";
@@ -40,6 +42,7 @@ export function ConnectionsDuoRail(props: {
   return (
     <DuoEdgeRail
       testID="connections-duo-rail"
+      keyboardHeight={props.searchOpen ? keyboardHeight : 0}
       bottom={
         <DuoEdgeRailButton label={gt`Appearance settings`} onPress={props.onAppearance}>
           {props.appearanceGlyph}

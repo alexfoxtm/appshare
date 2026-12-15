@@ -1,6 +1,6 @@
 /**
  * The shared iPhone Duo edge rail: flush with the right edge, full height
- * (or down to the IME), buttons under the status pill, Keyboard at the foot.
+ * even behind the IME, buttons under the status pill, Keyboard at the foot.
  */
 
 import { act, type ReactNode } from "react";
@@ -266,7 +266,7 @@ test("the rail stays on the Duo in every posture, including the folded cover", a
   }
 });
 
-test("stops at the software keyboard and covers the right safe inset", async () => {
+test("covers the right safe inset and keeps controls above the software keyboard", async () => {
   env.insets = { top: 32, bottom: 20, left: 44, right: 44 };
   const view = await render(
     <DuoEdgeRail keyboardHeight={300}>
@@ -275,9 +275,9 @@ test("stops at the software keyboard and covers the right safe inset", async () 
   );
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
-    expect(rail.style.bottom).toBe("300px");
-    // 8 pt clearance, less the 1 pt border.
-    expect(rail.style.paddingBottom).toBe("7px");
+    expect(rail.style.bottom).toBe("0px");
+    // 300 pt keyboard and 8 pt clearance, less the 1 pt border.
+    expect(rail.style.paddingBottom).toBe("307px");
     expect(rail.style.width).toBe("100px");
     expect(rail.style.paddingRight).toBe("44px");
     // No bottom group without a pinned item.

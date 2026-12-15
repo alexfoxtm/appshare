@@ -14,8 +14,8 @@ import {
   DUO_RAIL_COLUMN_WIDTH,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_GAP,
+  duoRailBottomInset,
   duoRailColumnX,
-  duoRailItemsBottom,
   duoRailItemsTop,
 } from "../../lib/duoRail.ts";
 
@@ -82,8 +82,7 @@ export type MirrorChrome = {
   /** The single-row key accessory strip, or null when it is not drawn. */
   readonly keysStrip: MirrorRect | null;
   /**
-   * The Duo's edge rail: a flush, full-height panel on the right edge (top
-   * of the window down to the bottom, or to the top of the IME), or null
+   * The Duo's edge rail: a flush, full-height panel on the right edge, or null
    * elsewhere. It covers the right safe inset so no gap shows beside it.
    */
   readonly duoRail: MirrorRect | null;
@@ -137,9 +136,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // floating pill. Its buttons sit in the 56 pt column left of the right
     // safe inset; the panel itself runs under that inset to the edge.
     const railX = Math.max(safe.left, duoRailColumnX(w, safe.right));
-    const railBottom = keyboard > 0 ? Math.max(0, h - keyboard) : h;
     const itemsTop = duoRailItemsTop(safe.top);
-    const itemsBottom = duoRailItemsBottom(h, safe.bottom, keyboard);
+    const itemsBottom = h - duoRailBottomInset(safe.bottom, keyboard);
     // Everything left of the rail is the picture's: no top bar, no corner
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
@@ -194,7 +192,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       topBarInput: true,
       clipboardButton: null,
       keysStrip,
-      duoRail: { x: railX, y: 0, width: Math.max(0, w - railX), height: railBottom },
+      duoRail: { x: railX, y: 0, width: Math.max(0, w - railX), height: h },
       duoRailItems: {
         x: railX,
         y: itemsTop,

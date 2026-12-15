@@ -16,16 +16,23 @@ export const DUO_RAIL_SHEET_TOP_CLEARANCE = 8;
 export const DUO_RAIL_CORNER_RADIUS = 0;
 export const DUO_RAIL_OUTER_MARGIN = 0;
 
-/**
- * GlassSurface's chrome border draws inside the panel's box (React Native
- * lays out border-box), so a padding that lands an item on a spec edge has to
- * give the border back.
- */
-export const DUO_RAIL_BORDER_WIDTH = 1;
+// Keep the same border box on every edge to center the controls, but paint
+// only the divider against the content. The outer edges meet the window.
+export const DUO_RAIL_CLASS_NAME = "border border-transparent border-l-border bg-glass-surface";
+const DUO_RAIL_BORDER_WIDTH = 1;
 
-/** Padding from the panel's outside edge that lands content on `edge`. */
-export function duoRailPadding(edge: number): number {
-  return Math.max(0, edge - DUO_RAIL_BORDER_WIDTH);
+export function duoRailSurfaceStyle(insets: { top: number; right: number; bottom: number }) {
+  return {
+    position: "absolute",
+    top: DUO_RAIL_OUTER_MARGIN,
+    right: DUO_RAIL_OUTER_MARGIN,
+    bottom: DUO_RAIL_OUTER_MARGIN,
+    width: DUO_RAIL_COLUMN_WIDTH + insets.right,
+    borderRadius: DUO_RAIL_CORNER_RADIUS,
+    paddingTop: Math.max(0, insets.top - DUO_RAIL_BORDER_WIDTH),
+    paddingBottom: Math.max(0, insets.bottom - DUO_RAIL_BORDER_WIDTH),
+    paddingRight: insets.right,
+  } as const;
 }
 
 /** The interactive column's left edge inside the flush panel. */
@@ -38,9 +45,7 @@ export function duoRailItemsTop(safeTop: number): number {
   return safeTop + DUO_RAIL_STATUS_PILL_HEIGHT + DUO_RAIL_TOP_CLEARANCE;
 }
 
-/** The column's bottom: the safe floor, or the IME's top, with clearance. */
-export function duoRailItemsBottom(height: number, safeBottom: number, keyboardHeight = 0): number {
-  return keyboardHeight > 0
-    ? height - keyboardHeight - DUO_RAIL_BOTTOM_CLEARANCE
-    : height - Math.max(safeBottom, DUO_RAIL_BOTTOM_CLEARANCE);
+/** Only the controls move above the keyboard. The surface stays full height. */
+export function duoRailBottomInset(safeBottom: number, keyboardHeight = 0): number {
+  return Math.max(safeBottom, Math.max(0, keyboardHeight) + DUO_RAIL_BOTTOM_CLEARANCE);
 }

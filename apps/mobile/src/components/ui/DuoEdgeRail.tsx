@@ -4,16 +4,15 @@ import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
-  DUO_RAIL_BOTTOM_CLEARANCE,
   DUO_RAIL_BUTTON_SIZE,
+  DUO_RAIL_CLASS_NAME,
   DUO_RAIL_COLUMN_WIDTH,
-  DUO_RAIL_CORNER_RADIUS,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
-  DUO_RAIL_OUTER_MARGIN,
+  duoRailBottomInset,
   duoRailItemsTop,
-  duoRailPadding,
+  duoRailSurfaceStyle,
 } from "../../lib/duoRail";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
@@ -108,8 +107,7 @@ export function DuoEdgeRailDivider() {
 /**
  * The Duo's edge rail: a flush, full-height panel on the right edge, its
  * buttons under the status pill. `bottom` holds the item pinned to the
- * rail's foot (Keyboard, Appearance); `keyboardHeight` stops the rail at the
- * IME.
+ * rail's foot (Keyboard, Appearance) above the safe area or keyboard.
  */
 export function DuoEdgeRail(props: {
   readonly children: ReactNode;
@@ -121,28 +119,20 @@ export function DuoEdgeRail(props: {
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const keyboardHeight = Math.max(0, props.keyboardHeight ?? 0);
   return (
     <GlassSurface
       testID={props.testID ?? "duo-edge-rail"}
       glassEffectStyle="regular"
+      chrome="none"
+      className={DUO_RAIL_CLASS_NAME}
       style={{
-        position: "absolute",
-        top: DUO_RAIL_OUTER_MARGIN,
-        right: DUO_RAIL_OUTER_MARGIN,
-        bottom: keyboardHeight,
-        width: DUO_RAIL_COLUMN_WIDTH + insets.right,
-        borderRadius: DUO_RAIL_CORNER_RADIUS,
-        paddingTop: duoRailPadding(props.topPadding ?? duoRailItemsTop(insets.top)),
-        paddingBottom: duoRailPadding(
-          keyboardHeight > 0
-            ? DUO_RAIL_BOTTOM_CLEARANCE
-            : Math.max(insets.bottom, DUO_RAIL_BOTTOM_CLEARANCE),
-        ),
-        paddingRight: insets.right,
+        ...duoRailSurfaceStyle({
+          top: props.topPadding ?? duoRailItemsTop(insets.top),
+          right: insets.right,
+          bottom: duoRailBottomInset(insets.bottom, props.keyboardHeight),
+        }),
         zIndex: 20,
       }}
-      className="border-l border-border"
     >
       <View
         accessibilityRole="toolbar"
@@ -150,6 +140,8 @@ export function DuoEdgeRail(props: {
         style={{ flex: 1 }}
       >
         <ScrollView
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
           bounces={false}
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}

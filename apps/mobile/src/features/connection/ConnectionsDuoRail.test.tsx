@@ -69,6 +69,10 @@ vi.mock("react-native", () => ({
     );
   },
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => number) =>
+    select({ isVisible: true, height: 300 }),
+}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
 }));
@@ -224,6 +228,8 @@ test("each rail control does what the old top row and tab bar did", async () => 
 test("drops Back at the root and Add Mac without pairing, and flips its toggles", async () => {
   const ui = await mount({ onBack: null, onAddMac: null, searchOpen: true, layout: "list" });
   try {
+    expect(ui.rail.style.bottom).toBe("0px");
+    expect(ui.rail.style.paddingBottom).toBe("307px");
     expect(ui.labels()).toEqual([
       "Favorites",
       "Devices",

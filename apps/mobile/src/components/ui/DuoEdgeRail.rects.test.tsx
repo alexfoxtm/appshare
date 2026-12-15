@@ -1,5 +1,5 @@
 /**
- * The REAL GlassSurface inside the Duo rail. Its default chrome draws a 1 pt
+ * The REAL GlassSurface inside the Duo rail. Its edge treatment reserves a 1 pt
  * border on every side inside the panel's box (React Native lays out
  * border-box), so the rail's padding has to give that border back for the
  * spec's item rects to land where they say.
@@ -129,12 +129,13 @@ test("the real GlassSurface's border leaves the rail's items on the exact spec r
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     const classes = rail.getAttribute("data-class") ?? "";
-    // The real chrome keeps the full 1 pt border and the rail's left hairline.
+    // Reserve the 1 pt border but only draw the content-side edge.
     expect(classes).toMatch(/(^| )border( |$)/);
-    expect(classes).toContain("border-l");
+    expect(classes).toContain("border-transparent");
+    expect(classes).toContain("border-l-border");
 
     const SCREEN = { width: 900, height: 1350 };
-    // Tailwind `border`: GlassSurface's default chrome, 1 pt on every side.
+    // Tailwind `border`: 1 pt on every side.
     const BORDER = 1;
     const style = rail.style;
     expect(style.position).toBe("absolute");

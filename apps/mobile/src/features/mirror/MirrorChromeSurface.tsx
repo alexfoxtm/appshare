@@ -13,10 +13,11 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import {
+  DUO_RAIL_CLASS_NAME,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
-  duoRailPadding,
+  duoRailSurfaceStyle,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
@@ -314,7 +315,7 @@ export function MirrorTopBar(
  */
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
-    /** The flush panel: right edge, full height (or down to the IME). */
+    /** The flush panel: right edge, full height even behind the IME. */
     readonly rect: MirrorRect;
     /** The 56 pt button column inside the panel. */
     readonly items: MirrorRect;
@@ -334,35 +335,22 @@ export function MirrorDuoRail(
       style={{ width: DUO_RAIL_DIVIDER_WIDTH, height: DUO_RAIL_DIVIDER_HEIGHT }}
     />
   );
-  const padTop = duoRailPadding(Math.max(0, props.items.y - props.rect.y));
-  const padBottom = duoRailPadding(
-    Math.max(0, props.rect.y + props.rect.height - (props.items.y + props.items.height)),
-  );
-  const padLeft = Math.max(0, props.items.x - props.rect.x);
-  const padRight = Math.max(
-    0,
-    props.rect.x + props.rect.width - (props.items.x + props.items.width),
-  );
   return (
     <GlassSurface
       testID="mirror-chrome"
       glassEffectStyle="regular"
-      style={{
-        position: "absolute",
-        left: props.rect.x,
-        top: props.rect.y,
-        width: props.rect.width,
-        height: props.rect.height,
-        borderRadius: 0,
-        paddingTop: padTop,
-        paddingBottom: padBottom,
-        paddingLeft: padLeft,
-        paddingRight: padRight,
-      }}
-      className="border-l border-border"
+      chrome="none"
+      className={DUO_RAIL_CLASS_NAME}
+      style={duoRailSurfaceStyle({
+        top: props.items.y,
+        right: Math.max(0, props.rect.width - props.items.width),
+        bottom: props.rect.height - (props.items.y + props.items.height),
+      })}
     >
       <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
         <ScrollView
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
           bounces={false}
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}

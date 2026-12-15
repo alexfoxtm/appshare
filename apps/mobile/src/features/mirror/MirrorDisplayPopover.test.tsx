@@ -799,12 +799,21 @@ async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
 }
 
 /** The one chrome surface's rect: top bar on iPad/Galaxy, right rail on Duo. */
-const chromeRect = (element: HTMLElement) => ({
-  x: Number.parseFloat(element.style.left || "0"),
-  y: Number.parseFloat(element.style.top || "0"),
-  width: Number.parseFloat(element.style.width || "0"),
-  height: Number.parseFloat(element.style.maxHeight || element.style.height || "0"),
-});
+const chromeRect = ({ style }: HTMLElement) => {
+  const width = Number.parseFloat(style.width);
+  const y = Number.parseFloat(style.top);
+  return {
+    x: style.left
+      ? Number.parseFloat(style.left)
+      : environment.window.width - Number.parseFloat(style.right) - width,
+    y,
+    width,
+    height:
+      style.maxHeight || style.height
+        ? Number.parseFloat(style.maxHeight || style.height)
+        : environment.window.height - y - Number.parseFloat(style.bottom),
+  };
+};
 
 it("hides the old Mirror surface at lock and reconnects only on an explicit retry", async () => {
   await using ui = await openPopover();
@@ -1655,12 +1664,7 @@ it("fills the Duo screen up to the right rail", async () => {
   await act(async () => ui.emitViewport(viewport));
   const controls = ui.controls()!;
   const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
-  const controlsRect = {
-    x: Number.parseFloat(controls.style.left || "0"),
-    y: Number.parseFloat(controls.style.top || "0"),
-    width: Number.parseFloat(controls.style.width || "0"),
-    height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
-  };
+  const controlsRect = chromeRect(controls);
   const pictureRect = {
     x: Number.parseFloat(picture.style.left || "0"),
     y: Number.parseFloat(picture.style.top || "0"),
@@ -1700,12 +1704,7 @@ it("keeps the book rail on the right screen and the Display card on its side", a
   const card = ui.card();
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
-  const controlsRect = {
-    x: Number.parseFloat(controls!.style.left || "0"),
-    y: Number.parseFloat(controls!.style.top || "0"),
-    width: Number.parseFloat(controls!.style.width || "0"),
-    height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
-  };
+  const controlsRect = chromeRect(controls!);
   if (isAndroid) {
     // Android is always the Galaxy grammar: the vertical division keeps the
     // top bar instead of the iOS Duo rail.
@@ -2225,7 +2224,7 @@ it("moves every control between the Duo rail and the bar as the posture changes"
       // One chrome surface in every posture: never a rail and a bar together.
       expect(surfaces()).toHaveLength(1);
       const controls = ui.controls()!;
-      const rect = rectOf(controls);
+      const rect = chromeRect(controls);
       if (!isAndroid && posture !== null) {
         // The flush edge rail on the right, top to bottom.
         expect(rect).toEqual({ x: 617, y: 0, width: 56, height: 841 });
@@ -2671,10 +2670,11 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
       expect(cramped.button("Gestures and help")).not.toBeNull();
       return;
     }
-    // The rail stops at the IME (241 pt), its button column is 161 pt: too
+    // The IME starts at 241 pt, leaving a 161 pt button column: too
     // short for Disconnect, Display, Trackpad, Help, More and Keyboard.
     const rail = cramped.controls()!;
-    expect(Number.parseFloat(rail.style.height || "0")).toBe(241);
+    expect(chromeRect(rail)).toEqual({ x: 617, y: 0, width: 56, height: 841 });
+    expect(rail.style.paddingBottom).toBe("607px");
     expect(cramped.button("Gestures and help")).toBeNull();
     await cramped.press("More options");
     expect(cramped.container.textContent).toContain("Gestures & help");

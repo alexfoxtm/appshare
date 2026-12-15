@@ -201,13 +201,17 @@ function setup() {
       if (element === null) throw new Error("The Duo rail was not rendered");
       return element;
     },
-    rect() {
-      const surface = this.surface();
+    rect(window: { width: number; height: number }) {
+      const { style } = this.surface();
+      expect(style.left).toBe("");
+      expect(style.height).toBe("");
+      const width = Number.parseFloat(style.width);
+      const y = Number.parseFloat(style.top);
       return {
-        x: Number.parseFloat(surface.style.left || "0"),
-        y: Number.parseFloat(surface.style.top || "0"),
-        width: Number.parseFloat(surface.style.width || "0"),
-        height: Number.parseFloat(surface.style.height || "0"),
+        x: window.width - Number.parseFloat(style.right) - width,
+        y,
+        width,
+        height: window.height - y - Number.parseFloat(style.bottom),
       };
     },
     padding() {
@@ -261,7 +265,12 @@ test("draws a flush, full-height edge panel with the buttons under the status pi
   const screen = setup();
   try {
     await screen.mount(chrome);
-    expect(screen.rect()).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
+    expect(screen.rect({ width: 900, height: 1350 })).toEqual({
+      x: 844,
+      y: 0,
+      width: 56,
+      height: 1350,
+    });
     const surface = screen.surface();
     expect(surface.style.position).toBe("absolute");
     // An edge panel, not a floating pill: square corners and a left hairline.
@@ -361,9 +370,14 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     await screen.mount(chrome, {
       keyboard: { checked: true, disabled: false, onToggle: onToggleKeyboard },
     });
-    // The panel stops at the IME; Keyboard is the column's last item above it.
-    expect(screen.rect()).toEqual({ x: 844, y: 0, width: 56, height: 950 });
-    expect(screen.padding().bottom).toBe(7);
+    // The panel continues behind the IME; Keyboard is the column's last item above it.
+    expect(screen.rect({ width: 900, height: 1350 })).toEqual({
+      x: 844,
+      y: 0,
+      width: 56,
+      height: 1350,
+    });
+    expect(screen.padding().bottom).toBe(407);
     expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
     const keyboard = screen.button("Hide keyboard")!;
     expect(keyboard.getAttribute("aria-selected")).toBe("true");
@@ -454,8 +468,8 @@ test("the rail stays flush on the right edge and the picture fills the rest", as
     {
       window: { width: 1350, height: 900 },
       hingeX: 671,
-      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 1294, y: 0, width: 56, height: 900 },
+      safeArea: { top: 32, bottom: 20, left: 0, right: 44 },
+      rail: { x: 1250, y: 0, width: 100, height: 900 },
     },
     {
       window: { width: 673, height: 841 },
@@ -477,7 +491,8 @@ test("the rail stays flush on the right edge and the picture fills the rest", as
     const screen = setup();
     try {
       await screen.mount(chrome);
-      expect(screen.rect()).toEqual(entry.rail);
+      expect(screen.rect(entry.window)).toEqual(entry.rail);
+      expect(screen.padding().right).toBe(entry.safeArea.right);
     } finally {
       await screen.dispose();
     }

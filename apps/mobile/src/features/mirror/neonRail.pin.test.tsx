@@ -645,7 +645,7 @@ test("the Duo rail stays flush right and full height in every posture", () => {
       window: { width: 900, height: 1350 },
       hingeX: 446,
       keyboardReservedHeight: 400,
-      rail: { x: 844, y: 0, width: 56, height: 950 },
+      rail: { x: 844, y: 0, width: 56, height: 1350 },
     },
   ];
   for (const entry of cases) {
@@ -666,9 +666,9 @@ test("the Duo rail stays flush right and full height in every posture", () => {
     expect(chrome.duoRail!.x + chrome.duoRail!.width, `${entry.posture} flush right`).toBe(
       entry.window.width,
     );
-    // …full height: from the top of the window down to the bottom (or the IME)…
+    // …full height: from the top of the window down to the bottom even behind the IME…
     expect(chrome.duoRail!.y, `${entry.posture} top`).toBe(0);
-    expect(chrome.duoRail!.height, `${entry.posture} height`).toBe(entry.rail.height);
+    expect(chrome.duoRail!.height, `${entry.posture} height`).toBe(entry.window.height);
     // …and the picture fills everything left of it without overlap.
     expect(chrome.content.x + chrome.content.width, `${entry.posture} picture edge`).toBe(
       chrome.duoRail!.x,
@@ -706,10 +706,10 @@ test("MirrorDuoRail draws the flush rect it is given", async () => {
     const rail = view.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(JSON.parse(rail.getAttribute("data-style") ?? "{}")).toMatchObject({
       position: "absolute",
-      left: 844,
+      right: 0,
       top: 0,
       width: 56,
-      height: 1350,
+      bottom: 0,
       borderRadius: 0,
     });
   } finally {

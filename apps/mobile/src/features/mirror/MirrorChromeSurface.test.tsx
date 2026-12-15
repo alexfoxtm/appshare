@@ -523,10 +523,10 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
     const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(rail.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(rail)).toMatchObject({
-      left: 844,
+      right: 0,
       top: 0,
       width: 56,
-      height: 1350,
+      bottom: 0,
       borderRadius: 0,
       // 72 pt column top and 20 pt safe floor, less GlassSurface's 1 pt border.
       paddingTop: 71,

@@ -201,8 +201,8 @@ describe("reserved bands and picture slot", () => {
     );
     expect(chrome.keysStrip).toEqual({ x: 0, y: 950 - 44, width: 844, height: 44 });
     expect(overlap(chrome.keysStrip!, chrome.duoRail!)).toBe(false);
-    // The rail stops at the IME and keeps its Keyboard item just above it.
-    expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 950 });
+    // The panel extends behind the IME and keeps its Keyboard item just above it.
+    expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
     expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 870 });
   });
 
