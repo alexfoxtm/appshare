@@ -66,7 +66,7 @@ import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
-} from "./MirrorControlCapsule";
+} from "./mirrorCapsuleMetrics";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";

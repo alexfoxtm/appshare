@@ -31,8 +31,6 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const environment = vi.hoisted(() => ({
   screenReader: true,
-  /** One test mounts the real capsule; every other keeps the fast stand-in. */
-  realCapsule: false,
   /** The route's interactive and foreground props (AppState is not driven here). */
   active: true,
   foreground: true,
@@ -136,7 +134,6 @@ const captured = vi.hoisted(() => ({
   viewport: null as ((viewport: Viewport) => void) | null,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
-  capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
 let live = false;
@@ -458,55 +455,6 @@ vi.mock("./useMirrorKeyboard", () => ({
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
-vi.mock("./MirrorControlCapsule", async () => {
-  const actual =
-    await vi.importActual<typeof import("./MirrorControlCapsule")>("./MirrorControlCapsule");
-  return {
-    MIRROR_CAPSULE_HEIGHT: actual.MIRROR_CAPSULE_HEIGHT,
-    MIRROR_CAPSULE_IDLE_MS: actual.MIRROR_CAPSULE_IDLE_MS,
-    MIRROR_DOCKED_TOP_PAD: actual.MIRROR_DOCKED_TOP_PAD,
-    MirrorControlCapsule: (props: ComponentProps<typeof actual.MirrorControlCapsule>) => {
-      captured.capsule.onHeight = props.onHeight ?? null;
-      // One test mounts the real capsule: the stand-in is a shortcut, not a
-      // different contract.
-      if (environment.realCapsule) return <actual.MirrorControlCapsule {...props} />;
-      return (
-        <div role="toolbar" aria-label="Mirror controls">
-          <button aria-label="Open display options" onClick={props.onOpenDisplay}>
-            {props.displayName}
-          </button>
-          {props.keyboard ? (
-            <button
-              role="switch"
-              aria-label={props.keyboard.checked ? "Hide keyboard" : "Show keyboard"}
-              disabled={props.keyboard.disabled}
-              onClick={props.keyboard.onToggle}
-            />
-          ) : null}
-          {props.inputMode ? (
-            <button
-              role="switch"
-              aria-label="Input mode"
-              aria-valuetext={props.inputMode.mode === "touchpad" ? "Touchpad" : "Direct Touch"}
-              aria-checked={props.inputMode.mode === "touchpad"}
-              disabled={props.inputMode.disabled}
-              onClick={() => props.inputMode?.onSelect("touchpad")}
-            />
-          ) : null}
-          {props.zoomSlot}
-          <button
-            aria-label="Disconnect"
-            disabled={props.disconnecting}
-            onClick={() => void props.disconnect(props.captureToken())}
-          />
-        </div>
-      );
-    },
-    MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
-      <button aria-label="Show controls" onClick={onShow} />
-    ),
-  };
-});
 
 const available: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
@@ -548,8 +496,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   connectCalls = 0;
   owner = "fixture-owner";
   captured.viewport = null;
-  captured.capsule.onHeight = null;
-  environment.realCapsule = false;
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };

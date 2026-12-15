@@ -193,18 +193,15 @@ export function spacesRowLayout(input: {
 
 /**
  * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. Shared by `spacesShortcutFits` (may Spaces join
- * the row?) and `capsuleIdentity` (how much Display name fits?): one width
- * model, so the shortcut proof and the rendered row cannot disagree.
- * Disconnect is counted at its full word; the Display name is budgeted at
- * its cap.
+ * scale, in layout units. Used by `spacesShortcutFits` (may Spaces join
+ * the row?): one width model, so the shortcut proof and the rendered row
+ * cannot disagree. Disconnect is counted at its full word; the Display name
+ * is budgeted at its cap.
  */
 export const CAPSULE_SIDE_PADDING = 24;
 export const CAPSULE_GAP = 8;
 export const CAPSULE_DISPLAY_CHIP = 72;
 export const CAPSULE_DISPLAY_NAME = 128;
-/** Keyboard switch (icon, gap, word, px-4), present only while control is active. */
-export const CAPSULE_KEYBOARD_CHIP = 124;
 /** The compact Fit/Fill switch: two short segments, their padding and the track. */
 export const CAPSULE_ZOOM_SWITCH = 112;
 /** Input-mode switch (icon, gap, mode word, px-3), present only with a live full-display grant. */
