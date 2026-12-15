@@ -310,6 +310,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     /// 1 (`ScopedFieldTap.mirrorGeneration`) with `controlScope`, to a recipient whose hello carried `mirrorFieldTap`
     /// 1: the host echoes the token of a tagged release in the text hint that answers it (`ScopedFieldFocus.fieldTap`).
     /// Nil from an older host, which a viewer keeps its conservative untagged policy for.
+    public var onlyDisplay: Bool?
     public let fieldTap: Int?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
@@ -335,6 +336,10 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
 
     public var valid: Bool {
         let ids = displays.map(\.id)
+        if onlyDisplay != nil {
+            guard display == ViewerModeRequest.matchingDisplay, controlConsent?.phase == .granted,
+                  controlScope != nil, inputPaused != true else { return false }
+        }
         return ids.count <= Self.maxDisplays && Set(ids).count == ids.count && ids.contains(display)
             && ids.allSatisfy(Self.isDisplayID)
             && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
@@ -592,6 +597,8 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
     public var fps: Int?
     public var maxStreamLongEdge: Int?
     public static let matchingDisplay = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+    public var onlyDisplay: Bool?
+    public var scope: String?
     public var w: Int?
     public var h: Int?
 
@@ -621,6 +628,14 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
               request.mode == .mirror || (request.display == nil && request.control == nil),
               request.display.map(ViewerMirrorState.isDisplayID) ?? true,
               let fields = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        if fields.keys.contains("onlyDisplay") || fields.keys.contains("scope") {
+            guard Set(fields.keys) == ["generation", "mode", "display", "onlyDisplay", "scope"],
+                  payload.filter({ $0 == 58 }).count == 5,
+                  request.mode == .mirror, request.display == Self.matchingDisplay,
+                  request.onlyDisplay != nil, let scope = request.scope,
+                  ViewerMirrorState.isDisplayID(scope) else { return nil }
+            return request
+        }
         if fields.keys.contains("w") || fields.keys.contains("h") {
             guard request.mode == .mirror, request.control != true, request.mirrorControlConsent == nil,
                   request.display == Self.matchingDisplay, let w = request.w, let h = request.h,

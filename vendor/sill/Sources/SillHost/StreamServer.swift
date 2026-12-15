@@ -2941,7 +2941,7 @@ final class StreamServer {
                     // A consent-marked ask is read only after this connection was sent the list of the
                     // live picture. The Mac cannot attest a drawn frame; the receiver proves that. A
                     // marker never opens a route that has no mirror grant.
-                    let pictureCommitted = request.mirrorControlConsent == nil || (self.scopedPublication?.grant.map {
+                    let pictureCommitted = (request.mirrorControlConsent == nil && request.onlyDisplay == nil) || (self.scopedPublication?.grant.map {
                         $0.recipient == id && $0.mirrorDisplay != nil && client.scopedPictureGeneration == $0.generation
                     } ?? false)
                     // Retire the previous mode before reading this socket's next picker or PTY command.

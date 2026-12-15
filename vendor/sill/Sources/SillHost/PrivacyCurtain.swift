@@ -473,6 +473,7 @@ enum PointerCalls {
 /// reaches its app. A secure text field (a password) and Secure Keyboard Entry withhold keys from it, never a click.
 @MainActor
 final class MonitorInput: LocalInput {
+    var observing: Bool { global != nil && local != nil }
     private var global: Any?
     private var local: Any?
 

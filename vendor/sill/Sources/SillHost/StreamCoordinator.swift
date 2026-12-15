@@ -147,6 +147,23 @@ package final class StreamCoordinator {
         let pipeline: IndependentMirrorCapture
         var watch: Task<Void, Never>?
     }
+    private var gatheredDesktop: (owner: ObjectIdentifier, layout: MirrorDesktopLayout, monitor: MonitorInput)?
+    private var pendingDesktopRestore: [ObjectIdentifier: MirrorDesktopLayout] = [:]
+
+    @discardableResult
+    private func restoreDesktop(for id: ObjectIdentifier) -> Bool {
+        if let group = gatheredDesktop, group.owner == id {
+            group.monitor.stop()
+            gatheredDesktop = nil
+            pendingDesktopRestore[id] = group.layout
+            // A waiting phone may have lost its Mirror offer while the desktop was exclusive.
+            Task { @MainActor [weak self] in self?.republishPickers() }
+        }
+        guard let layout = pendingDesktopRestore[id] else { return true }
+        guard layout.restore() else { return false }
+        pendingDesktopRestore[id] = nil
+        return true
+    }
     private var matchingDisplays: [ObjectIdentifier: MirrorVirtualDisplay] = [:]
 
     private func mayMatchDisplay(_ id: ObjectIdentifier) -> Bool {
@@ -10278,6 +10295,7 @@ extension StreamCoordinator {
                     injector.stopRepeating()
                     injector.releaseKeys(of: id, revoked: true)
                     session.revokeMirrorControl()
+                    restoreDesktop(for: id)
                     consent = nil
                 }
                 // A scope is shown only beside the granted consent it was minted for: a legacy scope
@@ -10292,7 +10310,7 @@ extension StreamCoordinator {
                    session.selected?.singleRequest == nil, !localPromptShowing {
                     consent = .init(phase: .offered)
                 }
-                return ViewerMirrorState(displays: choices, display: capture.displayUUID,
+                var state = ViewerMirrorState(displays: choices, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
                                          inputPaused: mirrorInputPaused ? true : nil,
                                          pictureScope: capture.generation.uuidString.lowercased(),
@@ -10300,6 +10318,11 @@ extension StreamCoordinator {
                                          controlConsent: consent,
                                          fieldTap: controlScope != nil && mirrorFieldTaps(id, connection)
                                              ? ScopedFieldTap.mirrorGeneration : nil)
+                if controlScope != nil, capture.displayUUID == ViewerModeRequest.matchingDisplay,
+                   !mirrorInputPaused, mirrorDisplayLive(capture), session.mirrorControlGranted {
+                    state.onlyDisplay = gatheredDesktop?.owner == id
+                }
+                return state
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision,
                                              mirror: mirror, allowSingleWindow: false)
@@ -12624,6 +12647,7 @@ extension StreamCoordinator {
             guard route.admitsNewViewerProfile else { return [] }
             return offersTerminal ? [.terminal] : []
         }
+        if let group = gatheredDesktop, group.owner != id { return [] }
         if independentMirrors[id] != nil { return [.mirror] }
         guard viewerModeOwner == nil || viewerModeOwner == id || mirrorOwnerElsewhere,
               scopedShare == nil || scopedShare?.connection === connection,
@@ -12687,7 +12711,19 @@ extension StreamCoordinator {
 
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
         let matched = matchingDisplays.removeValue(forKey: id)
-        defer { matched?.stop() }
+        defer {
+            restoreDesktop(for: id)
+            matched?.stop()
+            if let pending = pendingDesktopRestore.removeValue(forKey: id) {
+                Task { @MainActor [weak self] in
+                    for delay in [100, 300, 900] {
+                        try? await Task.sleep(for: .milliseconds(delay))
+                        guard let self, self.gatheredDesktop == nil else { return }
+                        if pending.restore() { return }
+                    }
+                }
+            }
+        }
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
         if let viewer = independentMirrors.removeValue(forKey: id) {
@@ -13081,6 +13117,89 @@ extension StreamCoordinator {
             if session.supportsTerminalConsent { closeTerminalConsentLink(id) }
             return
         }
+        if let enabled = request.onlyDisplay {
+            guard pictureCommitted, request.generation == session.offerGeneration,
+                  let scope = request.scope,
+                  let mirror = mirrorCapture, mirror.recipient == id,
+                  mirror.displayUUID == ViewerModeRequest.matchingDisplay, let selection = session.selected else { return }
+            let generation = mirror.generation
+            let current = { [weak self, weak connection] in
+                guard let self, let connection, self.connections[id] === connection, connection.state == .ready,
+                      foreground(), self.lockGate.snapshot == lock, lock.reading == .unlocked,
+                      !self.revoked.contains(id), self.routes[id]?.encrypted == true,
+                      self.routes[id]?.admitsNewViewerProfile == true, self.sessionPaired(id),
+                      let grant = self.publication.grant, grant.recipient == id,
+                      grant.generation == generation, self.mirrorCapture?.epoch == mirror.epoch,
+                      let modes = self.viewerModes[id], modes.admitsMirror(generation: generation, at: lock.revision),
+                      mirrorDisplayLive(mirror),
+                      CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
+                      CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
+                return true
+            }
+            let authorized = { [weak self] in
+                guard let self else { return false }
+                // The exact consenting session still owns this viewer, the consent is still granted,
+                // Mirror is still offered, no other local prompt is up, and the picture is unpaused.
+                return current() && self.publication.mirrorInputScope(for: id, generation: generation) == scope
+                    && AXIsProcessTrusted() && self.viewerModeOwner == id
+                    && self.viewerModes[id]?.mirrorControlGranted == true
+                    && self.offeredViewerModes(to: connection).contains(.mirror)
+                    && self.mirrorSpaces?.offer.current == self.mirrorControlSpace
+                    && MirrorControlPolicy.spaceHolds(pinned: self.mirrorControlSpace,
+                                                      pinnedTransitions: self.mirrorControlSpaceTransitions,
+                                                      transitions: self.mirrorSpaceTransitions,
+                                                      fresh: self.mirrorSpaceNow(display: mirror.display))
+                    && !self.localPromptShowing && !self.mirrorInputPaused && self.captureAllowed()
+            }
+            guard authorized() else { return }
+            if !enabled {
+                let restored = restoreDesktop(for: id)
+                _ = session.mirrorFocusNote(restored ? nil : "Some windows could not be restored. Disconnect to retry.", under: selection)
+                republishPickers()
+                return
+            }
+            guard gatheredDesktop == nil else { publishPicker(id); return }
+            guard pendingDesktopRestore[id] == nil || restoreDesktop(for: id) else {
+                _ = session.mirrorFocusNote("Some windows still need to be restored. Disconnect to retry.", under: selection)
+                publishPicker(id)
+                return
+            }
+            guard independentMirrors.isEmpty,
+                  !viewerModes.contains(where: { $0.key != id && $0.value.selected?.mode == .mirror }) else {
+                _ = session.mirrorFocusNote("Disconnect the other Mirror viewer first.", under: selection)
+                publishPicker(id)
+                return
+            }
+            let layout = MirrorDesktopLayout()
+            let monitor = MonitorInput()
+            monitor.start { [weak self, weak layout] _, own in
+                guard !own, let self, let layout, self.gatheredDesktop?.layout === layout else { return }
+                let restored = self.restoreDesktop(for: id)
+                _ = session.mirrorFocusNote(restored ? "Mac windows restored after local input." :
+                    "Some windows could not be restored. Disconnect to retry.", under: selection)
+                self.republishPickers()
+            }
+            guard monitor.observing else {
+                monitor.stop()
+                _ = session.mirrorFocusNote("The Mac could not monitor local input.", under: selection)
+                publishPicker(id)
+                return
+            }
+            gatheredDesktop = (id, layout, monitor)
+            Task { @MainActor [weak self] in
+                guard let self, self.gatheredDesktop?.layout === layout else { return }
+                let completed = await layout.gather(to: mirror.bounds) { [weak self, weak layout] pid in
+                    guard let self, let layout, self.gatheredDesktop?.layout === layout else { return false }
+                    return authorized() && mirror.admitsInput(to: pid)
+                }
+                guard self.gatheredDesktop?.layout === layout else { return }
+                let ok = completed && layout.movedCount > 0 && authorized()
+                if !ok { self.restoreDesktop(for: id) }
+                _ = session.mirrorFocusNote(ok ? nil : "No movable Mac windows were available.", under: selection)
+                self.republishPickers()
+            }
+            return
+        }
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let offered = offeredViewerModes(to: connection)
         if session.isDedicated {
@@ -13328,6 +13447,7 @@ extension StreamCoordinator {
         mirrorControlSpace = nil
         mirrorControlSpaceTransitions = nil
         viewerModes[mirror.recipient]?.revokeMirrorControl()
+        restoreDesktop(for: mirror.recipient)
     }
 
     /// Retires only when there is something to retire, for the periodic and prompt paths.
@@ -13647,7 +13767,7 @@ extension StreamCoordinator {
                     && routes[id]?.fingerprint.map(Base64URL.encode) == peer && sessionPaired(id)
             }
             created = await owned.open(recipient: peer, width: Double(w), height: Double(h),
-                                       fps: min(request.fps ?? 60, mirrorCaptureCeiling),
+                                       fps: mirrorCaptureCeiling,
                                        still: authorized, onActualCreate: noteCreate)
             guard authorized(), created != nil, owned.isLive else {
                 fail("virtual display", "The Mac could not create a matching display.")
@@ -14114,9 +14234,14 @@ extension StreamCoordinator {
         guard message.kind != .gesture else { return }
         guard !mirrorInputPaused, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
         if injector.releasesWhatItHolds(event, from: id) {
-            // The release always goes through, so a held button never sticks. Field hints are an
-            // auxiliary feature outside this grant, so no hint is sent from a Control release.
+            // Balance the held press even if the optional tap token or hit test fails.
             injector.apply(event, in: .null, from: id)
+            guard case .pointer(.leftUp, let x, let y, _) = event, mirrorFieldTaps(id, connection),
+                  case .accepted(let token) = ScopedFieldTap.decision(in: message.payload, expectedScope: scope),
+                  let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds),
+                  mirror.bounds.contains(point) else { return }
+            refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
+                                    fieldTap: token, authorized: authorized)
             return
         }
         let pointerAllowed: (CGPoint) -> Bool = { point in
@@ -14184,9 +14309,10 @@ extension StreamCoordinator {
         return (owner, !secure)
     }
 
-    /// Whether this Mirror recipient negotiated tagged releases on this connection (`ScopedFieldTap.mirrorGeneration`).
+    /// Home keeps its exact Hello. A tagged release under the advertised control scope opts into focus hints.
     private func mirrorFieldTaps(_ id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
-        mirrorFieldTapHellos[id] === connection && mirrorFieldFocusHellos[id] === connection
+        if connections[id] === connection, viewerModes[id]?.mirrorControlConsent == true { return true }
+        return mirrorFieldTapHellos[id] === connection && mirrorFieldFocusHellos[id] === connection
             && scopedFieldFocusHellos.contains(id)
     }
 
@@ -14198,7 +14324,7 @@ extension StreamCoordinator {
         // window carries it to the send point, as the observer's hints carry theirs.
         let deadline = ScopedTapDeadline.forTap()
         let id = mirror.recipient
-        guard mirrorFieldFocusHellos[id] === connection, scopedFieldFocusHellos.contains(id),
+        guard mirrorFieldTaps(id, connection),
               authorized(), captureAllowed(), !mirrorInputPaused else { return }
         guard let clicked = Self.frontWindow(at: point),
               mirror.admitsInput(to: clicked.pid),
@@ -14288,11 +14414,12 @@ extension StreamCoordinator {
                                       capture mirror: MirrorCapture, connection: NWConnection, scope: String,
                                       deadline: TimeInterval?, dropped: (@Sendable () -> Void)?, current: () -> Bool) {
         guard current(), !mirrorInputPaused,
-              mirrorFieldFocusHellos[mirror.recipient] === connection,
+              mirrorFieldTaps(mirror.recipient, connection),
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
         mirrorFieldFocusSequence += 1
-        let echo = state == .text && mirrorFieldTaps(mirror.recipient, connection) ? fieldTap : nil
-        let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame,
+        let echo = state == .text ? fieldTap : nil
+        let geometry = viewerModes[mirror.recipient]?.mirrorControlConsent == true ? nil : frame
+        let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: geometry,
                                     fieldTap: echo)
         let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(hint))

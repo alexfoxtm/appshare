@@ -92,6 +92,15 @@ enum ScopedFieldCheck {
         let fieldTap = UUID().uuidString.lowercased()
         let fieldTapScope = UUID().uuidString.lowercased()
         let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+        let mirrorInput = coordinator.components(separatedBy: "private func handleMirrorMessage(").last!
+            .components(separatedBy: "let pointerAllowed:").first!
+        guard let release = mirrorInput.range(of: "injector.apply(event, in: .null, from: id)"),
+              let tapCheck = mirrorInput.range(of: "ScopedFieldTap.decision(in: message.payload, expectedScope: scope)"),
+              let focus = mirrorInput.range(of: "refreshMirrorFieldFocus(at: point"),
+              release.upperBound <= tapCheck.lowerBound, tapCheck.upperBound <= focus.lowerBound,
+              mirrorInput.contains("fieldTap: token, authorized: authorized"),
+              coordinator.contains("connections[id] === connection, viewerModes[id]?.mirrorControlConsent == true")
+        else { fatalError("Home Mirror must balance the press before answering an authorized tagged tap") }
         precondition(coordinator.contains("""
                     if authorizedRecipient, fieldTap, share.actions != nil || share.usesPanelPointer {
                         list.scopedFieldTap = ScopedFieldTap.generation
