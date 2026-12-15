@@ -38,6 +38,7 @@ const env = vi.hoisted(() => ({ hinge: true, back: vi.fn() }));
 
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
+vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: () => 0 }));
 vi.mock("react-native", () => ({
   Platform: {
     OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as

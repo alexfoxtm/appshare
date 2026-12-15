@@ -2,6 +2,7 @@ import { useRoute } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../../components/ui/AppBar";
@@ -103,6 +104,7 @@ function SettingsDuoPage(props: {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const railInset = useDuoEdgeRailInset();
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const [searchOpen, setSearchOpen] = useState(() => (props.search?.value ?? "") !== "");
   const search = props.search;
   const toggleSearch = () => {
@@ -161,7 +163,10 @@ function SettingsDuoPage(props: {
         </ScreenScrollViewBottomInset>
       </View>
       {railItems ? (
-        <DuoEdgeRail testID="settings-duo-rail">
+        <DuoEdgeRail
+          testID="settings-duo-rail"
+          keyboardHeight={search && searchOpen ? keyboardHeight : 0}
+        >
           {props.onBack ? (
             <DuoEdgeRailButton label={gt`Back`} icon="chevron.left" onPress={props.onBack} />
           ) : null}

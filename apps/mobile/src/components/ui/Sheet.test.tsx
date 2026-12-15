@@ -10,6 +10,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 const env = vi.hoisted(() => ({
   hinge: true,
   right: 0,
+  detents: [] as readonly number[],
   header: null as null | { headerRightBarButtonItems?: ReadonlyArray<{ onPress: () => void }> },
 }));
 
@@ -63,15 +64,16 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
 vi.mock("react-native-screens", () => ({
-  FormSheet: ({ children, isOpen }: { children?: ReactNode; isOpen: boolean }) =>
-    isOpen ? <section data-sheet="open">{children}</section> : null,
+  FormSheet: (props: { children?: ReactNode; isOpen: boolean; detents: readonly number[] }) => {
+    env.detents = props.detents;
+    return props.isOpen ? <section data-sheet="open">{props.children}</section> : null;
+  },
   ScreenStack: ({ children }: { children?: ReactNode }) => (
     <div data-testid="screen-stack">{children}</div>
   ),
 }));
 vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
-vi.mock("../../native/sheet-surface", () => ({ formSheetDetents: () => [0.5, 0.9] }));
 vi.mock("../../native/ThemedScreenStack", () => ({
   NativeScreen: ({ children }: { children?: ReactNode }) => (
     <div data-testid="native-screen">{children}</div>
@@ -119,6 +121,7 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 afterEach(() => {
   env.hinge = true;
   env.right = 0;
+  env.detents = [];
   env.header = null;
   vi.unstubAllGlobals();
 });
@@ -201,6 +204,18 @@ test("the sheet rail is a flush square column: 8 pt from the sheet top, 44 pt Cl
     const buttons = [...rail.querySelectorAll("button")];
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Close Add Mac"]);
     expect([buttons[0]!.dataset.width, buttons[0]!.dataset.height]).toEqual(["44", "44"]);
+
+    // Add Mac has no text field. Model a keyboard left up by the presenting screen.
+    const closeBottom =
+      1 + Number.parseFloat(rail.style.paddingTop) + Number(buttons[0]!.dataset.height);
+    const safeFloor = 1 + Number.parseFloat(rail.style.paddingBottom);
+    expect(env.detents).toHaveLength(2);
+    for (const detent of env.detents) {
+      const sheetHeight = 756 * detent;
+      const keyboardOverlap = 318;
+      expect(closeBottom + 8).toBeLessThanOrEqual(sheetHeight - keyboardOverlap);
+      expect(closeBottom).toBeLessThanOrEqual(sheetHeight - safeFloor);
+    }
   } finally {
     await ui.dispose();
   }

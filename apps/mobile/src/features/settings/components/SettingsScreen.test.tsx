@@ -7,8 +7,15 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-const env = vi.hoisted(() => ({ hinge: true, back: vi.fn() }));
+const env = vi.hoisted(() => ({
+  hinge: true,
+  back: vi.fn(),
+  keyboard: { isVisible: false, height: 216 },
+}));
 
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: typeof env.keyboard) => number) => select(env.keyboard),
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", isPad: false },
   View: ({
@@ -134,6 +141,7 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 afterEach(() => {
   env.hinge = true;
   env.back.mockReset();
+  env.keyboard.isVisible = false;
   vi.unstubAllGlobals();
 });
 
@@ -210,7 +218,23 @@ test("a searchable page puts Search on the rail and opens the field under the he
     expect(
       ui.container.querySelector('input[aria-label="Search open-source licenses"]'),
     ).not.toBeNull();
+    env.keyboard.isVisible = true;
     await ui.rerender(page("effect"));
+    const rail = ui.rail()!;
+    const clear = ui.button("Clear package search")!;
+    expect(clear.closest("[data-scroll]")).not.toBeNull();
+    expect([clear.dataset.width, clear.dataset.height]).toEqual(["44", "44"]);
+    expect([rail.style.top, rail.style.right, rail.style.bottom]).toEqual(["0px", "0px", "0px"]);
+    // The 1 pt glass border is inside the panel. Clear must scroll fully above the keyboard.
+    const height = 375;
+    const top = 1 + Number.parseFloat(rail.style.paddingTop);
+    const bottom = height - 1 - Number.parseFloat(rail.style.paddingBottom);
+    expect(top).toBe(72);
+    expect(bottom).toBe(height - env.keyboard.height - 8);
+    expect(bottom - top).toBeGreaterThanOrEqual(Number(clear.dataset.height));
+    env.keyboard.isVisible = false;
+    await ui.rerender(page("effect"));
+    expect(ui.rail()!.style.paddingBottom).toBe("19px");
     // Closing the field clears the query.
     await act(async () => ui.button("Clear package search")!.click());
     expect(onChangeText).toHaveBeenLastCalledWith("");
