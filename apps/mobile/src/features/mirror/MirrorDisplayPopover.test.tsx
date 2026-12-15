@@ -242,6 +242,8 @@ vi.mock("react-native", () => {
     className,
     accessibilityRole,
     accessibilityLabel,
+    accessibilityElementsHidden,
+    importantForAccessibility,
     accessibilityViewIsModal,
     testID,
     onAccessibilityEscape,
@@ -252,6 +254,8 @@ vi.mock("react-native", () => {
     className?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean;
+    importantForAccessibility?: string;
     accessibilityViewIsModal?: boolean;
     testID?: string;
     onAccessibilityEscape?: () => void;
@@ -260,9 +264,15 @@ vi.mock("react-native", () => {
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
+      aria-hidden={
+        accessibilityElementsHidden ||
+        importantForAccessibility === "no-hide-descendants" ||
+        undefined
+      }
       aria-modal={accessibilityViewIsModal || undefined}
       data-testid={testID}
       data-class={className}
+      data-important={importantForAccessibility}
       onClick={onResponderRelease}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();
@@ -2723,6 +2733,40 @@ it("hides the picture from assistive tech while any dropdown is open", async () 
   await act(async () =>
     ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
   );
+  expect(hidden()).toBe(false);
+
+  await ui.press("Gestures and help");
+  expect(hidden()).toBe(true);
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
+  );
+  expect(hidden()).toBe(false);
+
+  await ui.press("Open display options");
+  expect(hidden()).toBe(true);
+  await ui.press("Close display options");
+  expect(hidden()).toBe(false);
+});
+
+it("hides the background controls from assistive tech while any dropdown is open", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const controls = () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-background-controls"]');
+  const hidden = () => controls()?.getAttribute("aria-hidden") === "true";
+  // The group really holds the chrome, and no overlay leaves it in the tree.
+  expect(controls()!.querySelector('[data-testid="mirror-chrome"]')).not.toBeNull();
+  expect(controls()!.dataset.important).toBe("auto");
+  expect(hidden()).toBe(false);
+
+  // Each dropdown hides the same group (Android traversal ignores the
+  // iOS-only accessibilityViewIsModal); closing it restores the controls.
+  await ui.press("More options");
+  expect(controls()!.dataset.important).toBe("no-hide-descendants");
+  expect(hidden()).toBe(true);
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+  );
+  expect(controls()!.dataset.important).toBe("auto");
   expect(hidden()).toBe(false);
 
   await ui.press("Gestures and help");
