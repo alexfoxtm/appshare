@@ -1,4 +1,5 @@
 import { T, useGT } from "gt-react-native";
+import type { ElementRef, Ref } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 
@@ -23,11 +24,14 @@ const SCAN_RETICLE_RADIUS = 28;
 export function PairingScanCard(props: {
   readonly disabled: boolean;
   readonly onScanPress: () => void;
+  /** The press target, so a cancelled scanner can return focus to it. */
+  readonly ref?: Ref<ElementRef<typeof Pressable>>;
 }) {
   const gt = useGT();
   const light = useAppearancePreferences().themeAppearance === "light";
   return (
     <Pressable
+      ref={props.ref}
       accessibilityRole={props.disabled ? undefined : "button"}
       accessibilityLabel={props.disabled ? undefined : gt`Scan AppShare Network QR`}
       disabled={props.disabled}

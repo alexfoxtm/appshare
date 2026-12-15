@@ -178,6 +178,10 @@ export function PairEnvironmentSheet(props: {
   const busyRef = useRef(false);
   const request = useRef<RequestOwner | null>(null);
   const findButton = useRef<ElementRef<typeof Pressable>>(null);
+  const scanButton = useRef<ElementRef<typeof PairingScanCard>>(null);
+  // A nested presentation that settles without saving must hand focus back to
+  // its trigger, but only after the sheet re-enables it (see the effect below).
+  const restoreScanFocus = useRef(false);
   const currentTag = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
@@ -442,6 +446,9 @@ export function PairEnvironmentSheet(props: {
     }
     // An interrupt settles nothing: the native screen may still be up.
     if (Cause.hasInterruptsOnly(result.cause)) return;
+    // Nothing was saved and the scanner is gone: hand focus back to its
+    // trigger after `settle` clears the pending state that disables it.
+    restoreScanFocus.current = true;
     const cause = Cause.squash(result.cause);
     if (isAppShareError(cause)) {
       const text = appSharePairingErrorText(cause.code);
@@ -460,6 +467,17 @@ export function PairEnvironmentSheet(props: {
     }
     showError(m(msg("Pairing didn't finish. Try again.")), false);
   };
+
+  // The trigger is disabled while the scanner owns the sheet; focus returns once it settles.
+  useLayoutEffect(() => {
+    if (pending !== null || !restoreScanFocus.current) return;
+    restoreScanFocus.current = false;
+    if (!mountedRef.current || !navigation.isFocused()) return;
+    const target = scanButton.current;
+    if (target === null) return;
+    const tag = findNodeHandle(target);
+    if (isPairingAnchorTag(tag)) AccessibilityInfo.setAccessibilityFocus(tag);
+  }, [navigation, pending]);
 
   // The once-created queue reads the current render's native handlers through this ref.
   useLayoutEffect(() => {
@@ -620,6 +638,7 @@ export function PairEnvironmentSheet(props: {
               <PairingError error={networkError} pending={pendingAnnouncement} />
             ) : null}
             <PairingScanCard
+              ref={scanButton}
               disabled={scanning || closing || anchorTag === null}
               onScanPress={() => offer("network")}
             />
