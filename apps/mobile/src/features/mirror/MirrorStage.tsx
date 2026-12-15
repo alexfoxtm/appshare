@@ -521,21 +521,17 @@ export function MirrorStage(props: {
             });
           },
         };
-  // `?` folds into the overflow only when the bar is too narrow (or the Duo
-  // rail too short); the overflow Help row exists exactly in that case.
-  const railRoom = railChrome.duoRail?.height ?? 0;
+  // `?` folds into the overflow only when the bar is too narrow, or on the
+  // Duo when the keyboard leaves under 280 pt above it (spec §4.4): the 274 pt
+  // nominal rail is not the threshold, the free height is. The overflow Help
+  // row exists exactly in the folded case.
   const helpButtonVisible = railChrome.vertical
-    ? railChrome.duoRail !== null && railRoom >= 280 + (showChrome ? DUO_RAIL_ITEM : 0)
+    ? height - Math.max(keyboardReservedHeight, insets.bottom) >= 280
     : width >= 360;
-  // A short Duo rail (the IME is up) folds ? first, then the input-mode switch
-  // (still one tap in ⋯), so Keyboard at the bottom always stays reachable.
   // With the IME up the key strip's own Hide keyboard is the one control, so
   // the rail drops its Keyboard rather than drawing a second one.
   const railKeyboard =
     railChrome.keysStrip !== null && keyboardVisible ? null : (keyboardControl ?? null);
-  const inputModeOnRail =
-    !railChrome.vertical ||
-    railRoom >= DUO_RAIL_STACK - (railKeyboard === null ? DUO_RAIL_ITEM : 0);
   const displayAnchor: MirrorRect =
     railChrome.vertical && railChrome.duoRail !== null
       ? {
@@ -600,6 +596,14 @@ export function MirrorStage(props: {
       ? railChrome.keysStrip.y - 8
       : height - Math.max(0, keyboardReservedHeight),
   );
+  // Below the trigger when it is roomy enough, otherwise above it when that
+  // side is roomier: a cramped Duo never gets an 8 pt menu.
+  const menuBelow = overflowAnchor.y + overflowAnchor.height + 8;
+  const menuRoomBelow = Math.max(0, chromeBottom - menuBelow - 16);
+  const menuRoomAbove = Math.max(0, overflowAnchor.y - 8 - (insets.top + 8) - 16);
+  const menuHeight = Math.max(0, Math.min(440, Math.max(menuRoomBelow, menuRoomAbove)));
+  const menuBelowFirst =
+    menuRoomBelow >= Math.min(menuHeight, 160) || menuRoomBelow >= menuRoomAbove;
   const overflowRect: MirrorRect = {
     x: Math.max(
       insets.left + 12,
@@ -608,12 +612,9 @@ export function MirrorStage(props: {
         width - insets.right - 12 - menuWidth,
       ),
     ),
-    y: overflowAnchor.y + overflowAnchor.height + 8,
+    y: menuBelowFirst ? menuBelow : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
     width: menuWidth,
-    height: Math.max(
-      0,
-      Math.min(440, chromeBottom - overflowAnchor.y - overflowAnchor.height - 8 - 16),
-    ),
+    height: menuHeight,
   };
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
@@ -1315,7 +1316,7 @@ export function MirrorStage(props: {
               }}
               helpVisible={helpButtonVisible}
               keyboard={railKeyboard}
-              inputMode={inputModeOnRail ? (inputModeControl ?? null) : null}
+              inputMode={inputModeControl ?? null}
             />
           ) : railChrome.topBar !== null ? (
             <MirrorTopBar

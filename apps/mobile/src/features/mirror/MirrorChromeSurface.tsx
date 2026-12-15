@@ -6,7 +6,7 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -244,47 +244,53 @@ export function MirrorDuoRail(
         maxHeight: props.rect.height,
         borderRadius: 28,
       }}
-      className="items-center gap-1 px-1.5 py-1.5"
+      className="px-1.5 py-1.5"
     >
-      <RoundButton
-        label={gt`Disconnect`}
-        icon={{ ios: "xmark", android: "close" }}
-        onPress={props.onDisconnect}
-        destructive
-      />
-      {divider}
-      <RoundButton
-        buttonRef={props.displayButtonRef}
-        label={gt`Open display options`}
-        icon="desktopcomputer"
-        onPress={props.onOpenDisplay}
-        disabled={props.displayDisabled}
-      />
-      {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
-      <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
-      {props.helpVisible ? (
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ alignItems: "center", gap: 4 }}
+      >
         <RoundButton
-          label={gt`Gestures and help`}
-          icon={"questionmark.bubble"}
-          onPress={props.onHelp}
+          label={gt`Disconnect`}
+          icon={{ ios: "xmark", android: "close" }}
+          onPress={props.onDisconnect}
+          destructive
         />
-      ) : null}
-      {props.keyboard !== null ? (
-        <>
-          {divider}
+        {divider}
+        <RoundButton
+          buttonRef={props.displayButtonRef}
+          label={gt`Open display options`}
+          icon="desktopcomputer"
+          onPress={props.onOpenDisplay}
+          disabled={props.displayDisabled}
+        />
+        {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
+        <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+        {props.helpVisible ? (
           <RoundButton
-            label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
-            icon={
-              props.keyboard.checked
-                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                : { ios: "keyboard", android: "keyboard" }
-            }
-            onPress={props.keyboard.onToggle}
-            disabled={props.keyboard.disabled}
-            active={props.keyboard.checked}
+            label={gt`Gestures and help`}
+            icon={"questionmark.bubble"}
+            onPress={props.onHelp}
           />
-        </>
-      ) : null}
+        ) : null}
+        {props.keyboard !== null ? (
+          <>
+            {divider}
+            <RoundButton
+              label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+              icon={
+                props.keyboard.checked
+                  ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                  : { ios: "keyboard", android: "keyboard" }
+              }
+              onPress={props.keyboard.onToggle}
+              disabled={props.keyboard.disabled}
+              active={props.keyboard.checked}
+            />
+          </>
+        ) : null}
+      </ScrollView>
     </GlassSurface>
   );
 }
@@ -413,7 +419,16 @@ export function MirrorMenuPanel(props: {
           <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
         </Pressable>
       ) : null}
-      {props.children}
+      {/* The panel is bounded, so its rows scroll: every action stays
+          reachable at any height. */}
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        style={{ flexShrink: 1 }}
+        contentContainerStyle={{ paddingBottom: 4 }}
+      >
+        {props.children}
+      </ScrollView>
     </View>
   );
 }
@@ -573,9 +588,14 @@ export function MirrorHelpPopover(props: {
     props.window.height - props.safeArea.bottom,
     props.bottomBound ?? Number.POSITIVE_INFINITY,
   );
-  const top = Math.max(props.safeArea.top + 8, Math.min(below, bottom - 8 - height));
-  // Never taller than the bound leaves it, even on a cramped Duo.
-  const panelHeight = Math.max(0, Math.min(height, bottom - 8 - top));
+  const topLimit = props.safeArea.top + 8;
+  const roomBelow = Math.max(0, bottom - 8 - below);
+  const roomAbove = Math.max(0, props.anchor.y - 6 - topLimit);
+  // Below the trigger when it is roomy enough, otherwise above it when that
+  // side is roomier: the sheet never collapses into the IME.
+  const belowFirst = roomBelow >= Math.min(height, 160) || roomBelow >= roomAbove;
+  const panelHeight = Math.max(0, Math.min(height, belowFirst ? roomBelow : roomAbove));
+  const top = belowFirst ? below : Math.max(topLimit, props.anchor.y - 6 - panelHeight);
   const rows =
     props.mode === "touchpad"
       ? [
@@ -603,11 +623,13 @@ export function MirrorHelpPopover(props: {
         <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">
           {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
         </AppText>
-        {rows.map((row) => (
-          <AppText key={row} className="text-sm text-foreground-muted">
-            {row}
-          </AppText>
-        ))}
+        <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
+          {rows.map((row) => (
+            <AppText key={row} className="py-0.5 text-sm text-foreground-muted">
+              {row}
+            </AppText>
+          ))}
+        </ScrollView>
       </View>
     </>
   );
