@@ -387,6 +387,21 @@ struct MirrorOwnedLinkProbe {
       else { check(false, "S4 terminal") }
     }
 
+    // S4': the owner-scoped route Stop in the backoff also cancels: the retry
+    // retirement cleared the share refs, so the old share guards would no-op.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      let token = session.ownerToken!
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S4' reconnecting")
+      await session.stopSharingRoute(token)
+      check(!scheduler.isPending, "S4' timer cancelled")
+      scheduler.fire()
+      check(transport.openCount == 1, "S4' no attempt after Stop")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4' stop reason") }
+      else { check(false, "S4' terminal") }
+    }
+
     // S5: Stop while the first attempt is held open still owns the late link.
     do {
       let (session, transport, scheduler) = try await reconnecting()

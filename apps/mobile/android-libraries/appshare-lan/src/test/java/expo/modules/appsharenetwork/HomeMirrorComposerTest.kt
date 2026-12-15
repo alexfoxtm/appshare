@@ -19,6 +19,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
 
 class HomeMirrorComposerTest {
@@ -103,6 +104,38 @@ class HomeMirrorComposerTest {
     } finally {
       socket.close()
     }
+  }
+
+  @Test
+  fun installedSourceForwardsTheRoutesRetryPreflight() = runBlocking {
+    val fingerprint = ByteArray(32) { 5 }
+    val mac = LanOwner(MacId.make(fingerprint), "Fixture", fingerprint, ByteArray(32) { 6 })
+    val saved = FakeLanOwners(mac)
+    val fallback = object : HomePairedFallback {
+      override fun begin(
+        owner: LanOwner,
+        pin: ByteArray,
+        nodeID: String?,
+        identity: DeviceIdentity,
+        deadlineNanos: Long,
+        isCurrent: () -> Boolean,
+      ): HomePairedFallback.Attempt = error("retry preflight must not dial")
+    }
+    val route = HomeMirrorRoute(saved, { true }, { error("retry preflight must not browse") }, fallback = fallback)
+
+    var installed: MirrorHomeRouteSource? = null
+    withTimeout(5_000) {
+      composeHomeSource(this, 2_000, install = { installed = it }, decline = { error("declined a successful install") }) {
+        route
+      }.join()
+    }
+    val source = checkNotNull(installed)
+    // A transport loss retries only through this admission: the production
+    // binding must forward the route's answer instead of the interface default.
+    assertTrue(route.canRetry(mac.macID, null))
+    assertTrue(source.canRetry(mac.macID, null))
+    assertFalse(source.canRetry("another", null))
+    assertFalse(source.canRetry(mac.macID, "revision"))
   }
 
   @Test
