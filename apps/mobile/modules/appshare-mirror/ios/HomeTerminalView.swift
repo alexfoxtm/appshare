@@ -160,7 +160,12 @@ final class HomeTerminalView: ExpoView {
     let mode = T3TerminalView.NativeMode(
       // Viewport gesture bytes (a swipe's cursor keys or wheel report) stay
       // protocol-exact; they are not key input and never consume a modifier.
-      onInput: { [weak self] data in self?.session?.sendInput(data) },
+      onInput: { [weak self] data in
+        // A covering route turns the viewer off; an ongoing pan must not keep
+        // feeding cursor keys or wheel reports to the hidden Mac.
+        guard let self, self.viewerActive else { return }
+        self.session?.sendInput(data)
+      },
       // VT replies are terminal-generated, not user input, and never consume a
       // one-shot modifier either.
       onReply: { [weak self] data in self?.session?.sendInput(data) },
