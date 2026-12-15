@@ -654,11 +654,13 @@ public final class AppShareMirrorModule: Module {
     switch share {
     case .none: return ["phase": "none"]
     case let .starting(target): return ["phase": "starting", "target": target]
-    case let .sharingScreen(picture):
-      return [
+    case let .sharingScreen(displayId, picture):
+      var payload: [String: Any] = [
         "phase": "sharing", "target": "screen",
         "picture": ["width": picture.width, "height": picture.height],
       ]
+      if let displayId { payload["displayId"] = displayId }
+      return payload
     case let .sharingWindow(app, title, picture):
       return [
         "phase": "sharing", "target": "window", "app": app, "title": title,

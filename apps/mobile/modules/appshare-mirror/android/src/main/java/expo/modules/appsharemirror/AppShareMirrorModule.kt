@@ -573,11 +573,12 @@ class AppShareMirrorModule : Module() {
   private fun sharePayload(): Map<String, Any?> = when (val current = session.share) {
     is MirrorSession.Share.None -> mapOf("phase" to "none")
     is MirrorSession.Share.Starting -> mapOf("phase" to "starting", "target" to current.target)
-    is MirrorSession.Share.SharingScreen -> mapOf(
-      "phase" to "sharing",
-      "target" to "screen",
-      "picture" to mapOf("width" to current.picture.width, "height" to current.picture.height),
-    )
+    is MirrorSession.Share.SharingScreen -> buildMap<String, Any?> {
+      put("phase", "sharing")
+      put("target", "screen")
+      current.displayId?.let { put("displayId", it) }
+      put("picture", mapOf("width" to current.picture.width, "height" to current.picture.height))
+    }
     is MirrorSession.Share.SharingWindow -> mapOf(
       "phase" to "sharing",
       "target" to "window",

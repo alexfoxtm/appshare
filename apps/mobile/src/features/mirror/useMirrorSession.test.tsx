@@ -1417,3 +1417,43 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
     vi.useRealTimers();
   }
 });
+
+it("retires control when an equal-sized display switch carries a distinct display id", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  const first: ShareState = {
+    phase: "sharing",
+    target: "screen",
+    displayId: "d1",
+    picture: { width: 1920, height: 1080 },
+  };
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", first);
+    harness.api.gates.shareScreen.resolve();
+  });
+  const revision = controlRevisionOf(7);
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "active", controlRevision: revision, controlKeyboard: false }),
+    ),
+  );
+  expect(harness.latest().control.phase).toBe("active");
+
+  // Same picture size, other display: distinct share keys must run the
+  // replacement path (consent retired), not reconcile the old presentation.
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", { ...first, displayId: "d2" });
+  });
+  expect(harness.latest().share).toEqual({ ...first, displayId: "d2" });
+  expect(harness.latest().control.phase).not.toBe("active");
+  expect(harness.latest().sources.screen.controlState).toBeUndefined();
+  await harness.dispose();
+});

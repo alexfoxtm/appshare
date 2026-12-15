@@ -208,7 +208,7 @@ class MirrorPictureBindingSessionTest {
 
       val resized = MirrorGeometry.Size(800.0, 600.0)
       rig.session.onShare = {
-        if (it == MirrorSession.Share.SharingScreen(resized)) main.hold = true
+        if (it == MirrorSession.Share.SharingScreen(builtInDisplay, resized)) main.hold = true
       }
       rig.sink.render(resized)
       runCurrent()

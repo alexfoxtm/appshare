@@ -52,7 +52,7 @@ class MirrorSession internal constructor(
   sealed interface Share {
     data object None : Share
     data class Starting(val target: String) : Share
-    data class SharingScreen(val picture: MirrorGeometry.Size) : Share
+    data class SharingScreen(val displayId: String?, val picture: MirrorGeometry.Size) : Share
     data class SharingWindow(val app: String, val title: String, val picture: MirrorGeometry.Size) : Share
     data object Switching : Share
     data class Ended(val reason: String) : Share
@@ -3261,7 +3261,12 @@ class MirrorSession internal constructor(
         runningPicture = grant
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
-        share = if (window == null) Share.SharingScreen(size)
+        // The accepted display is what the admitted request named; a later
+        // resize keeps the live one. Without it, two equal-sized displays
+        // share one Share value and a display switch never publishes.
+        share = if (window == null) Share.SharingScreen(
+          pendingShare?.request.display ?: (share as? Share.SharingScreen)?.displayId, size,
+        )
         else Share.SharingWindow(window.appName, window.title, size)
         settleShareLocked(null)
         // acceptRendered runs on Main. Hide the preceding picture before
@@ -3286,7 +3291,8 @@ class MirrorSession internal constructor(
         armWindowLeaseLocked(grant, presentation, renderedReadiness)
         if (last.second != size) {
           lastFrame = Triple(last.first, size, last.third)
-          share = (share as? Share.SharingWindow)?.copy(picture = size) ?: Share.SharingScreen(size)
+          share = (share as? Share.SharingWindow)?.copy(picture = size)
+            ?: Share.SharingScreen((share as? Share.SharingScreen)?.displayId, size)
         } else if (!rehost) {
           if (publishedLease !== previousLease) publishControlSourcesLocked()
           return
