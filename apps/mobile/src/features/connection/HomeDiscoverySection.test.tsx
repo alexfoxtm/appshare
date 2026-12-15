@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 
 const harness = vi.hoisted(() => ({
-  platform: "ios",
+  platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
     token: "",
@@ -161,7 +161,11 @@ afterEach(() => {
   harness.announce.mockReset();
 });
 
-it("shows each discovery state in plain language", () => {
+// The react project folds Platform.OS in homeDiscovery.ts, so the native
+// discovery bridge only exists under the iOS transform. Android reports it unavailable.
+const networkTest = it.runIf(harness.platform === "ios");
+
+networkTest("shows each discovery state in plain language", () => {
   using section = setup();
   expect(section.text()).toContain("Looking for Macs on your local network");
 
@@ -184,7 +188,7 @@ it("shows each discovery state in plain language", () => {
   expect(section.text()).toContain("No Macs found yet");
 });
 
-it("offers a retry that disposes the failed search and starts it again", () => {
+networkTest("offers a retry that disposes the failed search and starts it again", () => {
   using section = setup();
   expect(harness.discovery.starts).toBe(1);
   const failedToken = harness.discovery.token;
@@ -202,7 +206,7 @@ it("offers a retry that disposes the failed search and starts it again", () => {
   expect(section.text()).toContain("Looking for Macs on your local network");
 });
 
-it("never shows an ambiguous Bonjour label, an address or a credential", () => {
+networkTest("never shows an ambiguous Bonjour label, an address or a credential", () => {
   using section = setup();
   section.emit({
     phase: "ready",
@@ -223,7 +227,7 @@ it("never shows an ambiguous Bonjour label, an address or a credential", () => {
   expect(section.text()).toContain("didn’t provide a name we can show");
 });
 
-it("stops native browsing on blur and background, and starts it again on focus", () => {
+networkTest("stops native browsing on blur and background, and starts it again on focus", () => {
   using section = setup();
   expect(harness.discovery.starts).toBe(1);
   const first = harness.discovery.token;
@@ -252,7 +256,7 @@ it("stops native browsing on blur and background, and starts it again on focus",
   expect(harness.discovery.starts).toBe(3);
 });
 
-it("announces committed status changes only when a screen reader is on", async () => {
+networkTest("announces committed status changes only when a screen reader is on", async () => {
   harness.reader = true;
   using section = setup();
   await act(async () => {});
@@ -268,3 +272,13 @@ it("announces committed status changes only when a screen reader is on", async (
   section.emit({ phase: "ready", names: ["AppShare on Mac Studio"] });
   expect(harness.announce).toHaveBeenCalledTimes(1);
 });
+
+it.runIf(harness.platform === "android")(
+  "reports nearby discovery unavailable without starting native browsing",
+  () => {
+    using section = setup();
+    expect(section.text()).toContain("Nearby discovery is unavailable on this device");
+    expect(harness.discovery.starts).toBe(0);
+    expect(harness.discovery.stop).not.toHaveBeenCalled();
+  },
+);
