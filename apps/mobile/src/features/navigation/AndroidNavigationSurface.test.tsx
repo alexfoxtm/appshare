@@ -108,11 +108,12 @@ async function mount(element: ReactNode) {
   };
 }
 
-function surface(visible = true) {
+function surface(visible = true, canCompose = true) {
   return (
     <AndroidNavigationSurface
       visible={visible}
       activeId="devices"
+      canCompose={canCompose}
       onSelect={() => {}}
       onCompose={() => {}}
     >
@@ -208,6 +209,29 @@ it("renders no Material chrome when hidden on a wide screen", async () => {
   await screen.unmount();
 });
 
+it("hides the compose action when pairing is unavailable", async () => {
+  device.floating = true;
+  device.width = 400;
+  let screen = await mount(surface(true, false));
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
+  expect(query(screen.container, "navigation-compose")).toBeNull();
+  await screen.unmount();
+
+  device.floating = false;
+  screen = await mount(surface(true, false));
+  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  await screen.unmount();
+
+  // The wide-screen rail navigates without a compose button of its own; the
+  // extended FAB is the only compose surface and it follows the same gate.
+  device.width = 800;
+  screen = await mount(surface(true, false));
+  expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  await screen.unmount();
+});
+
 it("selects a destination, composes and marks the active tab", async () => {
   device.floating = true;
   const selected: string[] = [];
@@ -216,6 +240,7 @@ it("selects a destination, composes and marks the active tab", async () => {
     <AndroidNavigationSurface
       visible
       activeId="windows"
+      canCompose
       onSelect={(id) => selected.push(id)}
       onCompose={composed}
     >

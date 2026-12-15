@@ -18,6 +18,7 @@ import {
   Platform,
   StyleSheet,
   View,
+  useWindowDimensions,
   type NativeSyntheticEvent,
 } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -27,6 +28,7 @@ import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { Menu } from "../../components/ui/Menu";
 import {
   findAppBarMenuItem,
@@ -34,10 +36,10 @@ import {
 } from "../../components/ui/menuActionItems";
 import { IconButton } from "../../components/ui/IconButton";
 import {
-  DUO_EDGE_RAIL_WIDTH,
   DuoEdgeRail,
   DuoEdgeRailDivider,
   useDuoEdgeRail,
+  useDuoEdgeRailInset,
 } from "../../components/ui/DuoEdgeRail";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
@@ -54,6 +56,13 @@ import {
   type TerminalToolbarAction,
   useTerminalFontMenu,
 } from "./TerminalAccessory";
+import {
+  clipToPane,
+  foldPane,
+  planTerminalChrome,
+  terminalHeaderHeights,
+  terminalLineHeight,
+} from "./homeTerminalLayout";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalKeepAwake } from "./terminalKeepAwake";
 import type { PendingModifier } from "./terminalInput";
@@ -326,10 +335,17 @@ function TerminalHeader(props: {
   onBack: () => void;
   onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
+  /** Give back the spare vertical band, keeping every control. */
+  compact: boolean;
+  /** Present only when the key accessory was collapsed for want of room. */
+  onDismissKeyboard?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const layout = useToolbarLayout();
+  const heights = terminalHeaderHeights({ toolbar: layout, topInset: insets.top });
+  const paddingTop = props.compact ? heights.compactPaddingTop : layout.paddingTop;
+  const paddingBottom = props.compact ? heights.compactPaddingBottom : layout.paddingBottom;
   return (
     <View
       style={{
@@ -337,9 +353,9 @@ function TerminalHeader(props: {
         alignItems: "center",
         paddingLeft: insets.left + 4,
         paddingRight: insets.right + 4,
-        paddingTop: layout.paddingTop,
-        paddingBottom: layout.paddingBottom,
-        minHeight: layout.height + layout.paddingTop + layout.paddingBottom,
+        paddingTop,
+        paddingBottom,
+        minHeight: layout.height + paddingTop + paddingBottom,
       }}
     >
       <TerminalBarButton
@@ -355,6 +371,13 @@ function TerminalHeader(props: {
         {gt({ context: "screen title" })`Terminal`}
       </AppText>
       {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      {props.onDismissKeyboard ? (
+        <TerminalBarButton
+          label={gt`Dismiss keyboard`}
+          icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+          onPress={props.onDismissKeyboard}
+        />
+      ) : null}
       <TerminalBarButton
         label={props.endLabel}
         icon={props.ready ? "trash" : "xmark"}
@@ -432,6 +455,7 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = getMobileTerminalTheme(themeId, themeAppearance);
   const duoRail = useDuoEdgeRail();
+  const railInset = useDuoEdgeRailInset();
   const back = (
     <TerminalBarButton
       label={gt`Back`}
@@ -461,7 +485,7 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
           justifyContent: "center",
           alignItems: "center",
           paddingTop: duoRail ? insets.top : 0,
-          marginRight: duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : 0,
+          marginRight: duoRail ? railInset : 0,
         }}
       >
         <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
@@ -499,12 +523,37 @@ function HomeTerminalSession({
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const toolbar = useToolbarLayout();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  // Stage-space crease from the Android posture observer; null after a clear
+  // event, never stale. The Terminal keeps its grid on one pane of a bent
+  // display just as Mirror does.
+  const [androidHinge, setAndroidHinge] = useState<Hinge | null>(null);
+  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  const pane = useMemo(
+    () =>
+      foldPane({
+        window: { width: windowWidth, height: windowHeight },
+        hinge: androidHinge,
+        frame,
+      }),
+    [androidHinge, frame, windowHeight, windowWidth],
+  );
+  const duoRail = useDuoEdgeRail();
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
   const viewer = active && viewerActive;
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
+  // One keyboard figure for the whole screen: the space the content must clear,
+  // the height the rail reserves and the height it draws with. A visible IME
+  // owns the bottom even while input presentation is suspended.
+  const keyboardInset = keyboardVisible ? Math.max(keyboardHeight, insets.bottom) : insets.bottom;
+  const railKeyboard = keyboardVisible ? keyboardHeight : 0;
+  // The rail and this reservation must resolve the same keyboard state, or the
+  // reserved column and the drawn rail disagree while the IME is up.
+  const railInset = useDuoEdgeRailInset(undefined, railKeyboard);
   const [requestedKeys, setRequestedKeys] = useState(false);
   // A hardware keyboard can focus the terminal without showing an IME.
   if (requestedKeys && keyboardVisible) setRequestedKeys(false);
@@ -531,10 +580,22 @@ function HomeTerminalSession({
   // The native view lives below the navigator (HomeTerminalHost); this route
   // measures the exact content rect it must occupy.
   const areaRef = useRef<ComponentRef<typeof View>>(null);
-  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  // Yoga clamps a negative budget to zero instead of reporting it, so an empty
+  // rect is a real state: the last frame is kept but never shown.
+  const [measuredEmpty, setMeasuredEmpty] = useState(false);
+  // Only the newest measurement may move the native view. A callback from a
+  // layout that no longer exists would otherwise put it back under the IME.
+  const measureEpoch = useRef(0);
   const measureArea = useCallback(() => {
+    const epoch = ++measureEpoch.current;
     areaRef.current?.measureInWindow((x, y, width, height) => {
-      if (width > 0 && height > 0) setFrame({ x, y, width, height });
+      if (epoch !== measureEpoch.current) return;
+      if (!(width > 0 && height > 0)) {
+        setMeasuredEmpty(true);
+        return;
+      }
+      setMeasuredEmpty(false);
+      setFrame({ x, y, width, height });
     });
   }, []);
 
@@ -838,8 +899,45 @@ function HomeTerminalSession({
       (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
   useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
 
-  // Re-measure when the viewer returns or the layout settles; never while a
-  // covering screen may be resizing this one from under it.
+  // The prompt row is the floor the chrome may never eat. The accessory goes
+  // first, then the header's spare band, so a short Galaxy window keeps a live
+  // shell and a reachable Dismiss instead of a zero-height grid.
+  const lineHeight = terminalLineHeight(fontSize);
+  const header = terminalHeaderHeights({ toolbar, topInset: insets.top });
+  const chrome = planTerminalChrome({
+    height: windowHeight,
+    headerFull: header.full,
+    headerCompact: header.compact,
+    keyboard: keyboardVisible ? keyboardInset : 0,
+    bottomInset: insets.bottom,
+    accessory: TERMINAL_ACCESSORY_HEIGHT,
+    lineHeight,
+  });
+  // The Duo rail owns its own Keyboard control, so only the rail-less layout
+  // collapses the accessory for want of room.
+  const wantsAccessory = interactive && ready && (keyboardVisible || requestedKeys);
+  const showAccessory = wantsAccessory && (duoRail || chrome.accessory);
+  const accessoryCollapsed = wantsAccessory && !duoRail && !chrome.accessory;
+
+  // The measured rect, clipped to the pane a bent display leaves for the grid.
+  const bounded = frame === null ? null : clipToPane(frame, pane);
+  // Masked means "do not trust what is drawn now": an empty measurement, no
+  // room for one prompt row, or a rect that fell through the crease. The owner
+  // and its last usable frame stay; only the picture is covered.
+  const masked =
+    measuredEmpty ||
+    !chrome.promptFits ||
+    bounded === null ||
+    bounded.width <= 0 ||
+    bounded.height < lineHeight;
+  // Never publish an unusable rect: while masked, the host keeps the last
+  // measured frame (covered) so the native attachment is not moved under the
+  // IME or across the fold; the first usable measurement moves it again.
+  const hostFrame = masked ? frame : bounded;
+
+  // Re-measure when the viewer returns; an actual layout change arrives as
+  // the area's own onLayout. Never while a covering screen may be resizing
+  // this one from under it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
   useLayoutEffect(() => {
     if (!viewer) return;
@@ -861,17 +959,18 @@ function HomeTerminalSession({
   // gate, theme and measured rect to the host, and clears them on retire.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires
   useLayoutEffect(() => {
-    if (!showNative || admitted === null || frame === null) return;
+    if (!showNative || admitted === null || hostFrame === null) return;
     publishHomeTerminalHost({
       selection: admitted.selection,
       viewerActive: viewer,
       theme,
       fontSize,
-      frame,
+      frame: hostFrame,
+      masked,
       onStatus: handleStatus,
     });
     return () => clearHomeTerminalHost(admitted.selection.owner);
-  }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
+  }, [admitted, fontSize, handleStatus, hostFrame, masked, showNative, theme, viewer]);
 
   const leaveConfirmed = useRef(false);
 
@@ -1019,8 +1118,6 @@ function HomeTerminalSession({
     return key === "clear" ? gt`Clear` : undefined;
   }
 
-  const duoRail = useDuoEdgeRail();
-  const showAccessory = interactive && ready && (keyboardVisible || requestedKeys);
   const leave = () => {
     // A ready session is guarded by beforeRemove: this only starts the
     // dismissal, and the dialog decides whether it ends the Terminal.
@@ -1032,15 +1129,29 @@ function HomeTerminalSession({
     sendKey("keyboard");
   };
   // On the Duo the rail owns every control and the terminal fills the rest.
-  const railRight = duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : insets.right;
-  const bottom =
-    (interactive && keyboardVisible ? keyboardHeight : insets.bottom) +
-    (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // The shared resolver reserves the band once, including its fallback.
+  const railRight = duoRail ? railInset : insets.right;
+  // Clear every bottom obstruction once: the IME while it is up (even if input
+  // is momentarily suspended), otherwise the home indicator; plus the key row.
+  const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // In book posture the key row stays on the same page as the grid: a crease
+  // through the middle of a key run is not a usable control. A tabletop pane
+  // spans the width, so it leaves these insets alone.
+  const bookPage = androidHinge?.orientation === "vertical" ? pane : null;
+  const accessoryLeft = bookPage !== null && bookPage.x > 0 ? bookPage.x : insets.left;
+  const accessoryRight =
+    bookPage !== null && bookPage.x === 0 ? windowWidth - bookPage.width : railRight;
 
   return (
     // The hoisted native view draws under this route; only the header band and
     // the non-terminal states paint, so the Terminal stays visible through it.
     <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+      {/* Posture observer takes no touches and reports window-local bounds, so
+          the grid can stay on one pane of a bent display. A cleared fold is a
+          flat layout again. */}
+      <AndroidHingeObserver
+        onChange={(hinge, windowHinge) => setAndroidHinge(windowHinge ?? hinge)}
+      />
       {duoRail ? (
         <View style={{ height: insets.top, backgroundColor: theme.background }} />
       ) : (
@@ -1051,6 +1162,15 @@ function HomeTerminalSession({
             onBack={leave}
             onEnd={close}
             fontMenu={fontMenu}
+            compact={chrome.compactHeader}
+            onDismissKeyboard={
+              accessoryCollapsed
+                ? () => {
+                    setRequestedKeys(false);
+                    sendKey("keyboard");
+                  }
+                : undefined
+            }
           />
         </View>
       )}
@@ -1100,7 +1220,7 @@ function HomeTerminalSession({
               />
             ) : null}
           </View>
-          {interactive && ready && !showAccessory && !duoRail ? (
+          {interactive && ready && !showAccessory && !accessoryCollapsed && !duoRail ? (
             <View
               style={{
                 minHeight: 48,
@@ -1131,8 +1251,8 @@ function HomeTerminalSession({
             }}
             keyLabel={keyLabel}
             insets={{
-              left: insets.left,
-              right: railRight,
+              left: accessoryLeft,
+              right: accessoryRight,
               bottom: keyboardVisible ? 0 : insets.bottom,
             }}
             {...(duoRail
@@ -1162,7 +1282,7 @@ function HomeTerminalSession({
                 }
               : null
           }
-          keyboardHeight={interactive && keyboardVisible ? keyboardHeight : 0}
+          keyboardHeight={railKeyboard}
         />
       ) : null}
     </View>

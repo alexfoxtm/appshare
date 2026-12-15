@@ -29,12 +29,21 @@ export interface AndroidNavigationProps {
   readonly activeId: RootNavigationDestinationId | null;
   readonly onSelect: (id: RootNavigationDestinationId) => void;
   readonly onCompose: () => void;
+  /** Pairing is available, so the compose action has something to open. */
+  readonly canCompose: boolean;
 }
 
 interface NavigationItem {
   readonly id: RootNavigationDestinationId;
   readonly icon: AppSymbolName;
   readonly label: string;
+}
+
+/** Material chrome navigates only; the compose action lives in its own FAB. */
+interface MaterialNavigationProps {
+  readonly activeId: RootNavigationDestinationId | null;
+  readonly onSelect: (id: RootNavigationDestinationId) => void;
+  readonly insets: EdgeInsets;
 }
 
 type NavigationVariant = "floating" | "bar" | "rail";
@@ -172,33 +181,35 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
             />
           ))}
         </View>
-        <Pressable
-          testID="navigation-compose"
-          accessibilityRole="button"
-          accessibilityLabel={m(ADD_MAC)}
-          onPress={props.onCompose}
-          style={{
-            width: fabSize,
-            height: fabSize,
-            borderRadius: fabSize / 2,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: themeVariables["--color-primary"],
-            elevation: FLOATING_NAVIGATION.shadow,
-          }}
-        >
-          <SymbolView
-            name="plus"
-            size={Math.round(26 * scale)}
-            tintColor={themeVariables["--color-primary-foreground"]}
-          />
-        </Pressable>
+        {props.canCompose ? (
+          <Pressable
+            testID="navigation-compose"
+            accessibilityRole="button"
+            accessibilityLabel={m(ADD_MAC)}
+            onPress={props.onCompose}
+            style={{
+              width: fabSize,
+              height: fabSize,
+              borderRadius: fabSize / 2,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: themeVariables["--color-primary"],
+              elevation: FLOATING_NAVIGATION.shadow,
+            }}
+          >
+            <SymbolView
+              name="plus"
+              size={Math.round(26 * scale)}
+              tintColor={themeVariables["--color-primary-foreground"]}
+            />
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
 }
 
-function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
+function MaterialBottomNavigation(props: MaterialNavigationProps) {
   const items = useNavigationItems();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
@@ -234,7 +245,7 @@ function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly ins
   );
 }
 
-function MaterialNavigationRail(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
+function MaterialNavigationRail(props: MaterialNavigationProps) {
   const items = useNavigationItems();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
@@ -334,13 +345,12 @@ export function AndroidNavigationSurface(
   const rail = props.visible && layout === "material-rail";
   const bar = props.visible && layout === "material-bar";
   const pill = props.visible && layout === "one-ui-floating";
-  const fab = props.visible && layout !== "one-ui-floating";
+  const fab = props.visible && layout !== "one-ui-floating" && props.canCompose;
   return (
     <View style={{ flex: 1, flexDirection: rail ? "row" : "column" }}>
       {rail ? (
         <MaterialNavigationRail
           activeId={props.activeId}
-          onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}
         />
@@ -354,7 +364,6 @@ export function AndroidNavigationSurface(
       {bar ? (
         <MaterialBottomNavigation
           activeId={props.activeId}
-          onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}
         />
@@ -362,6 +371,7 @@ export function AndroidNavigationSurface(
       {pill ? (
         <OneUiFloatingNavigation
           activeId={props.activeId}
+          canCompose={props.canCompose}
           onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}

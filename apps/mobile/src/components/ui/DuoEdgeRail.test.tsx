@@ -1,6 +1,6 @@
 /**
- * The shared iPhone Duo edge rail: flush with the right edge, full height
- * even behind the IME, buttons under the status pill, Keyboard at the foot.
+ * The shared iPhone Duo edge rail: one flush right band, full height even
+ * behind the IME, targets under the status area, Keyboard at the foot.
  */
 
 import { act, type ReactNode } from "react";
@@ -9,7 +9,19 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 
 const env = vi.hoisted(() => ({
   platform: { OS: "ios", isPad: false } as { OS: string; isPad: boolean },
-  metrics: { hasHinge: true } as { hasHinge: boolean } | null,
+  metrics: { hasHinge: true, width: 1024, height: 768 } as {
+    hasHinge: boolean;
+    width?: number;
+    height?: number;
+    rightBarInsets?: { top: number; right: number; bottom: number; left: number };
+    reservedRegions?: {
+      kind: "division" | "occlusion";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[];
+  } | null,
   insets: { top: 32, bottom: 20, left: 0, right: 0 },
 }));
 
@@ -117,7 +129,7 @@ import {
 
 afterEach(() => {
   env.platform = { OS: "ios", isPad: false };
-  env.metrics = { hasHinge: true };
+  env.metrics = { hasHinge: true, width: 1024, height: 768 };
   env.insets = { top: 32, bottom: 20, left: 0, right: 0 };
   vi.unstubAllGlobals();
 });
@@ -130,9 +142,9 @@ async function render(node: ReactNode) {
   return { container, dispose: () => act(async () => root.unmount()) };
 }
 
-function Probe() {
+function Probe(props: { readonly keyboardHeight?: number }) {
   const on = useDuoEdgeRail();
-  const inset = useDuoEdgeRailInset();
+  const inset = useDuoEdgeRailInset(undefined, props.keyboardHeight);
   return <span data-on={String(on)} data-inset={inset} />;
 }
 
@@ -156,7 +168,7 @@ test("only an iPhone with a hinge is a Duo", async () => {
   }
 });
 
-test("draws a flush full-height panel with the buttons under the status pill", async () => {
+test("draws a flush full-height panel with the buttons under the status area", async () => {
   const view = await render(
     <DuoEdgeRail bottom={<button aria-label="Show keyboard" />}>
       <button aria-label="Back" />
@@ -165,15 +177,14 @@ test("draws a flush full-height panel with the buttons under the status pill", a
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     expect(rail.style.position).toBe("absolute");
-    expect(rail.style.top).toBe("0px");
-    expect(rail.style.right).toBe("0px");
-    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.left).toBe("968px");
+    expect(rail.style.height).toBe("768px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    // 32 pt status pill row + 8 pt clearance under the 32 pt safe top, less
-    // the 1 pt border GlassSurface draws inside the panel. The real-surface
-    // rects are pinned in DuoEdgeRail.rects.test.tsx.
-    expect(rail.style.paddingTop).toBe("71px");
+    // The safe top with no pill row or extra clearance, less the 1 pt border
+    // GlassSurface draws inside the panel. The real-surface rects are pinned
+    // in DuoEdgeRail.rects.test.tsx.
+    expect(rail.style.paddingTop).toBe("31px");
     expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     expect(rail.getAttribute("data-class")).toContain("border-l");
@@ -218,12 +229,15 @@ test("centers 44 pt buttons with 6 pt clearance beside a 24x1 group divider", as
       (element) => element.style.height === "1px",
     )!;
     expect(divider.style.width).toBe("24px");
+    // The line overlays the gap instead of consuming a row of its own.
+    expect(divider.style.marginTop).toBe("-0.5px");
+    expect(divider.style.marginBottom).toBe("-0.5px");
   } finally {
     await view.dispose();
   }
 });
 
-test("pins the bottom group below its own divider, 4 pt apart", async () => {
+test("pins the bottom group with a zero-height divider, 4 pt apart", async () => {
   const view = await render(
     <DuoEdgeRail bottom={<button aria-label="Keyboard" />}>
       <button aria-label="Back" />
@@ -233,7 +247,7 @@ test("pins the bottom group below its own divider, 4 pt apart", async () => {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     const bottom = rail.querySelector<HTMLElement>('[data-testid="duo-edge-rail-bottom"]')!;
     expect(bottom.style.gap).toBe("4px");
-    expect(bottom.style.paddingTop).toBe("4px");
+    expect(bottom.style.paddingBottom).toBe("2px");
     const children = [...bottom.children] as HTMLElement[];
     expect(children[0]!.style.width).toBe("24px");
     expect(children[0]!.style.height).toBe("1px");
@@ -266,8 +280,14 @@ test("the rail stays on the Duo in every posture, including the folded cover", a
   }
 });
 
-test("covers the right safe inset and keeps controls above the software keyboard", async () => {
+test("uses one right band and keeps controls above the software keyboard", async () => {
   env.insets = { top: 32, bottom: 20, left: 44, right: 44 };
+  env.metrics = {
+    hasHinge: true,
+    width: 1024,
+    height: 768,
+    rightBarInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+  };
   const view = await render(
     <DuoEdgeRail keyboardHeight={300}>
       <button aria-label="Back" />
@@ -275,19 +295,75 @@ test("covers the right safe inset and keeps controls above the software keyboard
   );
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
-    expect(rail.style.bottom).toBe("0px");
-    // 300 pt keyboard and 8 pt clearance, less the 1 pt border.
-    expect(rail.style.paddingBottom).toBe("307px");
-    expect(rail.style.width).toBe("100px");
-    expect(rail.style.paddingRight).toBe("44px");
+    expect(rail.style.left).toBe("968px");
+    // The 300 pt keyboard, less the 1 pt border; no extra clearance.
+    expect(rail.style.paddingBottom).toBe("299px");
+    // max(56, 44): the design column, not column + inset.
+    expect(rail.style.width).toBe("56px");
+    expect(rail.style.paddingRight).toBe("0px");
     // No bottom group without a pinned item.
     expect(rail.querySelector('[data-testid="duo-edge-rail-bottom"]')).toBeNull();
   } finally {
     await view.dispose();
   }
+
+  // The native bar's right limit bounds the whole hit target: 1024 - 84 = 940,
+  // so the one 56 pt panel sits against it instead of under the bar.
+  env.metrics = {
+    hasHinge: true,
+    width: 1024,
+    height: 768,
+    rightBarInsets: { top: 0, right: 84, bottom: 0, left: 0 },
+  };
+  const limited = await render(
+    <DuoEdgeRail>
+      <button aria-label="Back" />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = limited.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    expect(rail.style.left).toBe("884px");
+    expect(rail.style.width).toBe("56px");
+  } finally {
+    await limited.dispose();
+  }
 });
 
-test("a sheet's rail starts its buttons at the padding it passes", async () => {
+test("the content hook and the rail agree under the IME", async () => {
+  env.insets = { top: 60, bottom: 34, left: 0, right: 84 };
+  env.metrics = {
+    hasHinge: true,
+    width: 951,
+    height: 669,
+    rightBarInsets: { top: 60, right: 0, bottom: 0, left: 0 },
+    reservedRegions: [{ kind: "occlusion", x: 867, y: 60, width: 84, height: 175 }],
+  };
+  const view = await render(
+    <>
+      <Probe keyboardHeight={439} />
+      <DuoEdgeRail keyboardHeight={439}>
+        <button aria-label="Back" />
+      </DuoEdgeRail>
+    </>,
+  );
+  try {
+    const probe = view.container.querySelector("span")!;
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    // The obstruction above the keyboard leaves no lane in the band, so the rail
+    // moves left and the reservation grows: 951 - 811 = 140, not 84.
+    const reservation = 951 - Number.parseFloat(rail.style.left);
+    expect(reservation).toBe(140);
+    // The hook is iOS-only; on Android it reports no Duo rail at all.
+    if (!isAndroid) expect(probe.getAttribute("data-inset")).toBe(String(reservation));
+    // The controls sit above the keyboard: 669 - 230 - 1 pt of bottom padding.
+    expect(rail.style.paddingTop).toBe("59px");
+    expect(rail.style.paddingBottom).toBe("438px");
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("a sheet's rail uses the presentation's geometry, not a fixed clearance", async () => {
   const view = await render(
     <DuoEdgeRail topPadding={8}>
       <button aria-label="Close" />
@@ -295,8 +371,8 @@ test("a sheet's rail starts its buttons at the padding it passes", async () => {
   );
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
-    // The sheet's 8 pt clearance, less the 1 pt border.
-    expect(rail.style.paddingTop).toBe("7px");
+    // The safe top, less the 1 pt border; the deprecated prop adds nothing.
+    expect(rail.style.paddingTop).toBe("31px");
   } finally {
     await view.dispose();
   }

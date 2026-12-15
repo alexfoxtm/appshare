@@ -15,6 +15,12 @@ export type HomeTerminalHostState = Readonly<{
   theme: TerminalTheme;
   fontSize: number;
   frame: HomeTerminalFrame;
+  /**
+   * The route's current rect is empty or split off this pane. The frame stays
+   * the last usable one so the native owner is untouched, but its cells are
+   * covered until a fresh measurement arrives.
+   */
+  masked: boolean;
   onStatus: (event: NativeSyntheticEvent<TerminalStatus>) => void;
 }>;
 
@@ -67,6 +73,8 @@ export function HomeTerminalHost() {
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <View
         pointerEvents="box-none"
+        accessibilityElementsHidden={current.masked}
+        importantForAccessibility={current.masked ? "no-hide-descendants" : "auto"}
         style={{
           position: "absolute",
           left: frame.x,
@@ -84,6 +92,15 @@ export function HomeTerminalHost() {
           fontSize={current.fontSize}
           style={{ flex: 1 }}
         />
+        {current.masked ? (
+          // Opaque and touch-owning: a rect the route could not measure must
+          // not show an older picture or send taps to an invisible cell.
+          <View
+            testID="terminal-mask"
+            onStartShouldSetResponder={() => true}
+            style={[StyleSheet.absoluteFill, { backgroundColor: current.theme.background }]}
+          />
+        ) : null}
       </View>
     </View>
   );

@@ -73,7 +73,9 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => env.insets }));
-vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => ({ hasHinge: true, width: 1024, height: 768 }),
+}));
 // The iOS glass branch of GlassSurface, where the chrome border is applied.
 vi.mock("expo-glass-effect", async () => {
   const { createElement } = await import("react");
@@ -134,14 +136,13 @@ test("the real GlassSurface's border leaves the rail's items on the exact spec r
     expect(classes).toContain("border-transparent");
     expect(classes).toContain("border-l-border");
 
-    const SCREEN = { width: 900, height: 1350 };
+    const SCREEN = { width: 1024, height: 768 };
     // Tailwind `border`: 1 pt on every side.
     const BORDER = 1;
     const style = rail.style;
     expect(style.position).toBe("absolute");
-    expect(style.top).toBe("0px");
-    expect(style.right).toBe("0px");
-    expect(style.bottom).toBe("0px");
+    expect(style.left).toBe("968px");
+    expect(style.height).toBe("768px");
     expect(style.width).toBe("56px");
 
     const panel = { x: SCREEN.width - 56, y: 0, width: 56, height: SCREEN.height };
@@ -158,23 +159,24 @@ test("the real GlassSurface's border leaves the rail's items on the exact spec r
       height:
         inner.height - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom),
     };
-    // The spec column: 72 pt under the screen top, ending 20 pt above the floor.
-    expect(items).toEqual({ x: 845, y: 72, width: 54, height: 1258 });
+    // The confirmed column: the 32 pt safe top to the 20 pt safe floor.
+    expect(items).toEqual({ x: 969, y: 32, width: 54, height: 716 });
 
     const back = view.container.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!;
     const button = {
       x: items.x + (items.width - Number(back.dataset.width)) / 2,
-      y: items.y,
+      // The scroll content reserves the hit slop above the first target.
+      y: items.y + 2,
       width: Number(back.dataset.width),
       height: Number(back.dataset.height),
     };
-    expect(button).toEqual({ x: 850, y: 72, width: 44, height: 44 });
+    expect(button).toEqual({ x: 974, y: 34, width: 44, height: 44 });
     // 6 pt from the panel's outside edge, 5 pt inside the hairline.
     expect(button.x - panel.x).toBe(6);
     expect(button.x - inner.x).toBe(5);
 
     const bottom = rail.querySelector<HTMLElement>('[data-testid="duo-edge-rail-bottom"]')!;
-    expect([bottom.style.paddingTop, bottom.style.gap]).toEqual(["4px", "4px"]);
+    expect([bottom.style.paddingBottom, bottom.style.gap]).toEqual(["2px", "4px"]);
     expect(bottom.querySelector<HTMLElement>('button[aria-label="Keyboard"]')!.dataset.height).toBe(
       "44",
     );

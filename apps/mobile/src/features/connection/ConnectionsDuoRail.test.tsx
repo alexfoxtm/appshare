@@ -77,7 +77,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
 }));
 vi.mock("../../native/native-layout-metrics", () => ({
-  useNativeLayoutMetrics: () => ({ hasHinge: true }),
+  useNativeLayoutMetrics: () => ({ hasHinge: true, width: 393, height: 852 }),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
@@ -173,13 +173,13 @@ test("draws the exact edge column: 56 pt flush panel, 44 pt buttons, 4 pt gaps",
     const rail = ui.rail;
     expect(rail.style.position).toBe("absolute");
     expect(rail.style.top).toBe("0px");
-    expect(rail.style.right).toBe("0px");
-    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.left).toBe("337px");
+    expect(rail.style.height).toBe("852px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    // Status pill row (32) + 8 under the 32 pt safe top; 20 pt safe bottom,
-    // less the 1 pt border GlassSurface draws inside the panel.
-    expect(rail.style.paddingTop).toBe("71px");
+    // The safe top and bottom, less the 1 pt border GlassSurface draws inside
+    // the panel. The keyboard only reserves space while search is open.
+    expect(rail.style.paddingTop).toBe("31px");
     expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     const scroll = rail.querySelector<HTMLElement>('[data-scroll="true"]')!;
@@ -190,6 +190,10 @@ test("draws the exact edge column: 56 pt flush panel, 44 pt buttons, 4 pt gaps",
     for (const button of buttons) {
       expect([button.dataset.width, button.dataset.height]).toEqual(["44", "44"]);
     }
+    // The switch shows the view it will open, not a menu glyph.
+    expect(
+      ui.button("Show list view")!.querySelector("i")!.getAttribute("data-icon"),
+    ).toBe("list.number");
     const dividers = [...rail.querySelectorAll<HTMLElement>("div")].filter(
       (element) => element.style.height === "1px",
     );
@@ -197,7 +201,8 @@ test("draws the exact edge column: 56 pt flush panel, 44 pt buttons, 4 pt gaps",
     for (const divider of dividers) expect(divider.style.width).toBe("24px");
     const bottom = rail.querySelector<HTMLElement>('[data-testid="duo-edge-rail-bottom"]')!;
     expect(bottom.style.gap).toBe("4px");
-    expect(bottom.style.paddingTop).toBe("4px");
+    expect(bottom.style.paddingBottom).toBe("2px");
+    expect(bottom.style.paddingTop).toBe("");
   } finally {
     await ui.dispose();
   }
@@ -228,8 +233,11 @@ test("each rail control does what the old top row and tab bar did", async () => 
 test("drops Back at the root and Add Mac without pairing, and flips its toggles", async () => {
   const ui = await mount({ onBack: null, onAddMac: null, searchOpen: true, layout: "list" });
   try {
-    expect(ui.rail.style.bottom).toBe("0px");
-    expect(ui.rail.style.paddingBottom).toBe("307px");
+    expect(ui.rail.style.height).toBe("852px");
+    expect(ui.rail.style.paddingBottom).toBe("299px");
+    expect(
+      ui.button("Show grid view")!.querySelector("i")!.getAttribute("data-icon"),
+    ).toBe("square.grid.2x2");
     expect(ui.labels()).toEqual([
       "Favorites",
       "Devices",
