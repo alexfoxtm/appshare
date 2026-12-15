@@ -65,6 +65,31 @@ class EmbeddedControllerLogoutTest {
   }
 
   @Test
+  fun aRejectedStopNeedsAnotherEngineAcknowledgement() {
+    val running = CountDownLatch(1)
+    var stops = 0
+    val controller = controller(reply = { request ->
+      when {
+        request.contains("\"op\":\"status\"") -> """{"ok":true,"state":"running"}"""
+        request.contains("\"op\":\"stop\"") && ++stops == 1 -> """{"ok":false,"error":"engine-error"}"""
+        else -> """{"ok":true}"""
+      }
+    })
+    controller.onStatus = { if (it.state == "running") running.countDown() }
+    try {
+      controller.foreground("/lane/account", authorized = true)
+      assertTrue(running.await(5, TimeUnit.SECONDS))
+      assertFalse(runBlocking { controller.stopAndWait() })
+      assertEquals("running", controller.snapshot.state)
+      assertTrue(runBlocking { controller.stopAndWait() })
+      assertEquals(2, stops)
+      assertEquals("stopped", controller.snapshot.state)
+    } finally {
+      controller.shutdown()
+    }
+  }
+
+  @Test
   fun freshProcessLogoutUsesDurableStateWithoutForeground() {
     val durable = Durable()
     // Process A signs in; only its durable files survive.
