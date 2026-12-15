@@ -766,7 +766,8 @@ export function MirrorStage(props: {
       : menuBounds;
   const menuLeft = Math.max(insets.left, menuRegion.x) + 12;
   const menuRight = Math.min(railEdge, menuRegion.x + menuRegion.width) - 12;
-  const menuWidth = Math.min(280, Math.max(0, menuRight - menuLeft));
+  const menuWidth = Math.min(432, Math.max(0, menuRight - menuLeft));
+  const menuLimit = width >= 600 ? 536 : 440;
   // Anchored menus never extend behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
@@ -801,6 +802,8 @@ export function MirrorStage(props: {
           railX: railEdge,
           bottom: chromeBottom,
           bounds: foldPane,
+          maxWidth: menuWidth,
+          maxHeight: menuLimit,
         })
       : null;
   const foldMenu =
@@ -811,6 +814,8 @@ export function MirrorStage(props: {
           railX: width - insets.right,
           bottom: chromeBottom,
           bounds: foldPane,
+          maxWidth: menuWidth,
+          maxHeight: menuLimit,
         })
       : null;
   // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
@@ -819,13 +824,13 @@ export function MirrorStage(props: {
     railChrome.topBar !== null
       ? railChrome.topBar.y + railChrome.topBar.height + 8
       : insets.top + 8;
-  const iphoneMenuHeight = Math.max(0, Math.min(440, chromeBottom - iphoneMenuTop - 8));
+  const iphoneMenuHeight = Math.max(0, Math.min(menuLimit, chromeBottom - iphoneMenuTop - 8));
   // Below the trigger when it is roomy enough, otherwise above it when that
   // side is roomier: a cramped Duo never gets an 8 pt menu.
   const menuBelow = overflowAnchor.y + overflowAnchor.height + 8;
   const menuRoomBelow = Math.max(0, chromeBottom - menuBelow - 16);
   const menuRoomAbove = Math.max(0, overflowAnchor.y - 8 - (chromeTop + 8) - 16);
-  const menuHeight = Math.max(0, Math.min(440, Math.max(menuRoomBelow, menuRoomAbove)));
+  const menuHeight = Math.max(0, Math.min(menuLimit, Math.max(menuRoomBelow, menuRoomAbove)));
   const menuBelowFirst =
     menuRoomBelow >= Math.min(menuHeight, 160) || menuRoomBelow >= menuRoomAbove;
   // Right-aligned to More, clamped to the usable content on both sides.
@@ -835,7 +840,18 @@ export function MirrorStage(props: {
   );
   const overflowRect: MirrorRect & { readonly bottom?: number } =
     duoMenu !== null
-      ? duoMenu.rect
+      ? floatingSide
+        ? {
+            ...duoMenu.rect,
+            y: Math.max(
+              chromeTop + 8,
+              Math.min(
+                sidePanel.y + (sidePanel.height - duoMenu.rect.height) / 2,
+                chromeBottom - duoMenu.rect.height,
+              ),
+            ),
+          }
+        : duoMenu.rect
       : foldMenu !== null
         ? foldMenu.rect
         : iphone && railChrome.topBar !== null
@@ -984,7 +1000,23 @@ export function MirrorStage(props: {
   });
   // The live view keeps its planned frame through a transient interruption;
   // only the inactive page takes the recovered slot.
-  const pageRect = mountPicture && MirrorView ? pictureRect : inactiveSlot;
+  // Fit and Fill need the same viewport. Matching the displayed aspect can
+  // make them identical, so resizing on zoom mode would toggle the layout.
+  const overlayGalaxy =
+    Platform.OS === "android" &&
+    pictureHinge === null &&
+    trackpadDeck === null &&
+    !keyboardVisible &&
+    keyboardReservedHeight === 0 &&
+    !keysOpen &&
+    railChrome.banner === null &&
+    !screenReader;
+  const pageRect =
+    mountPicture && MirrorView
+      ? overlayGalaxy
+        ? { x: 0, y: 0, width, height }
+        : pictureRect
+      : inactiveSlot;
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
@@ -1116,9 +1148,16 @@ export function MirrorStage(props: {
     session.share.displayId === session.sources.screen.currentDisplayId
       ? session.sources.screen.onlyDisplay
       : undefined;
-  // The session exposes onlyDisplay exclusively for an authorized Match. Spend the
-  // default once per route press, even if the Mac later restores its windows.
+  // A Mac takeback does not rearm the preference. A confirmed physical display does.
   const gatherHandled = useRef(false);
+  const physical =
+    session.share?.phase === "sharing" &&
+    session.share.target === "screen" &&
+    session.share.displayId &&
+    session.share.displayId !== "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  useLayoutEffect(() => {
+    if (physical) gatherHandled.current = false;
+  }, [physical]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply the saved default when the Mac first confirms Match control
   useEffect(() => {
     if (gatherHandled.current || onlyDisplay === undefined) return;
@@ -1533,12 +1572,13 @@ export function MirrorStage(props: {
       return { left, width };
     };
     if (floatingSide) {
-      const top = Math.min(pickerAnchor.y, chromeBottom - 248);
+      const top = Math.max(chromeTop + 8, Math.min(pickerAnchor.y, chromeBottom - 272));
+      const cardWidth = Math.min(360, menuWidth);
       return {
         position: "absolute",
         top,
-        left: railEdge - 8 - 288,
-        width: 288,
+        left: railEdge - 8 - cardWidth,
+        width: cardWidth,
         maxHeight: chromeBottom - top - 8,
       };
     }
@@ -1608,6 +1648,8 @@ export function MirrorStage(props: {
     floatingSide,
     chromeBottom,
     railEdge,
+    menuWidth,
+    chromeTop,
   ]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
@@ -1809,6 +1851,19 @@ export function MirrorStage(props: {
             <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={dismissOverflow} />
             <MirrorOverflowMenu
               rect={overflowRect}
+              fontScale={fontScale}
+              onRequestControl={
+                session.canRequestMirrorControl
+                  ? () => {
+                      if (!canDispatch()) return;
+                      setOverflowOpen(false);
+                      void session.requestMirrorControl().then((error) => {
+                        if (error && sessionRef.current.sources === session.sources)
+                          setNotice(error);
+                      });
+                    }
+                  : undefined
+              }
               page={menuPage}
               onPage={setMenuPage}
               onClose={() => setOverflowOpen(false)}

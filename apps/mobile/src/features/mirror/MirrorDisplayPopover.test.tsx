@@ -3811,7 +3811,7 @@ it("draws a bounded overflow menu in a short pane", async () => {
       height: Number.parseFloat(menu!.style.maxHeight || "0"),
     };
     // Right-aligned under the overflow button, clamped inside the window.
-    expect(rect.width).toBe(280);
+    expect(rect.width).toBe(432);
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
     expect(ui.button("Fill screen")).not.toBeNull();
@@ -4347,3 +4347,28 @@ duoOnly("951x669 with an 84 pt bar: the Display card stays clear of a relocated 
     keyboard.height = 0;
   }
 });
+
+it.skipIf(!isAndroid)(
+  "lets a flat Galaxy picture extend under the controls until the IME opens",
+  async () => {
+    environment.screenReader = false;
+    try {
+      await using ui = await openPopover({
+        window: { width: 844, height: 712 },
+        insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      });
+      await startSharedControl(ui);
+      const picture = () => ui.container.querySelector('[role="img"]')!.parentElement!;
+      expect(picture().style.top).toBe("0px");
+      expect(picture().style.height).toBe("712px");
+      keyboard.visible = true;
+      keyboard.height = 300;
+      await act(async () => ui.emit(activeControl));
+      expect(Number.parseFloat(picture().style.height)).toBeLessThanOrEqual(412);
+    } finally {
+      environment.screenReader = true;
+      keyboard.visible = false;
+      keyboard.height = 0;
+    }
+  },
+);

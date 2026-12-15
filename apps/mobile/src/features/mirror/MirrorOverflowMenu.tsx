@@ -24,6 +24,8 @@ export type MirrorMenuPage = "root" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
+  readonly fontScale?: number;
+  readonly onRequestControl?: (() => void) | undefined;
   /** The open submenu page; the stage owns it so hardware Back can pop it. */
   readonly page: MirrorMenuPage;
   readonly onPage: (page: MirrorMenuPage) => void;
@@ -87,7 +89,7 @@ export function MirrorOverflowMenu(props: {
   const setPage = props.onPage;
   const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
-    root: "",
+    root: gt`More options`,
     quality: gt`Quality`,
     spaces: gt`Spaces`,
   };
@@ -127,6 +129,13 @@ export function MirrorOverflowMenu(props: {
               }}
             />
           ) : null}
+          {props.onRequestControl ? (
+            <MirrorMenuRow
+              icon={{ ios: "hand.point.up.left", android: "touch_app" }}
+              title={gt`Request control`}
+              onPress={props.onRequestControl}
+            />
+          ) : null}
           {qualitySection ? (
             <MirrorMenuRow
               icon="slider.horizontal.3"
@@ -161,6 +170,7 @@ export function MirrorOverflowMenu(props: {
             <MirrorMenuChoiceRow
               icon="desktopcomputer"
               title={gt`Resolution`}
+              singleLine={props.rect.width >= 408 * Math.max(1, props.fontScale ?? 1)}
               choices={MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
                 value,
                 label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,

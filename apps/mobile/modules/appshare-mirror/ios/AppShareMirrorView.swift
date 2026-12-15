@@ -81,6 +81,54 @@ final class AppShareMirrorView: ExpoView {
 
   // Touchpad mode (relative pointer): the pure interpreter owns the cursor
   // and the button bookkeeping; this view owns the hold timer and the lease.
+  // Local aim feedback follows the finger without waiting for a captured Mac frame.
+  private lazy var aim: CALayer = {
+    let mark = CALayer()
+    mark.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+    mark.cornerRadius = 10
+    mark.borderWidth = 2
+    mark.borderColor = UIColor.white.cgColor
+    mark.shadowColor = UIColor.black.cgColor
+    mark.shadowOpacity = 0.9
+    mark.shadowRadius = 2
+    mark.shadowOffset = .zero
+    mark.shadowPath = UIBezierPath(ovalIn: mark.bounds).cgPath
+    mark.opacity = 0
+    mark.zPosition = 1
+    layer.addSublayer(mark)
+    return mark
+  }()
+  private var aimVisible = false
+
+  private func showAim(_ fraction: MirrorGeometry.Point) {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
+    let rect = pictureDrawing(picture).rect
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    aim.removeAnimation(forKey: "dismiss")
+    aim.position = CGPoint(x: rect.x + fraction.x * rect.width, y: rect.y + fraction.y * rect.height)
+    aim.opacity = 1
+    aimVisible = true
+    CATransaction.commit()
+  }
+
+  private func hideAim(immediate: Bool = false) {
+    guard aimVisible else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    aim.opacity = 0
+    aim.removeAnimation(forKey: "dismiss")
+    if !immediate && !UIAccessibility.isReduceMotionEnabled {
+      let fade = CABasicAnimation(keyPath: "opacity")
+      fade.fromValue = 1
+      fade.toValue = 0
+      fade.duration = 0.24
+      aim.add(fade, forKey: "dismiss")
+    }
+    aimVisible = false
+    CATransaction.commit()
+  }
+
   private var trackpad = MirrorTrackpadInterpreter()
   private var trackpadActive = false
   private var trackpadLease: MirrorControlStroke?
@@ -1164,7 +1212,7 @@ final class AppShareMirrorView: ExpoView {
       // Every move updates the cache, before the slop test: a nil conversion
       // sends nothing and keeps the cache.
       guard let frac = press.move(raw, picture: picture) else { return }
-      guard hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop || holdFired else { return }
+      showAim(frac)
       cancelHoldTimer()
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
       return
@@ -1177,6 +1225,7 @@ final class AppShareMirrorView: ExpoView {
     commitPointer()
     guard press.isDown, let moved = press.move(frac, picture: picture) else { return }
     cancelHoldTimer()
+    showAim(moved)
     strokeLease?.send(MirrorInput.pointer(action: "move", x: moved.x, y: moved.y))
   }
 
@@ -1185,6 +1234,7 @@ final class AppShareMirrorView: ExpoView {
   /// nil. The only place the press is cleared, besides the connect flush
   /// below (which uses the same cached fraction and also clears).
   private func releasePointer(at point: MirrorGeometry.Point?) {
+    hideAim()
     cancelHoldTimer()
     guard press.isDown else {
       pendingFraction = nil
@@ -1219,6 +1269,8 @@ final class AppShareMirrorView: ExpoView {
     }
     pendingFraction = nil
     pendingStroke = nil
+    showAim(frac)
+    hideAim()
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y), tapRelease: true)
     stroke.end()
@@ -1315,6 +1367,7 @@ final class AppShareMirrorView: ExpoView {
       picture.flatMap { frameFraction(at: at, picture: $0) }
     }
     sendTrackpad(trackpad.end(raw: raw, picture: picture, time: time))
+    hideAim()
     trackpadLease = nil
     trackpadActive = false
   }
@@ -1349,6 +1402,7 @@ final class AppShareMirrorView: ExpoView {
   private func discardTrackpad() {
     cancelTrackpadHold()
     sendTrackpad(trackpad.cancel())
+    hideAim(immediate: true)
     trackpadLease = nil
     trackpadActive = false
     if !activeTouches.isEmpty && strokeMode != .cancelled { strokeMode = .cancelled }
@@ -1364,6 +1418,7 @@ final class AppShareMirrorView: ExpoView {
     for event in events {
       switch event {
       case let .pointer(action, fraction):
+        showAim(fraction)
         lease.send(MirrorInput.pointer(action: action, x: fraction.x, y: fraction.y),
           tapRelease: tap && action == "leftUp")
       case let .scroll(x, y, dx, dy):
@@ -1429,6 +1484,7 @@ final class AppShareMirrorView: ExpoView {
 
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
+    hideAim(immediate: true)
     mayControlStroke = false
     discardTrackpad()
     pendingFraction = nil

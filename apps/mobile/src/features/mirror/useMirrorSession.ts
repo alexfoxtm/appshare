@@ -2367,6 +2367,20 @@ export function useMirrorSession(
     controlStopping: controlAttemptRef.current?.kind === "stop",
   });
 
+  const canRequestMirrorControl =
+    controlPhase === "available" &&
+    snapshot.share?.phase === "sharing" &&
+    snapshot.share.target === "screen" &&
+    displayStart.current === null &&
+    controlAttemptRef.current === null;
+
+  const requestMirrorControl = async (): Promise<string | null> => {
+    if (!canRequestMirrorControl || !controlPresentation || displayStart.current !== null)
+      return null;
+    const message = await requestControl(controlPresentation);
+    return message && isControlTargetCurrent(controlPresentation, false) ? message : null;
+  };
+
   const setMirrorAudio = async (
     feature: MirrorAudioFeature,
     enabled: boolean,
@@ -2553,6 +2567,8 @@ export function useMirrorSession(
     getWindowEpoch,
     shareRoute,
     selectDisplay,
+    canRequestMirrorControl,
+    requestMirrorControl,
     setOnlyDisplay,
     setMirrorAudio,
     requestWindowChoices,

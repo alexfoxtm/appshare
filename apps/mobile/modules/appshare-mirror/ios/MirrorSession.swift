@@ -1610,6 +1610,7 @@ final class MirrorSession {
     _ kind: MirrorWireKind, payload: Data?, focus: MirrorRouteFocus? = nil,
     isAppActive: @escaping @MainActor () -> Bool = { true },
     balancesCommittedHold: Bool = false,
+    move: PendingControlMove? = nil,
     authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
     onRejected: ((MirrorSession) -> Void)? = nil,
     onFailure: ((MirrorSession) -> Void)? = nil
@@ -1623,6 +1624,9 @@ final class MirrorSession {
     wireTurn = Task { @MainActor [weak self] in
       await previous?.value
       guard let self else { return }
+      // Once handed to the transport the payload is immutable. A later
+      // sample needs its own turn, even if this send is still suspended.
+      if let move, pendingControlMove === move { pendingControlMove = nil }
       guard self.isCurrent(owner: owner), self.link === owned else {
         onRejected?(self)
         return
@@ -1632,7 +1636,7 @@ final class MirrorSession {
         return
       }
       do {
-        try await owned.send(kind: kind, payload: payload, commit: { [weak self] write in
+        try await owned.send(kind: kind, payload: move?.payload ?? payload, commit: { [weak self] write in
           guard let self, self.link === owned else { return false }
           let current = self.connectionOwner.withLock { $0 }
           guard current.epoch == owner else { return false }
@@ -1961,9 +1965,18 @@ final class MirrorSession {
   private var lastCatalogGeneration: String?
   private weak var registrationFocus: MirrorRouteFocus?
   var canPresentControl: (@MainActor () -> Bool)?
-  /// At most one move is queued behind the wire turn; presses and releases
-  /// are never dropped, and the next move carries the newer position.
-  private var controlMoveQueued = false
+  private final class PendingControlMove {
+    let lease: MirrorControlLease
+    var payload: Data
+    var point: MirrorGeometry.Point
+
+    init(lease: MirrorControlLease, payload: Data, point: MirrorGeometry.Point) {
+      self.lease = lease
+      self.payload = payload
+      self.point = point
+    }
+  }
+  private var pendingControlMove: PendingControlMove?
   /// Bounded control write chain: an unbounded queue of held keys is a leak.
   private var controlWritesPending = 0
   private static let maxPendingControlWrites = 32
@@ -2324,6 +2337,7 @@ final class MirrorSession {
   /// the old mode are dropped at their commit check, and a button that already
   /// reached the wire is released exactly once under the lease that pressed it.
   private func fenceInput() {
+    pendingControlMove = nil
     hostFocus.bridge?.forgetTap()
     let owed = inputFence.modeChanged()
     guard !owed.isEmpty else { return }
@@ -2622,7 +2636,6 @@ final class MirrorSession {
     guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
     else { return }
     controlPausedForPictureLoss = true
-    controlMoveQueued = false
     retireKeyboardGeneration()
     fenceInput()
     publishControlChange()
@@ -2706,6 +2719,10 @@ final class MirrorSession {
     // A paused picture still lets the one balancing release out: the host must
     // never keep a key or a held pointer, but nothing new may start.
     let pausedBalance = controlPausedForPictureLoss && (balancing || releasingPointer)
+    if tapRelease, controlLease == lease, !lease.singleWindow,
+      windowList?.viewerModes?.mirror?.fieldTap == 1, let subscription = hostFocusSubscription() {
+      engageHostFocus(subscription)
+    }
     let fieldTap = tapRelease && pointer?.action == "leftUp" && !lease.singleWindow
       && windowList?.viewerModes?.mirror?.fieldTap == 1 && controlLease == lease && controlInputArmed
       ? hostFocus.bridge?.prepareTap() : nil
@@ -2718,15 +2735,20 @@ final class MirrorSession {
       if controlLease == lease && (currentRelease || balancing || releasingPointer) { closeControlLink() }
       return
     }
-    let isMove: Bool = {
-      if case let .pointer(action, _, _) = event { return action == "move" }
-      return false
-    }()
-    if isMove {
-      // Coalesce adjacent moves: one queued behind the wire turn at a time.
-      guard !controlMoveQueued else { return }
-      controlMoveQueued = true
+    let move: PendingControlMove?
+    if let pointer, pointer.action == "move" {
+      let point = MirrorGeometry.Point(x: pointer.x, y: pointer.y)
+      if let pendingControlMove, pendingControlMove.lease == lease {
+        pendingControlMove.payload = payload
+        pendingControlMove.point = point
+        return
+      }
+      move = PendingControlMove(lease: lease, payload: payload, point: point)
+    } else {
+      // A click, scroll or key seals the preceding position in wire order.
+      move = nil
     }
+    pendingControlMove = move
     guard controlWritesPending < Self.maxPendingControlWrites else {
       closeControlLink()
       return
@@ -2746,6 +2768,7 @@ final class MirrorSession {
     enqueueWrite(
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       balancesCommittedHold: balancesCommittedHold,
+      move: move,
       authorize: { session, committing in
         guard session.inputFence.admits(fenceTicket) else {
           fenceRefused = true
@@ -2784,22 +2807,21 @@ final class MirrorSession {
         if committing {
           if let fieldTap { session.hostFocus.bridge?.commitTap(fieldTap) }
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
-          if isMove { session.controlMoveQueued = false }
           session.inputFence.delivered(fenceTicket)
-          if let pointer { session.lastPointerPoint = MirrorGeometry.Point(x: pointer.x, y: pointer.y) }
+          if let pointer {
+            session.lastPointerPoint = move?.point ?? MirrorGeometry.Point(x: pointer.x, y: pointer.y)
+          }
           ticket.once { session.controlWritesPending -= 1 }
         }
         return true
       },
       onRejected: { session in
-        if isMove { session.controlMoveQueued = false }
         ticket.once { session.controlWritesPending -= 1 }
         if fenceRefused { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
       },
       onFailure: { session in
-        if isMove { session.controlMoveQueued = false }
         ticket.once { session.controlWritesPending -= 1 }
         // The fence refused this edge as stale or already released: the link
         // is healthy, and the fence's own release balances any held press.
@@ -3026,7 +3048,7 @@ final class MirrorSession {
   /// key downs still get their one balancing up.
   private func retireControlForStop() {
     controlEpoch &+= 1
-    controlMoveQueued = false
+    pendingControlMove = nil
     // The decision cycle is over even if an identical offer appears again:
     // hold the old identity until the withdrawal resolves, then mint a new
     // one. Never mint in the gap before the Stop is installed.
@@ -3109,7 +3131,7 @@ final class MirrorSession {
 
   private func retireControlState() {
     controlEpoch &+= 1
-    controlMoveQueued = false
+    pendingControlMove = nil
     controlRevisionSuspended = false
     controlPausedForPictureLoss = false
     controlRevisionBasis = nil

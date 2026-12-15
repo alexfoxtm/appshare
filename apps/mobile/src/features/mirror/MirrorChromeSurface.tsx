@@ -318,7 +318,7 @@ export function MirrorTopBar(
         destructive
       />
       <DisplayButton {...props} iconOnly={Platform.OS === "android"} />
-      <View className="flex-1" />
+      <View pointerEvents="none" className="flex-1" />
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
@@ -354,6 +354,7 @@ export function MirrorTopBar(
   return (
     <View
       testID="mirror-chrome"
+      pointerEvents={scroll ? "auto" : "box-none"}
       accessibilityRole="toolbar"
       accessibilityLabel={gt`Mirror controls`}
       style={{
@@ -824,7 +825,9 @@ export function MirrorMenuPanel(props: {
               </AppText>
             </Pressable>
           ) : (
-            <View className="flex-1" />
+            <AppText className={`flex-1 pl-4 text-[16px] font-t3-bold ${CHROME_TITLE_TEXT}`}>
+              {props.title}
+            </AppText>
           )}
           {props.onClose !== undefined ? (
             <Pressable
@@ -930,12 +933,13 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
   readonly choices: readonly MirrorMenuChoice<T>[];
+  readonly singleLine?: boolean;
   readonly selected: T;
   readonly disabled?: boolean;
   readonly note?: string | null;
   readonly onSelect: (value: T) => void;
 }) {
-  const wraps = props.choices.length > 4;
+  const wraps = props.choices.length > 4 && !props.singleLine;
   return (
     <View
       accessibilityRole="radiogroup"
