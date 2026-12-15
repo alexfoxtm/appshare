@@ -284,6 +284,10 @@ vi.mock("expo", () => {
 });
 
 vi.mock("react-native", () => {
+  const touch = ({ clientX: pageX, clientY: pageY }: { clientX: number; clientY: number }) => ({
+    nativeEvent: { pageX, pageY, touches: [{ pageX, pageY }] },
+  });
+  type Responder = (event: ReturnType<typeof touch>) => void;
   const View = ({
     children,
     style,
@@ -295,6 +299,8 @@ vi.mock("react-native", () => {
     accessibilityViewIsModal,
     testID,
     onAccessibilityEscape,
+    onResponderGrant,
+    onResponderMove,
     onResponderRelease,
   }: {
     children?: ReactNode;
@@ -307,7 +313,9 @@ vi.mock("react-native", () => {
     accessibilityViewIsModal?: boolean;
     testID?: string;
     onAccessibilityEscape?: () => void;
-    onResponderRelease?: () => void;
+    onResponderGrant?: Responder;
+    onResponderMove?: Responder;
+    onResponderRelease?: Responder;
   }) => (
     <div
       role={accessibilityRole}
@@ -321,7 +329,10 @@ vi.mock("react-native", () => {
       data-testid={testID}
       data-class={className}
       data-important={importantForAccessibility}
-      onClick={onResponderRelease}
+      onMouseDown={(event) => onResponderGrant?.(touch(event))}
+      onMouseMove={(event) => onResponderMove?.(touch(event))}
+      onMouseUp={(event) => onResponderGrant && onResponderRelease?.(touch(event))}
+      onClick={(event) => !onResponderGrant && onResponderRelease?.(touch(event))}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();
       }}
@@ -4102,6 +4113,43 @@ duoOnly(
     expectAbove(ui.button("Window")!);
     await ui.dismissPicker();
     expect(picture.dataset.pointerEvents).toBe("auto");
+
+    const drag = async (fromX: number, fromY: number, toX: number, toY: number) => {
+      const handle = ui.container.querySelector<HTMLElement>('[data-testid="mirror-dock-handle"]')!;
+      await act(async () => {
+        const send = (type: string, clientX: number, clientY: number) =>
+          handle.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, clientY }));
+        send("mousedown", fromX, fromY);
+        send("mousemove", toX, toY);
+        send("mouseup", toX, toY);
+      });
+    };
+    await drag(575, 600, 903, 480);
+    const side = chromeRect(ui.controls()!);
+    expect(side.x + side.width / 2).toBe(903);
+    expect(side.y).toBe(214 + 8);
+    expect(side.y + side.height).toBeLessThanOrEqual(window.height - insets.bottom);
+    expect(frame()).toEqual({ x: 0, y: 0, ...window });
+    const expectInward = (panel: HTMLElement) => {
+      const rect = anchoredRect(panel);
+      expect(rect.x + rect.width).toBeLessThan(side.x);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(window.height - insets.bottom);
+      expect(picture.dataset.pointerEvents).toBe("none");
+    };
+    await ui.press("Open display options");
+    expectInward(ui.card()!);
+    await ui.dismissPicker();
+    await ui.press("Gestures and help");
+    expectInward(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
+    await ui.press("Close help");
+    await ui.press("More options");
+    expectInward(ui.menu()!);
+    await ui.press("Window");
+    expectInward(ui.button("Window")!);
+    await ui.dismissPicker();
+    await drag(903, 480, 575, 600);
+    expect(chromeRect(ui.controls()!)).toEqual(toolbar);
+    expect(frame()).toEqual({ x: 0, y: 0, ...window });
 
     environment.keyboardReserved = 300;
     await ui.rerender();

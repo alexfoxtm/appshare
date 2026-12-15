@@ -41,7 +41,9 @@ object MirrorInputMode {
 
 /** One thing the Touchpad interpreter asks the existing pointer writer to send. */
 sealed class MirrorTrackpadEvent {
-  data class Pointer(val action: String, val fraction: MirrorGeometry.Point) : MirrorTrackpadEvent()
+  data class Pointer(
+    val action: String, val fraction: MirrorGeometry.Point, val tap: Boolean = false,
+  ) : MirrorTrackpadEvent()
   data class Scroll(val x: Double, val y: Double, val dx: Double, val dy: Double) : MirrorTrackpadEvent()
 }
 
@@ -180,7 +182,7 @@ class MirrorTrackpadInterpreter {
       pressed = false
     } else if (!moved && at != null) {
       events += MirrorTrackpadEvent.Pointer("leftDown", at)
-      events += MirrorTrackpadEvent.Pointer("leftUp", at)
+      events += MirrorTrackpadEvent.Pointer("leftUp", at, tap = true)
     }
     lastPoint = null
     startPoint = null

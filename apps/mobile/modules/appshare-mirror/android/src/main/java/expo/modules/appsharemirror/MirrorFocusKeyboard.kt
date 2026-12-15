@@ -220,6 +220,15 @@ internal class MirrorFocusKeyboard(
     apply(adapter.unmount())
   }
 
+  /** The session already matched the grant, sequence and tap. A tap token never identifies an editor. */
+  fun receiveFieldHint(hint: MirrorFieldFocus) {
+    if (retired) return
+    val mounted = scope ?: return
+    engage()
+    val kind = if (hint.state == "text") MirrorFocusKind.EDITABLE else MirrorFocusKind.NOT_EDITABLE
+    apply(adapter.receive(MirrorFocusEvent(mounted, hint.seq.toULong(), editor = null, kind)))
+  }
+
   /** One host focus report. Malformed, foreign, stale or inert input changes nothing. */
   fun receive(message: Map<String, Any?>): MirrorFocusDecision =
     deliver(MirrorFocusMessageDecoder.decode(message))
@@ -287,11 +296,8 @@ internal class MirrorFocusKeyboard(
 internal data class MirrorHostFocusSubscription(val epoch: Int, val scope: MirrorFocusScope)
 
 /**
- * The one admission point for host focus traffic. Production ships [Closed]:
- * no live wire may mint a subscription, engage the reducer or deliver a report
- * until the network lane that owns the wire format supplies its own transport,
- * and no shipping code can open it today. Tests substitute an open double to
- * drive the lifecycle. It carries no message content, text or credentials.
+ * Admission for the editor-identity fixture. Kind 207 instead carries a tap token
+ * and enters through the live desktop lease in MirrorSession.
  */
 internal fun interface MirrorHostFocusTransport {
   fun accepts(): Boolean

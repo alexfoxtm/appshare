@@ -37,6 +37,7 @@ final class MirrorSession {
     var screenOffered = false
     var displayId: String?
     var displays: [MirrorMirrorGrant.Display] = []
+    var onlyDisplay: Bool?
     var canControl = false
     var inputPaused = false
     var devicePicker = false
@@ -857,7 +858,16 @@ final class MirrorSession {
   }
 
   private func receive(_ inbound: MirrorInbound) {
-    guard inbound.kind == .windowList, isCurrent(owner: inbound.owner) else { return }
+    guard isCurrent(owner: inbound.owner) else { return }
+    if inbound.kind == .scopedFieldFocus {
+      guard let lease = controlLease, !lease.singleWindow, focusKeyboardPermits(),
+        windowList?.viewerModes?.mirror?.fieldTap == 1,
+        let subscription = hostFocusSubscription()
+      else { return }
+      hostFocus.bridge(for: subscription)?.receiveFieldHint(inbound.payload, controlScope: lease.controlScope)
+      return
+    }
+    guard inbound.kind == .windowList else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
@@ -932,6 +942,7 @@ final class MirrorSession {
       return
     }
     windowList = list
+    if modes.mirror?.fieldTap != 1 { hostFocus.bridge?.forgetTap() }
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
@@ -968,6 +979,14 @@ final class MirrorSession {
       && owner.selection?.current() == true
   }
 
+  private var onlyDisplay: Bool? {
+    guard let lease = controlLease, !lease.singleWindow,
+      lease.display == MirrorMirrorGrant.virtualDisplayID,
+      let mirror = windowList?.viewerModes?.mirror, mirror.display == lease.display
+    else { return nil }
+    return mirror.onlyDisplay
+  }
+
   private func publishSources() {
     guard let windowList else { return }
     if windowFocus != nil {
@@ -982,6 +1001,7 @@ final class MirrorSession {
     sources = Sources(
       screenOffered: eligibility.share == .viewerMode, displayId: eligibility.displayId,
       displays: eligibility.displays,
+      onlyDisplay: control == .active ? onlyDisplay : nil,
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
@@ -2131,6 +2151,46 @@ final class MirrorSession {
     publishControlChange()
   }
 
+  func setOnlyDisplay(
+    owner: String, focus: MirrorRouteFocus, revision: String, enabled: Bool,
+    isAppActive: @escaping @MainActor () -> Bool
+  ) async throws {
+    guard ownerToken == owner, focus === eligibleControlFocus, focus === controlFocus,
+      revision == controlRevision, controlRevisionBasis?.focusID == focus.id
+    else { throw MirrorModuleError.superseded }
+    guard isAppActive(), controlPhase == .active, let lease = controlLease, onlyDisplay != nil
+    else { throw MirrorModuleError.notOffered }
+    struct Request: Encodable {
+      let generation: String
+      let mode = "mirror"
+      let display: String
+      let scope: String
+      let onlyDisplay: Bool
+    }
+    let payload = try JSONEncoder().encode(Request(
+      generation: lease.grantedGeneration, display: lease.display,
+      scope: lease.controlScope, onlyDisplay: enabled))
+    let ticket = ControlWriteTicket()
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      enqueueWrite(
+        .viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, committing in
+          guard session.controlLease == lease, session.controlLeaseCurrent,
+            !session.controlPausedForPictureLoss, session.controlRevision == revision,
+            session.registrationFocus === focus, session.controlFocus === focus,
+            session.onlyDisplay != nil
+          else { return false }
+          if committing {
+            session.hostFocus.bridge?.forgetTap()
+            ticket.once { continuation.resume() }
+          }
+          return true
+        },
+        onRejected: { _ in ticket.once { continuation.resume(throwing: MirrorModuleError.notOffered) } },
+        onFailure: { _ in ticket.once { continuation.resume(throwing: MirrorModuleError.cancelled) } })
+    }
+  }
+
   /// Select the input mode for this exact owner, focus and revision. The
   /// revision guard is the same one the keyboard uses; a mode change never
   /// touches the lease or asks the Mac for anything. Touchpad resolves to
@@ -2167,6 +2227,7 @@ final class MirrorSession {
   /// the old mode are dropped at their commit check, and a button that already
   /// reached the wire is released exactly once under the lease that pressed it.
   private func fenceInput() {
+    hostFocus.bridge?.forgetTap()
     let owed = inputFence.modeChanged()
     guard !owed.isEmpty else { return }
     let at = lastPointerPoint ?? MirrorGeometry.Point(x: 0.5, y: 0.5)
@@ -2296,7 +2357,10 @@ final class MirrorSession {
         session: owner, lease: "\(lease.controlScope):\(lease.grantedGeneration)"))
     // A mount replaces the previous bridge; a call queued for it keeps its old
     // subscription and is refused from here on.
-    hostFocus.mount(bridge)
+    if let subscription = hostFocus.mount(bridge),
+      !lease.singleWindow, windowList?.viewerModes?.mirror?.fieldTap == 1 {
+      engageHostFocus(subscription)
+    }
   }
 
   private func retireFocusKeyboard() {
@@ -2306,9 +2370,7 @@ final class MirrorSession {
   }
 
   /// The exact subscription of the mounted focus bridge under a still-current
-  /// lease, or nil. The future network lane mints it when the host advertises
-  /// focus metadata and carries it back with every report; a reconnect mints a
-  /// new one because its epoch advanced.
+  /// lease, or nil. Reconnecting advances the epoch and retires old reports.
   func hostFocusSubscription() -> MirrorHostFocusSubscription? {
     guard controlInputArmed, let subscription = hostFocus.subscription,
       subscription.epoch == connectEpoch
@@ -2376,10 +2438,11 @@ final class MirrorSession {
           registration == picturePresentation else { return nil }
     guard let lease = controlLease, lease.epoch == controlEpoch, controlInputArmed
     else { return nil }
+    hostFocus.bridge?.forgetTap()
     return MirrorControlStroke(
       lease: lease,
-      write: { [weak self] event in
-        self?.writeControl(event, lease: lease, keyboardEpoch: nil)
+      write: { [weak self] event, tapRelease in
+        self?.writeControl(event, lease: lease, keyboardEpoch: nil, tapRelease: tapRelease)
       },
       finish: {})
   }
@@ -2395,7 +2458,7 @@ final class MirrorSession {
     let keyboard = keyboardEpoch
     return MirrorControlStroke(
       lease: lease,
-      write: { [weak self] event in
+      write: { [weak self] event, _ in
         self?.writeControl(event, lease: lease, keyboardEpoch: keyboard)
       },
       finish: {})
@@ -2491,7 +2554,7 @@ final class MirrorSession {
   }
 
   private func writeControl(
-    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?
+    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false
   ) {
     let key: (usage: UInt32, down: Bool, modifiers: UInt32)? = {
       if case let .key(hidUsage, down, modifiers) = event { return (hidUsage, down, modifiers) }
@@ -2541,9 +2604,12 @@ final class MirrorSession {
     // A paused picture still lets the one balancing release out: the host must
     // never keep a key or a held pointer, but nothing new may start.
     let pausedBalance = controlPausedForPictureLoss && (balancing || releasingPointer)
+    let fieldTap = tapRelease && pointer?.action == "leftUp" && !lease.singleWindow
+      && windowList?.viewerModes?.mirror?.fieldTap == 1 && controlLease == lease && controlInputArmed
+      ? hostFocus.bridge?.prepareTap() : nil
     guard controlLease == lease, pausedBalance || controlInputArmed, controlFocus != nil,
           balancing || (keyboardEpoch.map { $0 == self.keyboardEpoch } ?? true),
-          let payload = event.payload(scopedWindowSwitch: lease.controlScope)
+          let payload = event.payload(scopedWindowSwitch: lease.controlScope, fieldTap: fieldTap)
     else {
       // A down may still be queued behind another write, before it owes an up.
       let currentRelease = key?.down == false && keyboardEpoch == self.keyboardEpoch
@@ -2614,6 +2680,7 @@ final class MirrorSession {
           return false
         }
         if committing {
+          if let fieldTap { session.hostFocus.bridge?.commitTap(fieldTap) }
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
           if isMove { session.controlMoveQueued = false }
           session.inputFence.delivered(fenceTicket)
@@ -3025,15 +3092,17 @@ final class MirrorSession {
     refreshInputMode()
     refreshControlRevision()
     let state = controlPhase.sourceState
+    let confirmedOnlyDisplay = state == "active" ? onlyDisplay : nil
     let keyboard = state == "active" && controlKeyboard
       && keyboardPresentation == viewCallbackOwner
     guard sources.controlState != state || sources.controlKeyboard != keyboard
-      || sources.controlRevision != controlRevision
+      || sources.controlRevision != controlRevision || sources.onlyDisplay != confirmedOnlyDisplay
     else { return }
     var next = sources
     next.controlState = state
     next.controlKeyboard = keyboard
     next.controlRevision = controlRevision
+    next.onlyDisplay = confirmedOnlyDisplay
     sources = next
     onControlChanged?()
   }

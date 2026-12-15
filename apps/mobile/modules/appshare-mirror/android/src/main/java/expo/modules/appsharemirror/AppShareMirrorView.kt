@@ -1072,6 +1072,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         // Captured at first contact, even when null: a grant acquired
         // mid-stroke is never used by it.
         strokeLease = currentLease()
+        strokeLease?.pendingFieldTap = null
         beginPointer(event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble())
       }
       MotionEvent.ACTION_POINTER_DOWN -> {
@@ -1338,6 +1339,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         if (!canStartTrackpad) return false
         trackpadActive = true
         trackpadLease = lease
+        lease.pendingFieldTap = null
         sendTrackpad(trackpad.begin(trackpadFraction(event, 0, picture), picture, time))
         scheduleTrackpadHold()
         return true
@@ -1414,7 +1416,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     for (event in events) {
       when (event) {
         is MirrorTrackpadEvent.Pointer ->
-          session.sendControlPointer(event.action, interior(event.fraction), lease)
+          session.sendControlPointer(event.action, interior(event.fraction), lease, tap = event.tap)
         is MirrorTrackpadEvent.Scroll ->
           session.sendControlScroll(event.x, event.y, event.dx, event.dy, lease)
       }
@@ -1680,7 +1682,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         session.sendControlPointer("leftUp", at, stroke.lease)
       } else if (tap) {
         session.sendControlPointer("leftDown", stroke.down, stroke.lease)
-        session.sendControlPointer("leftUp", at, stroke.lease)
+        session.sendControlPointer("leftUp", at, stroke.lease, tap = raw != null)
       }
       return
     }

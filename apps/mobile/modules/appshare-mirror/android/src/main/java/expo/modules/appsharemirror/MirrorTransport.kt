@@ -32,6 +32,7 @@ enum class MirrorWireKind(val value: Int) {
   MAC_POINTER(26), // in: where the Mac's pointer is
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
+  SCOPED_FIELD_FOCUS(207), // in: Mac reply to a tagged desktop tap
   WINDOW_PICKER(202), // out: ask for / choose from the window list
   VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
   TERMINAL(210), // in/out: Mac Terminal attachment on the dedicated channel
@@ -172,6 +173,8 @@ data class MirrorMirrorGrant(
   val automaticControl: Boolean?,
   /** mirrorControlConsent 1: the Mac's control offer or decision, never a grant by itself. */
   val controlConsent: MirrorControlConsent? = null,
+  val fieldTap: Boolean = false,
+  val onlyDisplay: Boolean? = null,
 ) {
   data class Display(val id: String, val name: String, val role: String?)
 
@@ -358,6 +361,36 @@ private fun JSONObject.positiveInteger(key: String, maximum: Long): Long {
   return (value as Number).toLong().also { require(it in 1L..maximum) }
 }
 
+internal data class MirrorFieldFocus(val scope: String, val seq: Long, val state: String, val tap: String?) {
+  companion object {
+    const val MAX_BYTES = 512
+
+    fun parse(payload: ByteArray): MirrorFieldFocus? = try {
+      require(payload.size <= MAX_BYTES)
+      val text = payload.decodeToString(throwOnInvalidSequence = true)
+      val json = JSONObject(text)
+      requireWindowJson(text, json, maxDepth = 2)
+      val state = json.strictString("state")
+      require(state == "text" || state == "secure" || state == "none")
+      val tap = if (json.has("fieldTap")) json.uuid("fieldTap") else null
+      require(tap == null || state == "text")
+      if (json.has("frame")) {
+        require(state == "text")
+        val frame = json.getJSONObject("frame")
+        fun number(key: String) = requireNotNull(frame.get(key) as? Number).toDouble()
+        val x = number("x")
+        val y = number("y")
+        val width = number("width")
+        val height = number("height")
+        require(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1 && y + height <= 1)
+      }
+      MirrorFieldFocus(json.uuid("scope"), json.positiveInteger("seq", Long.MAX_VALUE), state, tap)
+    } catch (_: Exception) {
+      null
+    }
+  }
+}
+
 private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: MirrorViewerModeState): MirrorSingleWindow {
   require(root.keys().asSequence().all { it in singleWindowFields })
   require(root.opt("scopedWindow") == true)
@@ -494,6 +527,8 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
     inputPaused = obj.strictBooleanOrNull("inputPaused"),
     pictureScope = obj.strictStringOrNull("pictureScope"),
     automaticControl = obj.strictBooleanOrNull("automaticControl"),
+    fieldTap = obj.opt("fieldTap") == 1,
+    onlyDisplay = obj.strictBooleanOrNull("onlyDisplay"),
     // A malformed decision cannot confirm a pending withdrawal.
     controlConsent = if (obj.has(MirrorControlConsent.KEY)) {
       requireNotNull(MirrorControlConsent.parse(obj.opt(MirrorControlConsent.KEY)))
@@ -501,7 +536,7 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
   )
 }
 
-private const val VIRTUAL_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+internal const val VIRTUAL_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
 
 /** Kind 216 `ViewerModeRequest` as the host parses it. */
 data class MirrorViewerModeRequest(

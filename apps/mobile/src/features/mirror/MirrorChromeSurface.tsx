@@ -6,7 +6,7 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
@@ -383,20 +383,22 @@ export function floatingDuoWidth(options: {
   readonly inputMode: boolean;
   readonly help: boolean;
   readonly keyboard: boolean;
+  readonly handle?: boolean;
 }) {
-  const middleCount = 2 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
+  const middleCount =
+    2 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0) + (options.handle ? 1 : 0);
   const middleWidth = middleCount * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP) + DUO_RAIL_GAP;
   return middleWidth + (options.keyboard ? 2 : 1) * (FLOATING_GROUP_HEIGHT + FLOATING_GROUP_GAP);
 }
 
-function FloatingDuoGroup(props: { readonly children: ReactNode }) {
+function FloatingDuoGroup(props: { readonly children: ReactNode; readonly side: boolean }) {
   return (
     <GlassSurface
       chrome="none"
       tintColor="rgba(20, 21, 23, 0.68)"
       fallbackColor="rgba(20, 21, 23, 0.76)"
       style={{
-        flexDirection: "row",
+        flexDirection: props.side ? "column" : "row",
         alignItems: "center",
         gap: DUO_RAIL_GAP,
         padding: DUO_RAIL_GAP,
@@ -408,11 +410,111 @@ function FloatingDuoGroup(props: { readonly children: ReactNode }) {
   );
 }
 
+const AnimatedToolbar = Animated.createAnimatedComponent(View);
+
+function FloatingDuoToolbar(props: {
+  readonly panel: MirrorRect;
+  readonly side: boolean;
+  readonly onDockChange: ((side: boolean) => void) | undefined;
+  readonly disconnect: ReactNode;
+  readonly children: ReactNode;
+  readonly keyboard: ReactNode;
+}) {
+  const gt = useGT();
+  const { panel, side, onDockChange } = props;
+  const [translateX] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(0));
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const reset = () => {
+    drag.current = null;
+    translateX.setValue(0);
+    translateY.setValue(0);
+  };
+  return (
+    <AnimatedToolbar
+      testID="mirror-chrome"
+      accessibilityRole="toolbar"
+      accessibilityLabel={gt`Mirror controls`}
+      collapsable={false}
+      style={{
+        position: "absolute",
+        left: panel.x,
+        top: panel.y,
+        width: panel.width,
+        height: panel.height,
+        flexDirection: side ? "column" : "row",
+        alignItems: "center",
+        gap: FLOATING_GROUP_GAP,
+        transform: [{ translateX }, { translateY }],
+      }}
+    >
+      <FloatingDuoGroup side={side}>{props.disconnect}</FloatingDuoGroup>
+      <FloatingDuoGroup side={side}>
+        {props.children}
+        {onDockChange ? (
+          <View
+            testID="mirror-dock-handle"
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={
+              side ? gt`Move controls to the bottom` : gt`Move controls to the right`
+            }
+            onAccessibilityTap={() => onDockChange(!side)}
+            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF]"
+            onStartShouldSetResponder={() => true}
+            onResponderTerminationRequest={() => false}
+            onResponderGrant={({ nativeEvent }) => {
+              drag.current = { x: nativeEvent.pageX, y: nativeEvent.pageY, moved: false };
+            }}
+            onResponderStart={({ nativeEvent }) => {
+              if (nativeEvent.touches.length > 1) reset();
+            }}
+            onResponderMove={({ nativeEvent }) => {
+              const start = drag.current;
+              if (!start) return;
+              const dx = nativeEvent.pageX - start.x;
+              const dy = nativeEvent.pageY - start.y;
+              if (!start.moved && Math.hypot(dx, dy) < 8) return;
+              start.moved = true;
+              translateX.setValue(dx);
+              translateY.setValue(dy);
+            }}
+            onResponderTerminate={reset}
+            onResponderRelease={({ nativeEvent }) => {
+              const start = drag.current;
+              reset();
+              if (!start) return;
+              const dx = nativeEvent.pageX - start.x;
+              const dy = nativeEvent.pageY - start.y;
+              const tap = !start.moved && Math.hypot(dx, dy) < 8;
+              const towardDock = side ? dy - dx : dx - dy;
+              if (tap || towardDock >= DUO_RAIL_BUTTON_SIZE) onDockChange(!side);
+            }}
+          >
+            <HiddenIcon>
+              <SymbolView
+                name={{ ios: "arrow.up.and.down.and.arrow.left.and.right", android: "touch_app" }}
+                size={ROUND_ICON_SIZE}
+                tintColorClassName={CHROME_BODY_TINT}
+              />
+            </HiddenIcon>
+          </View>
+        ) : null}
+      </FloatingDuoGroup>
+      {props.keyboard !== null ? (
+        <FloatingDuoGroup side={side}>{props.keyboard}</FloatingDuoGroup>
+      ) : null}
+    </AnimatedToolbar>
+  );
+}
+
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
     /** The shared resolution: panel, viewport, scroller, first and footer. */
     readonly layout: DuoRailLayout;
     readonly floating?: boolean;
+    readonly floatingSide?: boolean;
+    readonly onDockChange?: (side: boolean) => void;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
     /** How far the column is scrolled, so menus anchor to what is drawn. */
@@ -481,28 +583,17 @@ export function MirrorDuoRail(
     </>
   );
   if (floating) {
-    const { x, y, width, height } = layout.panel;
     return (
-      <View
-        testID="mirror-chrome"
-        accessibilityRole="toolbar"
-        accessibilityLabel={gt`Mirror controls`}
-        collapsable={false}
-        style={{
-          position: "absolute",
-          left: x,
-          top: y,
-          width,
-          height,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: FLOATING_GROUP_GAP,
-        }}
+      <FloatingDuoToolbar
+        key={props.onDockChange ? "dockable" : "fixed"}
+        panel={layout.panel}
+        side={props.floatingSide === true}
+        onDockChange={props.onDockChange}
+        disconnect={disconnectButton}
+        keyboard={keyboardButton}
       >
-        <FloatingDuoGroup>{disconnectButton}</FloatingDuoGroup>
-        <FloatingDuoGroup>{middleButtons}</FloatingDuoGroup>
-        {keyboardButton !== null ? <FloatingDuoGroup>{keyboardButton}</FloatingDuoGroup> : null}
-      </View>
+        {middleButtons}
+      </FloatingDuoToolbar>
     );
   }
   // No confirmed interval: mount no interactive controls rather than a column

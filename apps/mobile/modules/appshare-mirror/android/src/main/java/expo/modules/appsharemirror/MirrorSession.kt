@@ -24,10 +24,7 @@ import kotlin.time.Duration.Companion.nanoseconds
 class MirrorSession internal constructor(
   val decoder: MirrorFrameDecoder,
   private val nanoTime: () -> Long,
-  /**
-   * The only way host focus traffic enters. It defaults to the closed
-   * transport: no shipping path can open it, and tests inject an open double.
-   */
+  /** The legacy editor-identity fixture stays closed. Desktop taps use scoped kind 207. */
   private val hostFocusTransport: MirrorHostFocusTransport = MirrorHostFocusTransport.Closed,
 ) {
   @JvmOverloads
@@ -76,6 +73,7 @@ class MirrorSession internal constructor(
     val controlRevision: String? = null,
     /** True only with active control and the live keyboard responder. */
     val controlKeyboard: Boolean = false,
+    val onlyDisplay: Boolean? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
   )
@@ -998,6 +996,25 @@ class MirrorSession internal constructor(
   }
 
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
+    if (inbound.kind == MirrorWireKind.SCOPED_FIELD_FOCUS) {
+      if (!home) return
+      val hint = MirrorFieldFocus.parse(inbound.payload) ?: return
+      shareMutex.withLock {
+        val lease = publishedLease ?: return
+        if (lease.owner != inbound.owner || lease.picture.window != null || lease.scope != hint.scope ||
+          hint.seq <= lease.fieldFocusSeq || !leaseCurrentLocked(lease) || controlDesktopLocked()?.fieldTap != true
+        ) return
+        lease.fieldFocusSeq = hint.seq
+        // A temporary "none" can precede the Mac's retry while accessibility settles.
+        if (hint.state == "text") {
+          val tap = lease.pendingFieldTap ?: return
+          if (!tap.committed || hint.tap != tap.token || !beforeDeadline(tap.deadline)) return
+        }
+        if (hint.state != "none") lease.pendingFieldTap = null
+        hostFocus.bridge?.receiveFieldHint(hint)
+      }
+      return
+    }
     if (inbound.kind == MirrorWireKind.HOST_SETTINGS) {
       receiveHostSettings(inbound)
       return
@@ -1009,6 +1026,7 @@ class MirrorSession internal constructor(
     shareMutex.withLock {
       if (connectEpoch != inbound.owner || foreground?.isCurrent == false) return
       if (revokedEpoch == inbound.owner) return
+      if (modes?.mirror?.fieldTap != true) publishedLease?.pendingFieldTap = null
       if (home && modes?.mirror?.controlScope != null && (pendingShare != null || runningPicture != null) &&
         !controlScopeAdmittedLocked(modes)
       ) {
@@ -1193,6 +1211,7 @@ class MirrorSession internal constructor(
       controlState = controlStateLocked(),
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
       controlKeyboard = controlKeyboardLocked(),
+      onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
       hostVersion = list.hostVersion,
     )
   }
@@ -1644,7 +1663,8 @@ class MirrorSession internal constructor(
     val keyboard = controlKeyboardLocked()
     val offer = windowOfferLocked()
     if (sources.controlState == state && sources.controlRevision == controlPresentationRevision.takeIf { state != null } &&
-      sources.controlKeyboard == keyboard && sources.windowOffer == offer
+      sources.controlKeyboard == keyboard && sources.windowOffer == offer &&
+      sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked)
     ) return
     publishSourcesLocked()
   }
@@ -1990,6 +2010,51 @@ class MirrorSession internal constructor(
     }
   }
 
+  private fun onlyDisplayLocked(lease: MirrorControlLease): Boolean? {
+    if (lease.display != VIRTUAL_DISPLAY_ID || lease.picture.window != null ||
+      windowList?.viewerModes?.generation != lease.generation || !leaseCurrentLocked(lease)
+    ) return null
+    return controlDesktopLocked()?.onlyDisplay
+  }
+
+  internal suspend fun setOnlyDisplay(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, revision: String, enabled: Boolean,
+  ) {
+    val caller = coroutineContext[Job]
+    val sent = CompletableDeferred<Unit>()
+    shareMutex.withLock {
+      coroutineContext.ensureActive()
+      val route = RouteShare(owner, focus)
+      requireRouteShareLocked(route)
+      requireSelectedHomeLocked()
+      requireControlRevisionLocked(revision)
+      requireControlFocusLocked(focus)
+      val lease = publishedLease ?: throw error("notOffered")
+      val observed = onlyDisplayLocked(lease) ?: throw error("notOffered")
+      if (lease.focus !== focus || controlWrites >= MAX_CONTROL_WRITES) throw error("notOffered")
+      val payload = JSONObject().put("generation", lease.generation).put("mode", "mirror")
+        .put("display", lease.display).put("scope", lease.scope).put("onlyDisplay", enabled)
+        .toString().toByteArray(Charsets.UTF_8)
+      lease.pendingFieldTap = null
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.VIEWER_MODE_REQUEST, payload, route = route,
+        authorize = {
+          caller?.isActive != false && controlPresentationRevision == revision &&
+            controlRevisionFocus === focus && onlyDisplayLocked(lease) == observed
+        },
+        onSkipped = { sent.completeExceptionally(error("superseded")) },
+        onFailure = { sent.completeExceptionally(error("notOffered")) },
+        onFinished = {
+          controlWrites -= 1
+          sent.complete(Unit)
+        },
+      )
+      if (!queued) throw error("notOffered")
+      controlWrites += 1
+    }
+    sent.await()
+  }
+
   internal suspend fun setControlKeyboardRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, visible: Boolean, revision: String,
   ) {
@@ -2006,6 +2071,7 @@ class MirrorSession internal constructor(
       } else if (lease.picture.window == null) {
         throw error("notOffered")
       }
+      lease.pendingFieldTap = null
       if (!visible) {
         // Bind the manual Hide before the view drops the keyboard lifetime, so
         // it names the editor that was focused when the person hid it.
@@ -2190,6 +2256,7 @@ class MirrorSession internal constructor(
    * reached the wire is released exactly once under the lease that pressed it.
    */
   private fun fenceInputLocked() {
+    publishedLease?.pendingFieldTap = null
     val owed = inputFence.modeChanged()
     if (owed.isEmpty()) return
     val at = lastPointerPoint
@@ -2248,6 +2315,7 @@ class MirrorSession internal constructor(
    */
   internal fun controlKeyboardHidden() {
     val resigned = controlKeyboardVisible
+    if (resigned) publishedLease?.pendingFieldTap = null
     controlKeyboardVisible = false
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
@@ -2436,9 +2504,17 @@ class MirrorSession internal constructor(
   // MARK: - Authorized input (kind 8, stamped with the live control scope)
 
   /** Main thread only. A move coalesces while one is in flight; press edges never drop. */
-  internal fun sendControlPointer(action: String, fraction: MirrorGeometry.Point, lease: MirrorControlLease) {
+  internal fun sendControlPointer(
+    action: String, fraction: MirrorGeometry.Point, lease: MirrorControlLease, tap: Boolean = false,
+  ) {
+    val pending = if (tap && action == "leftUp" && lease.picture.window == null && publishedLease === lease &&
+      windowList?.viewerModes?.mirror?.fieldTap == true
+    ) {
+      MirrorControlLease.FieldTap(UUID.randomUUID().toString(), nanoTime() + FIELD_TAP_NANOS)
+    } else null
+    lease.pendingFieldTap = pending
     submitControlEvent(
-      MirrorControlEvent.Pointer(action, fraction.x, fraction.y), lease,
+      MirrorControlEvent.Pointer(action, fraction.x, fraction.y, pending?.token), lease,
       release = action == "leftUp" || action == "rightUp",
     )
   }
@@ -2645,6 +2721,9 @@ class MirrorSession internal constructor(
             } else {
               if (committing) {
                 inputFence.delivered(fenceTicket)
+                if (pointer?.fieldTap != null) {
+                  lease.pendingFieldTap?.takeIf { it.token == pointer.fieldTap }?.committed = true
+                }
                 if (event is MirrorControlEvent.Key) {
                   if (event.down) lease.heldKeys.add(event.hidUsage) else lease.heldKeys.remove(event.hidUsage)
                 }
@@ -3675,6 +3754,7 @@ class MirrorSession internal constructor(
   private companion object {
     const val DEADLINE_NANOS = 10_000_000_000L
     const val WINDOW_DEADLINE_NANOS = 65_000_000_000L
+    const val FIELD_TAP_NANOS = 1_000_000_000L
     const val CONTROL_DEADLINE_NANOS = 65_000_000_000L
     const val SETTINGS_DEADLINE_NANOS = 15_000_000_000L
     const val MAX_CONTROL_WRITES = 16
@@ -3712,6 +3792,11 @@ internal class MirrorControlLease(
   /** Decoder readiness at arming; a loss makes every delayed event stale. */
   val readiness: Long,
 ) {
+  class FieldTap(val token: String, val deadline: Long) {
+    var committed = false
+  }
+  @Volatile var pendingFieldTap: FieldTap? = null
+  var fieldFocusSeq = 0L
   val heldKeys = mutableSetOf<Int>()
   var heldEdges = 0
   val owesRelease get() = heldEdges != 0 || heldKeys.isNotEmpty()

@@ -95,7 +95,9 @@ internal data class MirrorControlStop(val generation: String, val display: Strin
  * key codes are USB HID usages, never Android or Mac virtual key codes.
  */
 internal sealed interface MirrorControlEvent {
-  data class Pointer(val action: String, val x: Double, val y: Double) : MirrorControlEvent
+  data class Pointer(
+    val action: String, val x: Double, val y: Double, val fieldTap: String? = null,
+  ) : MirrorControlEvent
   data class Scroll(val x: Double, val y: Double, val dx: Double, val dy: Double) : MirrorControlEvent
   data class Text(val value: String) : MirrorControlEvent
   data class Key(val hidUsage: Int, val down: Boolean, val modifiers: Long) : MirrorControlEvent
@@ -107,7 +109,12 @@ internal sealed interface MirrorControlEvent {
       is Pointer -> {
         require(action in POINTER_ACTIONS)
         require(isFrameFraction(x) && isFrameFraction(y))
-        json.put("pointer", JSONObject().put("_0", action).put("x", x).put("y", y))
+        val pointer = JSONObject().put("_0", action).put("x", x).put("y", y)
+        if (fieldTap != null) {
+          require(action == "leftUp" && MirrorMirrorGrant.isDisplayID(fieldTap))
+          pointer.put("fieldTap", fieldTap).put("fieldTapScope", scope)
+        }
+        json.put("pointer", pointer)
       }
       is Scroll -> {
         require(isFrameFraction(x) && isFrameFraction(y))

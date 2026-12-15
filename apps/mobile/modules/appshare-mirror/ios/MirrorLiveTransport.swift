@@ -471,6 +471,7 @@ private final class MirrorLiveSocket: MirrorLink {
       switch bytes[0] {
       case 1: cap = 32 << 20
       case 32: cap = 12 << 20
+      case 207: cap = 512
       case 209: cap = 45 + (64 << 10)
       case 210: cap = 37 + 4096 // MacTerminal.Frame header plus its maximum chunk
       default: cap = 4 << 20

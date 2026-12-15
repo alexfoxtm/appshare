@@ -112,6 +112,8 @@ export type Sources = {
     offered: boolean;
     displays: Display[];
     currentDisplayId?: string;
+    /** The Mac's confirmed setting for the virtual display. Absent when unavailable. */
+    onlyDisplay?: boolean;
     canControl: boolean;
     /**
      * The Mac's control consent for the shown display. Absent when the host

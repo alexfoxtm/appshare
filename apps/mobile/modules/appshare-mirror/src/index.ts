@@ -139,6 +139,12 @@ export type AppShareMirrorModule = {
    * returns; a stale revision is rejected instead of stopping a successor.
    */
   stopRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
+  setOnlyDisplay: (
+    owner: string,
+    focusID: string,
+    revision: string,
+    enabled: boolean,
+  ) => Promise<void>;
   /** Show or hide the native keyboard while the exact grant is active. */
   setRouteKeyboard: (
     owner: string,
@@ -317,6 +323,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("requestRouteControl", [owner, focus, revision]),
     stopRouteControl: (owner, focus, revision) =>
       invoke("stopRouteControl", [owner, focus, revision]),
+    setOnlyDisplay: (owner, focusID, revision, enabled) =>
+      invoke("setOnlyDisplay", [owner, focusID, revision, enabled]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
     sendRouteKey: (owner, focus, hidUsage, modifiers, revision) =>

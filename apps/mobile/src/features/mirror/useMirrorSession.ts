@@ -66,6 +66,8 @@ export type MirrorSessionSnapshot = {
   readonly unavailableNotice: string | null;
 };
 
+const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+
 /** The empty snapshot matches the contract shape (§4.3, incl. canControl). */
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },
@@ -372,12 +374,13 @@ function isControlState(value: unknown): value is ControlState {
   return value === "available" || value === "pending" || value === "active";
 }
 
-/** The same publication with any control consent, revision and keyboard removed. */
+/** Strip control consent and all state scoped to the grant. */
 function withoutControlConsent(sources: Sources): Sources {
   if (
     sources.screen.controlState === undefined &&
     sources.screen.controlRevision === undefined &&
-    sources.screen.controlKeyboard === undefined
+    sources.screen.controlKeyboard === undefined &&
+    sources.screen.onlyDisplay === undefined
   ) {
     return sources;
   }
@@ -388,6 +391,7 @@ function withoutControlConsent(sources: Sources): Sources {
       controlState: undefined,
       controlRevision: undefined,
       controlKeyboard: undefined,
+      onlyDisplay: undefined,
     },
   };
 }
@@ -570,6 +574,7 @@ export function useMirrorSession(
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
+  const onlyDisplayOpRef = useRef(0);
   /** The one keyboard call in flight, readable without a stale render. */
   const keyboardInFlightRef = useRef<number | null>(null);
   /** Fences quality settlements: a connection change retires the old change. */
@@ -597,6 +602,7 @@ export function useMirrorSession(
 
   const retireControl = useCallback(() => {
     controlAttemptRef.current = null;
+    onlyDisplayOpRef.current += 1;
     keyboardInFlightRef.current = null;
     keyboardOpRef.current += 1;
     // Retire the input-mode snapshot and any answer still in flight: the
@@ -976,6 +982,18 @@ export function useMirrorSession(
     const acceptSources = (incoming: Sources) => {
       // Check the original projection before discarding any malformed window data.
       let sources = consentLive(incoming) ? incoming : withoutControlConsent(incoming);
+      const share = shareStateRef.current;
+      if (
+        sources.screen.onlyDisplay !== undefined &&
+        (typeof sources.screen.onlyDisplay !== "boolean" ||
+          sources.screen.controlState !== "active" ||
+          sources.screen.currentDisplayId !== virtualDisplayId ||
+          share?.phase !== "sharing" ||
+          share.target !== "screen" ||
+          share.displayId !== virtualDisplayId)
+      ) {
+        sources = { ...sources, screen: { ...sources.screen, onlyDisplay: undefined } };
+      }
       if (
         sources.window.devicePicker !== undefined &&
         (sources.window.devicePicker !== true ||
@@ -2327,6 +2345,35 @@ export function useMirrorSession(
     controlStopping: controlAttemptRef.current?.kind === "stop",
   });
 
+  const setOnlyDisplay = async (enabled: boolean): Promise<string | null> => {
+    const presentation = controlPresentation;
+    if (
+      controlPhase !== "active" ||
+      presentation?.consent !== "active" ||
+      presentation.displayId !== virtualDisplayId ||
+      typeof presentation.sources.screen.onlyDisplay !== "boolean" ||
+      typeof enabled !== "boolean"
+    )
+      return null;
+    const current = () =>
+      controlAttemptRef.current?.kind !== "stop" &&
+      sourcesRef.current === presentation.sources &&
+      isControlTargetCurrent(presentation, false);
+    if (!current()) return null;
+    const op = ++onlyDisplayOpRef.current;
+    try {
+      await getAppShareMirror().setOnlyDisplay(
+        presentation.owner,
+        presentation.focus,
+        presentation.revision,
+        enabled,
+      );
+      return null;
+    } catch (value) {
+      return op === onlyDisplayOpRef.current && current() ? toMessage(value) : null;
+    }
+  };
+
   const selectDisplay = async (
     displayId: string | undefined,
     label: string | undefined,
@@ -2435,6 +2482,7 @@ export function useMirrorSession(
     getWindowEpoch,
     shareRoute,
     selectDisplay,
+    setOnlyDisplay,
     requestWindowChoices,
     stopAndDisconnect,
     generation: genRef.current,

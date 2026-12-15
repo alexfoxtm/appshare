@@ -283,12 +283,12 @@ extension MirrorViewerModeRequest {
 @MainActor
 final class MirrorControlStroke {
   let lease: MirrorControlLease
-  private let write: (MirrorInput) -> Void
+  private let write: (MirrorInput, Bool) -> Void
   private let finish: () -> Void
   private(set) var isOpen = true
 
   init(
-    lease: MirrorControlLease, write: @escaping (MirrorInput) -> Void,
+    lease: MirrorControlLease, write: @escaping (MirrorInput, Bool) -> Void,
     finish: @escaping () -> Void
   ) {
     self.lease = lease
@@ -296,9 +296,9 @@ final class MirrorControlStroke {
     self.finish = finish
   }
 
-  func send(_ event: MirrorInput) {
+  func send(_ event: MirrorInput, tapRelease: Bool = false) {
     guard isOpen else { return }
-    write(event)
+    write(event, tapRelease)
   }
 
   func end() {

@@ -174,6 +174,12 @@ class AppShareMirrorModule : Module() {
       session.stopControlRoute(token, focus, revision)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("setOnlyDisplay").Coroutine { token: String, focusId: String, revision: String, enabled: Boolean ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.setOnlyDisplay(token, focus, revision, enabled)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("setRouteKeyboard").Coroutine { token: String, focusId: String, visible: Boolean, revision: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
@@ -619,6 +625,7 @@ class AppShareMirrorModule : Module() {
         sources.controlRevision?.let { revision -> put("controlRevision", revision) }
       }
       put("controlKeyboard", sources.controlKeyboard)
+      sources.onlyDisplay?.let { put("onlyDisplay", it) }
       sources.displayId?.let { put("currentDisplayId", it) }
     }
     return buildMap {

@@ -63,6 +63,8 @@ function windowChoicePendingLabel(choice: Pick<WindowChoice, "app" | "title" | "
 }
 
 export function MirrorDisplayPopover(props: {
+  readonly onlyDisplay?: boolean | undefined;
+  readonly onOnlyDisplay?: (enabled: boolean) => Promise<void>;
   readonly picker: "screens" | "windows";
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
@@ -113,6 +115,8 @@ export function MirrorDisplayPopover(props: {
   const screensOnly = props.picker === "screens";
   const lastUsed = gt`Last used`;
   const windowOffered = !screensOnly && props.sources.window.offered;
+  const changingLayout = useRef(false);
+  const [changing, setChanging] = useState(false);
   const [chooserOpen, setChooserOpen] = useState(false);
   /** Focus returns here, not to the stage, when the chooser closes. */
   const shareWindowRowRef = useRef<ElementRef<typeof Pressable>>(null);
@@ -297,6 +301,7 @@ export function MirrorDisplayPopover(props: {
     }
     props.onShareWindowChoice({ offerId, choiceId });
   };
+  const matchedId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
   const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && screen.currentDisplayId === undefined;
@@ -326,15 +331,22 @@ export function MirrorDisplayPopover(props: {
                 if (!displayNames.has(label)) remaining--;
               }
             }
+            const matched = display.id === matchedId;
+            const number = matched
+              ? undefined
+              : (/\((\d{1,2})\)$/.exec(label)?.[1] ?? /^(\d{1,2})\. /.exec(label)?.[1]);
             return (
               <PickerRow
                 key={display.id}
-                icon="desktopcomputer"
-                text={label}
+                icon={matched ? "iphone" : "desktopcomputer"}
+                displayNumber={number}
+                text={
+                  number ? label.replace(/ \(\d{1,2}\)$/, "").replace(/^\d{1,2}\. /, "") : label
+                }
                 label={`${label}${selected ? ", selected" : ""}`}
                 selected={selected}
                 detail={selected && props.currentDisplayId === undefined ? lastUsed : undefined}
-                disabled={props.disabled}
+                disabled={props.disabled || changing}
                 onPress={() => props.onShareScreen(display.id, label)}
               />
             );
@@ -380,7 +392,34 @@ export function MirrorDisplayPopover(props: {
             <AppText className="px-3 py-2 text-sm text-white/75">{props.unavailableNotice}</AppText>
           ) : screensOnly ? (
             screenRows.length > 0 ? (
-              screenRows
+              <>
+                {screenRows}
+                {props.currentDisplayId === matchedId &&
+                props.onlyDisplay !== undefined &&
+                props.onOnlyDisplay ? (
+                  <View className="mt-1 border-t border-white/10 pt-1">
+                    <PickerRow
+                      icon={props.onlyDisplay ? "arrow.uturn.backward" : "macwindow"}
+                      text={props.onlyDisplay ? gt`Restore Mac windows` : gt`Use only this display`}
+                      detail={
+                        props.onlyDisplay
+                          ? gt`Return windows to their original displays.`
+                          : gt`Move Mac windows here until you disconnect or use your Mac.`
+                      }
+                      disabled={props.disabled || changing}
+                      onPress={() => {
+                        if (changingLayout.current || !props.onOnlyDisplay) return;
+                        changingLayout.current = true;
+                        setChanging(true);
+                        void props.onOnlyDisplay(!props.onlyDisplay).finally(() => {
+                          changingLayout.current = false;
+                          setChanging(false);
+                        });
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
             ) : (
               <AppText className="px-3 py-2 text-sm text-white/75">
                 {gt`No screens are offered right now.`}
@@ -493,6 +532,7 @@ export function MirrorDisplayPopover(props: {
  */
 function PickerRow(props: {
   readonly icon: AppSymbolName;
+  readonly displayNumber?: string | undefined;
   readonly text: string;
   readonly detail?: string;
   readonly label?: string;
@@ -509,7 +549,24 @@ function PickerRow(props: {
   ].join(" ");
   const body = (
     <>
-      <SymbolView name={props.icon} size={18} tintColorClassName="accent-white/75" />
+      {props.displayNumber ? (
+        <View accessible={false} className="w-6 items-center">
+          <View className="h-[17px] w-6 items-center justify-center rounded-[4px] border-[1.5px] border-white/75">
+            <AppText
+              allowFontScaling={false}
+              className="text-[11px] leading-[13px] font-t3-medium text-white"
+            >
+              {props.displayNumber}
+            </AppText>
+          </View>
+          <View className="h-[2px] w-[3px] bg-white/75" />
+          <View className="h-[1.5px] w-3 rounded-full bg-white/75" />
+        </View>
+      ) : (
+        <View className="w-6 items-center">
+          <SymbolView name={props.icon} size={18} tintColorClassName="accent-white/75" />
+        </View>
+      )}
       <View className="min-w-0 flex-1">
         <AppText
           numberOfLines={props.icon === "macwindow" ? 2 : 1}

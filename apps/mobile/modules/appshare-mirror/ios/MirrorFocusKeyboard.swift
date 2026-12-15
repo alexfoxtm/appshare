@@ -84,6 +84,17 @@ enum MirrorFocusMessageDecoder {
 /// action or permission change can alter the keyboard, so a host that never
 /// sends focus metadata keeps today's behavior.
 final class MirrorFocusKeyboard {
+  private struct FieldHint: Decodable {
+    enum State: String, Decodable { case text, secure, none }
+    let scope: String
+    let seq: Int64
+    let state: State
+    let fieldTap: String?
+  }
+
+  private var latestTap: (token: String, deadline: ContinuousClock.Instant, committed: Bool)?
+  private var lastHintSequence: Int64 = 0
+
   /// The permission seam: true only while the exact scope holds an armed
   /// control grant and the app is active. Read live for every event.
   private final class Permission: MirrorFocusPermission {
@@ -128,6 +139,40 @@ final class MirrorFocusKeyboard {
     if !retired { isEngaged = true }
   }
 
+  func prepareTap() -> String? {
+    guard isEngaged, !retired else { return nil }
+    let token = UUID().uuidString.lowercased()
+    latestTap = (token, .now + .seconds(1), false)
+    return token
+  }
+
+  func commitTap(_ token: String) {
+    if latestTap?.token == token { latestTap?.committed = true }
+  }
+
+  func forgetTap() {
+    latestTap = nil
+  }
+
+  /// Kind 207 names the control scope. Only the text reply to this lease's
+  /// latest committed tap can show the keyboard. A tap token is not an editor ID.
+  func receiveFieldHint(_ payload: Data, controlScope: String) {
+    guard isEngaged, !retired, let scope, payload.count <= 512,
+      let hint = try? JSONDecoder().decode(FieldHint.self, from: payload),
+      hint.scope == controlScope, hint.seq > lastHintSequence
+    else { return }
+    lastHintSequence = hint.seq
+    if hint.state == .text {
+      guard let tap = latestTap, tap.committed, tap.token == hint.fieldTap, .now < tap.deadline
+      else { return }
+    }
+    // The host may send none while its post-tap accessibility lookup retries.
+    if hint.state != .none { forgetTap() }
+    apply(adapter.receive(MirrorFocusEvent(
+      scope: scope, sequence: UInt64(hint.seq), editor: nil,
+      kind: hint.state == .text ? .editable : .notEditable)))
+  }
+
   /// Mount one authorized scope. A lease replacement is an unmount followed
   /// by a mount, never an in-place adopt.
   func mount(scope: MirrorFocusScope) {
@@ -156,6 +201,7 @@ final class MirrorFocusKeyboard {
   /// not executed here.
   func recordManualHide() {
     guard !retired, isEngaged else { return }
+    forgetTap()
     _ = adapter.manualHide()
   }
 
@@ -163,6 +209,7 @@ final class MirrorFocusKeyboard {
   /// keyboard; the policy records only the visibility it can confirm.
   func recordExplicitShow() {
     guard !retired, isEngaged else { return }
+    forgetTap()
     _ = adapter.explicitShow()
   }
 
@@ -170,6 +217,7 @@ final class MirrorFocusKeyboard {
   /// keyboard is already gone, so this clears the lifetime without acting.
   func recordBlur() {
     guard !retired, isEngaged else { return }
+    forgetTap()
     _ = adapter.blur()
   }
 

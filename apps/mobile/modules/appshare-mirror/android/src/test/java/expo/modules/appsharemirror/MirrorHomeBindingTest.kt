@@ -1227,17 +1227,32 @@ class MirrorHomeBindingTest {
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
       val session = viewer.session
       val sink = viewer.sink
-      val display = "22222222-2222-4222-8222-222222222222"
-      fun catalog(phase: String, generation: String) {
+      val display = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+      fun catalog(phase: String, generation: String, onlyDisplay: Boolean? = false) {
         val consent = JSONObject().put("version", 1).put("phase", phase)
         if (phase != "offered") consent.put("request", packets.waitingId)
-        val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+        val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}","fieldTap":1,""" else ""
+        val flag = onlyDisplay?.let { """"onlyDisplay":$it,""" }.orEmpty()
         peer.send(2, """
           {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
            "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
-           "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
-           "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+           "mirror":{"display":"$display","displays":[{"id":"$display","name":"Match"}],
+           "pictureScope":"${packets.scope}","canControl":true,${scope}${flag}"controlConsent":$consent}}}
         """.toByteArray())
+      }
+      suspend fun tap(lease: MirrorControlLease): String {
+        val point = MirrorGeometry.Point(0.5, 0.5)
+        session.sendControlPointer("leftDown", point, lease)
+        session.sendControlPointer("leftUp", point, lease, tap = true)
+        val down = withContext(Dispatchers.IO) { peer.read(8) }.getJSONObject("pointer")
+        assertFalse(down.has("fieldTap") || down.has("fieldTapScope"))
+        val up = withContext(Dispatchers.IO) { peer.read(8) }.getJSONObject("pointer")
+        assertEquals(lease.scope, up.getString("fieldTapScope"))
+        return up.getString("fieldTap")
+      }
+      fun hint(seq: Int, state: String, token: String? = null, scope: String = packets.choiceId) {
+        val body = JSONObject().put("scope", scope).put("seq", seq).put("state", state).put("fieldTap", token)
+        peer.send(207, body.toString().toByteArray())
       }
       suspend fun render(width: Double) {
         peer.send(1, byteArrayOf(1))
@@ -1268,6 +1283,7 @@ class MirrorHomeBindingTest {
         render(1280.0)
         start.await()
         confirm()
+        assertNull(session.sources.onlyDisplay)
         session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
         val ask = withContext(Dispatchers.IO) { peer.read(216) }
         assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
@@ -1276,6 +1292,27 @@ class MirrorHomeBindingTest {
         render(1280.0)
         settle()
         val initial = requireNotNull(session.controlLease)
+        val revision = requireNotNull(session.sources.controlRevision)
+        expectError("superseded") { session.setOnlyDisplay(viewer.owner, viewer.focus, packets.scope, true) }
+        for (enabled in listOf(true, false)) {
+          assertEquals(!enabled, session.sources.onlyDisplay)
+          session.setOnlyDisplay(viewer.owner, viewer.focus, revision, enabled)
+          val request = withContext(Dispatchers.IO) { peer.read(216) }
+          assertPacket(
+            """{"generation":"${packets.fresh}","mode":"mirror","display":"$display","scope":"${initial.scope}","onlyDisplay":$enabled}""",
+            request,
+          )
+          assertTrue(request.toString().toByteArray().size <= 256)
+          assertEquals(!enabled, session.sources.onlyDisplay)
+          catalog("granted", packets.fresh, onlyDisplay = enabled)
+          render(1280.0)
+          assertEquals(enabled, session.sources.onlyDisplay)
+        }
+        catalog("granted", packets.fresh, onlyDisplay = null)
+        render(1280.0)
+        assertNull(session.sources.onlyDisplay)
+        expectError("notOffered") { session.setOnlyDisplay(viewer.owner, viewer.focus, revision, true) }
+        val retiredTap = tap(initial)
         viewer.notice = CompletableDeferred()
         sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
         assertNull(session.controlLease)
@@ -1287,6 +1324,28 @@ class MirrorHomeBindingTest {
         val renewed = requireNotNull(session.controlLease)
         assertTrue(initial !== renewed)
         assertEquals(initial.scope, renewed.scope)
+        hint(1, "text", retiredTap)
+        hint(2, "text")
+        val expired = tap(renewed)
+        viewer.now.addAndGet(1_000_000_000L)
+        hint(3, "text", expired)
+        val secure = tap(renewed)
+        hint(4, "secure")
+        hint(5, "text", secure)
+        render(1920.0)
+        assertTrue(viewer.keyboard.tryReceive().isFailure)
+        val token = tap(renewed)
+        hint(6, "text", token, scope = packets.scope)
+        hint(6, "none")
+        hint(5, "text", token)
+        render(1920.0)
+        assertTrue(viewer.keyboard.tryReceive().isFailure)
+        hint(7, "text", token)
+        assertTrue(viewer.keyboard.receive())
+        session.controlKeyboardHidden()
+        hint(8, "text", token)
+        render(1920.0)
+        assertTrue(viewer.keyboard.tryReceive().isFailure)
         session.sendControlText("old", initial)
         session.sendControlText("fresh", renewed)
         val input = withContext(Dispatchers.IO) { peer.read(8) }

@@ -190,14 +190,17 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   }
 }
 
-function floatingDuoAnchors(panel: MirrorRect, inputMode: boolean) {
+function floatingDuoAnchors(panel: MirrorRect, inputMode: boolean, side: boolean) {
   const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
-  const button = (index: number) => ({
-    x: panel.x + panel.height + 3 * DUO_RAIL_GAP + index * step,
-    y: panel.y + DUO_RAIL_GAP,
-    width: DUO_RAIL_BUTTON_SIZE,
-    height: DUO_RAIL_BUTTON_SIZE,
-  });
+  const button = (index: number) => {
+    const offset = DUO_RAIL_BUTTON_SIZE + 5 * DUO_RAIL_GAP + index * step;
+    return {
+      x: panel.x + (side ? DUO_RAIL_GAP : offset),
+      y: panel.y + (side ? offset : DUO_RAIL_GAP),
+      width: DUO_RAIL_BUTTON_SIZE,
+      height: DUO_RAIL_BUTTON_SIZE,
+    };
+  };
   const helpIndex = inputMode ? 2 : 1;
   return { display: button(0), help: button(helpIndex), overflow: button(helpIndex + 1) };
 }
@@ -574,11 +577,29 @@ export function MirrorStage(props: {
   };
   // The unfolded landscape window can still report a compact size class.
   // Keep the reserved rail until the whole toolbar and its menus have a clear pane.
-  const toolbarWidth = floatingDuoWidth(duoButtons);
+  const [dockRight, setDockRight] = useState(false);
   const toolbarHeight = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
+  const dockLength = floatingDuoWidth({ ...duoButtons, handle: true });
+  const lane = reservedChrome.duoRailLayout;
+  // Use the same confirmed hit lane as the edge rail, without reserving its
+  // column in the picture. An obstructed right edge leaves the bottom usable.
+  const sidePanel =
+    lane !== null &&
+    !lane.fallback &&
+    lane.first.height > 0 &&
+    lane.viewport.height >= dockLength + 16 &&
+    width - insets.left - insets.right >= dockLength + 24
+      ? {
+          x: lane.centerX - toolbarHeight / 2,
+          y: lane.viewport.y + 8,
+          width: toolbarHeight,
+          height: dockLength,
+        }
+      : null;
+  const toolbarWidth = sidePanel !== null ? dockLength : floatingDuoWidth(duoButtons);
   const toolbarY =
     height - Math.max(insets.bottom + 8, metrics?.bottomBarInset ?? 0) - toolbarHeight;
-  const floatingPanel =
+  const bottomPanel =
     duoPhone &&
     showPicture &&
     mountPicture &&
@@ -612,11 +633,13 @@ export function MirrorStage(props: {
           height: toolbarHeight,
         }
       : null;
+  const floatingSide = bottomPanel !== null && dockRight && sidePanel !== null;
+  const floatingPanel = floatingSide ? sidePanel : bottomPanel;
   const railChrome =
     floatingPanel !== null && reservedChrome.duoRailLayout !== null
       ? {
           ...reservedChrome,
-          duoRail: null,
+          duoRail: floatingSide ? sidePanel : null,
           duoRailItems: null,
           duoRailLayout: { ...reservedChrome.duoRailLayout, panel: floatingPanel },
           content: { x: 0, y: 0, width, height },
@@ -666,7 +689,7 @@ export function MirrorStage(props: {
   const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
     floatingPanel !== null
-      ? floatingDuoAnchors(floatingPanel, duoButtons.inputMode)
+      ? floatingDuoAnchors(floatingPanel, duoButtons.inputMode, floatingSide)
       : railChrome.duoRailLayout !== null
         ? duoRailSlots(
             railChrome.duoRailLayout,
@@ -723,7 +746,9 @@ export function MirrorStage(props: {
   // The rail's own edge is the one exclusion for menus too: with a wider
   // native band than the safe inset, the right bound is the panel's left
   // edge; off the Duo it stays the safe inset. Counted once.
-  const railEdge = railChrome.duoRail !== null ? railChrome.duoRail.x : width - insets.right;
+  const railEdge = floatingSide
+    ? Math.min(sidePanel.x, width - insets.right)
+    : (railChrome.duoRail?.x ?? width - insets.right);
   const railViewport = railChrome.duoRailItems;
   // A rail-anchored menu stays on the rail's side of a vertical crease; the
   // layout's own popover area wins everywhere else (book half, tabletop deck).
@@ -742,7 +767,7 @@ export function MirrorStage(props: {
   // Anchored menus never extend behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
-    floatingPanel?.y ?? height,
+    floatingSide ? height : (bottomPanel?.y ?? height),
     railViewport !== null ? railViewport.y + railViewport.height : height - insets.bottom,
     railChrome.keysStrip !== null
       ? railChrome.keysStrip.y - 8
@@ -770,7 +795,7 @@ export function MirrorStage(props: {
       ? deriveMirrorMenuRect({
           safeArea: insets,
           anchor: overflowAnchor,
-          railX: railChrome.duoRail.x,
+          railX: railEdge,
           bottom: chromeBottom,
           bounds: foldPane,
         })
@@ -1480,6 +1505,16 @@ export function MirrorStage(props: {
       const left = Math.max(slot.x + margin, Math.min(start, slot.x + slot.width - margin - width));
       return { left, width };
     };
+    if (floatingSide) {
+      const top = Math.min(pickerAnchor.y, chromeBottom - 248);
+      return {
+        position: "absolute",
+        top,
+        left: railEdge - 8 - 288,
+        width: 288,
+        maxHeight: chromeBottom - top - 8,
+      };
+    }
     if (deckDocked && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the rail when
       // the deck holds it, beside the rail on a wide short deck, or in
@@ -1535,7 +1570,18 @@ export function MirrorStage(props: {
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, deckDocked, height, popoverSlot, picker, pickerAnchor, barInset]);
+  }, [
+    layout,
+    deckDocked,
+    height,
+    popoverSlot,
+    picker,
+    pickerAnchor,
+    barInset,
+    floatingSide,
+    chromeBottom,
+    railEdge,
+  ]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
@@ -1643,6 +1689,10 @@ export function MirrorStage(props: {
               <MirrorDuoRail
                 layout={railChrome.duoRailLayout}
                 floating={floatingPanel !== null}
+                floatingSide={floatingSide}
+                {...(floatingPanel !== null && sidePanel !== null
+                  ? { onDockChange: setDockRight }
+                  : {})}
                 displayButtonRef={displayRef}
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}
@@ -1717,7 +1767,7 @@ export function MirrorStage(props: {
             anchor={helpAnchor}
             mode={inputModeControl?.mode ?? "directTouch"}
             window={{ width, height }}
-            safeArea={insets}
+            safeArea={floatingSide ? { ...insets, right: width - railEdge } : insets}
             bottomBound={chromeBottom}
             imeVisible={keyboardVisible}
             onDismissIme={dismissIme}
@@ -1923,6 +1973,28 @@ export function MirrorStage(props: {
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               displayNotice={bannerText}
+              onlyDisplay={
+                session.control.phase === "active" &&
+                session.share?.phase === "sharing" &&
+                session.share.target === "screen" &&
+                session.share.displayId === session.sources.screen.currentDisplayId
+                  ? session.sources.screen.onlyDisplay
+                  : undefined
+              }
+              onOnlyDisplay={async (enabled: boolean) => {
+                const current = () =>
+                  isOpeningLive() &&
+                  sessionRef.current.control.phase === "active" &&
+                  sessionRef.current.sources.screen.controlRevision ===
+                    session.sources.screen.controlRevision;
+                if (!canDispatch() || !current() || sessionRef.current.sources !== session.sources)
+                  return;
+                setNotice(null);
+                const error = await session.setOnlyDisplay(enabled);
+                if (!current()) return;
+                if (error) setNotice(error);
+                else if (held !== null) closePopover(held);
+              }}
               disabled={
                 session.acting ||
                 session.disconnecting ||

@@ -543,6 +543,9 @@ private class MirrorLiveSocket(
 
       val kind = when (first) {
         MirrorWireKind.WINDOW_LIST.value -> MirrorWireKind.WINDOW_LIST
+        MirrorWireKind.SCOPED_FIELD_FOCUS.value -> MirrorWireKind.SCOPED_FIELD_FOCUS.takeIf {
+          channel == MirrorLiveChannel.MIRROR && length <= MirrorFieldFocus.MAX_BYTES
+        }
         MirrorWireKind.GOODBYE.value -> MirrorWireKind.GOODBYE
         // Identity and settings are general metadata, never this Terminal
         // link's traffic: the dedicated host returns before sending them.

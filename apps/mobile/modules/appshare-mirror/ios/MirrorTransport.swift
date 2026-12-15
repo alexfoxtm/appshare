@@ -25,6 +25,7 @@ enum MirrorWireKind: Int {
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
+  case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
 }
@@ -280,6 +281,8 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   /// The capture's identity, stable across offer and input changes.
   var pictureScope: String?
   var automaticControl: Bool?
+  var fieldTap: Int?
+  var onlyDisplay: Bool?
   /// Mac 331: the approval state for input on this display. Absent from an
   /// older Mac, which therefore never offers control.
   var controlConsent: MirrorControlConsent?
@@ -494,7 +497,7 @@ enum MirrorInput: Encodable {
 
   private enum PointerKey: String, CodingKey {
     case action = "_0"
-    case x, y
+    case x, y, fieldTap, fieldTapScope
   }
 
   private enum ScrollKey: String, CodingKey {
@@ -510,6 +513,10 @@ enum MirrorInput: Encodable {
   }
 
   func encode(to encoder: Encoder) throws {
+    try encode(to: encoder, fieldTap: nil, scope: nil)
+  }
+
+  fileprivate func encode(to encoder: Encoder, fieldTap: String?, scope: String?) throws {
     var outer = encoder.container(keyedBy: CaseKey.self)
     switch self {
     case let .pointer(action, x, y):
@@ -517,6 +524,10 @@ enum MirrorInput: Encodable {
       try inner.encode(action, forKey: .action)
       try inner.encode(x, forKey: .x)
       try inner.encode(y, forKey: .y)
+      if action == "leftUp", let fieldTap, let scope {
+        try inner.encode(fieldTap, forKey: .fieldTap)
+        try inner.encode(scope, forKey: .fieldTapScope)
+      }
     case let .scroll(x, y, dx, dy):
       var inner = outer.nestedContainer(keyedBy: ScrollKey.self, forKey: .scroll)
       try inner.encode(x, forKey: .x)
@@ -536,10 +547,10 @@ enum MirrorInput: Encodable {
 
   /// One scoped InputEvent. The stamp is the input scope C, never a picture,
   /// request or window grant; a missing or malformed scope encodes nothing.
-  func payload(scopedWindowSwitch: String) -> Data? {
+  func payload(scopedWindowSwitch: String, fieldTap: String? = nil) -> Data? {
     guard isBounded, MirrorMirrorGrant.isNonzeroUUID(scopedWindowSwitch) else { return nil }
     return try? JSONEncoder().encode(
-      ScopedInput(event: self, scopedWindowSwitch: scopedWindowSwitch))
+      ScopedInput(event: self, scopedWindowSwitch: scopedWindowSwitch, fieldTap: fieldTap))
   }
 
   /// Defense in depth behind the view: a coordinate is a frame fraction and
@@ -562,11 +573,12 @@ enum MirrorInput: Encodable {
 private struct ScopedInput: Encodable {
   let event: MirrorInput
   let scopedWindowSwitch: String
+  let fieldTap: String?
 
   private enum CodingKeys: String, CodingKey { case scopedWindowSwitch }
 
   func encode(to encoder: Encoder) throws {
-    try event.encode(to: encoder)
+    try event.encode(to: encoder, fieldTap: fieldTap, scope: scopedWindowSwitch)
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(scopedWindowSwitch, forKey: .scopedWindowSwitch)
   }
