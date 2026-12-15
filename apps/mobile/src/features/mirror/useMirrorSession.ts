@@ -515,6 +515,13 @@ export function useMirrorSession(
   const macWindowRef = useRef<MirrorActionToken | null>(null);
   const resultRef = useRef<MirrorActionResult | null>(null);
   const teardownRef = useRef(false);
+  /**
+   * A person asked to leave. Set before any teardown await, so the close and
+   * the churn it causes never read as a failure or a recovery, and cleared
+   * only when the teardown itself fails (a genuine error still reports).
+   */
+  const leavingRef = useRef(false);
+  const [leaving, setLeaving] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState<symbol | null>(null);
   const pendingRetryRef = useRef<symbol | null>(null);
@@ -1105,6 +1112,7 @@ export function useMirrorSession(
             // Close carries no owner. Consume the edge from our live attempt only once.
             if (feedback.phase !== "failed" && feedback.phase !== "closed") {
               const failed =
+                !leavingRef.current &&
                 feedback.owner &&
                 ownerOf(previous) === feedback.owner &&
                 connection.reason !== "userDisconnected" &&
@@ -1521,7 +1529,7 @@ export function useMirrorSession(
 
   // Settlement and the picker continuation run in separate microtasks.
   const isCurrentShareResult = useCallback(
-    (result: MirrorActionResult) => resultRef.current === result && mayAct(),
+    (result: MirrorActionResult) => !leavingRef.current && resultRef.current === result && mayAct(),
     [mayAct],
   );
 
@@ -1576,6 +1584,9 @@ export function useMirrorSession(
       setActing(true);
       const finish = (result: MirrorActionResult) => {
         if (shareRef.current !== request) return null;
+        // A person leaving owns no send: a late failure must not wake a toast.
+        // A start that did land still settles as itself.
+        if (leavingRef.current && !result.ok) return null;
         if (!request.silent && isActionCurrent(token)) resultRef.current = result;
         return result;
       };
@@ -1833,13 +1844,43 @@ export function useMirrorSession(
   const stopAndDisconnect = useCallback(
     async (token = captureToken()): Promise<string | null> => {
       if (token.macId !== macId) return "The connection changed. Nothing was sent.";
+      // A leave is intentional before any await: the close and churn it causes
+      // must not read as a failure, a recovery or a late send. Only a failed
+      // teardown clears the intent, so a genuine native error still reports.
+      leavingRef.current = true;
+      setLeaving(true);
+      const forgetIntent = () => {
+        leavingRef.current = false;
+        setLeaving(false);
+      };
+      let owner = token.owner;
       const blocked = await checkOwnership(token);
-      if (blocked !== null) return blocked;
-      const { owner } = token;
-      if (owner === undefined) return "This Mac is no longer connected. Nothing was sent.";
-      if (!isActionCurrent(token) || teardownRef.current) {
-        return "The connection changed. Nothing was sent.";
+      if (blocked !== null) {
+        if (!mayAct()) {
+          forgetIntent();
+          return blocked;
+        }
+        // A retry or replacement can move the link under the confirmation.
+        // Leaving still addresses the live session, and a link that is
+        // already gone has nothing left to tear down.
+        let live: ConnectionState | null;
+        try {
+          live = await getAppShareMirror().getConnectionState();
+        } catch {
+          forgetIntent();
+          return blocked;
+        }
+        if (live !== null && live.phase !== "idle" && live.macId !== macId) {
+          forgetIntent();
+          return blocked;
+        }
+        if (live === null || live.phase === "idle" || live.phase === "closed") return null;
+        // An ownerless native retry still holds this route's attempt token.
+        owner = ownerOf(live) ?? attemptRef.current ?? owner;
       }
+      if (owner === undefined) return null;
+      // A teardown already running closes the same link this leave would.
+      if (teardownRef.current) return null;
       teardownRef.current = true;
       retireDirect();
       // A teardown owns no consent: drop the ask, stop and keyboard intent
@@ -1856,6 +1897,7 @@ export function useMirrorSession(
         await api.disconnectRoute(owner);
         return null;
       } catch (value) {
+        forgetIntent();
         return toMessage(value);
       } finally {
         teardownRef.current = false;
@@ -1865,8 +1907,8 @@ export function useMirrorSession(
     [
       captureToken,
       checkOwnership,
-      isActionCurrent,
       macId,
+      mayAct,
       retireControl,
       clearControlConsent,
       retireDirect,
@@ -2351,6 +2393,7 @@ export function useMirrorSession(
     switchingTo: shownScreen ? switchingTo : null,
     isCurrentShareResult,
     disconnecting,
+    leaving,
     reload,
     captureToken,
     getWindowEpoch,

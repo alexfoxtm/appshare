@@ -393,13 +393,15 @@ export function MirrorStage(props: {
   // A share that ended on the lock screen recovers the same way a closed one
   // does: the Mac holds no session for Retry to join until it is unlocked.
   const recovery =
-    !foreignMac && !session.displaced
+    !session.leaving && !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ?? (shareReason === "macLocked" ? "macLocked" : null))
       : null;
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
-    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
+    !session.leaving && !foreignMac && !session.displaced
+      ? describeCloseGuidance(closedReason)
+      : null;
   // A live route that still waits names the reason from the sources
   // publication the session holds — a locked or borrowed Mac, or a held
   // catalog offering nothing to watch. No publication (pre-offer getters,
@@ -412,7 +414,7 @@ export function MirrorStage(props: {
     session.share?.phase === "switching";
   // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
-  const bannerError = showChrome && session.error !== null && !errorDismissed;
+  const bannerError = showChrome && !session.leaving && session.error !== null && !errorDismissed;
   /** What the notice banner draws, if anything; its band is reserved. */
   const bannerText = notice ?? (bannerError ? session.error : null);
   const bannerHeight =
@@ -705,7 +707,7 @@ export function MirrorStage(props: {
   // line is the honest state, and a diagnosis would replace it with a cause
   // the retry is already handling.
   const problem =
-    session.loading || retrying || foreignMac || session.displaced === true
+    session.loading || retrying || foreignMac || session.displaced === true || session.leaving
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
@@ -1677,9 +1679,9 @@ export function MirrorStage(props: {
                 : closeGuidance
             }
             loading={session.loading}
-            error={showChrome ? null : session.error}
+            error={session.leaving || showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
-            closedReason={closedReasonText}
+            closedReason={session.leaving ? null : closedReasonText}
             recovery={recovery}
             topInset={insets.top}
             problem={problem}
