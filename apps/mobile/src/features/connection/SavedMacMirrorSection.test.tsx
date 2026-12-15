@@ -229,6 +229,17 @@ const mini = {
   revision: "r2",
 } as const;
 
+const INSTRUCTION = "On your Mac, open AppShare → Pair Device… No account needed.";
+
+// The section renders whatever empty action its parent supplies; the pairing
+// decision that shapes it lives in ConnectionsRouteScreen and is tested there.
+const EMPTY_ACTION = (
+  <div>
+    <button>Add Mac</button>
+    <span>{INSTRUCTION}</span>
+  </div>
+);
+
 async function setup(
   props: {
     readonly query?: string;
@@ -241,13 +252,13 @@ async function setup(
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => {
-    root.render(<SavedMacMirrorSection emptyAction={<button>Add Mac</button>} {...props} />);
+    root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...props} />);
   });
   return {
     container,
     rerender: (next: typeof props) =>
       act(async () => {
-        root.render(<SavedMacMirrorSection emptyAction={<button>Add Mac</button>} {...next} />);
+        root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...next} />);
       }),
     text: () => container.textContent ?? "",
     button: (label: string) =>
@@ -281,10 +292,20 @@ it("shows one instruction and Add Mac immediately below Saved Macs when nothing 
   // No status box and no recovery checklist ahead of the action.
   expect(section.text()).not.toContain("Setup checklist");
   expect(section.text()).not.toContain("No Macs saved on this device.");
-  expect(section.button("Add Mac")).not.toBeNull();
+  // The instruction appears exactly once.
+  expect(section.text().split(INSTRUCTION)).toHaveLength(2);
+  // Add Mac is the Saved Macs header's immediate next block, with the
+  // instruction inside it.
+  const header = [...section.container.firstElementChild!.children].find(
+    (element) => element.textContent === "Saved Macs",
+  );
+  const action = header?.nextElementSibling;
+  expect(action?.querySelector("button")?.textContent).toBe("Add Mac");
+  expect(action?.textContent).toContain(INSTRUCTION);
 
   using searching = await setup({ query: "Studio" });
   expect(searching.button("Add Mac")).toBeNull();
+  expect(searching.text()).not.toContain(INSTRUCTION);
 });
 
 it("shows the recovery checklist only when a step needs action", async () => {
@@ -299,7 +320,6 @@ it("shows the recovery checklist when pairing is unavailable on every route", as
   harness.pairing = false;
   using section = await setup();
   expect(section.text()).toContain("Setup checklist (ready, pairing:false)");
-  expect(section.button("Add Mac")).not.toBeNull();
 });
 
 (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? it.skip : it)(
@@ -310,7 +330,6 @@ it("shows the recovery checklist when pairing is unavailable on every route", as
     harness.anchor = {};
     using section = await setup();
     expect(section.text()).not.toContain("Setup checklist");
-    expect(section.button("Add Mac")).not.toBeNull();
   },
 );
 
