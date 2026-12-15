@@ -222,8 +222,8 @@ class MirrorSession internal constructor(
     val presentation: MirrorPresentation?,
     val focus: MirrorModuleLifetime.RouteFocus?,
     val revision: Long,
-    /** Decoder readiness at arming; a later loss makes the grant stale. */
-    val readiness: Long,
+    /** Advances only on a fresh render after a clean parameter-set change. */
+    var readiness: Long,
   )
 
   /**
@@ -450,8 +450,8 @@ class MirrorSession internal constructor(
   internal val controlRenderRevision: Long get() = controlRevision
 
   /** True only after the grant and a post-grant rendered frame; the view's touch switch. */
-  internal val controlInputArmed: Boolean get() = publishedLease != null
-  internal val controlLease: MirrorControlLease? get() = publishedLease
+  internal val controlInputArmed: Boolean get() = controlLease != null
+  internal val controlLease: MirrorControlLease? get() = publishedLease?.takeIf { it.readiness == currentReadiness() }
   internal val controlKeyboardWanted: Boolean get() = controlKeyboardVisible
   internal val controlInputMode: String get() = inputMode
 
@@ -1482,7 +1482,8 @@ class MirrorSession internal constructor(
         mirror?.controlScope == grant.scope && mirror?.display == grant.display &&
         modes.generation == grant.generation && mirror?.inputPaused != true &&
         modes.active == "mirror" && desktop != null && grant.presentation != null &&
-        grant.presentation === presentation && grant.readiness == currentReadiness()
+        grant.presentation === presentation && grant.picture.scope == mirror.pictureScope &&
+        (grant.readiness == currentReadiness() || canResumeDesktopLocked(grant))
       if (!live) {
         if (consent is MirrorControlConsent.Pending || consent is MirrorControlConsent.Granted ||
           grant.presentation !== presentation
@@ -1658,6 +1659,30 @@ class MirrorSession internal constructor(
     if (next == inputMode) return
     inputMode = next
     onControlInputMode?.invoke(next)
+  }
+
+  // Only a previously acknowledged approval can survive a clean change of codec parameters.
+  // A held input needs its original release or a wire Stop, never a replacement lease.
+  private fun canResumeDesktopLocked(grant: ControlGrant): Boolean {
+    val binding = pictureBinding ?: return false
+    val mirror = controlDesktopLocked() ?: return false
+    return controlAsk == null && controlWithdrawal == null && !controlRetiring &&
+      publishedLease?.owesRelease != true &&
+      grant.readiness >= binding.uninterruptedSince && grant.readiness < binding.readiness &&
+      grant.presentation === binding.presentation &&
+      grant.focus?.isCurrent == true && grant.picture == pictureGrantLocked(grant.picture.owner) &&
+      grant.generation == windowList?.viewerModes?.generation && grant.display == mirror.display &&
+      grant.scope == mirror.controlScope &&
+      grant.request == (mirror.controlConsent as? MirrorControlConsent.Granted)?.request
+  }
+
+  private fun publishDesktopLeaseLocked(grant: ControlGrant) {
+    val lease = MirrorControlLease(
+      grant.picture.owner, grant.scope, grant.revision, grant.request, grant.generation,
+      grant.display, grant.picture, grant.focus, grant.presentation, grant.readiness,
+    )
+    publishedLease = lease
+    mountFocusKeyboard(lease)
   }
 
   private fun armControlLocked(ask: ControlAsk, scope: String, generation: String) {
@@ -2192,7 +2217,10 @@ class MirrorSession internal constructor(
           } else if (!leaseCurrentLocked(lease)) {
             false
           } else {
-            if (committing) inputFence.delivered(ticket)
+            if (committing) {
+              inputFence.delivered(ticket)
+              lease.heldEdges -= 1
+            }
             true
           }
         },
@@ -2328,10 +2356,9 @@ class MirrorSession internal constructor(
   }
 
   /**
-   * The decoder displaced [displaced] (a reference loss or a configuration
-   * replacement). The decision made under that exact readiness is stale even
-   * when the codec that produced it is already gone; a decision or accepted
-   * render made under a newer one is not this late notification's to retire.
+   * Every displacement retires input. Only a clean format change can keep
+   * a previously acknowledged grant for a new lease. A delayed notification
+   * must not retire a newer decision or render.
    */
   internal fun readinessDisplaced(presentation: MirrorPresentation, displaced: Long) {
     scope.launch(Dispatchers.Main) {
@@ -2347,8 +2374,12 @@ class MirrorSession internal constructor(
           hideControlKeyboardLocked()
         }
         val askLost = controlAsk?.let { it.presentation === presentation && it.readiness == displaced }
-        val grantLost = controlGrant?.let { it.presentation === presentation && it.readiness == displaced }
-        if (askLost == true || grantLost == true) {
+        val grant = controlGrant?.takeIf { it.presentation === presentation && it.readiness <= displaced }
+        if (grant != null && canResumeDesktopLocked(grant)) {
+          publishedLease = null
+          retireFocusKeyboard()
+          hideControlKeyboardLocked()
+        } else if (askLost == true || grant != null) {
           if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
@@ -2511,7 +2542,10 @@ class MirrorSession internal constructor(
               if (!current() || !leaseCurrentLocked(lease)) {
                 false
               } else {
-                if (committing) committed += 1
+                if (committing) {
+                  committed += 1
+                  lease.heldEdges += 1
+                }
                 true
               }
             },
@@ -2523,7 +2557,11 @@ class MirrorSession internal constructor(
             MirrorWireKind.INPUT, ups[index],
             // The up follows only a committed down, under the lease that
             // pressed it: an editor retirement never strands a held key.
-            authorize = { leaseCurrentLocked(lease) && committed > pairIndex },
+            authorize = { committing ->
+              val allowed = leaseCurrentLocked(lease) && committed > pairIndex
+              if (allowed && committing) lease.heldEdges -= 1
+              allowed
+            },
             onSkipped = {
               if (committed > pairIndex && publishedLease === lease) {
                 closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
@@ -2607,6 +2645,10 @@ class MirrorSession internal constructor(
             } else {
               if (committing) {
                 inputFence.delivered(fenceTicket)
+                if (event is MirrorControlEvent.Key) {
+                  if (event.down) lease.heldKeys.add(event.hidUsage) else lease.heldKeys.remove(event.hidUsage)
+                }
+                if (press != null) lease.heldEdges += if (release) -1 else 1
                 pointer?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
               }
               true
@@ -2944,7 +2986,8 @@ class MirrorSession internal constructor(
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
     if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, route, authorize = { committing ->
+    val payload = request.payload(initialStream = !window, viewport = desiredViewport)
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route, authorize = { committing ->
       val pending = pendingShare
       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation
@@ -3335,12 +3378,7 @@ class MirrorSession internal constructor(
         controlAckRevision = Long.MAX_VALUE
         ask.timeout.cancel()
         controlAsk = null
-        val armedLease = MirrorControlLease(
-          grant.owner, armed.scope, armed.revision, armed.request, armed.generation,
-          armed.display, armed.picture, armed.focus, armed.presentation, armed.readiness,
-        )
-        publishedLease = armedLease
-        mountFocusKeyboard(armedLease)
+        publishDesktopLeaseLocked(armed)
         publishControlSourcesLocked()
       }
       if (pendingShare != null) {
@@ -3381,6 +3419,13 @@ class MirrorSession internal constructor(
         val rehost = presentation !== readyPresentation || renderedReadiness != readyReadiness
         if (rehost) markReadyLocked(presentation, renderedReadiness)
         val previousLease = publishedLease
+        if (armed != null && armed.picture == grant && armed.presentation === presentation &&
+          armed.readiness < renderedReadiness && renderedReadiness == currentReadiness() &&
+          armed.revision == renderedRevision && canResumeDesktopLocked(armed)
+        ) {
+          armed.readiness = renderedReadiness
+          publishDesktopLeaseLocked(armed)
+        }
         armWindowLeaseLocked(grant, presentation, renderedReadiness)
         if (last.second != size) {
           lastFrame = Triple(last.first, size, last.third)
@@ -3665,7 +3710,11 @@ internal class MirrorControlLease(
   val presentation: MirrorPresentation?,
   /** Decoder readiness at arming; a loss makes every delayed event stale. */
   val readiness: Long,
-)
+) {
+  val heldKeys = mutableSetOf<Int>()
+  var heldEdges = 0
+  val owesRelease get() = heldEdges != 0 || heldKeys.isNotEmpty()
+}
 
 /** Rejected promises carry a code and a line safe to show. */
 class MirrorModuleError(code: String, message: String, cause: Throwable? = null) :

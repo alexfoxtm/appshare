@@ -3980,6 +3980,74 @@ const anchoredRect = (element: HTMLElement): MirrorRect => ({
 const duoOnly = it.skipIf(isAndroid);
 
 duoOnly(
+  "floats controls over the live Duo picture until the keyboard reserves its space",
+  async () => {
+    const window = { width: 951, height: 669 };
+    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+    await using ui = await openPopover({
+      isPad: false,
+      openDisplay: false,
+      window,
+      insets,
+      metrics: {
+        ...window,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: insets,
+        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 214 }],
+      },
+    });
+    expect(chromeRect(ui.controls()!).x).toBe(867);
+    const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
+    await showPicture(ui, fit);
+    const picture = ui.container.querySelector<HTMLElement>('[role="img"]')!;
+    const frame = () => anchoredRect(picture.parentElement!);
+    const toolbar = chromeRect(ui.controls()!);
+    expect(frame()).toEqual({ x: 0, y: 0, ...window });
+    expect(toolbar.x + toolbar.width / 2).toBe(window.width / 2);
+    expect(toolbar.y + toolbar.height).toBeLessThanOrEqual(window.height - insets.bottom);
+    const expectAbove = (panel: HTMLElement) => {
+      const rect = anchoredRect(panel);
+      const bottom = panel.style.bottom
+        ? window.height - Number.parseFloat(panel.style.bottom)
+        : rect.y + rect.height;
+      expect(bottom).toBeLessThan(toolbar.y);
+      expect(rect.x).toBeGreaterThanOrEqual(insets.left);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(window.width - insets.right);
+      expect(picture.dataset.pointerEvents).toBe("none");
+    };
+    await ui.press("Open display options");
+    expectAbove(ui.card()!);
+    await ui.dismissPicker();
+    await ui.press("Gestures and help");
+    expectAbove(ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!);
+    await ui.press("Close help");
+    await ui.press("More options");
+    expectAbove(ui.menu()!);
+    native.fill.mockResolvedValue(viewport);
+    native.fit.mockResolvedValue(fit);
+    await ui.press("Fill screen");
+    await ui.press("Fit screen");
+    expect(native.fill).toHaveBeenCalledOnce();
+    expect(native.fit).toHaveBeenCalledOnce();
+    await ui.press("Window");
+    expectAbove(ui.button("Window")!);
+    await ui.dismissPicker();
+    expect(picture.dataset.pointerEvents).toBe("auto");
+
+    environment.keyboardReserved = 300;
+    await ui.rerender();
+    expect(chromeRect(ui.controls()!).x).toBe(867);
+    expect(frame().width).toBe(867);
+    environment.keyboardReserved = null;
+    await ui.rerender();
+    expect(frame()).toEqual({ x: 0, y: 0, ...window });
+    expect(captured.viewAttaches).toBe(1);
+  },
+);
+
+duoOnly(
   "951x669 with an 84 pt bar: More and Display cards stay clear of the rail lane and capsule",
   async () => {
     keyboard.visible = true;

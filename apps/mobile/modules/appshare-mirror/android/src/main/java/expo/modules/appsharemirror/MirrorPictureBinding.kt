@@ -75,6 +75,7 @@ internal class MirrorPictureBinding(
 
   /** Exact decoder/attachment readiness; a loss moves it synchronously. */
   val readiness: Long get() = (sink as? MirrorReadinessSink)?.readinessGeneration ?: 0
+  val uninterruptedSince: Long get() = (sink as? MirrorReadinessSink)?.uninterruptedSince ?: readiness
 
   private var mount: MirrorMount? = null
   @Volatile

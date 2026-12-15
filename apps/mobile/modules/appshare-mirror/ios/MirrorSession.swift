@@ -1219,15 +1219,24 @@ final class MirrorSession {
         reservedGeneration != request.generation
       else { throw MirrorModuleError.notOffered }
       if selected && runningPicture == nil { request.display = nil }
-      guard let payload = try? JSONEncoder().encode(request) else { throw MirrorModuleError.notOffered }
       if let picture = runningPicture, let modes = list.viewerModes, modes.active == "mirror",
         let mirror = modes.mirror, mirror.names(picture), request.display == mirror.display
       {
         guard pendingShare == nil, pendingRegrant == nil else { throw MirrorModuleError.notOffered }
+        let payload = try JSONEncoder().encode(request)
         reservedGeneration = request.generation
         beginRegrant(id, request: request, picture: picture, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       } else {
+        if request.control != true {
+          request.fps = desiredViewport?.fps ?? 30
+          request.maxStreamLongEdge = desiredViewport == nil ? 1280 : desiredViewport?.maxStreamLongEdge
+          if request.display == MirrorMirrorGrant.virtualDisplayID, let desiredViewport {
+            request.w = Int(desiredViewport.width.rounded())
+            request.h = Int(desiredViewport.height.rounded())
+          }
+        }
+        let payload = try JSONEncoder().encode(request)
         reservedGeneration = request.generation
         beginShare(id, request: request, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)

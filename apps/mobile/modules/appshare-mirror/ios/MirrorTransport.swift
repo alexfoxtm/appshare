@@ -285,6 +285,7 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   var controlConsent: MirrorControlConsent?
 
   static let maxDisplays = 32
+  static let virtualDisplayID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
   static let zeroUUID = "00000000-0000-0000-0000-000000000000"
 
   /// Lowercase 8-4-4-4-12 UUID, 36 ASCII bytes: the host's
@@ -334,6 +335,10 @@ struct MirrorViewerModeRequest: Encodable, Equatable {
   /// Mac 331: present only on one deliberate control ask, always `1`. An
   /// older parser ignores it and stays view-only because `control` is false.
   var mirrorControlConsent: Int?
+  var fps: Int?
+  var maxStreamLongEdge: Int?
+  var w: Int?
+  var h: Int?
 }
 
 /// Composes the kind 216 a screen share sends, or nil when this list does not

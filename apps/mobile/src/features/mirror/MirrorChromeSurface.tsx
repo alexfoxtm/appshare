@@ -1,6 +1,6 @@
 /**
  * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner
- * buttons, the Duo's 56 pt right rail and the help sheet. `deriveMirrorChrome`
+ * buttons, the Duo's floating or edge controls and the help sheet. `deriveMirrorChrome`
  * decides placement; these components only draw the rects and report presses.
  */
 
@@ -13,6 +13,7 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import {
+  DUO_RAIL_BUTTON_SIZE,
   DUO_RAIL_CLASS_NAME,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
@@ -86,7 +87,7 @@ const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
  * Neon spec §6.1: the tonal circle both grammars rest on
  * (`#222326` surfaceContainerHigh, no heavy border).
  */
-const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full bg-[#222326]`;
+const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center rounded-full`;
 
 /** Neon spec §6.1: the press shrink for the round chrome buttons. */
 const PRESS_SCALE = 0.96;
@@ -137,7 +138,10 @@ export type MirrorInputModeToggle = {
   readonly onSelect: (mode: MirrorInputMode) => void;
 };
 
-function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
+function InputModeButton(props: {
+  readonly control: MirrorInputModeToggle;
+  readonly floating?: boolean;
+}) {
   const gt = useGT();
   const trackpad = props.control.mode === "touchpad";
   return (
@@ -151,6 +155,7 @@ function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
       onPress={() => props.control.onSelect(trackpad ? "directTouch" : "touchpad")}
       disabled={props.control.disabled}
       active={trackpad}
+      floating={props.floating === true}
     />
   );
 }
@@ -167,6 +172,7 @@ function RoundButton(props: {
   /** Whether the surface it opens is showing; omitted when it opens none. */
   readonly expanded?: boolean;
   readonly destructive?: boolean;
+  readonly floating?: boolean;
 }) {
   // A press shrinks the circle to the token's 0.96 over 120 ms with an
   // ease-out, only when the platform has not asked for reduced motion: then
@@ -204,6 +210,7 @@ function RoundButton(props: {
       style={{ transform: [{ scale }] }}
       className={[
         ROUND_BUTTON,
+        props.floating ? "" : "bg-[#222326]",
         // M3 Expressive selected shape: the circle morphs to a squircle.
         props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
         // Secondary-destructive tonal rose; a press deepens it, never to red.
@@ -225,7 +232,9 @@ function RoundButton(props: {
                 ? DESTRUCTIVE_ICON_TINT
                 : props.active
                   ? "accent-primary-foreground"
-                  : CHROME_BODY_TINT
+                  : props.floating
+                    ? CHROME_TITLE_TINT
+                    : CHROME_BODY_TINT
           }
         />
       </HiddenIcon>
@@ -233,7 +242,9 @@ function RoundButton(props: {
   );
 }
 
-function DisplayButton(props: MirrorChromeActions & { readonly iconOnly: boolean }) {
+function DisplayButton(
+  props: MirrorChromeActions & { readonly iconOnly: boolean; readonly floating?: boolean },
+) {
   const gt = useGT();
   if (props.iconOnly) {
     return (
@@ -245,6 +256,7 @@ function DisplayButton(props: MirrorChromeActions & { readonly iconOnly: boolean
         onPress={props.onOpenDisplay}
         disabled={props.displayDisabled}
         expanded={props.displayOpen === true}
+        floating={props.floating === true}
       />
     );
   }
@@ -364,16 +376,43 @@ export function MirrorTopBar(
   );
 }
 
-/**
- * The Duo's edge rail: a flush, full-height panel on the right edge. Top to
- * bottom: Disconnect, Display, Direct Touch, Help, More; Keyboard is pinned
- * to the last confirmed edge while the software keyboard is up, or scrolls
- * with the rest when the viewport cannot fit it below a full target.
- */
+const FLOATING_GROUP_GAP = 2 * DUO_RAIL_GAP;
+const FLOATING_GROUP_HEIGHT = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
+
+export function floatingDuoWidth(options: {
+  readonly inputMode: boolean;
+  readonly help: boolean;
+  readonly keyboard: boolean;
+}) {
+  const middleCount = 2 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
+  const middleWidth = middleCount * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP) + DUO_RAIL_GAP;
+  return middleWidth + (options.keyboard ? 2 : 1) * (FLOATING_GROUP_HEIGHT + FLOATING_GROUP_GAP);
+}
+
+function FloatingDuoGroup(props: { readonly children: ReactNode }) {
+  return (
+    <GlassSurface
+      chrome="none"
+      tintColor="rgba(20, 21, 23, 0.68)"
+      fallbackColor="rgba(20, 21, 23, 0.76)"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: DUO_RAIL_GAP,
+        padding: DUO_RAIL_GAP,
+        borderRadius: FLOATING_GROUP_HEIGHT / 2,
+      }}
+    >
+      {props.children}
+    </GlassSurface>
+  );
+}
+
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
     /** The shared resolution: panel, viewport, scroller, first and footer. */
     readonly layout: DuoRailLayout;
+    readonly floating?: boolean;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
     /** How far the column is scrolled, so menus anchor to what is drawn. */
@@ -384,6 +423,88 @@ export function MirrorDuoRail(
   const onScrollOffset = props.onScrollOffset;
   const keyboard = props.keyboard;
   const layout = props.layout;
+  const floating = props.floating === true;
+  const keyboardButton =
+    keyboard === null ? null : (
+      <RoundButton
+        floating={floating}
+        label={
+          keyboard.keysOnly === true
+            ? gt`Close keys`
+            : keyboard.checked
+              ? gt`Hide keyboard`
+              : gt`Show keyboard`
+        }
+        icon={
+          keyboard.keysOnly === true
+            ? { ios: "xmark", android: "close" }
+            : keyboard.checked
+              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+              : { ios: "keyboard", android: "keyboard" }
+        }
+        onPress={keyboard.onToggle}
+        disabled={keyboard.disabled}
+        active={keyboard.checked}
+      />
+    );
+  const disconnectButton = (
+    <RoundButton
+      floating={floating}
+      label={gt`Disconnect`}
+      icon={{ ios: "xmark", android: "close" }}
+      onPress={props.onDisconnect}
+      destructive
+    />
+  );
+  const middleButtons = (
+    <>
+      <DisplayButton {...props} iconOnly />
+      {props.inputMode ? <InputModeButton control={props.inputMode} floating={floating} /> : null}
+      {props.helpVisible ? (
+        <RoundButton
+          floating={floating}
+          buttonRef={props.helpButtonRef}
+          label={gt`Gestures and help`}
+          icon={"questionmark.bubble"}
+          onPress={props.onHelp}
+          expanded={props.helpOpen === true}
+        />
+      ) : null}
+      <RoundButton
+        floating={floating}
+        buttonRef={props.overflowButtonRef}
+        label={gt`More options`}
+        icon={"ellipsis"}
+        onPress={props.onOverflow}
+        expanded={props.overflowOpen === true}
+      />
+    </>
+  );
+  if (floating) {
+    const { x, y, width, height } = layout.panel;
+    return (
+      <View
+        testID="mirror-chrome"
+        accessibilityRole="toolbar"
+        accessibilityLabel={gt`Mirror controls`}
+        collapsable={false}
+        style={{
+          position: "absolute",
+          left: x,
+          top: y,
+          width,
+          height,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: FLOATING_GROUP_GAP,
+        }}
+      >
+        <FloatingDuoGroup>{disconnectButton}</FloatingDuoGroup>
+        <FloatingDuoGroup>{middleButtons}</FloatingDuoGroup>
+        {keyboardButton !== null ? <FloatingDuoGroup>{keyboardButton}</FloatingDuoGroup> : null}
+      </View>
+    );
+  }
   // No confirmed interval: mount no interactive controls rather than a column
   // the resolver refused to place. The panel itself still draws.
   const hasLane = layout.first.height > 0;
@@ -406,28 +527,6 @@ export function MirrorDuoRail(
       }}
     />
   );
-  const keyboardButton =
-    keyboard === null ? null : (
-      <RoundButton
-        label={
-          keyboard.keysOnly === true
-            ? gt`Close keys`
-            : keyboard.checked
-              ? gt`Hide keyboard`
-              : gt`Show keyboard`
-        }
-        icon={
-          keyboard.keysOnly === true
-            ? { ios: "xmark", android: "close" }
-            : keyboard.checked
-              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-              : { ios: "keyboard", android: "keyboard" }
-        }
-        onPress={keyboard.onToggle}
-        disabled={keyboard.disabled}
-        active={keyboard.checked}
-      />
-    );
   return (
     <GlassSurface
       testID="mirror-chrome"
@@ -460,31 +559,9 @@ export function MirrorDuoRail(
         >
           {hasLane ? (
             <>
-              <RoundButton
-                label={gt`Disconnect`}
-                icon={{ ios: "xmark", android: "close" }}
-                onPress={props.onDisconnect}
-                destructive
-              />
+              {disconnectButton}
               {divider}
-              <DisplayButton {...props} iconOnly />
-              {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
-              {props.helpVisible ? (
-                <RoundButton
-                  buttonRef={props.helpButtonRef}
-                  label={gt`Gestures and help`}
-                  icon={"questionmark.bubble"}
-                  onPress={props.onHelp}
-                  expanded={props.helpOpen === true}
-                />
-              ) : null}
-              <RoundButton
-                buttonRef={props.overflowButtonRef}
-                label={gt`More options`}
-                icon={"ellipsis"}
-                onPress={props.onOverflow}
-                expanded={props.overflowOpen === true}
-              />
+              {middleButtons}
               {props.layout.footerInScroll && keyboardButton !== null ? (
                 <>
                   {divider}
@@ -611,7 +688,7 @@ export function MirrorDismissLayer(props: {
  * ways out that never require choosing an action.
  */
 export function MirrorMenuPanel(props: {
-  readonly rect: MirrorRect;
+  readonly rect: MirrorRect & { readonly bottom?: number };
   readonly title?: string;
   readonly onBack?: () => void;
   /** The labeled close button; drawn in the header whenever it is given. */
@@ -630,7 +707,9 @@ export function MirrorMenuPanel(props: {
       style={{
         position: "absolute",
         left: props.rect.x,
-        top: props.rect.y,
+        ...(props.rect.bottom === undefined
+          ? { top: props.rect.y }
+          : { bottom: props.rect.bottom }),
         width: props.rect.width,
         maxHeight: props.rect.height,
         elevation: 6,

@@ -1220,6 +1220,91 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
+    Peer().use { peer ->
+      val packets = windowPackets.first()
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      val sink = viewer.sink
+      val display = "22222222-2222-4222-8222-222222222222"
+      fun catalog(phase: String, generation: String) {
+        val consent = JSONObject().put("version", 1).put("phase", phase)
+        if (phase != "offered") consent.put("request", packets.waitingId)
+        val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+        peer.send(2, """
+          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+           "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
+           "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
+           "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+        """.toByteArray())
+      }
+      suspend fun render(width: Double) {
+        peer.send(1, byteArrayOf(1))
+        sink.submitted.receive()
+        val observer = requireNotNull(sink.onRendered)
+        observer.deliver(MirrorRendered(
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+        ) { true })
+      }
+      suspend fun confirm() {
+        val notice = viewer.notice.await()
+        val surface = notice.presentation
+        surface.visible = true
+        surface.focused = true
+        surface.displayedFrameId = notice.frameId
+        surface.displayedReadiness = notice.readiness
+        session.pictureDisplayed(surface, notice.frameId)
+        settle()
+      }
+      try {
+        viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+        val selection = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(1280, selection.getInt("maxStreamLongEdge"))
+        assertEquals(30, selection.getInt("fps"))
+        catalog("offered", packets.waitingId)
+        render(1280.0)
+        start.await()
+        confirm()
+        session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+        val ask = withContext(Dispatchers.IO) { peer.read(216) }
+        assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
+        catalog("pending", packets.generation)
+        catalog("granted", packets.fresh)
+        render(1280.0)
+        settle()
+        val initial = requireNotNull(session.controlLease)
+        viewer.notice = CompletableDeferred()
+        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
+        assertNull(session.controlLease)
+        settle()
+        session.sendControlText("stale", initial)
+        catalog("granted", packets.fresh)
+        render(1920.0)
+        confirm()
+        val renewed = requireNotNull(session.controlLease)
+        assertTrue(initial !== renewed)
+        assertEquals(initial.scope, renewed.scope)
+        session.sendControlText("old", initial)
+        session.sendControlText("fresh", renewed)
+        val input = withContext(Dispatchers.IO) { peer.read(8) }
+        assertEquals("fresh", input.getJSONObject("text").getString("_0"))
+        assertEquals(initial.scope, input.getString("scopedWindowSwitch"))
+        sink.uninterruptedSince = sink.readinessGeneration + 1
+        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
+        assertNull(session.controlLease)
+        val stop = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(packets.fresh, stop.getString("generation"))
+        assertFalse(stop.getBoolean("control"))
+        assertFalse(stop.has("fps") || stop.has("maxStreamLongEdge"))
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
   private suspend fun CoroutineScope.requestWindow(
     viewer: WindowViewer, peer: Peer, packets: WindowPackets, waiting: Boolean = true,
   ): Deferred<Result<Unit>> {
@@ -1521,7 +1606,11 @@ class MirrorHomeBindingTest {
     }
   }
 
-  private class TestDecoder : MirrorSink, MirrorFrameDecoder by UnavailableFrameDecoder() {
+  private class TestDecoder : MirrorSink, MirrorReadinessSink, MirrorSyncLossSink,
+    MirrorFrameDecoder by UnavailableFrameDecoder() {
+    override var readinessGeneration = 0L
+    override var uninterruptedSince = 0L
+    override var onSyncLoss: ((Long) -> Unit)? = null
     override val attachmentLedger = MirrorAttachmentLedger()
     override var onRendered: MirrorRenderObserver? = null
     override var onKeyframeRequest: (() -> Unit)? = null

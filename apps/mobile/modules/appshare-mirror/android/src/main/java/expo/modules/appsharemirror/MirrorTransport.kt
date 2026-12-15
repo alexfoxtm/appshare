@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /**
  * Wire kinds the module speaks (from `StreamMessage.Kind` on the host).
@@ -500,6 +501,8 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
   )
 }
 
+private const val VIRTUAL_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+
 /** Kind 216 `ViewerModeRequest` as the host parses it. */
 data class MirrorViewerModeRequest(
   val generation: String,
@@ -509,8 +512,16 @@ data class MirrorViewerModeRequest(
   /** The singleWindow marker: the negotiated version for a windows request. */
   val singleWindow: Int? = null,
 ) {
-  fun payload(): ByteArray {
+  fun payload(initialStream: Boolean = false, viewport: MirrorViewportMessage? = null): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
+    if (initialStream && mode == "mirror" && control != true) {
+      json.put("fps", viewport?.fps ?: 30)
+      json.put("maxStreamLongEdge", if (viewport == null) 1280 else viewport.maxStreamLongEdge)
+      if (display == VIRTUAL_DISPLAY_ID && viewport != null) {
+        json.put("w", viewport.width.roundToInt().coerceIn(1, 16384))
+        json.put("h", viewport.height.roundToInt().coerceIn(1, 16384))
+      }
+    }
     if (mode == "windows") {
       require(display == null && control == null)
       json.put("singleWindow", singleWindow ?: 1)

@@ -45,6 +45,9 @@ internal interface MirrorSyncLossSink {
 internal interface MirrorReadinessSink {
   val readinessGeneration: Long
 
+  /** First readiness after the last reference loss, share change or attachment change. */
+  val uninterruptedSince: Long get() = readinessGeneration
+
   /** Forces the next rendered frame to be reported even at an unchanged size. */
   fun requestRenderReport() {}
 }

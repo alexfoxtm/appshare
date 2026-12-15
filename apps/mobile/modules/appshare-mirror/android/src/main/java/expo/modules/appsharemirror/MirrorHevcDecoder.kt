@@ -89,6 +89,9 @@ internal class MirrorHevcDecoder(
   @Volatile
   private var readiness = 0L
   override val readinessGeneration: Long get() = readiness
+  @Volatile
+  override var uninterruptedSince = 0L
+    private set
 
   override fun requestRenderReport() {
     synchronized(lock) { owner?.renderReports?.invalidate() }
@@ -124,9 +127,8 @@ internal class MirrorHevcDecoder(
   /**
    * The reference chain was lost or the configuration was replaced and the
    * visible picture is frozen until a keyframe renders. Delivered on [main]
-   * with the displaced readiness generation; the session retires control for
-   * the exact decision made under it rather than leaving a lease over a frozen
-   * frame.
+   * with the displaced readiness generation. The session suspends input,
+   * retaining approval only across uninterrupted parameter changes.
    */
   @Volatile
   override var onSyncLoss: ((Long) -> Unit)? = null
@@ -302,7 +304,7 @@ internal class MirrorHevcDecoder(
       if (decoded.sameAs(sets)) return false
       sets = decoded
       spsSize = size
-      retireLocked(clearSets = false, completion = null)
+      retireLocked(clearSets = false, completion = null, parameterChange = true)
       if (surface != null) requestConfigureLocked()
       return true
     }
@@ -502,6 +504,7 @@ internal class MirrorHevcDecoder(
     clearSets: Boolean,
     completion: ((Boolean) -> Unit)?,
     fence: Any? = null,
+    parameterChange: Boolean = false,
   ): Boolean {
     driverTicket++
     generation++
@@ -509,6 +512,7 @@ internal class MirrorHevcDecoder(
     // Reconfiguration (share, attachment, parameter sets, failure) is a new
     // readiness generation: a render of the old codec never settles it.
     val displaced = readiness
+    if (!parameterChange) uninterruptedSince = displaced + 1
     readiness += 1
     val old = owner
     owner = null
@@ -827,6 +831,7 @@ internal class MirrorHevcDecoder(
     // before any posted notification: a queued input, rendered callback or
     // control offer sees the loss immediately. Only cleanup is deferred.
     val displaced = readiness
+    uninterruptedSince = displaced + 1
     readiness += 1
     scheduleRecoveryLocked(owner)
     // The visible picture is frozen from here until a fresh keyframe renders:

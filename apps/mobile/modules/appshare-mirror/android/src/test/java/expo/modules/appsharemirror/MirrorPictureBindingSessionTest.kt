@@ -72,6 +72,9 @@ class MirrorPictureBindingSessionTest {
       rig.binding.pictureSink.accept(packet)
       assertEquals("a pending header stays valid after the same grant settles", 2, rig.sink.submissions)
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT), link.writes)
+      val selection = link.selections.single()
+      assertEquals(1920, selection.getInt("maxStreamLongEdge"))
+      assertEquals(60, selection.getInt("fps"))
       val initial = link.viewports.single()
       assertEquals(ingress.grant.scope, initial.getString("mirrorPictureScope"))
       assertEquals(1920, initial.getInt("maxStreamLongEdge"))
@@ -669,6 +672,7 @@ class MirrorPictureBindingSessionTest {
     val attempts = mutableListOf<MirrorWireKind>()
     val writes = mutableListOf<MirrorWireKind>()
     val viewports = mutableListOf<JSONObject>()
+    val selections = mutableListOf<JSONObject>()
     /** What actually left the socket, with the writer's clock at that moment. */
     val sent = mutableListOf<Pair<MirrorWireKind, Long>>()
 
@@ -677,6 +681,7 @@ class MirrorPictureBindingSessionTest {
       hold?.await()
       if (authorize()) {
         if (kind == MirrorWireKind.VIEWPORT) viewports += JSONObject(String(requireNotNull(payload)))
+        if (kind == MirrorWireKind.VIEWER_MODE_REQUEST) selections += JSONObject(String(requireNotNull(payload)))
         writes += kind
         sent += kind to clock()
       }

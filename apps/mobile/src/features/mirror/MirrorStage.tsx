@@ -48,7 +48,7 @@ import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObser
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
-import { DUO_RAIL_BUTTON_SIZE } from "../../lib/duoRail";
+import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -94,6 +94,7 @@ import {
 } from "./mirrorLayout.ts";
 import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
 import {
+  floatingDuoWidth,
   MirrorCornerButtons,
   MirrorDismissLayer,
   MirrorDuoRail,
@@ -189,6 +190,18 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   }
 }
 
+function floatingDuoAnchors(panel: MirrorRect, inputMode: boolean) {
+  const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
+  const button = (index: number) => ({
+    x: panel.x + panel.height + 3 * DUO_RAIL_GAP + index * step,
+    y: panel.y + DUO_RAIL_GAP,
+    width: DUO_RAIL_BUTTON_SIZE,
+    height: DUO_RAIL_BUTTON_SIZE,
+  });
+  const helpIndex = inputMode ? 2 : 1;
+  return { display: button(0), help: button(helpIndex), overflow: button(helpIndex + 1) };
+}
+
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -262,11 +275,10 @@ export function MirrorStage(props: {
   /** Stage-space Android crease; null after a clear event, never stale. */
   const [androidHinge, setAndroidHinge] = useState<Hinge | null>(null);
   const hinge = useMirrorPosture(localMetrics, androidHinge);
-  // An iPhone Duo keeps its right rail in every posture: the native layout
-  // reports its hinge even when the crease is horizontal or folded away.
+  // The native hinge flag survives even when no active crease divides the window.
   const sharedMetrics = useNativeLayoutMetrics();
-  const duoPhone =
-    Platform.OS === "ios" && !Platform.isPad && (localMetrics ?? sharedMetrics)?.hasHinge === true;
+  const metrics = localMetrics ?? sharedMetrics;
+  const duoPhone = Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
   const [splitAtFold, setSplitAtFold] = useState(true);
@@ -435,9 +447,7 @@ export function MirrorStage(props: {
         : Platform.OS === "android"
           ? 52
           : 48;
-  // One chrome model for the whole route: reserved bands first, the mirror
-  // picture strictly inside the remainder (rail spec §3).
-  const railChrome = deriveMirrorChrome({
+  const reservedChrome = deriveMirrorChrome({
     window: { width, height },
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
@@ -557,19 +567,65 @@ export function MirrorStage(props: {
             });
           },
         };
-  // `?` folds into the overflow only when the bar is too narrow, or on the
-  // Duo when the rail's column can't hold every item with Help (spec §4.4).
-  // The overflow Help row exists exactly in the folded case.
-  const duoItems = railChrome.vertical ? railChrome.duoRailItems : null;
+  const duoButtons = {
+    inputMode: capsuleSlotFree,
+    help: true,
+    keyboard: capsuleSlotFree,
+  };
+  // The unfolded landscape window can still report a compact size class.
+  // Keep the reserved rail until the whole toolbar and its menus have a clear pane.
+  const toolbarWidth = floatingDuoWidth(duoButtons);
+  const toolbarHeight = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
+  const toolbarY =
+    height - Math.max(insets.bottom + 8, metrics?.bottomBarInset ?? 0) - toolbarHeight;
+  const floatingPanel =
+    duoPhone &&
+    showPicture &&
+    mountPicture &&
+    MirrorView !== null &&
+    !waitingForWindow &&
+    Math.min(width, height) >= 600 &&
+    Math.abs(metrics.width - width) <= 0.5 &&
+    Math.abs(metrics.height - height) <= 0.5 &&
+    pictureHinge === null &&
+    trackpadDeck === null &&
+    keyboardReservedHeight === 0 &&
+    !keyboardVisible &&
+    !keysOpen &&
+    bannerText === null &&
+    width - insets.left - insets.right >= toolbarWidth + 24 &&
+    toolbarY - insets.top >= 256 &&
+    !metrics.reservedRegions.some(
+      (region) =>
+        region.kind === "occlusion" &&
+        region.x < width - insets.right &&
+        region.x + region.width > insets.left &&
+        region.y < height - insets.bottom &&
+        region.y + region.height > insets.top,
+    )
+      ? {
+          x: Math.max(
+            insets.left + 12,
+            Math.min((width - toolbarWidth) / 2, width - insets.right - 12 - toolbarWidth),
+          ),
+          y: toolbarY,
+          width: toolbarWidth,
+          height: toolbarHeight,
+        }
+      : null;
+  const railChrome =
+    floatingPanel !== null && reservedChrome.duoRailLayout !== null
+      ? {
+          ...reservedChrome,
+          duoRail: null,
+          duoRailItems: null,
+          duoRailLayout: { ...reservedChrome.duoRailLayout, panel: floatingPanel },
+          content: { x: 0, y: 0, width, height },
+        }
+      : reservedChrome;
+  const duoItems = railChrome.duoRailItems;
   const helpButtonVisible =
-    duoItems !== null
-      ? duoItems.height >=
-        duoRailStackHeight({
-          inputMode: inputModeControl !== undefined && inputModeControl !== null,
-          help: true,
-          keyboard: keyboardControl !== undefined && keyboardControl !== null,
-        })
-      : railChrome.topBarHelp;
+    duoItems !== null ? duoItems.height >= duoRailStackHeight(duoButtons) : railChrome.topBarHelp;
   const inputButtonVisible = railChrome.topBarInput;
   /**
    * Drop the IME through the live grant, resolving with the failure line when
@@ -610,17 +666,15 @@ export function MirrorStage(props: {
   // control is drawn now, kept inside the shared scroller.
   const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
-    railChrome.duoRailLayout !== null
-      ? duoRailSlots(
-          railChrome.duoRailLayout,
-          {
-            inputMode: inputModeControl !== undefined && inputModeControl !== null,
-            help: helpButtonVisible,
-            keyboard: railKeyboard !== null,
-          },
-          railScroll,
-        )
-      : null;
+    floatingPanel !== null
+      ? floatingDuoAnchors(floatingPanel, duoButtons.inputMode)
+      : railChrome.duoRailLayout !== null
+        ? duoRailSlots(
+            railChrome.duoRailLayout,
+            { ...duoButtons, help: helpButtonVisible },
+            railScroll,
+          )
+        : null;
   // The top bar draws its trailing round targets at the platform's round
   // size, with the bar's own gap and edge inset. The anchors read that same
   // geometry instead of guessing from the bar's right edge: index 0 is More,
@@ -689,6 +743,7 @@ export function MirrorStage(props: {
   // Anchored menus never extend behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
+    floatingPanel?.y ?? height,
     railViewport !== null ? railViewport.y + railViewport.height : height - insets.bottom,
     railChrome.keysStrip !== null
       ? railChrome.keysStrip.y - 8
@@ -712,11 +767,11 @@ export function MirrorStage(props: {
   // its height is the room on the side it actually uses. Every other grammar
   // keeps the anchored top-bar card below.
   const duoMenu =
-    duoSlots !== null
+    railChrome.duoRail !== null
       ? deriveMirrorMenuRect({
           safeArea: insets,
           anchor: overflowAnchor,
-          railX: railChrome.duoRail?.x ?? width - insets.right,
+          railX: railChrome.duoRail.x,
           bottom: chromeBottom,
           bounds: foldPane,
         })
@@ -751,7 +806,7 @@ export function MirrorStage(props: {
     menuLeft,
     Math.min(overflowAnchor.x + overflowAnchor.width - menuWidth, menuRight - menuWidth),
   );
-  const overflowRect: MirrorRect =
+  const overflowRect: MirrorRect & { readonly bottom?: number } =
     duoMenu !== null
       ? duoMenu.rect
       : foldMenu !== null
@@ -760,6 +815,7 @@ export function MirrorStage(props: {
           ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
           : {
               x: menuX,
+              ...(floatingPanel !== null ? { bottom: height - floatingPanel.y + 8 } : {}),
               y: menuBelowFirst
                 ? menuBelow
                 : Math.max(chromeTop + 8, overflowAnchor.y - 8 - menuHeight),
@@ -876,8 +932,6 @@ export function MirrorStage(props: {
     },
     [],
   );
-  // The picture slot: the chrome reserved its bands first, the picture is the
-  // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
   // The rail draws only with the chrome. While it is hidden the inactive page
   // takes its column back; an actionable recovery keeps chrome, so it keeps
@@ -1589,6 +1643,7 @@ export function MirrorStage(props: {
             railChrome.vertical && railChrome.duoRailLayout !== null ? (
               <MirrorDuoRail
                 layout={railChrome.duoRailLayout}
+                floating={floatingPanel !== null}
                 displayButtonRef={displayRef}
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}

@@ -689,8 +689,10 @@ struct MirrorOwnedLinkProbe {
     await link.attempted.wait()
     check(link.writes.map { $0.0 } == [.viewerModeRequest], "One explicit kind 216")
     let request = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? NSDictionary
-    check(request == ["generation": "11111111-1111-4111-8111-111111111111", "mode": "mirror", "control": false],
-      "View only, no display")
+    check(request == [
+      "generation": "11111111-1111-4111-8111-111111111111", "mode": "mirror", "control": false,
+      "fps": 30, "maxStreamLongEdge": 1280,
+    ], "View only, no display, conservative stream caps before layout")
     link.list(offer(2))
     let grant = session.pictureGrant(owner: link.owner)!
     check(bindings == [grant] && grant.scope == picture && !session.sources.canControl, "Only the host's picture grant")
