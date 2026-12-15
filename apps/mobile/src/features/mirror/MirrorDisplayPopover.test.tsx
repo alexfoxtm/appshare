@@ -1,6 +1,5 @@
 import {
   act,
-  type ComponentProps,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -20,7 +19,6 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 import {
-  deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
   type MirrorRect,
@@ -31,8 +29,6 @@ const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const environment = vi.hoisted(() => ({
   screenReader: true,
-  /** One test mounts the real capsule; every other keeps the fast stand-in. */
-  realCapsule: false,
   /** The route's interactive and foreground props (AppState is not driven here). */
   active: true,
   foreground: true,
@@ -136,7 +132,6 @@ const captured = vi.hoisted(() => ({
   viewport: null as ((viewport: Viewport) => void) | null,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
-  capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
 let live = false;
@@ -460,55 +455,6 @@ vi.mock("./useMirrorKeyboard", () => ({
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
-vi.mock("./MirrorControlCapsule", async () => {
-  const actual =
-    await vi.importActual<typeof import("./MirrorControlCapsule")>("./MirrorControlCapsule");
-  return {
-    MIRROR_CAPSULE_HEIGHT: actual.MIRROR_CAPSULE_HEIGHT,
-    MIRROR_CAPSULE_IDLE_MS: actual.MIRROR_CAPSULE_IDLE_MS,
-    MIRROR_DOCKED_TOP_PAD: actual.MIRROR_DOCKED_TOP_PAD,
-    MirrorControlCapsule: (props: ComponentProps<typeof actual.MirrorControlCapsule>) => {
-      captured.capsule.onHeight = props.onHeight ?? null;
-      // One test mounts the real capsule: the stand-in is a shortcut, not a
-      // different contract.
-      if (environment.realCapsule) return <actual.MirrorControlCapsule {...props} />;
-      return (
-        <div role="toolbar" aria-label="Mirror controls">
-          <button aria-label="Open display options" onClick={props.onOpenDisplay}>
-            {props.displayName}
-          </button>
-          {props.keyboard ? (
-            <button
-              role="switch"
-              aria-label={props.keyboard.checked ? "Hide keyboard" : "Show keyboard"}
-              disabled={props.keyboard.disabled}
-              onClick={props.keyboard.onToggle}
-            />
-          ) : null}
-          {props.inputMode ? (
-            <button
-              role="switch"
-              aria-label="Input mode"
-              aria-valuetext={props.inputMode.mode === "touchpad" ? "Touchpad" : "Direct Touch"}
-              aria-checked={props.inputMode.mode === "touchpad"}
-              disabled={props.inputMode.disabled}
-              onClick={() => props.inputMode?.onSelect("touchpad")}
-            />
-          ) : null}
-          {props.zoomSlot}
-          <button
-            aria-label="Disconnect"
-            disabled={props.disconnecting}
-            onClick={() => void props.disconnect(props.captureToken())}
-          />
-        </div>
-      );
-    },
-    MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
-      <button aria-label="Show controls" onClick={onShow} />
-    ),
-  };
-});
 
 const available: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
@@ -550,8 +496,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   connectCalls = 0;
   owner = "fixture-owner";
   captured.viewport = null;
-  captured.capsule.onHeight = null;
-  environment.realCapsule = false;
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
@@ -1733,9 +1677,8 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
 });
 
 it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
-  // The rail a person actually sees with a 200-high IME on a 393x852 window
-  // (safe bottom 34): the capsule bottom sits at keyboardTop - 12 - 56. The
-  // stage derives this from its real layout, so the test does too.
+  // A bottom rail on a 393x852 window with a 200-high IME (safe bottom 34):
+  // the rail sits 12 pt above the keyboard, 56 pt tall.
   const window = { width: 393, height: 852 };
   const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
   const keyboardHeight = 200;
@@ -1748,23 +1691,12 @@ it("keeps the Display card clear of the visible IME rail and the keyboard", () =
     keyboardHeight,
     splitAtFold: true,
   });
-  const rail = deriveControlRail({
-    window,
-    safeArea,
-    hinge: null,
-    keyboardHeight,
-    pane: layout.pictureRect,
-    picture: { width: 900, height: 600 },
-    zoom: 1,
-    capsule: { height: 56, width: Math.min(360, layout.capsule.maxWidth), columnHeight: 56 },
-  });
-  expect(rail).toEqual({
-    kind: "rail",
-    slot: "bottom",
-    column: false,
-    rect: { x: 16.5, y: keyboardTop - 12 - 56, width: 360, height: 56 },
-  });
-  const visibleRail = rail.kind === "rail" ? rail.rect : { x: 0, y: 0, width: 0, height: 0 };
+  const visibleRail: MirrorRect = {
+    x: 16.5,
+    y: keyboardTop - 12 - 56,
+    width: 360,
+    height: 56,
+  };
   expect(visibleRail.y).toBe(584);
   expect(visibleRail.y + visibleRail.height).toBe(640);
   const slot = derivePopoverSlot({
@@ -1782,22 +1714,8 @@ it("keeps the Display card clear of the visible IME rail and the keyboard", () =
   ).toBe(false);
 });
 
-it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", () => {
-  // The planner contract the mounted seam below only samples: a deck under
-  // everything leaves no card at all.
-  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
-  const rail = deriveControlRail({
-    window: { width: 1350, height: 900 },
-    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
-    hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
-    keyboardHeight: 0,
-    pane: { x: 0, y: 0, width: 1350, height: 900 },
-    picture: null,
-    capsule: { height: 44, width: 400 },
-    inputDeck,
-  });
-  expect(rail.kind).toBe("rail");
-  if (rail.kind === "rail") expect(overlaps(rail.rect, inputDeck)).toBe(false);
+it("keeps a trackpad deck rect clear of the card (pure planner)", () => {
+  // The planner contract: a deck under everything leaves no card at all.
   expect(
     derivePopoverSlot({
       window: { width: 393, height: 852 },

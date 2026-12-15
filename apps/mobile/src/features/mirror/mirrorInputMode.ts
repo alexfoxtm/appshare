@@ -156,8 +156,3 @@ export function inputModeView(input: {
     canSelect: !pending,
   };
 }
-
-/** The mode a press asks for: the other one from what is actually shown. */
-export function nextInputMode(mode: MirrorInputMode): MirrorInputMode {
-  return mode === "touchpad" ? "directTouch" : "touchpad";
-}

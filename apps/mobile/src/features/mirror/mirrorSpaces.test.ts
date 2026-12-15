@@ -21,14 +21,12 @@ import {
   isLowercaseUUID,
   isSpaceId,
   isSpaceOwnership,
-  isSpaceSwitched,
   requestSpace,
   showsStaleNote,
   spaceNumber,
   spacesRowLayout,
   spacesShortcutFits,
   validSpaces,
-  type MirrorSpaceAdmission,
 } from "./mirrorSpaces.ts";
 
 const REVISION = "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f";
@@ -178,14 +176,6 @@ describe("requestSpace and admission", () => {
     });
     expect(Object.keys(request).sort()).toEqual(["kind", "ownership", "revision", "space"]);
     expect(Object.isFrozen(request)).toBe(true);
-  });
-
-  test("a sent admission is not a switch: only a later offer moves current", () => {
-    const request = requestSpace(captureSpace(offer(), "3", OWNERSHIP)!);
-    const admission: MirrorSpaceAdmission = { outcome: "sent" };
-    expect(admission.outcome).toBe("sent");
-    expect(isSpaceSwitched(offer(), request.space)).toBe(false);
-    expect(isSpaceSwitched(offer({ current: "3" }), request.space)).toBe(true);
   });
 
   test("only a stale admission produces a note", () => {

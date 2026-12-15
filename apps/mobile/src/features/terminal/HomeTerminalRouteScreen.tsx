@@ -494,7 +494,7 @@ function HomeTerminalSession({
   const [state, setState] = useState<SessionState>({ kind: "idle" });
   const claim = useRef<TerminalSelection | null>(null);
   const actions = useRef<TerminalActions | null>(null);
-  // The native view lives above the navigator (HomeTerminalHost); this route
+  // The native view lives below the navigator (HomeTerminalHost); this route
   // measures the exact content rect it must occupy.
   const areaRef = useRef<ComponentRef<typeof View>>(null);
   const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
@@ -817,7 +817,7 @@ function HomeTerminalSession({
     measureArea();
   }, [measureArea, viewer]);
 
-  // The one native view is rendered by HomeTerminalHost above the navigator.
+  // The one native view is rendered by HomeTerminalHost below the navigator.
   // The machine stays here: this only mirrors its admitted selection, viewer
   // gate, theme and measured rect to the host, and clears them on retire.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires

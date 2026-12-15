@@ -1,7 +1,7 @@
 /**
  * Mounted delivery path for the Android fold signal: the real
  * `AndroidHingeObserver` (fake native view for `T3FoldPosture`) feeds the real
- * `useMirrorPosture` hook, and `deriveMirrorLayout` / `deriveControlRail` turn
+ * `useMirrorPosture` hook, and `deriveMirrorLayout` turns
  * each delivery into a posture, a picture/deck plan and a control rail.
  *
  * These are transition tests, not one-shot vectors: one mounted tree is walked
@@ -21,10 +21,8 @@ import { expect, it, vi } from "vite-plus/test";
 import type { Hinge } from "../../native/AndroidHingeObserver";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import {
-  deriveControlRail,
   deriveMirrorLayout,
   MIRROR_HINGE_CLEARANCE,
-  type MirrorControlRail,
   type MirrorHinge,
   type MirrorLayout,
   type MirrorRect,
@@ -89,7 +87,6 @@ function setup(options: { splitAtFold?: boolean } = {}) {
   let latest: {
     layout: MirrorLayout;
     hinge: MirrorHinge | null;
-    rail: MirrorControlRail;
   } | null = null;
   let controls: {
     setMetrics: (metrics: NativeLayoutMetrics | null) => void;
@@ -109,16 +106,7 @@ function setup(options: { splitAtFold?: boolean } = {}) {
       keyboardHeight: 0,
       splitAtFold,
     });
-    const rail = deriveControlRail({
-      window: viewport,
-      safeArea: SAFE_AREA,
-      hinge: posture,
-      keyboardHeight: 0,
-      pane: layout.pictureRect,
-      picture: null,
-      capsule: CAPSULE,
-    });
-    latest = { layout, hinge: posture, rail };
+    latest = { layout, hinge: posture };
     controls = { setMetrics, setSplitAtFold };
     return <AndroidHingeObserver onChange={setHinge} />;
   }
@@ -132,9 +120,9 @@ function setup(options: { splitAtFold?: boolean } = {}) {
       if (latest === null) throw new Error("layout never rendered");
       return latest.hinge;
     },
-    rail(): MirrorControlRail {
+    capsule(): MirrorLayout["capsule"] {
       if (latest === null) throw new Error("layout never rendered");
-      return latest.rail;
+      return latest.layout.capsule;
     },
     deliver(event: Record<string, unknown>) {
       const onHingeChange = native.props?.onHingeChange as
@@ -180,6 +168,35 @@ function expectInWindow(rect: MirrorRect): void {
   expect(rect.y + rect.height).toBeLessThanOrEqual(viewport.height);
 }
 
+/**
+ * The capsule's planned band fits the window. Its x is the stage's business
+ * now, so the pure plan is checked on the fields it owns: width and bottom
+ * offset, both bounded by the window.
+ */
+function expectCapsuleInWindow(layout: MirrorLayout): void {
+  expect(layout.capsule.maxWidth).toBeGreaterThanOrEqual(0);
+  expect(layout.capsule.maxWidth).toBeLessThanOrEqual(viewport.width);
+  expect(layout.capsule.bottom).toBeGreaterThanOrEqual(0);
+  expect(layout.capsule.bottom + CAPSULE.height).toBeLessThanOrEqual(viewport.height);
+}
+
+/**
+ * The capsule never sits on the crease. Book keeps it on the far side of a
+ * vertical crease; a horizontal crease docks it in the deck, which is itself
+ * checked off the crease.
+ */
+function expectCapsuleOffCrease(layout: MirrorLayout, hinge: MirrorHinge | null): void {
+  if (hinge === null) return;
+  if (hinge.orientation === "vertical") {
+    const creaseCenter = hinge.rect.x + hinge.rect.width / 2;
+    expect(layout.capsule.side).toBe(creaseCenter < viewport.width / 2 ? "right" : "left");
+    return;
+  }
+  expect(layout.capsule.mode).toBe("docked");
+  expect(layout.deckRect).not.toBeNull();
+  expectOffCrease(layout.deckRect as MirrorRect, hinge);
+}
+
 /** Nothing may sit on the crease: the hinge rectangle plus 8pt each side. */
 function expectOffCrease(rect: MirrorRect, hinge: MirrorHinge | null): void {
   if (hinge === null) return;
@@ -203,7 +220,7 @@ it("walks flat -> book -> tabletop -> laptop -> flat replacing the hinge each ti
   expect(layout.pictureRect).toEqual({ x: 0, y: 24, width: 800, height: 1152 });
   expect(layout.deckRect).toBeNull();
   expectInWindow(layout.pictureRect);
-  expectInWindow(harness.rail().rect);
+  expectCapsuleInWindow(harness.layout());
 
   // Book: a vertical crease left of centre keeps the capsule on the right.
   harness.deliver({ orientation: "vertical", x: 300, y: 0, width: 24, height: 1200 });
@@ -220,10 +237,10 @@ it("walks flat -> book -> tabletop -> laptop -> flat replacing the hinge each ti
   expect(layout.pictureRect).toEqual({ x: 0, y: 24, width: 800, height: 1152 });
   expectInWindow(layout.pictureRect);
   expectInWindow(layout.popoverBounds);
-  expectInWindow(harness.rail().rect);
+  expectCapsuleInWindow(harness.layout());
   // Book deliberately keeps one picture across both screens; the rail and the
   // card area are the surfaces that must stay on their side of the crease.
-  expectOffCrease(harness.rail().rect, harness.hinge());
+  expectCapsuleOffCrease(harness.layout(), harness.hinge());
   expectOffCrease(layout.popoverBounds, harness.hinge());
 
   // Tabletop: a horizontal crease. The book hinge must be gone, not merged.
@@ -241,10 +258,10 @@ it("walks flat -> book -> tabletop -> laptop -> flat replacing the hinge each ti
   expect(layout.popoverBounds).toEqual(layout.deckRect);
   expectInWindow(layout.pictureRect);
   expectInWindow(layout.deckRect as MirrorRect);
-  expectInWindow(harness.rail().rect);
+  expectCapsuleInWindow(harness.layout());
   expectOffCrease(layout.pictureRect, harness.hinge());
   expectOffCrease(layout.deckRect as MirrorRect, harness.hinge());
-  expectOffCrease(harness.rail().rect, harness.hinge());
+  expectCapsuleOffCrease(harness.layout(), harness.hinge());
 
   // Laptop: same orientation, lower crease; the picture follows the new y.
   harness.deliver({ orientation: "horizontal", x: 0, y: 700, width: 800, height: 24 });
@@ -284,7 +301,7 @@ it("rotates mid-posture: the stale crease is dropped and the next report lays ou
   expect(layout.deckRect).toBeNull();
   expect(layout.pictureRect).toEqual({ x: 0, y: 24, width: 1200, height: 752 });
   expectInWindow(layout.pictureRect);
-  expectInWindow(harness.rail().rect);
+  expectCapsuleInWindow(harness.layout());
 
   // The next native report spans the rotated window.
   harness.deliver({ orientation: "horizontal", x: 0, y: 320, width: 1200, height: 24 });
@@ -296,7 +313,7 @@ it("rotates mid-posture: the stale crease is dropped and the next report lays ou
   expectInWindow(layout.deckRect as MirrorRect);
   expectOffCrease(layout.pictureRect, harness.hinge());
   expectOffCrease(layout.deckRect as MirrorRect, harness.hinge());
-  expectOffCrease(harness.rail().rect, harness.hinge());
+  expectCapsuleOffCrease(harness.layout(), harness.hinge());
 
   // Rotating back with the landscape crease is stale again.
   await harness.rotate(); // 800 x 1200
@@ -325,7 +342,7 @@ it("drops an out-of-order pre-rotation report instead of reading it as a new pos
   expect(stale.deckRect).toBeNull();
   expect(stale.capsule.side).toBeNull();
   expectInWindow(stale.pictureRect);
-  expectInWindow(harness.rail().rect);
+  expectCapsuleInWindow(harness.layout());
 
   // The next report for the current window restores book.
   harness.deliver({ orientation: "vertical", x: 500, y: 0, width: 24, height: 800 });
@@ -336,7 +353,7 @@ it("drops an out-of-order pre-rotation report instead of reading it as a new pos
   expect(book.popoverBounds).toEqual({ x: 532, y: 24, width: 668, height: 752 });
   expectInWindow(book.popoverBounds);
   expectOffCrease(book.popoverBounds, harness.hinge());
-  expectOffCrease(harness.rail().rect, harness.hinge());
+  expectCapsuleOffCrease(harness.layout(), harness.hinge());
   await harness.dispose();
 });
 
@@ -354,7 +371,7 @@ it("moves the book capsule and card to the other side when the crease crosses th
   expect(book.popoverBounds).toEqual({ x: 0, y: 24, width: 692, height: 1152 });
   expectInWindow(book.popoverBounds);
   expectOffCrease(book.popoverBounds, harness.hinge());
-  expectOffCrease(harness.rail().rect, harness.hinge());
+  expectCapsuleOffCrease(harness.layout(), harness.hinge());
 
   harness.deliver({});
   expect(harness.layout().posture).toBe("flat");

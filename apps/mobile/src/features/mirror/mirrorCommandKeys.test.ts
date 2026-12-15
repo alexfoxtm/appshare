@@ -11,7 +11,6 @@ import {
   MIRROR_MODIFIER_MASK,
   MIRROR_NO_MODIFIERS,
   MIRROR_SHORTCUT_KEYS,
-  mirrorCommandKeysState,
   takeMirrorModifiers,
   toggleMirrorModifier,
 } from "./mirrorCommandKeys.ts";
@@ -137,35 +136,4 @@ test("only whole modifier bits inside the schema's mask are admitted", () => {
   expect(admitsMirrorModifiers(-command)).toBe(false);
   expect(admitsMirrorModifiers(command + 0.5)).toBe(false);
   expect(admitsMirrorModifiers(Number.NaN)).toBe(false);
-});
-
-test("the command strip exists only on a live grant and gates paste by its sender", () => {
-  const base = {
-    screenShare: true,
-    nativePath: true,
-    acting: false,
-    disconnecting: false,
-    controlStopping: false,
-    textPath: true,
-  };
-  expect(mirrorCommandKeysState({ ...base, consent: undefined })).toBeNull();
-  expect(mirrorCommandKeysState({ ...base, consent: "available" })).toBeNull();
-  expect(mirrorCommandKeysState({ ...base, consent: "pending" })).toBeNull();
-  expect(mirrorCommandKeysState({ ...base, consent: "active" })).toEqual({
-    disabled: false,
-    paste: true,
-  });
-  // No text path: the strip stays, paste is gated off.
-  expect(mirrorCommandKeysState({ ...base, consent: "active", textPath: false })).toEqual({
-    disabled: false,
-    paste: false,
-  });
-  // In-flight work disables the strip and with it paste.
-  expect(mirrorCommandKeysState({ ...base, consent: "active", acting: true })).toEqual({
-    disabled: true,
-    paste: false,
-  });
-  // No native HID tap path or a window share: the strip is absent, not dead.
-  expect(mirrorCommandKeysState({ ...base, consent: "active", nativePath: false })).toBeNull();
-  expect(mirrorCommandKeysState({ ...base, consent: "active", screenShare: false })).toBeNull();
 });

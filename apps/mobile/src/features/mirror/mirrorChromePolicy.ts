@@ -9,9 +9,7 @@ export type ChromeHoldKey =
   | "confirm"
   | "routeConfirm"
   | "disconnecting"
-  | "focus"
   | "screenReader"
-  | "zoom"
   // The software keyboard is up: the Hide action must stay reachable.
   | "keyboard";
 

@@ -154,16 +154,6 @@ export function showsStaleNote(admission: MirrorSpaceAdmission | null | undefine
   return admission?.outcome === "stale";
 }
 
-/**
- * A display check only: true when a valid offer now shows the requested
- * desktop. It establishes neither owner nor temporal order, so admission
- * must never be read as a switch from it.
- */
-export function isSpaceSwitched(spaces: Spaces | null | undefined, space: string): boolean {
-  const offer = validSpaces(spaces);
-  return offer !== null && offer.current === space && offer.ids.includes(space);
-}
-
 /** 1-based desktop number for a label, from Mission Control's order only. */
 export function spaceNumber(spaces: Spaces | null | undefined, space: string): number | null {
   const offer = validSpaces(spaces);
@@ -193,18 +183,15 @@ export function spacesRowLayout(input: {
 
 /**
  * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. Shared by `spacesShortcutFits` (may Spaces join
- * the row?) and `capsuleIdentity` (how much Display name fits?): one width
- * model, so the shortcut proof and the rendered row cannot disagree.
- * Disconnect is counted at its full word; the Display name is budgeted at
- * its cap.
+ * scale, in layout units. Used by `spacesShortcutFits` (may Spaces join
+ * the row?): one width model, so the shortcut proof and the rendered row
+ * cannot disagree. Disconnect is counted at its full word; the Display name
+ * is budgeted at its cap.
  */
 export const CAPSULE_SIDE_PADDING = 24;
 export const CAPSULE_GAP = 8;
 export const CAPSULE_DISPLAY_CHIP = 72;
 export const CAPSULE_DISPLAY_NAME = 128;
-/** Keyboard switch (icon, gap, word, px-4), present only while control is active. */
-export const CAPSULE_KEYBOARD_CHIP = 124;
 /** The compact Fit/Fill switch: two short segments, their padding and the track. */
 export const CAPSULE_ZOOM_SWITCH = 112;
 /** Input-mode switch (icon, gap, mode word, px-3), present only with a live full-display grant. */

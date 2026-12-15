@@ -6,7 +6,7 @@
  * (Android) exactly: a modifier is a field, never a key code of its own.
  */
 
-import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
+import { isMirrorKeyUsage } from "./mirrorKeys.ts";
 
 export type MirrorModifierName = "command" | "option" | "shift" | "control";
 
@@ -178,25 +178,4 @@ export function admitsMirrorModifiers(modifiers: MirrorModifierBits): boolean {
 export function admitsMirrorCommandKey(usage: number, modifiers: MirrorModifierBits): boolean {
   if (!isMirrorCommandUsage(usage) || !admitsMirrorModifiers(modifiers)) return false;
   return !isMirrorShortcutUsage(usage) || modifiers !== MIRROR_NO_MODIFIERS;
-}
-
-/**
- * The command strip's admission: the same live-grant rule as the compact key
- * row, plus what the strip can actually deliver. Paste needs a text sender;
- * the HID key path carries keys, never committed clipboard text.
- */
-export function mirrorCommandKeysState(input: {
-  readonly consent: "available" | "pending" | "active" | undefined;
-  /** The live share is a whole display, not one Mac window. */
-  readonly screenShare: boolean;
-  readonly nativePath: boolean;
-  readonly acting: boolean;
-  readonly disconnecting: boolean;
-  readonly controlStopping: boolean;
-  /** This build can send committed clipboard text to the Mac. */
-  readonly textPath: boolean;
-}): { readonly disabled: boolean; readonly paste: boolean } | null {
-  const row = mirrorKeyRowState(input);
-  if (row === null) return null;
-  return { disabled: row.disabled, paste: input.textPath && !row.disabled };
 }
