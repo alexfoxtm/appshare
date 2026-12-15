@@ -569,6 +569,87 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
   });
 });
 
+describe("iPhone grammar (Astra review: the horizontal Neon bar in both orientations)", () => {
+  const iphone = (overrides: Partial<MirrorChromeInput> = {}) =>
+    deriveMirrorChrome(
+      base({
+        platform: "ios",
+        iphone: true,
+        hinge: null,
+        ...overrides,
+      }),
+    );
+  /** Exactly one surface owns the Keyboard action at a time. */
+  const keyboardOwners = (chrome: ReturnType<typeof deriveMirrorChrome>): number =>
+    (chrome.keysStrip === null ? 0 : 1) + (chrome.keyboardButton === null ? 0 : 1);
+
+  test("portrait -> landscape -> IME -> hide: exact picture bounds, one keyboard owner", () => {
+    const portrait = iphone({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+    });
+    // The ordinary iPhone is the horizontal grammar in portrait too: no rail.
+    expect(portrait.device).toBe("iphone");
+    expect(portrait.vertical).toBe(false);
+    expect(portrait.duoRail).toBeNull();
+    expect(portrait.duoRailItems).toBeNull();
+    expect(portrait.topBar).toEqual({ x: 0, y: 63, width: 393, height: 52 });
+    expect(portrait.bottomBand).toEqual({ x: 0, y: 766, width: 393, height: 52 });
+    expect(portrait.content).toEqual({ x: 0, y: 119, width: 393, height: 643 });
+    expect(portrait.keyboardButton).toEqual({ x: 333, y: 770, width: 44, height: 44 });
+    expect(portrait.keyboardInTopBar).toBe(false);
+    expect(keyboardOwners(portrait)).toBe(1);
+
+    // Landscape is the same bar 4 pt under the real safe top: no iPad pill
+    // reservation, and the side cutouts come out of the width.
+    const landscape = iphone({
+      window: { width: 852, height: 393 },
+      safeArea: { top: 0, bottom: 21, left: 59, right: 59 },
+    });
+    expect(landscape.topBar).toEqual({ x: 59, y: 4, width: 734, height: 52 });
+    expect(landscape.bottomBand).toEqual({ x: 59, y: 372, width: 734, height: 0 });
+    expect(landscape.content).toEqual({ x: 59, y: 60, width: 734, height: 312 });
+    // The collapsed band folds Keyboard into the bar, on the same 48 pt grid.
+    expect(landscape.keyboardInTopBar).toBe(true);
+    expect(landscape.keyboardButton).toEqual({ x: 637, y: 8, width: 44, height: 44 });
+    expect(keyboardOwners(landscape)).toBe(1);
+
+    const typing = iphone({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      keyboardReservedHeight: 336,
+    });
+    // The strip docks above the IME and owns the one Hide action; the picture
+    // ends 4 pt above it.
+    expect(typing.keysStrip).toEqual({ x: 0, y: 472, width: 393, height: 44 });
+    expect(typing.keyboardButton).toBeNull();
+    expect(typing.content).toEqual({ x: 0, y: 119, width: 393, height: 349 });
+    expect(keyboardOwners(typing)).toBe(1);
+
+    const hidden = iphone({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+    });
+    expect(hidden.content).toEqual(portrait.content);
+    expect(hidden.keyboardButton).toEqual(portrait.keyboardButton);
+    expect(keyboardOwners(hidden)).toBe(1);
+
+    // A narrow bar folds Help into More first, Input into the menu second.
+    const narrow = iphone({
+      window: { width: 280, height: 568 },
+      safeArea: { top: 20, bottom: 0, left: 0, right: 0 },
+    });
+    expect(narrow.topBarHelp).toBe(false);
+    expect(narrow.topBarInput).toBe(false);
+    const roomy = iphone({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+    });
+    expect(roomy.topBarHelp).toBe(true);
+    expect(roomy.topBarInput).toBe(true);
+  });
+});
+
 describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
   const items = { x: 844, y: 72, width: 56, height: 1258 };
 

@@ -233,8 +233,8 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(screen.cls(exit)).toContain("bg-[#222326]");
     expect(screen.cls(exit)).toContain("size-11");
     expect(screen.cls(exit)).toContain("android:size-12");
-    expect(screen.cls(exit)).toContain("bg-[#2B1517]");
-    expect(screen.cls(exit)).toContain("active:bg-[#421B1F]");
+    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
+    expect(screen.cls(exit)).toContain("active:bg-[#FF6961]/[0.28]");
     expect(screen.cls(exit)).not.toContain("bg-danger");
     expect(screen.cls(exit)).not.toContain("bg-secondary");
     const exitIcon = exit.querySelector("[data-symbol]")!;
@@ -262,7 +262,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     for (const label of ["Disconnect", "More options"]) {
       const pressed = screen.cls(screen.button(label));
       expect(pressed).toContain("active:rounded-2xl");
-      expect(pressed).toContain("active:scale-[0.95]");
+      expect(pressed).toContain("active:scale-[0.96]");
     }
   } finally {
     await screen.dispose();
@@ -420,7 +420,7 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
       "Show keyboard",
     ]);
     const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
-    expect(screen.cls(exit)).toContain("bg-[#2B1517]");
+    expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
     expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
   } finally {
     await screen.dispose();
@@ -459,8 +459,8 @@ test("the overflow panel is the dark M3 surface with a 48 back header", async ()
       </MirrorMenuPanel>,
     );
     const panel = screen.container.querySelector('[role="menu"]')!;
-    expect(screen.cls(panel)).toContain("rounded-[20px]");
-    expect(screen.cls(panel)).toContain("bg-[#1C1D20]");
+    expect(screen.cls(panel)).toContain("rounded-2xl");
+    expect(screen.cls(panel)).toContain("bg-[#1C1C1E]");
     expect(screen.cls(panel)).toContain("border-white/[0.08]");
     expect(screen.styleOf(panel).elevation).toBe(6);
     expect(screen.cls(screen.button("Back"))).toContain("min-h-[48px]");

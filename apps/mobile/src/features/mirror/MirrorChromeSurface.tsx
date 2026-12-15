@@ -13,6 +13,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
+import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 
@@ -63,8 +64,6 @@ export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly displayName: string;
   readonly displayDisabled: boolean;
-  /** The display popover is drawn: the Display trigger reads expanded. */
-  readonly displayOpen?: boolean;
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
@@ -121,11 +120,10 @@ function RoundButton(props: {
   /** Whether the surface it opens is showing; omitted when it opens none. */
   readonly expanded?: boolean;
   readonly destructive?: boolean;
-  /** The anchored panel this button opens is currently drawn. */
-  readonly expanded?: boolean;
-  /** The current value TalkBack announces after the label, e.g. the display name. */
-  readonly value?: string;
 }) {
+  // A press may shrink and lift only when the platform has not asked for
+  // reduced motion; the scale is the token's 0.96.
+  const reduceMotion = useReduceMotion();
   return (
     <Pressable
       ref={props.buttonRef}
@@ -144,11 +142,18 @@ function RoundButton(props: {
         // M3 Expressive selected shape: the circle morphs to a squircle.
         props.active ? `rounded-2xl ${ACTIVE_FILL}` : "",
         // Secondary-destructive tonal rose; a press deepens it, never to red.
-        props.destructive ? "bg-[#2B1517] active:bg-[#421B1F]" : "",
+        props.destructive
+          ? "bg-[#FF6961]/[0.16] active:bg-[#FF6961]/[0.28]"
+          : "",
+        // The 2 pt focus ring for hardware keyboards and switch control.
+        "focus:border-2 focus:border-[#0A84FF]",
         // Disabled washes to 0.38 with no press feedback at all.
         props.disabled
           ? "opacity-[0.38]"
-          : "active:rounded-2xl active:opacity-70 active:scale-[0.95]",
+          : [
+              "active:rounded-2xl active:opacity-70",
+              reduceMotion === true ? "" : "active:scale-[0.96]",
+            ].join(" "),
       ].join(" ")}
     >
       <HiddenIcon>
@@ -508,7 +513,7 @@ export function MirrorMenuPanel(props: {
         maxHeight: props.rect.height,
         elevation: 6,
       }}
-      className="overflow-hidden rounded-[20px] border border-white/[0.08] bg-[#1C1D20] py-1"
+      className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#1C1C1E] py-1"
     >
       {props.onBack ? (
         <Pressable
