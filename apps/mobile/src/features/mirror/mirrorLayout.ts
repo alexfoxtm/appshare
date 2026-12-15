@@ -874,8 +874,7 @@ export function deriveAnchorPane(input: {
 
 /**
  * The anchored More menu: an inward card ending before the rail, inside the
- * free area above the IME. It uses the room below the trigger, else above,
- * else fills; its height never reaches into the keyboard.
+ * free area above the IME. Only a trigger in the same column needs vertical clearance.
  */
 export function deriveMirrorMenuRect(input: {
   readonly safeArea: {
@@ -914,6 +913,12 @@ export function deriveMirrorMenuRect(input: {
   const width = Math.min(maxWidth, Math.max(0, rightLimit - gap - leftLimit));
   const x = rightLimit - gap - width;
   const area = Math.max(0, bottom - top);
+  if (input.anchor.x >= input.railX) {
+    // The button is beside the card, so its row does not cut the usable pane in two.
+    const height = Math.min(maxHeight, area);
+    const y = Math.max(top, Math.min(input.anchor.y, bottom - height));
+    return { rect: { x, y, width, height }, cramped: area < MIRROR_MENU_MIN_HEIGHT };
+  }
   const below = input.anchor.y + input.anchor.height + gap;
   const roomBelow = Math.max(0, bottom - below);
   const roomAbove = Math.max(0, input.anchor.y - gap - top);

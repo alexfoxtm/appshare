@@ -1055,6 +1055,16 @@ describe("inactive panel padding", () => {
 });
 
 describe("anchored menu beside the Duo rail", () => {
+  test("uses the full height beside a low More button on the unfolded Duo", () => {
+    const menu = deriveMirrorMenuRect({
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      anchor: { x: 881, y: 422, width: 44, height: 44 },
+      railX: 867,
+      bottom: 635,
+    });
+    expect(menu.rect).toEqual({ x: 579, y: 195, width: 280, height: 440 });
+  });
+
   test("keeps the whole card inward of the rail in the free area above the IME", () => {
     // Compact Duo landscape: the key strip ends the free area at y 148.
     const menu = deriveMirrorMenuRect({
