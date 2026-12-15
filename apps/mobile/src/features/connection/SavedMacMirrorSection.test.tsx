@@ -19,6 +19,10 @@ const harness = vi.hoisted(() => ({
   }>,
   snapshot: null as null | { status: "locked" | "unreadable" },
   reads: 0,
+  access: "unknown" as "granted" | "denied" | "unknown",
+  pairing: true,
+  scan: false,
+  anchor: null as unknown,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
   savePreferences: vi.fn(),
@@ -70,8 +74,7 @@ vi.mock("react-native", async () => {
       const deleteAction = props.accessibilityActions?.some((action) => action.name === "delete")
         ? React.createElement("button", {
             "aria-label": props.accessibilityLabel + " delete",
-            onClick: () =>
-              props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
+            onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
           })
         : null;
       return React.createElement(
@@ -161,8 +164,15 @@ vi.mock("../../components/ui/Button", async () => {
   };
 });
 vi.mock("../../connection/homePairing", () => ({
-  home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => true },
-  readLocalNetworkAccess: () => "unknown",
+  home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => harness.pairing },
+  // Read live: the availability probe below depends on the current anchor.
+  get PairingAnchor() {
+    return harness.anchor;
+  },
+  readLocalNetworkAccess: () => harness.access,
+}));
+vi.mock("../../connection/pairing-command", () => ({
+  isAppSharePairingAvailable: () => harness.scan,
 }));
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
   isHomeMirrorAvailable: async () => true,
@@ -183,12 +193,13 @@ vi.mock("./SetupChecklistSection", async () => {
   return {
     SetupChecklistSection: (props: {
       readonly savedState?: string;
+      readonly pairingAvailable?: boolean;
       readonly onOpenNetworkSettings?: () => void;
     }) =>
       React.createElement(
         "div",
         null,
-        `Setup checklist (${props.savedState ?? "unknown"})`,
+        `Setup checklist (${props.savedState ?? "unknown"}, pairing:${String(props.pairingAvailable)})`,
         props.onOpenNetworkSettings
           ? React.createElement(
               "button",
@@ -253,6 +264,10 @@ afterEach(() => {
   harness.rows = [];
   harness.snapshot = null;
   harness.reads = 0;
+  harness.access = "unknown";
+  harness.pairing = true;
+  harness.scan = false;
+  harness.anchor = null;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
   harness.savePreferences.mockReset();
@@ -260,24 +275,47 @@ afterEach(() => {
   vi.mocked(confirm).mockReset();
 });
 
-it("shows the empty state and the Add Mac action when nothing is saved", async () => {
+it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {
   using section = await setup();
   expect(section.text()).toContain("Saved Macs");
-  expect(section.text()).toContain("No Macs saved on this device.");
+  // No status box and no recovery checklist ahead of the action.
+  expect(section.text()).not.toContain("Setup checklist");
+  expect(section.text()).not.toContain("No Macs saved on this device.");
   expect(section.button("Add Mac")).not.toBeNull();
 
   using searching = await setup({ query: "Studio" });
   expect(searching.button("Add Mac")).toBeNull();
 });
 
-it("shows the setup checklist on the empty Devices state and keeps Add Mac", async () => {
+it("shows the recovery checklist only when a step needs action", async () => {
+  harness.access = "denied";
   using section = await setup();
-  expect(section.text()).toContain("Setup checklist (ready)");
+  expect(section.text()).toContain("Setup checklist (ready, pairing:true)");
   expect(section.button("Add Mac")).not.toBeNull();
   expect(section.button("AppShare Network")).not.toBeNull();
 });
 
+it("shows the recovery checklist when pairing is unavailable on every route", async () => {
+  harness.pairing = false;
+  using section = await setup();
+  expect(section.text()).toContain("Setup checklist (ready, pairing:false)");
+  expect(section.button("Add Mac")).not.toBeNull();
+});
+
+(process.env.T3_MOBILE_TEST_PLATFORM === "android" ? it.skip : it)(
+  "treats the network scanner as pairing available",
+  async () => {
+    harness.pairing = false;
+    harness.scan = true;
+    harness.anchor = {};
+    using section = await setup();
+    expect(section.text()).not.toContain("Setup checklist");
+    expect(section.button("Add Mac")).not.toBeNull();
+  },
+);
+
 it("links the checklist only to the existing AppShare Network settings page", async () => {
+  harness.access = "denied";
   using section = await setup();
   section.button("AppShare Network")?.click();
   expect(harness.navigation.navigate).toHaveBeenCalledWith("SettingsAppShareNetwork");

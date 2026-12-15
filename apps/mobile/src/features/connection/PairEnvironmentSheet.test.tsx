@@ -578,7 +578,7 @@ networkTest("stays silent on an interrupt and generic on a defect", async () => 
   expect(defect.text()).not.toContain("boom");
 });
 
-it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Mac is chosen", async () => {
+it("leaves discovery, comparison and waiting to the native presenter, with no progress timeline", async () => {
   harness.local = true;
   harness.available = true;
   harness.anchorTag = 42;
@@ -589,25 +589,16 @@ it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Ma
     }),
   );
   using sheet = setup();
-  const steps = () =>
-    Array.from(sheet.container.querySelectorAll('[aria-label^="Step "]'), (step) =>
-      step.getAttribute("aria-label"),
-    );
-  expect(steps()).toEqual([
-    "Step 1 of 3: Find. Now.",
-    "Step 2 of 3: Compare. Next.",
-    "Step 3 of 3: Done. Next.",
-  ]);
-  expect(sheet.text()).toContain("same six digits");
-  // Steps add no second way in: Find stays the only local button.
+  expect(sheet.container.querySelectorAll('[aria-label^="Step "]')).toHaveLength(0);
+  expect(sheet.text()).toContain("Join the same Wi-Fi");
+  // Find stays the only local button; comparison copy lives in the native presenter.
   expect(Array.from(sheet.container.querySelectorAll("button"), (b) => b.textContent)).toContain(
     "Find nearby Macs",
   );
+  expect(sheet.text()).not.toContain("same six digits");
   await sheet.press("Find nearby Macs");
-  expect(steps()).toEqual([
-    "Step 1 of 3: Find. Done.",
-    "Step 2 of 3: Compare. Now.",
-    "Step 3 of 3: Done. Next.",
-  ]);
+  expect(harness.present).toHaveBeenCalledOnce();
+  // Launching pairing marks nothing complete in JS: the native sheet owns it now.
+  expect(sheet.container.querySelectorAll('[aria-label^="Step "]')).toHaveLength(0);
   await act(async () => settle({ status: "cancelled" }));
 });

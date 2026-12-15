@@ -4,8 +4,9 @@
  * The sheet keeps one stable frame in every state:
  *
  * 1. Title and primary rows — the native sheet is titled "Add Mac", and when
- *    Wi-Fi pairing is available the three Find/Compare/Done step rows draw in
- *    that order, each with the header role.
+ *    Wi-Fi pairing is available the Wi-Fi section names no progress timeline:
+ *    launching pairing marks nothing complete in JS, and the native
+ *    presenter owns discovery, comparison and waiting.
  * 2. One primary action per state — an available Wi-Fi route offers exactly
  *    one primary ("Find nearby Macs"); a build with no pairing route offers
  *    none. A second primary, or a state with none where one is required,
@@ -14,7 +15,7 @@
  *    and the exit stay drawn, disabled, and refuse presses; they enable again
  *    when it settles.
  * 4. A11y roles and labels of the key controls — the Find press is a button
- *    named by its text with a disabled state, and the step rows are headers.
+ *    named by its text with a disabled state.
  * 5. No centered-modal trap — every state keeps exactly one exit.
  *
  * Already pinned elsewhere, so not repeated here (skipped):
@@ -22,7 +23,7 @@
  *   (`PairEnvironmentSheet.test.tsx`).
  * - Scan hidden until the anchor reports an exact int32 tag, and the anchored
  *   request shape (`PairEnvironmentSheet.test.tsx`).
- * - Step label text and state changes, the one local button, error copy and
+ * - No progress timeline, the one local button, error copy and
  *   stale-completion ownership (`PairEnvironmentSheet.test.tsx`).
  * - Dismissal held while an attempt runs and released after
  *   (`PairEnvironmentSheet.test.tsx`).
@@ -349,11 +350,9 @@ it("keeps the Add Mac title, one exit and exactly the state's primary action", (
   // An available Wi-Fi route: exactly one primary, still one exit.
   expect(local.primary()).toHaveLength(1);
   expect(local.exit()).toHaveLength(1);
-  // Every step row carries the header role (its label text is pinned by
-  // PairEnvironmentSheet.test.tsx).
-  const steps = local.steps();
-  expect(steps).toHaveLength(3);
-  for (const step of steps) expect(step.getAttribute("role")).toBe("header");
+  // No progress timeline: the native presenter owns discovery, comparison
+  // and waiting, so no step rows draw here.
+  expect(local.steps()).toHaveLength(0);
   // The primary is a real button, enabled while idle.
   const find = local.primary()[0]!;
   expect(find.getAttribute("role")).toBe("button");

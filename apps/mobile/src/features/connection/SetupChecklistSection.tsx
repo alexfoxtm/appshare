@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -112,14 +112,26 @@ function rowCopy(
       };
     case "permission":
       if (step.state === "done") return { detail: gt`Allowed.`, action: null };
-      if (step.state === "blocked")
+      if (step.state === "blocked") {
+        // The denying signal names the actual missing thing: Android reports
+        // the existing Nearby-devices state, while iOS reports a Bonjour
+        // policy denial for Local Network access.
+        if (facts.localAccess === "denied")
+          return {
+            detail: gt`Nearby devices access is blocked for AppShare.`,
+            action: gt`Allow Nearby devices for AppShare in Settings.`,
+          };
         return {
           detail: gt`Local Network access is blocked for AppShare.`,
           action: gt`Turn on Local Network for AppShare in Settings.`,
         };
+      }
       return {
         detail: gt`Not checked yet.`,
-        action: gt`Allow Local Network access when asked.`,
+        action:
+          Platform.OS === "android"
+            ? gt`Allow Nearby devices access when asked.`
+            : gt`Allow Local Network access when asked.`,
       };
     case "savedMac":
       if (step.state === "done")

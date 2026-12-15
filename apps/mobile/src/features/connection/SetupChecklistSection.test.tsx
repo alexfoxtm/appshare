@@ -6,6 +6,13 @@ import { SetupChecklistSection } from "./SetupChecklistSection";
 import type { SetupChecklistFactsProps } from "./SetupChecklistSection";
 
 const expo = vi.hoisted(() => ({ requireOptionalNativeModule: vi.fn() }));
+// Platform-specific copy follows the same static rule as the other mobile
+// suites: T3_MOBILE_TEST_PLATFORM=android runs the Android copy.
+const harness = vi.hoisted(() => ({
+  platform: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as
+    | "ios"
+    | "android",
+}));
 vi.mock("expo", () => expo);
 
 vi.mock("react-native", async () => {
@@ -18,6 +25,7 @@ vi.mock("react-native", async () => {
     readonly onPress?: () => void;
   };
   return {
+    Platform: { OS: harness.platform },
     View: (props: Props) =>
       React.createElement(
         "div",
@@ -119,7 +127,11 @@ it("gives every unfinished step a short action", () => {
   using section = setup();
   expect(section.text()).toContain("On your Mac, open AppShare → Pair Device…");
   expect(section.text()).toContain("Join the same Wi-Fi as your Mac");
-  expect(section.text()).toContain("Allow Local Network access when asked.");
+  expect(section.text()).toContain(
+    harness.platform === "android"
+      ? "Allow Nearby devices access when asked."
+      : "Allow Local Network access when asked.",
+  );
   expect(section.text()).toContain("Choose Add Mac to pair over Wi-Fi.");
 });
 
@@ -142,11 +154,30 @@ it("marks blocked steps and offers the existing network settings link only", () 
   });
   const rows = section.rows();
   expect(rows.filter((row) => row.startsWith("Needs action."))).toHaveLength(3);
-  expect(section.text()).toContain("Turn on Local Network for AppShare in Settings.");
+  // A denied Nearby-devices state names Nearby devices, not Local Network.
+  expect(section.text()).toContain("Allow Nearby devices for AppShare in Settings.");
+  expect(section.text()).not.toContain("Local Network");
   // The network step links to the existing settings page; nothing else links anywhere.
   expect(section.buttons()).toEqual(["AppShare Network"]);
   section.press("AppShare Network");
   expect(onOpenNetworkSettings).toHaveBeenCalledTimes(1);
+});
+
+it("names an iOS policy denial as the Local Network permission", () => {
+  using section = setup({
+    discovery: { phase: "policyDenied", names: [], unnamedCount: 0 },
+  });
+  expect(section.text()).toContain("Turn on Local Network for AppShare in Settings.");
+  expect(section.text()).not.toContain("Nearby devices");
+});
+
+it("names the pending permission for the current platform", () => {
+  using section = setup();
+  expect(section.text()).toContain(
+    harness.platform === "android"
+      ? "Allow Nearby devices access when asked."
+      : "Allow Local Network access when asked.",
+  );
 });
 
 it("shows no settings link when the parent provides no affordance", () => {
