@@ -132,6 +132,14 @@ case "$platform" in
         cp -R apps/mobile/modules/t3-terminal/Vendor/libghostty-vt/ghostty-vt.xcframework/ios-arm64/Headers/ghostty native/libghostty-vt/include/
         cd apps/mobile
         node ./node_modules/expo/bin/cli prebuild --clean --no-install --platform android >"$pending/prebuild.log" 2>&1
+        # Expo's Android template writes app/debug.keystore. Park it in the
+        # disposable export root so the unsigned Release build carries no
+        # signing template; the post-build check below still requires app/ clean.
+        if [[ -e android/app/debug.keystore || -L android/app/debug.keystore ]]; then
+            [[ -f android/app/debug.keystore && ! -L android/app/debug.keystore ]] ||
+                die "unexpected debug keystore template"
+            mv android/app/debug.keystore "$work/prebuild-debug.keystore"
+        fi
         python3 "$root/scripts/appshare-home-package-input.py" android "$number" --generated-checkout "$exported"
         cd android
         ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache ${offline[@]+"${offline[@]}"} \
