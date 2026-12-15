@@ -6,7 +6,9 @@ import { resolveAndroidNavigationLayout } from "../../lib/androidNavigationStyle
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   floatingNavigationBarWidth,
+  floatingNavigationMaxHeight,
   floatingNavigationMetrics,
+  navigationRailFits,
   resolveNavigationContentClearance,
 } from "./floatingNavigationMetrics";
 import { ROOT_NAVIGATION_DESTINATIONS } from "./navigationDestinations";
@@ -17,22 +19,44 @@ import { ROOT_NAVIGATION_DESTINATIONS } from "./navigationDestinations";
  */
 export function useNavigationContentClearance(): number {
   const floatingTabs = useAndroidFloatingTabs();
-  const { width } = useWindowDimensions();
+  const { width, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { fabSize, scale } = useAndroidControlSizing();
   if (Platform.OS !== "android") return 0;
-  const layout = resolveAndroidNavigationLayout(width, floatingTabs ? "one-ui" : "material");
-  const paneWidth = floatingNavigationBarWidth(width, insets.left);
-  const { height } = floatingNavigationMetrics({
+  const preferredLayout = resolveAndroidNavigationLayout(
+    width,
+    floatingTabs ? "one-ui" : "material",
+  );
+  // Must match the surface: a short split uses the bar instead of a clipped rail.
+  const layout =
+    preferredLayout === "material-rail" &&
+    !navigationRailFits({
+      count: ROOT_NAVIGATION_DESTINATIONS.length,
+      scale,
+      height: windowHeight,
+      topInset: insets.top,
+      bottomInset: insets.bottom,
+    })
+      ? "material-bar"
+      : preferredLayout;
+  const paneWidth = floatingNavigationBarWidth(width, insets.left, insets.right);
+  const metrics = floatingNavigationMetrics({
     count: ROOT_NAVIGATION_DESTINATIONS.length,
     scale,
     fabSize,
     paneWidth,
+    maxHeight: floatingNavigationMaxHeight({
+      height: windowHeight,
+      topInset: insets.top,
+      bottomInset: insets.bottom,
+    }),
   });
   return resolveNavigationContentClearance({
     layout,
     bottomInset: insets.bottom,
-    fabSize,
-    pillHeight: height,
+    fabSize: metrics.composeSize,
+    pillHeight: metrics.height,
+    stacked: metrics.stacked,
+    gap: metrics.gap,
   });
 }

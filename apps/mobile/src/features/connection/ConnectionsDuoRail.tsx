@@ -74,7 +74,7 @@ export function ConnectionsDuoRail(props: {
       />
       <DuoEdgeRailButton
         label={props.layout === "grid" ? gt`Show list view` : gt`Show grid view`}
-        icon={props.layout === "grid" ? "square.grid.2x2" : "line.3.horizontal"}
+        icon={props.layout === "grid" ? "list.number" : "square.grid.2x2"}
         onPress={props.onToggleLayout}
       />
       {props.onAddMac ? (

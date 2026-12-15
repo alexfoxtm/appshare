@@ -14,8 +14,10 @@ import {
 import {
   FLOATING_NAVIGATION,
   floatingNavigationBarWidth,
+  floatingNavigationMaxHeight,
   floatingNavigationMetrics,
   NAVIGATION_RAIL_WIDTH,
+  navigationRailFits,
 } from "./floatingNavigationMetrics";
 import { navigationChromeColors, type NavigationChromeColors } from "./navigationChromeColors";
 import {
@@ -29,12 +31,21 @@ export interface AndroidNavigationProps {
   readonly activeId: RootNavigationDestinationId | null;
   readonly onSelect: (id: RootNavigationDestinationId) => void;
   readonly onCompose: () => void;
+  /** Pairing is available, so the compose action has something to open. */
+  readonly canCompose: boolean;
 }
 
 interface NavigationItem {
   readonly id: RootNavigationDestinationId;
   readonly icon: AppSymbolName;
   readonly label: string;
+}
+
+/** Material chrome navigates only; the compose action lives in its own FAB. */
+interface MaterialNavigationProps {
+  readonly activeId: RootNavigationDestinationId | null;
+  readonly onSelect: (id: RootNavigationDestinationId) => void;
+  readonly insets: EdgeInsets;
 }
 
 type NavigationVariant = "floating" | "bar" | "rail";
@@ -92,38 +103,70 @@ function NavigationItemView(props: {
       >
         <SymbolView name={props.item.icon} size={rail ? 24 : 22} tintColor={tint} />
       </View>
-      <Text
-        numberOfLines={1}
-        style={{
-          fontSize: Math.round((rail ? 12 : 11) * props.scale),
-          lineHeight: Math.round((rail ? 15 : 14) * props.scale),
-          color: tint,
-        }}
-      >
-        {showLabel ? props.item.label : null}
-      </Text>
+      {showLabel ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: Math.round((rail ? 12 : 11) * props.scale),
+            lineHeight: Math.round((rail ? 15 : 14) * props.scale),
+            color: tint,
+          }}
+        >
+          {props.item.label}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }
 
 /**
- * One UI: a floating pill over the page with the compose button beside it.
- * The row is absolutely positioned so content scrolls beneath it.
+ * One UI: a floating pill over the page with the compose button beside it, or
+ * above it when the row cannot hold four touch targets. The row is absolutely
+ * positioned so content scrolls beneath it.
  */
 function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
   const items = useNavigationItems();
   const m = useMessages();
   const { scale, fabSize } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const colors = navigationChromeColors(themeVariables, "floating");
-  const paneWidth = floatingNavigationBarWidth(width, props.insets.left);
+  const paneWidth = floatingNavigationBarWidth(width, props.insets.left, props.insets.right);
   const metrics = floatingNavigationMetrics({
     count: items.length,
     scale,
     fabSize,
     paneWidth,
+    maxHeight: floatingNavigationMaxHeight({
+      height,
+      topInset: props.insets.top,
+      bottomInset: props.insets.bottom,
+    }),
   });
+  const compose = props.canCompose ? (
+    <Pressable
+      testID="navigation-compose"
+      accessibilityRole="button"
+      accessibilityLabel={m(ADD_MAC)}
+      onPress={props.onCompose}
+      style={{
+        width: metrics.composeSize,
+        height: metrics.composeSize,
+        borderRadius: metrics.composeSize / 2,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: themeVariables["--color-primary"],
+        elevation: FLOATING_NAVIGATION.shadow,
+        ...(metrics.stacked ? { alignSelf: "flex-end" as const } : {}),
+      }}
+    >
+      <SymbolView
+        name="plus"
+        size={Math.min(Math.round(26 * scale), Math.round(metrics.composeSize / 2))}
+        tintColor={themeVariables["--color-primary-foreground"]}
+      />
+    </Pressable>
+  ) : null;
   return (
     <View
       testID="one-ui-navigation"
@@ -137,10 +180,13 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
       }}
     >
       <View
+        testID="one-ui-actions"
         style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: FLOATING_NAVIGATION.gap,
+          // Reversed so the compose button stays above the pill without
+          // changing its slot in the tree when the row changes direction.
+          flexDirection: metrics.stacked ? "column-reverse" : "row",
+          alignItems: metrics.stacked ? "stretch" : "center",
+          gap: metrics.gap,
         }}
       >
         <View
@@ -151,7 +197,7 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
             height: metrics.height,
             flexDirection: "row",
             alignItems: "center",
-            paddingHorizontal: 4,
+            paddingHorizontal: metrics.pillPadding,
             borderRadius: metrics.height / 2,
             borderWidth: 1,
             borderColor: themeVariables["--color-border"],
@@ -172,33 +218,13 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
             />
           ))}
         </View>
-        <Pressable
-          testID="navigation-compose"
-          accessibilityRole="button"
-          accessibilityLabel={m(ADD_MAC)}
-          onPress={props.onCompose}
-          style={{
-            width: fabSize,
-            height: fabSize,
-            borderRadius: fabSize / 2,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: themeVariables["--color-primary"],
-            elevation: FLOATING_NAVIGATION.shadow,
-          }}
-        >
-          <SymbolView
-            name="plus"
-            size={Math.round(26 * scale)}
-            tintColor={themeVariables["--color-primary-foreground"]}
-          />
-        </Pressable>
+        {compose}
       </View>
     </View>
   );
 }
 
-function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
+function MaterialBottomNavigation(props: MaterialNavigationProps) {
   const items = useNavigationItems();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
@@ -234,7 +260,7 @@ function MaterialBottomNavigation(props: AndroidNavigationProps & { readonly ins
   );
 }
 
-function MaterialNavigationRail(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
+function MaterialNavigationRail(props: MaterialNavigationProps) {
   const items = useNavigationItems();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
@@ -318,29 +344,44 @@ function MaterialExtendedFab(props: {
 }
 
 /**
- * The shared navigation surface around the root stack. The stack stays in the
- * same slot for every route and style; only the chrome around it changes, so
- * switching tabs, entering Mirror or going from bar to rail never remounts a
- * screen. One UI floats a pill with a separate compose button; Material uses a
- * standard bottom bar, a wide-screen rail and an extended FAB.
+ * The shared navigation surface around the root stack: the stack keeps its
+ * slot, so route, style and short-window changes never remount a screen. One
+ * UI floats a compacting pill with one compose button; Material uses a bar,
+ * a wide-screen rail and an extended FAB.
  */
 export function AndroidNavigationSurface(
   props: AndroidNavigationProps & { readonly visible: boolean; readonly children: ReactNode },
 ) {
   const floatingTabs = useAndroidFloatingTabs();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const layout = resolveAndroidNavigationLayout(width, floatingTabs ? "one-ui" : "material");
+  const { scale } = useAndroidControlSizing();
+  const preferredLayout = resolveAndroidNavigationLayout(
+    width,
+    floatingTabs ? "one-ui" : "material",
+  );
+  // A rail that cannot show four labelled destinations in a short split gives
+  // way to the bottom bar, which keeps every target reachable.
+  const layout =
+    preferredLayout === "material-rail" &&
+    !navigationRailFits({
+      count: ROOT_NAVIGATION_DESTINATIONS.length,
+      scale,
+      height,
+      topInset: insets.top,
+      bottomInset: insets.bottom,
+    })
+      ? "material-bar"
+      : preferredLayout;
   const rail = props.visible && layout === "material-rail";
   const bar = props.visible && layout === "material-bar";
   const pill = props.visible && layout === "one-ui-floating";
-  const fab = props.visible && layout !== "one-ui-floating";
+  const fab = props.visible && layout !== "one-ui-floating" && props.canCompose;
   return (
     <View style={{ flex: 1, flexDirection: rail ? "row" : "column" }}>
       {rail ? (
         <MaterialNavigationRail
           activeId={props.activeId}
-          onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}
         />
@@ -354,7 +395,6 @@ export function AndroidNavigationSurface(
       {bar ? (
         <MaterialBottomNavigation
           activeId={props.activeId}
-          onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}
         />
@@ -362,6 +402,7 @@ export function AndroidNavigationSurface(
       {pill ? (
         <OneUiFloatingNavigation
           activeId={props.activeId}
+          canCompose={props.canCompose}
           onCompose={props.onCompose}
           onSelect={props.onSelect}
           insets={insets}

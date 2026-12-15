@@ -14,7 +14,9 @@ import { expect, it, vi } from "vite-plus/test";
 import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
-const device = vi.hoisted(() => ({ width: 400, floating: true }));
+const device = vi.hoisted(() => ({ width: 400, height: 800, floating: true }));
+const insets = vi.hoisted(() => ({ top: 24, bottom: 12, left: 6, right: 4 }));
+const sizing = vi.hoisted(() => ({ scale: 1, fabSize: 56 }));
 
 vi.mock("react-native", () => ({
   Pressable: ({
@@ -49,7 +51,12 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({ width: device.width, height: 800, scale: 2, fontScale: 1 }),
+  useWindowDimensions: () => ({
+    width: device.width,
+    height: device.height,
+    scale: 2,
+    fontScale: 1,
+  }),
   View: ({
     children,
     testID,
@@ -68,7 +75,7 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 6, right: 4 }),
+  useSafeAreaInsets: () => ({ ...insets }),
 }));
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
@@ -79,7 +86,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56, iconSize: 24 }),
+  useAndroidControlSizing: () => ({ ...sizing, iconSize: 24 }),
 }));
 
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -108,11 +115,12 @@ async function mount(element: ReactNode) {
   };
 }
 
-function surface(visible = true) {
+function surface(visible = true, canCompose = true) {
   return (
     <AndroidNavigationSurface
       visible={visible}
       activeId="devices"
+      canCompose={canCompose}
       onSelect={() => {}}
       onCompose={() => {}}
     >
@@ -152,6 +160,81 @@ it("renders the One UI floating overlay pill and a separate round compose button
   await screen.unmount();
 });
 
+it("stacks the compose button above a full-width tab row on a narrow split", async () => {
+  device.floating = true;
+  device.width = 260;
+  const screen = await mount(surface());
+  expect(styleOf(screen.container, "one-ui-actions").flexDirection).toBe("column-reverse");
+  const pill = styleOf(screen.container, "one-ui-pill");
+  expect(pill.width).toBe(240);
+  expect(pill.paddingHorizontal).toBe(0);
+  expect(styleOf(screen.container, "navigation-compose").alignSelf).toBe("flex-end");
+  // Stacked, the button moves above the pill; it never renders twice.
+  expect(screen.container.querySelectorAll('[data-testid="navigation-compose"]')).toHaveLength(1);
+  await screen.unmount();
+});
+
+it("keeps the One UI chrome below the header at 300x240 with 24/48 insets and 22pt text", async () => {
+  device.floating = true;
+  try {
+    device.width = 300;
+    device.height = 800;
+    insets.top = 24;
+    insets.bottom = 12;
+    insets.left = 0;
+    insets.right = 0;
+    sizing.scale = 1.375;
+    sizing.fabSize = 77;
+    const screen = await mount(surface());
+    // Stacked at the tall default, so the compose button already exists.
+    const composeAtHeight = query(screen.container, "navigation-compose");
+
+    device.height = 240;
+    insets.bottom = 48;
+    await screen.renderAgain(surface());
+    const wrapper = styleOf(screen.container, "one-ui-navigation");
+    const actions = styleOf(screen.container, "one-ui-actions");
+    const compose = styleOf(screen.container, "navigation-compose");
+    const pill = styleOf(screen.container, "one-ui-pill");
+
+    // Exactly one Add, and every target stays a readable 48dp.
+    expect(screen.container.querySelectorAll('[data-testid="navigation-compose"]')).toHaveLength(1);
+    expect(compose.width).toBeGreaterThanOrEqual(48);
+    expect(compose.height).toBeGreaterThanOrEqual(48);
+    expect(pill.height).toBeGreaterThanOrEqual(48);
+    const tabWidth = ((pill.width as number) - 2 * (pill.paddingHorizontal as number) - 2) / 4;
+    expect(tabWidth).toBeGreaterThanOrEqual(48);
+    for (const tab of screen.container.querySelectorAll<HTMLElement>(
+      '[data-testid^="navigation-destination-"]',
+    )) {
+      const style = JSON.parse(tab.dataset.style ?? "null") as { minHeight?: number };
+      expect(style.minHeight).toBeGreaterThanOrEqual(48);
+    }
+
+    // The chrome's top edge never climbs into the header row.
+    const chromeHeight =
+      actions.flexDirection === "row"
+        ? Math.max(compose.height as number, pill.height as number)
+        : (compose.height as number) + (actions.gap as number) + (pill.height as number);
+    expect(device.height - (wrapper.bottom as number) - chromeHeight).toBeGreaterThanOrEqual(
+      insets.top + 48,
+    );
+
+    // The Add is the same element after the layout adapts: no remount.
+    expect(query(screen.container, "navigation-compose")).toBe(composeAtHeight);
+    await screen.unmount();
+  } finally {
+    device.width = 400;
+    device.height = 800;
+    insets.top = 24;
+    insets.bottom = 12;
+    insets.left = 6;
+    insets.right = 4;
+    sizing.scale = 1;
+    sizing.fabSize = 56;
+  }
+});
+
 it("renders the Material bottom bar and extended FAB on a phone", async () => {
   device.floating = false;
   device.width = 400;
@@ -172,6 +255,7 @@ it("renders the Material bottom bar and extended FAB on a phone", async () => {
 it("renders the Material side rail instead of the bar on a wide screen", async () => {
   device.floating = false;
   device.width = 800;
+  device.height = 800;
   const screen = await mount(surface());
   expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
@@ -182,6 +266,16 @@ it("renders the Material side rail instead of the bar on a wide screen", async (
   // No bottom bar: the FAB clears the gesture inset itself.
   expect(fab.bottom).toBe(28);
   expect(fab.right).toBe(20);
+  await screen.unmount();
+});
+
+it("uses the bottom bar when a short wide split cannot fit the rail", async () => {
+  device.floating = false;
+  device.width = 712;
+  device.height = 240;
+  const screen = await mount(surface());
+  expect(query(screen.container, "material-navigation-rail")).toBeNull();
+  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
   await screen.unmount();
 });
 
@@ -208,6 +302,38 @@ it("renders no Material chrome when hidden on a wide screen", async () => {
   await screen.unmount();
 });
 
+it("hides the compose action when pairing is unavailable", async () => {
+  device.floating = true;
+  device.width = 400;
+  device.height = 800;
+  let screen = await mount(surface(true, false));
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
+  expect(query(screen.container, "navigation-compose")).toBeNull();
+  await screen.unmount();
+
+  // Stacked still follows the gate: nothing appears above the tabs either.
+  device.width = 260;
+  screen = await mount(surface(true, false));
+  expect(styleOf(screen.container, "one-ui-actions").flexDirection).toBe("column-reverse");
+  expect(query(screen.container, "navigation-compose")).toBeNull();
+  await screen.unmount();
+  device.width = 400;
+
+  device.floating = false;
+  screen = await mount(surface(true, false));
+  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  await screen.unmount();
+
+  // The wide-screen rail navigates without a compose button of its own; the
+  // extended FAB is the only compose surface and it follows the same gate.
+  device.width = 800;
+  screen = await mount(surface(true, false));
+  expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  await screen.unmount();
+});
+
 it("selects a destination, composes and marks the active tab", async () => {
   device.floating = true;
   const selected: string[] = [];
@@ -216,6 +342,7 @@ it("selects a destination, composes and marks the active tab", async () => {
     <AndroidNavigationSurface
       visible
       activeId="windows"
+      canCompose
       onSelect={(id) => selected.push(id)}
       onCompose={composed}
     >
