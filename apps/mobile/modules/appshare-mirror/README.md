@@ -72,6 +72,14 @@ tests/run-probes.sh --probe MirrorGeometry -v
 tests/run-probes.sh --sources
 ```
 
+`tests/bitrate-readback/` is the pure JS harness for the Low-vs-High quality
+readback: native-shaped kind 16 payloads into a model of the session, the Mac's
+answers back, and the target, running line, pin and pending value asserted after
+each change at 60 and 120 fps and both capture scales. It proves the readback
+model only; the visible sharpness proof needs the Galaxy. Run it with
+`vp test run --project unit modules/appshare-mirror/tests/bitrate-readback` from
+`apps/mobile`; its README has the vectors and what it models.
+
 ## Seams (round 3 state)
 
 - **Transport** (`MirrorTransport`): the socket, hello-first, pairing store,
