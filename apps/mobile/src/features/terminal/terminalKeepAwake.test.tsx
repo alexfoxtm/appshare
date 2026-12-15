@@ -112,35 +112,91 @@ it("retries a failed release once on the next transition and re-acquires", async
   expect(deactivate).toHaveBeenCalledTimes(4);
 });
 
-it("keeps a release pending when its retry also rejects, bounded per transition", async () => {
-  const activate = vi.fn(async (_tag: string) => {});
-  const deactivate = vi
-    .fn<(tag: string) => Promise<void>>()
-    .mockRejectedValue(new Error("still failing"));
-  const controller = new TerminalKeepAwake({ activate, deactivate });
+it("retries a failed final release on the retry timer with no later transition", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi.fn(async (_tag: string) => {});
+    const deactivate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("native release failed"))
+      .mockResolvedValue(undefined);
+    const controller = new TerminalKeepAwake({ activate, deactivate });
 
-  const first = controller.hold();
-  await settle();
-  first();
-  await settle();
-  expect(deactivate).toHaveBeenCalledTimes(1);
+    const release = controller.hold();
+    await settle();
+    release();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
 
-  // One retry on the next transition, then exactly one release attempt.
-  const second = controller.hold();
-  await settle();
-  expect(deactivate).toHaveBeenCalledTimes(2);
-  second();
-  await settle();
-  expect(deactivate).toHaveBeenCalledTimes(3);
+    // Nothing holds or releases again: only the bounded timer reconciles it.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deactivate).toHaveBeenCalledTimes(2);
 
-  // The marker survives, so the next transition retries once more.
-  const third = controller.hold();
-  await settle();
-  expect(deactivate).toHaveBeenCalledTimes(4);
-  expect(activate).toHaveBeenCalledTimes(3);
-  third();
-  await settle();
-  expect(deactivate).toHaveBeenCalledTimes(5);
+    // The successful retry ends the chain.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(deactivate).toHaveBeenCalledTimes(2);
+    expect(activate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a failed release pending across timer retries instead of clearing it", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi.fn(async (_tag: string) => {});
+    const deactivate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("final release failed"))
+      .mockRejectedValueOnce(new Error("retry failed"))
+      .mockResolvedValue(undefined);
+    const controller = new TerminalKeepAwake({ activate, deactivate });
+
+    const release = controller.hold();
+    await settle();
+    release();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
+
+    // No hold or release intervenes: each retry only runs if the failure
+    // marker survived the previous one. A wrongly cleared marker stops here.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deactivate).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(deactivate).toHaveBeenCalledTimes(3);
+
+    // The successful retry clears the marker: nothing more is attempted.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(deactivate).toHaveBeenCalledTimes(3);
+    expect(activate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops retrying a failed release after the bounded attempts", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi.fn(async (_tag: string) => {});
+    const deactivate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValue(new Error("still failing"));
+    const controller = new TerminalKeepAwake({ activate, deactivate });
+
+    const release = controller.hold();
+    await settle();
+    release();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
+
+    // The release plus three bounded timer attempts, then silence.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(deactivate).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(deactivate).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("releases when the app is backgrounded or locked and re-acquires on return", async () => {
