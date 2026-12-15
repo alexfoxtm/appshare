@@ -126,17 +126,6 @@ private struct MirrorLiveTransportProbe {
   }
 
   static func main() async throws {
-    var link = MirrorRemoteLiveness(now: 0)
-    let slow = link.ping(at: 0)
-    link.pong(slow, at: 5)
-    let later = link.ping(at: 6)
-    link.pong(later, at: 9)
-    let fast = link.ping(at: 34)
-    link.pong(fast, at: 35)
-    precondition(link.silenceLimit(at: 35) == 20)
-    precondition(link.silenceLimit(at: 36) == 12)
-    precondition(link.silenceLimit(at: 40) == 8)
-    print("PASS recent latency samples expire independently")
     try await helloAndIngress()
     print("PASS hello-first, partial header/payload, ordered immutable owner/grant, keyframe flag")
     try await failures()

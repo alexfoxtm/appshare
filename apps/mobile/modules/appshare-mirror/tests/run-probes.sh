@@ -169,7 +169,7 @@ probe_sources() {
       printf '%s\n' MirrorGeometry.swift MirrorPinch.swift
       ;;
     MirrorReconnectPolicyProbe)
-      printf '%s\n' MirrorReconnectPolicy.swift
+      printf '%s\n' MirrorReconnectPolicy.swift MirrorRemoteLiveness.swift
       ;;
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift

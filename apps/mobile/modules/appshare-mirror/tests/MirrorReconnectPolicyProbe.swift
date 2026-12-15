@@ -1,7 +1,9 @@
 import Foundation
 
-/// Offline probe for MirrorReconnectPolicy. It opens nothing:
+/// Offline probe for MirrorReconnectPolicy and the MirrorRemoteLiveness
+/// silence bound that feeds it. It opens nothing:
 ///   swiftc apps/mobile/modules/appshare-mirror/ios/MirrorReconnectPolicy.swift \
+///     apps/mobile/modules/appshare-mirror/ios/MirrorRemoteLiveness.swift \
 ///     apps/mobile/modules/appshare-mirror/tests/MirrorReconnectPolicyProbe.swift -o /tmp/policy && /tmp/policy
 @main
 struct MirrorReconnectPolicyProbe {
@@ -34,6 +36,19 @@ struct MirrorReconnectPolicyProbe {
     var denied = MirrorReconnectPolicy()
     denied.allowsOverlayRetry = { _ in false }
     check(!denied.allowsOverlayRetry(.unmetered), "policy is injectable")
+
+    // The silence bound follows the worst recent round trip, and each sample
+    // stops widening it once it is older than the lifetime.
+    var link = MirrorRemoteLiveness(now: 0)
+    let slow = link.ping(at: 0)
+    link.pong(slow, at: 5)
+    let later = link.ping(at: 6)
+    link.pong(later, at: 9)
+    let fast = link.ping(at: 34)
+    link.pong(fast, at: 35)
+    check(link.silenceLimit(at: 35) == 20, "recent worst round trip widens the bound")
+    check(link.silenceLimit(at: 36) == 12, "an expired sample stops widening the bound")
+    check(link.silenceLimit(at: 40) == 8, "all expired samples fall back to the floor")
 
     print("RECONNECT POLICY PROBE: \(assertions) assertions passed")
   }
