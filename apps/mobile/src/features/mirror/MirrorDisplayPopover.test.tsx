@@ -176,6 +176,10 @@ vi.mock("expo", () => {
       () =>
       (props: {
         accessibilityLabel?: string;
+        accessible?: boolean;
+        accessibilityElementsHidden?: boolean;
+        importantForAccessibility?: string;
+        accessibilityActions?: readonly { name: string; label?: string }[];
         pointerEvents?: string;
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
@@ -205,6 +209,16 @@ vi.mock("expo", () => {
           <div
             role="img"
             aria-label={props.accessibilityLabel}
+            aria-hidden={
+              props.accessible === false ||
+              props.accessibilityElementsHidden === true ||
+              props.importantForAccessibility === "no-hide-descendants"
+                ? "true"
+                : undefined
+            }
+            data-accessibility-actions={
+              props.accessibilityActions ? JSON.stringify(props.accessibilityActions) : undefined
+            }
             data-pointer-events={props.pointerEvents ?? "auto"}
             ref={setRef}
           />
@@ -2564,6 +2578,40 @@ it("sends no input while any dropdown is open", async () => {
   // The overflow owns the screen the same way.
   await ui.press("More options");
   expect(pointer()).toBe("none");
+});
+
+it("hides the picture from assistive tech while any dropdown is open", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(viewport));
+  const picture = () => ui.container.querySelector<HTMLElement>('[role="img"]');
+  const hidden = () => picture()?.getAttribute("aria-hidden") === "true";
+  // No overlay: the picture stays in the tree with its zoom actions.
+  expect(picture()).not.toBeNull();
+  expect(hidden()).toBe(false);
+  expect(picture()?.dataset.accessibilityActions).toBeDefined();
+
+  // Each dropdown hides the same picture, even though pointer input is
+  // already refused; closing it returns the picture to the tree.
+  await ui.press("More options");
+  expect(hidden()).toBe(true);
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+  );
+  expect(hidden()).toBe(false);
+
+  await ui.press("Gestures and help");
+  expect(hidden()).toBe(true);
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
+  );
+  expect(hidden()).toBe(false);
+
+  await ui.press("Open display options");
+  expect(hidden()).toBe(true);
+  await ui.press("Close display options");
+  expect(hidden()).toBe(false);
 });
 
 it("closes the help sheet with Back before the menu", async () => {
