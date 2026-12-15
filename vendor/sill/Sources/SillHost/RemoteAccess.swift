@@ -678,16 +678,18 @@ package final class RemoteAccess {
                                       wasPaired: route.pairedName != nil, origin: route.origin, t)
     }
 
-    /// Renames a paired device (the Mac's own label for it).
-    package func rename(fingerprint: String, to name: String) {
-        guard let i = paired.firstIndex(where: { $0.fingerprint == fingerprint }) else { return }
-        let clean = SafeText.label(name)
-        guard !clean.isEmpty else { return }
-        paired[i].name = clean
-        paired[i].model = nil
-        save()
+    /// Renames a paired device (the Mac's own label for it). Nil when saved; otherwise why not, with
+    /// the stored name and this Mac's list as they were. It saves the candidate list without
+    /// creating a missing one, so a pairing removed meanwhile is never trusted again by a stale row.
+    @discardableResult
+    package func rename(fingerprint: String, to name: String) -> String? {
+        if let problem = paired.renaming(fingerprint, to: name, store: store) {
+            print("Remote access: a paired device could not be renamed (\(problem)).")
+            return problem
+        }
         publishTrust()
         publish()
+        return nil
     }
 
     /// A session of this paired device started, at either door: for the pane's "last connected"

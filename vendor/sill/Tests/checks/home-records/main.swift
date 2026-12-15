@@ -4,6 +4,7 @@
 // an older reader (a mirror of each type as it was at 1f3072a) reads the new records. Compiled with
 // StreamProtocol's sources as one module, `-package-name sill`.
 import Foundation
+import Security
 var fails = 0, passes = 0
 func check(_ name: String, _ ok: Bool) { if ok { passes += 1; print("ok   \(name)") } else { fails += 1; print("FAIL \(name)") }; fflush(stdout) }
 
@@ -48,6 +49,49 @@ check("displayMethod: with the QR code, with a code, over the USB cable",
       && plain.displayMethod == "with a code" && viaCable.displayMethod == "over the USB cable")
 check("displayMethod: a method this build does not know names none", PairedDevice(fingerprint: fpA, name: "", model: nil, pairedAt: 0, method: "icloud").displayMethod == nil)
 check("the method strings: qr, code, cable", PairRequest.qr == "qr" && PairRequest.code == "code" && PairResult.cable == "cable")
+
+// MARK: Renaming a paired device (DevicesPane): the stored list first, published after
+
+/// The trust list a test can lose, remembering how each save was asked.
+final class RenameStore: IdentityStore {
+    var paired: [PairedDevice]?
+    var creates: [Bool] = []
+    var refuse = false
+    var summary: String { "rename fake" }
+    var testDirectory: URL? { nil }
+    func loadOrCreateKey() throws -> SecKey { throw IdentityStoreError("unused") }
+    func loadOrCreateRecognitionKey() throws -> Data { throw IdentityStoreError("unused") }
+    func loadFileFolder() throws -> String? { nil }
+    func saveFileFolder(_ path: String) throws {}
+    func loadPaired() throws -> [PairedDevice] { paired ?? [] }
+    func readPaired() throws -> [PairedDevice]? { paired }
+    func savePaired(_ devices: [PairedDevice], createIfMissing: Bool) throws {
+        creates.append(createIfMissing)
+        if refuse { throw IdentityStoreError("the keychain is locked") }
+        if !createIfMissing, paired == nil { throw IdentityStoreError("the record is gone") }
+        paired = devices
+    }
+    func loadRequirePairing() throws -> Data? { nil }
+    func saveRequirePairing(_ record: Data) throws {}
+}
+
+var trustList = [viaCable, plain]
+let renameStore = RenameStore()
+renameStore.paired = trustList
+check("rename: the store keeps it first, then the name is published, and it survives a reload",
+      trustList.renaming(fpA, to: "Desk iPad", store: renameStore) == nil
+      && trustList[0].name == "Desk iPad" && trustList[0].model == nil && trustList[1] == plain
+      && renameStore.paired == trustList && renameStore.creates == [false])
+let before = trustList
+let missing = trustList.renaming("NOTPAIRED", to: "Another", store: renameStore)
+renameStore.refuse = true
+let refused = trustList.renaming(fpA, to: "Another", store: renameStore)
+renameStore.refuse = false
+renameStore.paired = nil
+let removed = trustList.renaming(fpA, to: "Another", store: renameStore)
+check("rename: a missing record, a removed pairing or a refused save is reported, and nothing changes",
+      missing != nil && refused != nil && removed != nil
+      && trustList == before && renameStore.paired == nil && renameStore.creates == [false, false])
 
 // MARK: SavedMac
 

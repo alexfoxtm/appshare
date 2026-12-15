@@ -65,6 +65,33 @@ package struct PairedDevice: Codable, Hashable, Sendable {
     }
 }
 
+extension Array where Element == PairedDevice {
+    /// Renames one device, saving the whole candidate list first: the trust list on disk is what
+    /// the next launch reads, so a name is published only once the store kept it. Nil when saved;
+    /// otherwise why not, and the list is as it was. A blank name is refused, never stored. The
+    /// stored list must still be this one, and the save never creates a missing one: a pairing
+    /// removed meanwhile is not written back by a stale row.
+    package mutating func renaming(_ fingerprint: String, to name: String, store: IdentityStore?) -> String? {
+        guard let store else { return "The paired devices store is unavailable." }
+        guard let i = firstIndex(where: { $0.fingerprint == fingerprint }) else {
+            return "The pairing changed. Select the current device."
+        }
+        let clean = SafeText.label(name)
+        guard !clean.isEmpty else { return "The name is empty." }
+        guard let saved = try? store.readPaired(), saved == self else {
+            return "AppShare couldn’t save the name."
+        }
+        var next = self
+        next[i].name = clean
+        next[i].model = nil
+        do { try store.savePaired(next, createIfMissing: false) } catch {
+            return "AppShare couldn’t save the name."
+        }
+        self = next
+        return nil
+    }
+}
+
 /// The Mac's remote identity: its P-256 key, the certificate rebuilt from it at every launch, its
 /// fingerprint and Mac ID, the TLS identity both doors present, and the recognition key that makes
 /// the Bonjour TXT tag. Immutable once loaded, so any queue may read it.

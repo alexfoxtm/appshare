@@ -17,6 +17,8 @@ struct SettingsPane: View {
     /// …and what the macOS firewall does as given (FirewallRule), never asked.
     var previewFirewall: FirewallRule.Verdict?
     var previewPermissions: PermissionChecklist?
+    /// Switches the Settings window's tab (the Devices route in Sharing). None in previews.
+    var openTab: ((SettingsTab) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -32,7 +34,8 @@ struct SettingsPane: View {
                 switch tab {
                 case .general: GeneralPane(model: model, settings: model.settings, previewUpdates: previewUpdates)
                 case .connection: ConnectionPane(model: model, settings: model.settings, previewFirewall: previewFirewall)
-                case .sharing: SharingPane(model: model, settings: model.settings, previewClipboardAccess: previewClipboardAccess)
+                case .sharing: SharingPane(model: model, settings: model.settings, previewClipboardAccess: previewClipboardAccess,
+                                           openTab: openTab)
                 case .audio: AudioPane(model: model, settings: model.settings)
                 case .display: DisplayPane(model: model, settings: model.settings)
                 case .devices: LiveDevicesPane(model: model, settings: model.settings)
@@ -270,6 +273,8 @@ private struct SharingPane: View {
     let model: AppModel
     @Bindable var settings: HostSettings
     var previewClipboardAccess: ClipboardPolicy.MacAccess?
+    /// Switches to another Settings tab; nil in previews.
+    var openTab: ((SettingsTab) -> Void)?
 
     var body: some View {
         Form {
@@ -311,7 +316,8 @@ private struct SharingPane: View {
                 if let remote = model.remote { ReceivedFilesSection(remote: remote) }
                 VirtualDesktopSection(settings: settings,
                                       paired: model.coordinator?.status.snapshot.remote?.paired ?? [],
-                                      unavailable: model.localDesktopMode)
+                                      unavailable: model.localDesktopMode,
+                                      openDevices: openTab.map { open in { open(.devices) } })
             }
         }
     }
@@ -974,29 +980,46 @@ private struct PermissionRow: View {
 private struct VirtualDesktopBundleField: View {
     @Bindable var settings: HostSettings
     @State private var draft = ""
+    @State private var rejected = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Apps, by bundle ID", text: $draft)
-            .focused($focused)
-            .onAppear { draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ") }
-            .onChange(of: settings.virtualDesktopApproval.recipient) { _, _ in
-                guard !focused else { return }
-                draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ")
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            TextField("Apps, by bundle ID", text: $draft)
+                .focused($focused)
+                .onAppear { draft = stored }
+                .onChange(of: settings.virtualDesktopApproval.recipient) { _, _ in
+                    guard !focused else { return }
+                    draft = stored
+                    rejected = false
+                }
+                .onSubmit { commit() }
+                .onChange(of: focused) { _, isFocused in
+                    if !isFocused { commit() }
+                }
+            if rejected {
+                Footnote("Use bundle IDs separated by commas, for example com.apple.TextEdit.")
             }
-            .onSubmit { commit() }
-            .onChange(of: focused) { _, isFocused in
-                if !isFocused { commit() }
-            }
+        }
     }
 
+    private var stored: String { settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ") }
+
+    /// Saves only a list every entry of which the existing parser accepts. A rejected entry stays
+    /// in the field, with the reason, and the saved approval is untouched (never widened).
     private func commit() {
-        var next = settings.virtualDesktopApproval
-        next.bundleIDs = draft.split(separator: ",", omittingEmptySubsequences: false).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries = draft.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard entries.allSatisfy({ VirtualDesktopMode.bundleID($0) != nil }) else {
+            rejected = true
+            return
         }
-        settings.virtualDesktopApproval = next
-        draft = settings.virtualDesktopApproval.bundleIDs.joined(separator: ", ")
+        var next = settings.virtualDesktopApproval
+        next.bundleIDs = entries
+        settings.virtualDesktopApproval = next.normalized()
+        draft = stored
+        rejected = false
     }
 }
 
@@ -1004,9 +1027,13 @@ private struct VirtualDesktopSection: View {
     @Bindable var settings: HostSettings
     let paired: [PairedDeviceSummary]
     var unavailable = false
+    /// Shows the Devices tab: the way out of the no-device state.
+    var openDevices: (() -> Void)?
 
     var body: some View {
         let approval = settings.virtualDesktopApproval
+        let accepted = approval.normalized()
+        let deviceChosen = paired.contains { $0.id == accepted.recipient }
         Section {
             Group {
                 Toggle("Virtual Desktop for one paired device", isOn: Binding(
@@ -1050,6 +1077,10 @@ private struct VirtualDesktopSection: View {
                 }
             }
             .disabled(unavailable)
+            if !unavailable, approval.enabled, (!deviceChosen || accepted.bundleIDs.isEmpty) {
+                VirtualDesktopNeeds(deviceChosen: deviceChosen, hasDevices: !paired.isEmpty,
+                                    hasApps: !accepted.bundleIDs.isEmpty, openDevices: openDevices)
+            }
         } header: {
             Text("Virtual Desktop")
         } footer: {
@@ -1057,6 +1088,31 @@ private struct VirtualDesktopSection: View {
                 Footnote("Unavailable in Full Desktop Mode. Return to Window Sharing to use Virtual Desktop.")
             } else {
                 Footnote("Off until you turn it on here. The chosen device, when its app says it can, gets the apps you list on a display AppShare creates for that session. Your desktop is not used instead. Pointer and keyboard stay off unless you allow them. Stopping, disconnecting, locking, or removing the device ends the session immediately. The display itself can remain for the time you pick, with nothing shared, so its windows can move back. Another device keeps the usual one-window share.")
+            }
+        }
+    }
+}
+
+/// Why an enabled Virtual Desktop cannot start, in the same terms the mode itself uses: no paired
+/// device chosen, or no bundle ID it accepts. Neither changes the saved approval.
+private struct VirtualDesktopNeeds: View {
+    let deviceChosen: Bool
+    let hasDevices: Bool
+    let hasApps: Bool
+    let openDevices: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
+            if !deviceChosen {
+                Warning(hasDevices ? "Choose one paired device." : "No device is paired yet.")
+            }
+            if !hasApps {
+                Warning("Add at least one app’s bundle ID.")
+            }
+            Footnote("Until both are set, sharing stays one window at a time.")
+            if !hasDevices, let openDevices {
+                Button("Open Devices", action: openDevices)
+                    .appShareSecondaryAction()
             }
         }
     }
