@@ -956,7 +956,10 @@ export function SavedMacMirrorSection({
     });
   }
 
-  if (!snapshot || snapshot.status === "unavailable") return null;
+  // The first read has not answered yet: a transient frame, not a fact, so
+  // draw nothing rather than flash a header. Every answer below explains
+  // itself on every tab: locked, unreadable, unavailable or empty.
+  if (!snapshot) return null;
   return (
     <View className="gap-3">
       {rows.length > 0 ? (
@@ -1049,6 +1052,11 @@ export function SavedMacMirrorSection({
           detail={gt`Try again in a moment.`}
           actionLabel={gt`Retry`}
           onAction={refresh}
+        />
+      ) : snapshot.status === "unavailable" ? (
+        <EmptyState
+          title={gt`Saved Macs aren’t available`}
+          detail={gt`This device can’t read saved Macs.`}
         />
       ) : (
         <View

@@ -77,9 +77,11 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
+  deriveInactivePanelPadding,
   deriveMirrorLayout,
   derivePopoverSlot,
   isDeckPanelReachable,
+  type MirrorPanelPadding,
   type MirrorRect,
 } from "./mirrorLayout.ts";
 import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
@@ -108,6 +110,7 @@ import {
   mirrorStatusCopy,
 } from "./mirrorCopy";
 import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
+import { windowListCopy, windowListState } from "./mirrorOffers.ts";
 import { classifyMirrorProblem, type MirrorProblem } from "./mirrorDiagnosis";
 import {
   beginOpening,
@@ -228,10 +231,9 @@ export function MirrorStage(props: {
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
-  const {
-    height: keyboardHeight,
-    reservedHeight: keyboardReservedHeight,
-  } = useMirrorKeyboard(insets.bottom);
+  const { height: keyboardHeight, reservedHeight: keyboardReservedHeight } = useMirrorKeyboard(
+    insets.bottom,
+  );
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
@@ -344,16 +346,7 @@ export function MirrorStage(props: {
         dockedCapsule: { height: MIRROR_CAPSULE_HEIGHT, pad: MIRROR_DOCKED_TOP_PAD },
         inputDeck: trackpadDeck,
       }),
-    [
-      width,
-      height,
-      insets,
-      hinge,
-      screenReader,
-      keyboardHeight,
-      splitAtFold,
-      trackpadDeck,
-    ],
+    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, trackpadDeck],
   );
 
   const actionable =
@@ -651,7 +644,9 @@ export function MirrorStage(props: {
   // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
   // More, and never taller than the room the IME leaves.
   const iphoneMenuTop =
-    railChrome.topBar !== null ? railChrome.topBar.y + railChrome.topBar.height + 8 : insets.top + 8;
+    railChrome.topBar !== null
+      ? railChrome.topBar.y + railChrome.topBar.height + 8
+      : insets.top + 8;
   const iphoneMenuHeight = Math.max(0, Math.min(440, chromeBottom - iphoneMenuTop - 8));
   // Below the trigger when it is roomy enough, otherwise above it when that
   // side is roomier: a cramped Duo never gets an 8 pt menu.
@@ -674,7 +669,9 @@ export function MirrorStage(props: {
       ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
       : {
           x: menuX,
-          y: menuBelowFirst ? menuBelow : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
+          y: menuBelowFirst
+            ? menuBelow
+            : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
           width: menuWidth,
           height: menuHeight,
         };
@@ -688,6 +685,23 @@ export function MirrorStage(props: {
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
+  // The inactive panel shares that slot but must still clear what the slot
+  // can reach: the safe edges, the floating controls, the rail and the
+  // crease. It centres inside this padding and scrolls when it overflows.
+  const inactivePanelPadding = deriveInactivePanelPadding({
+    window: { width, height },
+    safeArea: insets,
+    slot: pictureRect,
+    hinge,
+    capsule: {
+      mode: layout.capsule.mode,
+      bottom: layout.capsule.bottom,
+      height: MIRROR_CAPSULE_HEIGHT,
+      side: layout.capsule.side,
+    },
+    inputDeck: trackpadDeck,
+    rail: railChrome.duoRail,
+  });
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = popoverOpen || overflowOpen || helpOpen;
@@ -726,13 +740,35 @@ export function MirrorStage(props: {
       ? props.rememberedDisplayId
       : undefined;
   const choices = session.pendingOffer?.phase === "ready" ? session.pendingOffer.choices : null;
+  /**
+   * The window list was live once for this opening: its later absence is a
+   * close, not an eternal wait. Reset when the opening retires.
+   */
+  const windowOfferSeen = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the opening's history outlives a render
+  useEffect(() => {
+    if (session.pendingWindow === null) windowOfferSeen.current = false;
+    else if (session.pendingOffer !== undefined) windowOfferSeen.current = true;
+  }, [session.pendingWindow, session.pendingOffer]);
+  /**
+   * The window list's one state while the chooser waits. A list that was live
+   * and is gone is closed; a held error is a failure; the offer's own phase
+   * names the rest.
+   */
+  const chooserState = windowListState(session.pendingOffer, {
+    closed:
+      windowOfferSeen.current &&
+      session.sourcePublication !== null &&
+      session.pendingOffer === undefined,
+    failed: session.error !== null,
+  });
   const waitingLabel = session.choosing
-    ? resolve(msg("Opening window…"))
-    : choices === null
-      ? resolve(msg("Loading windows…"))
-      : choices.length === 0
-        ? resolve(msg("No windows are available."))
-        : resolve(msg("Choose a window"));
+    ? windowListCopy.choosing()
+    : chooserState === "failed"
+      ? (session.error ?? windowListCopy.failed())
+      : chooserState === "choices"
+        ? windowListCopy.choices()
+        : windowListCopy[chooserState]();
   const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
     props.macId,
@@ -1687,7 +1723,7 @@ export function MirrorStage(props: {
             foreignMac={foreignMac || session.displaced === true}
             closedReason={closedReasonText}
             recovery={recovery}
-            topInset={insets.top}
+            padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
             canRetry={!actionable}
@@ -1754,9 +1790,11 @@ export function MirrorStage(props: {
                   </Pressable>
                 ))}
               </View>
-            ) : choices?.length === 0 ? null : (
+            ) : session.choosing || chooserState === "pending" ? (
+              // Only a wait spins: a refusal, an empty list, a failure and a
+              // closed list are terminal and keep the line above instead.
               <ActivityIndicator color="white" style={{ marginTop: 16 }} />
-            )}
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={cancelLabel}
@@ -1807,7 +1845,8 @@ export function InactiveMirrorPanel(props: {
   readonly foreignMac: boolean;
   readonly closedReason: string | null;
   readonly recovery: ReturnType<typeof macRecoveryReason>;
-  readonly topInset: number;
+  /** Free space inside the picture slot: safe edges, controls, rail, hinge. */
+  readonly padding: MirrorPanelPadding;
   /** Guided diagnosis for the same state, or null when nothing is provable. */
   readonly problem: MirrorProblem | null;
   /** Native owns the retry: its Reconnecting line admits no competing action. */
@@ -1831,10 +1870,22 @@ export function InactiveMirrorPanel(props: {
       ? problem.action === "retry" && props.canRetry
       : props.error !== null || props.closedReason !== null);
   return (
-    <View
+    <ScrollView
       collapsable={false}
-      className="flex-1 items-center justify-center gap-4 px-8"
-      style={{ paddingTop: props.topInset }}
+      className="flex-1"
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={{
+        // Grow to the slot so a short panel centres, and let a tall one
+        // overflow into a scroll instead of clipping its steps or buttons.
+        flexGrow: 1,
+        justifyContent: "center",
+        alignItems: "center",
+        gap: 16,
+        paddingTop: props.padding.top,
+        paddingBottom: props.padding.bottom,
+        paddingLeft: props.padding.left + 32,
+        paddingRight: props.padding.right + 32,
+      }}
     >
       {props.loading ? (
         <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
@@ -1923,7 +1974,6 @@ export function InactiveMirrorPanel(props: {
           />
         </View>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
-

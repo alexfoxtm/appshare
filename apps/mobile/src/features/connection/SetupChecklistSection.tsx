@@ -134,6 +134,11 @@ function rowCopy(
           detail: gt`Unlock this device to see saved Macs.`,
           action: gt`Unlock, then check this list again.`,
         };
+      if (facts.savedState === "unavailable")
+        return {
+          detail: gt`Saved Macs aren’t available on this device.`,
+          action: null,
+        };
       if (facts.savedState !== "ready")
         return {
           detail: gt`Saved Macs couldn't be read.`,

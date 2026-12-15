@@ -21,6 +21,7 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 import type { Row } from "../../connection/homePairing";
+import { windowListState, type WindowListState } from "./mirrorOffers.ts";
 
 /** What the caller already knows about one permission; unknown is honest. */
 export type MirrorPermissionState = "granted" | "denied" | "unknown";
@@ -305,27 +306,60 @@ function unreachableProblem(
   };
 }
 
-function isWindowBlocked(input: MirrorProblemInput): boolean {
-  if (input.share?.phase === "ended" && input.share.reason === "windowClosed") return true;
-  const offer = input.sources?.window.offer;
-  if (!offer || input.share === null || !("target" in input.share)) return false;
-  if (input.share.target !== "window") return false;
-  if (offer.phase === "denied" || offer.phase === "pending") return true;
-  return offer.phase === "ready" && offer.choices.length === 0;
+/**
+ * The window list's state for the diagnosis, or null when nothing is proved.
+ * A pending offer is a wait, not a problem; a ready nonempty list is healthy.
+ * A denial, an empty list, a lost list and a Mac-ended share are each named.
+ * A failed request never reaches the sources publication, so the surfaces
+ * that make the request name it themselves.
+ */
+function windowListProblemState(input: MirrorProblemInput): WindowListState | null {
+  const shareEnded = input.share?.phase === "ended" ? input.share.reason : null;
+  const closed = shareEnded === "windowClosed";
+  const failed = shareEnded === "revoked";
+  const target = input.share !== null && "target" in input.share && input.share.target === "window";
+  if (!target && !closed && !failed) return null;
+  const state = windowListState(input.sources?.window.offer, { closed, failed });
+  return state === "pending" || state === "choices" ? null : state;
 }
 
-function windowProblem(input: MirrorProblemInput): MirrorProblem {
+function windowProblem(input: MirrorProblemInput, state: WindowListState): MirrorProblem {
+  const pictureStep: MirrorProblemStep = {
+    label: m(msg("The Mac shares a picture")),
+    state: input.share?.phase === "sharing" ? "done" : "blocked",
+  };
+  if (state === "denied") {
+    return {
+      kind: "windowNotOffered",
+      title: m(msg("Window sharing isn’t allowed")),
+      detail: m(msg("Allow window sharing on the Mac, then try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac allows window sharing")), state: "blocked" }],
+      action: "openDisplay",
+    };
+  }
+  if (state === "empty") {
+    return {
+      kind: "windowNotOffered",
+      title: m(msg("No windows to share")),
+      detail: m(msg("Open a window on the Mac, then try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac offers a window")), state: "blocked" }],
+      action: "openDisplay",
+    };
+  }
+  if (state === "failed") {
+    return {
+      kind: "windowNotOffered",
+      title: m(msg("Window sharing ended")),
+      detail: m(msg("The Mac stopped sharing. Try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac keeps sharing")), state: "blocked" }],
+      action: "openDisplay",
+    };
+  }
   return {
     kind: "windowNotOffered",
     title: m(msg("No window to share")),
     detail: m(msg("The Mac isn’t offering a window right now.")),
-    steps: [
-      {
-        label: m(msg("The Mac shares a picture")),
-        state: input.share?.phase === "sharing" ? "done" : "blocked",
-      },
-      { label: m(msg("The Mac offers a window")), state: "blocked" },
-    ],
+    steps: [pictureStep, { label: m(msg("The Mac offers a window")), state: "blocked" }],
     action: "openDisplay",
   };
 }
@@ -389,7 +423,8 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
     return unreachableProblem(input, closed);
   }
 
-  if (isWindowBlocked(input)) return windowProblem(input);
+  const windowState = windowListProblemState(input);
+  if (windowState !== null) return windowProblem(input, windowState);
   if (isControlBlocked(input)) return controlProblem(input);
   return null;
 }
