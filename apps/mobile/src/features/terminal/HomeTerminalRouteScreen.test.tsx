@@ -649,6 +649,38 @@ it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
   },
 );
 
+it("reconciles the exact native presentation when the viewer returns after a covered resume", async () => {
+  reset();
+  mocks.flags.scopedInput = true;
+  mocks.flags.focusRead = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    const status = { owner: mocks.selection.owner, phase: "ready" };
+    const active = { ...status, input: { state: "active", generation: 1 } } as const;
+    await screen.emit(active);
+
+    // Another route covers Terminal while the app backgrounds and resumes.
+    await screen.blur();
+    await screen.appState("background");
+    await screen.appState("active");
+    // The delayed Android blur lands after the native resume: it raises the
+    // minimum generation, and both focus reconciliations exit on the cover.
+    await screen.windowFocus(false);
+    await screen.windowFocus(true);
+    expect(mocks.readInput).not.toHaveBeenCalled();
+
+    // Returning restores the viewer. The stale minimum must be revalidated
+    // against the exact native presentation instead of covering input forever.
+    mocks.readInput.mockResolvedValueOnce(active);
+    await screen.focus();
+    expect(mocks.readInput).toHaveBeenCalledWith(status.owner);
+    expect(screen.container.querySelector("[data-cover]")).toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
 it("ends honestly when native ends the kept owner and never reopens it", async () => {
   reset();
   const screen = setup();
