@@ -27,9 +27,19 @@ vi.mock("react-native", async () => {
         { disabled: props.disabled, onClick: props.onPress },
         props.children,
       ),
+    ScrollView: (props: { readonly children?: ReactNode }) =>
+      React.createElement("div", null, props.children),
     DevSettings: { reload: vi.fn() },
     useColorScheme: () => "light",
     StyleSheet: { create: <T,>(styles: T) => styles },
+  };
+});
+
+vi.mock("react-native-safe-area-context", () => {
+  const React = require("react") as typeof import("react");
+  return {
+    SafeAreaView: (props: { readonly children?: ReactNode }) =>
+      React.createElement("div", null, props.children),
   };
 });
 
