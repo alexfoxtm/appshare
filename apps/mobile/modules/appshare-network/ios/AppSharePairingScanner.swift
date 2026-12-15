@@ -123,6 +123,10 @@ struct AppSharePairingScannerScreen: View {
     @State private var showInvalid = false
     @State private var invalidToken = 0
     @State private var dismissed = false
+    /// The visible part of the live camera in scanner coordinates, nil until
+    /// the first layout. Targeted delivery suspends while the reticle ink is
+    /// not fully inside it.
+    @State private var cameraVisibleBounds: CGRect?
     /// The presentation this view started. Every teardown, permission reply
     /// and start-error path carries it: anything for a closed or replaced
     /// presentation is ignored, so a delayed disappearance of view A can
@@ -203,26 +207,73 @@ struct AppSharePairingScannerScreen: View {
     /// navigation bar and one wrapping hint. The safe content viewport is read
     /// once here, outside any scroll content, so sheet corners, navigation
     /// chrome, cutouts and the home indicator are subtracted by the system
-    /// exactly once. Only a viewport below the camera's floor scrolls.
+    /// exactly once. The camera stays put and only the hint scrolls, except in
+    /// a viewport too short for the camera floor plus a usable hint area.
     private var liveScanner: some View {
         GeometryReader { geo in
             let width = PairingReticleGeometry.previewWidth(geo.size.width, regular: widthClass == .regular)
+            let wholeContentScrolls = geo.size.height < PairingReticleGeometry.minimumScrollingViewport
             ScrollView(.vertical) {
                 PairingCameraLayout(width: width, viewportHeight: geo.size.height) {
                     ScannerRepresentable(presentation: model.presentationID,
                                          onPayload: handlePayload,
                                          onStartError: handleStartError,
-                                         targeted: true)
+                                         targeted: true,
+                                         visibleBounds: cameraVisibleBounds)
                         .id("scanner-\(model.presentationID)")
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(copy.viewfinderLabel)
-                    hint
+                        .background {
+                            // The camera's visible part in its own coordinates:
+                            // the live viewport intersected with the camera's
+                            // frame in the scrolling space.
+                            GeometryReader { proxy in
+                                let frame = proxy.frame(in: .named(Self.liveSpace))
+                                let visible = frame.intersection(CGRect(origin: .zero, size: geo.size))
+                                Color.clear.preference(
+                                    key: PairingCameraVisibleBounds.self,
+                                    value: visible.isNull ? CGRect.zero : CGRect(
+                                        x: visible.minX - frame.minX,
+                                        y: visible.minY - frame.minY,
+                                        width: visible.width,
+                                        height: visible.height))
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    hintViewport(scrolls: !wholeContentScrolls)
                 }
                 .frame(width: width)
                 .frame(maxWidth: .infinity)
             }
+            .coordinateSpace(.named(Self.liveSpace))
+            // Never `scrollDisabled` here: that environment reaches the nested
+            // hint and freezes it even when the hint asks for scrolling. The
+            // content is exactly the viewport while the camera is stationary,
+            // so this scroll view has no range and the hint keeps its own.
             .scrollBounceBehavior(.basedOnSize)
+            .onPreferenceChange(PairingCameraVisibleBounds.self) { cameraVisibleBounds = $0 }
+        }
+    }
+
+    private static let liveSpace = "pairing-live-scanner"
+
+    /// The hint's own vertical viewport. It scrolls only while the camera can
+    /// stay put; in a very short sheet the hint is laid out whole and the
+    /// outer view scrolls instead, so exactly one scroll view is active and
+    /// no disabled scroll view ever wraps the hint. Re-keyed on the warning so
+    /// both entry and recovery start at the top.
+    @ViewBuilder
+    private func hintViewport(scrolls: Bool) -> some View {
+        if scrolls {
+            ScrollView(.vertical) {
+                hint
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+            .id(showInvalid)
+        } else {
+            hint
         }
     }
 
@@ -477,6 +528,16 @@ struct AppSharePairingScannerScreen: View {
     }
 }
 
+/// The live camera's visible rectangle in scanner coordinates, reported from
+/// inside the scrolling content so a partially scrolled camera never targets.
+private struct PairingCameraVisibleBounds: PreferenceKey {
+    static var defaultValue: CGRect? { nil }
+
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        value = nextValue() ?? value
+    }
+}
+
 // MARK: - Camera gate
 
 /// Why the viewfinder may not show the live scanner. Fail-closed: the off
@@ -569,6 +630,12 @@ enum PairingReticleGeometry {
     static let chrome: CGFloat = 2 * inset + spacing
     /// The camera never shrinks below this; only a smaller viewport scrolls.
     static let minimumPreview: CGFloat = 168
+    /// The smallest hint area worth scrolling on its own.
+    static let minimumHintScroll: CGFloat = 44
+    /// Below this viewport the camera floor, the chrome and a scrolling hint
+    /// area cannot all fit, so the whole content scrolls instead:
+    /// `168 + 44 + 44`.
+    static let minimumScrollingViewport: CGFloat = minimumPreview + chrome + minimumHintScroll
     static let regularColumn: CGFloat = 640
 
     /// A finite, positive scanner viewport. Empty and nonfinite bounds get no
@@ -598,9 +665,39 @@ enum PairingReticleGeometry {
         max(minimumPreview, viewportHeight - chrome - captionHeight)
     }
 
-    /// What the layout reports to the vertical ScrollView: `44 + Q + C`.
+    /// The area left under the camera for the hint.
+    static func hintArea(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
+        max(0, viewportHeight - chrome - previewHeight(viewportHeight: viewportHeight,
+                                                       captionHeight: captionHeight))
+    }
+
+    /// True when the hint alone takes the overflow (or there is none): the
+    /// stack fits, or at least `minimumHintScroll` is left under the camera.
+    static func scrollsHintOnly(viewportHeight: CGFloat, captionHeight: CGFloat) -> Bool {
+        let preview = previewHeight(viewportHeight: viewportHeight, captionHeight: captionHeight)
+        return chrome + preview + captionHeight <= viewportHeight
+            || viewportHeight - chrome - preview >= minimumHintScroll
+    }
+
+    /// The hint's visible height: all of it, or the area under the camera
+    /// while only the hint scrolls. A short viewport keeps the full height and
+    /// scrolls the whole content instead.
+    static func hintViewportHeight(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
+        let area = hintArea(viewportHeight: viewportHeight, captionHeight: captionHeight)
+        guard scrollsHintOnly(viewportHeight: viewportHeight, captionHeight: captionHeight) else {
+            return captionHeight
+        }
+        return min(captionHeight, area)
+    }
+
+    /// What the layout reports to the vertical ScrollView: `44 + Q + C`, or
+    /// exactly the viewport when the hint scrolls in place.
     static func contentHeight(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
-        chrome + previewHeight(viewportHeight: viewportHeight, captionHeight: captionHeight) + captionHeight
+        guard scrollsHintOnly(viewportHeight: viewportHeight, captionHeight: captionHeight) else {
+            return chrome + previewHeight(viewportHeight: viewportHeight, captionHeight: captionHeight)
+                + captionHeight
+        }
+        return max(0, viewportHeight)
     }
 
     /// How much of that content scrolls: zero in ordinary sizes, and only the
@@ -662,6 +759,10 @@ struct PairingScannerTargeting {
         case marks(CGRect?)
     }
 
+    /// Half of the 5 pt contrast stroke: the ink reaches this far past the
+    /// square on every side.
+    static let inkReach: CGFloat = 2.5
+
     private(set) var region: CGRect?
     private(set) var marks: CGRect?
     private(set) var started = false
@@ -675,14 +776,19 @@ struct PairingScannerTargeting {
     var acceptsDelivery: Bool { attached && started && region != nil && !dismantled }
 
     /// One native layout, window transition or representable update. A
-    /// detached view, invalid bounds (empty, nonfinite) and a refused
-    /// `allowed` suspend instead: no marks, no unrestricted scan, no delivery,
-    /// and no resurrection after teardown.
-    mutating func layout(scannerBounds: CGRect, attached: Bool = true, allowed: Bool = true) -> [Action] {
+    /// detached view, invalid bounds (empty, nonfinite), a refused `allowed`
+    /// or a target whose ink leaves `visible` suspend instead: no marks, no
+    /// unrestricted scan, no delivery, and no resurrection after teardown.
+    mutating func layout(scannerBounds: CGRect, attached: Bool = true, allowed: Bool = true,
+                         visible: CGRect? = nil) -> [Action] {
         guard !dismantled else { return [] }
         self.attached = attached
         guard attached, allowed, PairingReticleGeometry.isUsable(scannerBounds) else { return suspend() }
         let square = PairingReticleGeometry.square(in: scannerBounds)
+        if let visible {
+            let ink = square.insetBy(dx: -Self.inkReach, dy: -Self.inkReach)
+            guard visible.contains(ink) else { return suspend() }
+        }
         var actions: [Action] = []
         if region != square {
             region = square
@@ -741,8 +847,9 @@ struct PairingScannerTargeting {
 // MARK: - Camera layout
 
 /// Two children: the camera viewport and the hint. Measures the hint at the
-/// preview width first, gives the camera exactly `P × Q`, and reports
-/// `44 + Q + C`, so a vertical ScrollView only scrolls below the floor.
+/// preview width first, gives the camera exactly `P × Q`, and gives the hint
+/// `min(C, H − 44 − Q)` when it can scroll in place. Only a viewport too short
+/// for both reports `44 + Q + C`, so the whole content scrolls there.
 struct PairingCameraLayout: Layout {
     var width: CGFloat
     var viewportHeight: CGFloat
@@ -765,7 +872,11 @@ struct PairingCameraLayout: Layout {
         subviews[1].place(at: CGPoint(x: bounds.minX,
                                      y: bounds.minY + PairingReticleGeometry.inset
                                         + preview + PairingReticleGeometry.spacing),
-                          proposal: ProposedViewSize(width: width, height: caption.height))
+                          proposal: ProposedViewSize(
+                            width: width,
+                            height: PairingReticleGeometry.hintViewportHeight(
+                                viewportHeight: viewportHeight,
+                                captionHeight: caption.height)))
     }
 
     /// The hint at the preview width, with the current locale and Dynamic
@@ -807,6 +918,10 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
     var allowed: (() -> Bool)? = nil
     /// Opt-in targeting (Network pairing only); off by default.
     var targeted: Bool = false
+    /// The visible part of this view in its own coordinates (nil = all of
+    /// it). Targeted delivery suspends while the reticle ink is not fully
+    /// inside it.
+    var visibleBounds: CGRect? = nil
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(
@@ -825,6 +940,7 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
         context.coordinator.presentation = presentation
         context.coordinator.onPayload = onPayload
         context.coordinator.onStartError = onStartError
+        context.coordinator.visibleBounds = visibleBounds
         if let allowed, !allowed() { scanner.stopScanning(); return }
         context.coordinator.single = allowed != nil
         if targeted {
@@ -865,6 +981,9 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
 
         /// Opt-in targeting state; nil on the untargeted Wi-Fi path.
         private var targeting: PairingScannerTargeting?
+        /// The visible camera rectangle in scanner coordinates, from the
+        /// representable. Reapplied on every reconcile.
+        var visibleBounds: CGRect?
         private weak var overlay: ReticleOverlay?
         /// Guards against re-entrant layout while an action is being applied.
         private var applying = false
@@ -890,6 +1009,7 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
             overlay.isAccessibilityElement = false
             overlay.accessibilityElementsHidden = true
             overlay.backgroundColor = .clear
+            overlay.isOpaque = false
             overlay.contentMode = .redraw
             overlay.translatesAutoresizingMaskIntoConstraints = false
             // Assigned before mounting: `didMoveToWindow` reconciles during
@@ -914,7 +1034,8 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
             guard !applying, var targeting else { return }
             if targeting.started, !scanner.isScanning { targeting.sessionEnded() }
             let actions = targeting.layout(scannerBounds: scanner.view.bounds,
-                                           attached: scanner.view.window != nil)
+                                           attached: scanner.view.window != nil,
+                                           visible: visibleBounds)
             self.targeting = targeting
             apply(actions, to: scanner)
         }
