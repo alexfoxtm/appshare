@@ -1347,6 +1347,7 @@ export function MirrorStage(props: {
               displayButtonRef={displayRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
+              displayExpanded={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
@@ -1355,6 +1356,8 @@ export function MirrorStage(props: {
                 setOverflowOpen(true);
               }}
               helpVisible={helpButtonVisible}
+              helpExpanded={helpOpen}
+              overflowExpanded={overflowOpen}
               keyboard={railKeyboard}
               inputMode={inputModeControl ?? null}
               onScrollOffset={setRailScroll}
@@ -1365,6 +1368,7 @@ export function MirrorStage(props: {
               displayButtonRef={displayRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
+              displayExpanded={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
@@ -1373,6 +1377,8 @@ export function MirrorStage(props: {
                 setOverflowOpen(true);
               }}
               helpVisible={helpButtonVisible}
+              helpExpanded={helpOpen}
+              overflowExpanded={overflowOpen}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
               inputMode={inputModeControl ?? null}
             />

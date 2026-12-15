@@ -19,6 +19,7 @@ const reactTests = [
   "src/features/connection/SetupChecklistSection.test.tsx",
   "src/features/mirror/MirrorQualitySection.test.tsx",
   "src/features/mirror/MirrorOverflowMenu.ios.test.tsx",
+  "src/features/mirror/MirrorRailA11y.test.tsx",
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/components/ui/DuoEdgeRail.test.tsx",
