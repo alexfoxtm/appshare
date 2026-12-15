@@ -58,7 +58,21 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({
+    children,
+    contentContainerStyle,
+  }: {
+    children?: ReactNode;
+    contentContainerStyle?: { alignItems?: string; gap?: number };
+  }) => (
+    <div
+      data-scroll="true"
+      data-align={contentContainerStyle?.alignItems}
+      data-gap={contentContainerStyle?.gap}
+    >
+      {children}
+    </div>
+  ),
 }));
 
 vi.mock("../../components/ui/GlassSurface", () => ({
@@ -168,7 +182,9 @@ function setup() {
     },
     /** The rail's children in draw order: a button label or `divider`. */
     items() {
-      return [...this.surface().querySelectorAll<HTMLElement>("button, div")].map((element) =>
+      const scope =
+        this.surface().querySelector<HTMLElement>('[data-scroll="true"]') ?? this.surface();
+      return [...scope.querySelectorAll<HTMLElement>("button, div")].map((element) =>
         element.tagName === "BUTTON"
           ? element.getAttribute("aria-label")
           : element.getAttribute("data-class")?.includes("h-px")
@@ -196,7 +212,9 @@ test("draws the 56 pt pill at the exact Duo rail rect under the status pill", as
     // 6 pt padding each side: 56 - 12 leaves the exact 44 pt button column.
     expect(surface.getAttribute("data-class")).toContain("px-1.5");
     expect(surface.getAttribute("data-class")).toContain("py-1.5");
-    expect(surface.getAttribute("data-class")).toContain("items-center");
+    // The scrolling column carries the centering on its content container.
+    const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
+    expect(scroll?.getAttribute("data-align")).toBe("center");
   } finally {
     await screen.dispose();
   }

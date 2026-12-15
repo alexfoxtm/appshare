@@ -265,6 +265,7 @@ vi.mock("react-native", () => {
       style?: unknown;
     }) => (
       <div
+        data-scroll="true"
         style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref)
@@ -1901,7 +1902,13 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   expect(labels).toEqual(
     isAndroid
       ? ["Disconnect", "Open display options", "Gestures and help", "More options"]
-      : ["Disconnect", "Open display options", "More options", "Show keyboard"],
+      : [
+          "Disconnect",
+          "Open display options",
+          "More options",
+          "Gestures and help",
+          "Show keyboard",
+        ],
   );
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
@@ -2193,6 +2200,77 @@ it("dismisses the overflow when Keys toggles the strip", async () => {
   // Spec §5.2: the direct toggle row dismisses the menu and opens the strip.
   expect(ui.container.querySelector('[role="menu"]')).toBeNull();
   expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+});
+
+it("keeps every menu row reachable in a tiny strip", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({ openDisplay: false, window: { width: 320, height: 568 } });
+    await ui.press("More options");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const scroller = menu.querySelector<HTMLElement>('[data-scroll="true"]');
+    // The bounded panel scrolls instead of clipping its rows.
+    expect(scroller).not.toBeNull();
+    expect(scroller!.textContent).toContain("Display");
+    expect(scroller!.textContent).toContain("Gestures & help");
+    // And it stays above the IME strip.
+    const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
+    expect(
+      Number.parseFloat(menu.style.top || "0") + Number.parseFloat(menu.style.maxHeight || "0"),
+    ).toBeLessThanOrEqual(Number.parseFloat(strip.style.top || "0") - 8);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("repositions the overflow above its trigger when below is cramped", async () => {
+  keyboard.visible = true;
+  keyboard.height = 1150;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 900, height: 1350 },
+    });
+    await ui.press("More options");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const top = Number.parseFloat(menu.style.top || "0");
+    // The trigger is the third item of the 56 pt Duo rail column.
+    expect(top).toBeLessThan(72 + 44 * 2 + 12);
+    expect(Number.parseFloat(menu.style.maxHeight || "0")).toBeGreaterThan(0);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("shows Duo Help on a tall rail and folds it when the keyboard is cramped", async () => {
+  {
+    await using tall = await openPopover({
+      openDisplay: false,
+      window: { width: 900, height: 1350 },
+    });
+    // 1350 pt leaves far more than 280 above the pill: the dedicated ? shows.
+    expect(tall.button("Gestures and help")).not.toBeNull();
+    await tall.press("More options");
+    expect(tall.container.textContent).not.toContain("Gestures & help");
+  }
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using cramped = await openPopover({
+      openDisplay: false,
+      window: { width: 320, height: 568 },
+    });
+    // 568 - 300 = 268 < 280: Help folds into the overflow.
+    expect(cramped.button("Gestures and help")).toBeNull();
+    await cramped.press("More options");
+    expect(cramped.container.textContent).toContain("Gestures & help");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });
 
 it("shows the overflow Help row only when ? is folded", async () => {
