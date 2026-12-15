@@ -3,7 +3,7 @@ import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets, SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import type { AppBarProps, AppBarSearch } from "../../../components/ui/AppBar.types";
@@ -103,10 +103,12 @@ function SettingsDuoPage(props: {
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const railInset = useDuoEdgeRailInset();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const [searchOpen, setSearchOpen] = useState(() => (props.search?.value ?? "") !== "");
   const search = props.search;
+  // The rail and the content resolve the same viewport: while the search field
+  // owns the keyboard, both reserve for it.
+  const railInset = useDuoEdgeRailInset(undefined, search && searchOpen ? keyboardHeight : 0);
   const toggleSearch = () => {
     if (!search) return;
     if (searchOpen) {
@@ -121,6 +123,13 @@ function SettingsDuoPage(props: {
     props.refresh !== undefined ||
     props.trailing !== undefined;
   const railItems = props.onBack !== undefined || hasRailAction;
+  // The rail reserves one right band: its design column or the system's right
+  // safe area, whichever is wider. Without rail items only the system's own
+  // inset remains, so no empty design column is reserved.
+  const reservedRight = railItems ? railInset : insets.right;
+  // The narrowed body no longer owns any right safe area; page padding inside
+  // it must not charge the same band a second time.
+  const localInsets = { ...insets, right: Math.max(0, insets.right - reservedRight) };
   return (
     <View collapsable={false} className={`flex-1 ${props.surfaceClassName}`}>
       <View
@@ -128,7 +137,7 @@ function SettingsDuoPage(props: {
           paddingTop: insets.top + 6,
           paddingLeft: insets.left + 20,
           paddingRight: 20,
-          marginRight: railInset,
+          marginRight: reservedRight,
         }}
       >
         <Text
@@ -155,12 +164,14 @@ function SettingsDuoPage(props: {
           />
         ) : null}
       </View>
-      <View style={{ flex: 1, marginRight: railInset }}>
-        <ScreenScrollViewBottomInset value={0}>
-          <ScreenScrollViewSurface value={props.surfaceClassName}>
-            <SettingsScreenContent>{props.children}</SettingsScreenContent>
-          </ScreenScrollViewSurface>
-        </ScreenScrollViewBottomInset>
+      <View style={{ flex: 1, marginRight: reservedRight }}>
+        <SafeAreaInsetsContext value={localInsets}>
+          <ScreenScrollViewBottomInset value={0}>
+            <ScreenScrollViewSurface value={props.surfaceClassName}>
+              <SettingsScreenContent>{props.children}</SettingsScreenContent>
+            </ScreenScrollViewSurface>
+          </ScreenScrollViewBottomInset>
+        </SafeAreaInsetsContext>
       </View>
       {railItems ? (
         <DuoEdgeRail

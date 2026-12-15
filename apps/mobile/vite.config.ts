@@ -22,6 +22,7 @@ const reactTests = [
   "src/features/connection/EnvironmentConnectionNotice.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/connection/PairEnvironmentSheet.pin.test.tsx",
+  "src/features/connection/AddMacDuoPresentation.test.tsx",
   "src/features/connection/SavedMacMirrorSection.test.tsx",
   "src/features/connection/SetupChecklistSection.test.tsx",
   "src/features/mirror/MirrorQualitySection.test.tsx",
