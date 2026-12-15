@@ -23,6 +23,7 @@ import {
   type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
+import { galaxyTopBarSlots } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
@@ -232,7 +233,58 @@ function RoundButton(props: {
   );
 }
 
-/** One row on Galaxy/iPad: X, Display title + picker, spacer, input mode, ?, overflow. */
+function DisplayButton(props: MirrorChromeActions & { readonly iconOnly: boolean }) {
+  const gt = useGT();
+  if (props.iconOnly) {
+    return (
+      <RoundButton
+        buttonRef={props.displayButtonRef}
+        label={gt`Open display options`}
+        value={props.displayName}
+        icon="desktopcomputer"
+        onPress={props.onOpenDisplay}
+        disabled={props.displayDisabled}
+        expanded={props.displayOpen === true}
+      />
+    );
+  }
+  return (
+    <Pressable
+      ref={props.displayButtonRef}
+      accessibilityRole="button"
+      accessibilityLabel={gt`Open display options`}
+      accessibilityValue={{ text: props.displayName }}
+      accessibilityState={{
+        disabled: props.displayDisabled,
+        expanded: props.displayOpen === true,
+      }}
+      disabled={props.displayDisabled}
+      onPress={props.onOpenDisplay}
+      className={[
+        HIT_TARGET,
+        "h-11 shrink flex-row items-center gap-1.5 rounded-full px-2",
+        props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
+      ].join(" ")}
+    >
+      <HiddenIcon>
+        <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
+          <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
+        </View>
+      </HiddenIcon>
+      <AppText
+        numberOfLines={1}
+        ellipsizeMode="middle"
+        className={`max-w-[240px] shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+      >
+        {props.displayName}
+      </AppText>
+      <HiddenIcon>
+        <SymbolView name="chevron.down" size={12} tintColorClassName={CHROME_BODY_TINT} />
+      </HiddenIcon>
+    </Pressable>
+  );
+}
+
 export function MirrorTopBar(
   props: MirrorChromeActions & {
     readonly rect: MirrorRect;
@@ -241,59 +293,19 @@ export function MirrorTopBar(
   },
 ) {
   const gt = useGT();
-  return (
-    <View
-      testID="mirror-chrome"
-      accessibilityRole="toolbar"
-      accessibilityLabel={gt`Mirror controls`}
-      style={{
-        position: "absolute",
-        left: props.rect.x,
-        top: props.rect.y,
-        width: props.rect.width,
-        height: props.rect.height,
-      }}
-      className={`flex-row items-center gap-1 ${BAR_INSET}`}
-    >
+  const slots =
+    3 + (props.inputMode ? 1 : 0) + (props.helpVisible ? 1 : 0) + (props.keyboard ? 1 : 0);
+  const scroll = Platform.OS === "android" && galaxyTopBarSlots(props.rect.width) < slots;
+  const row = `flex-row items-center gap-1 ${BAR_INSET}`;
+  const buttons = (
+    <>
       <RoundButton
         label={gt`Disconnect`}
         icon={{ ios: "xmark", android: "close" }}
         onPress={props.onDisconnect}
         destructive
       />
-      <Pressable
-        ref={props.displayButtonRef}
-        accessibilityRole="button"
-        accessibilityLabel={gt`Open display options`}
-        accessibilityValue={{ text: props.displayName }}
-        accessibilityState={{
-          disabled: props.displayDisabled,
-          expanded: props.displayOpen === true,
-        }}
-        disabled={props.displayDisabled}
-        onPress={props.onOpenDisplay}
-        className={[
-          HIT_TARGET,
-          "h-11 shrink flex-row items-center gap-1.5 rounded-full px-2 android:h-12",
-          props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
-        ].join(" ")}
-      >
-        <HiddenIcon>
-          <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
-            <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
-          </View>
-        </HiddenIcon>
-        <AppText
-          numberOfLines={1}
-          ellipsizeMode="middle"
-          className={`max-w-[240px] shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
-        >
-          {props.displayName}
-        </AppText>
-        <HiddenIcon>
-          <SymbolView name="chevron.down" size={12} tintColorClassName={CHROME_BODY_TINT} />
-        </HiddenIcon>
-      </Pressable>
+      <DisplayButton {...props} iconOnly={Platform.OS === "android"} />
       <View className="flex-1" />
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
@@ -325,6 +337,29 @@ export function MirrorTopBar(
         onPress={props.onOverflow}
         expanded={props.overflowOpen === true}
       />
+    </>
+  );
+  return (
+    <View
+      testID="mirror-chrome"
+      accessibilityRole="toolbar"
+      accessibilityLabel={gt`Mirror controls`}
+      style={{
+        position: "absolute",
+        left: props.rect.x,
+        top: props.rect.y,
+        width: props.rect.width,
+        height: props.rect.height,
+      }}
+      className={scroll ? undefined : row}
+    >
+      {scroll ? (
+        <ScrollView horizontal keyboardShouldPersistTaps="always">
+          <View className={row}>{buttons}</View>
+        </ScrollView>
+      ) : (
+        buttons
+      )}
     </View>
   );
 }
@@ -432,15 +467,7 @@ export function MirrorDuoRail(
                 destructive
               />
               {divider}
-              <RoundButton
-                buttonRef={props.displayButtonRef}
-                label={gt`Open display options`}
-                value={props.displayName}
-                icon="desktopcomputer"
-                onPress={props.onOpenDisplay}
-                disabled={props.displayDisabled}
-                expanded={props.displayOpen === true}
-              />
+              <DisplayButton {...props} iconOnly />
               {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
               {props.helpVisible ? (
                 <RoundButton

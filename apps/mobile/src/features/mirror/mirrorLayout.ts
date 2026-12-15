@@ -706,6 +706,15 @@ export function derivePopoverSlot(input: {
       }),
     },
   ];
+  // A small Display chip may end before the trackpad deck. The space
+  // beyond both is still available when the full right slot overlaps it.
+  if (deck !== null && intersects(area, deck)) {
+    const x = Math.max(rail.x + rail.width, deck.x + deck.width) + gap;
+    candidates.push({
+      placement: "right",
+      rect: free({ x, y: top, width: right - x, height: bottom - top }),
+    });
+  }
   // The drawn card loses 32 pt of padding inside its slot, so the slot must
   // hold the minimum CARD, not merely the minimum number.
   const usable = candidates.filter(

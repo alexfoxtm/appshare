@@ -9,13 +9,7 @@
  *    the Duo right rail and the Galaxy/iPad horizontal top rail. The expected
  *    sequences are exact: adding, removing or reordering an item fails the pin.
  *    (Dividers and the flex spacer are chrome, not items, and are ignored.)
- * 2. Overflow menu rows, order and current values per platform variant — one
- *    table-driven test over the Android (`MirrorOverflowMenu`) and iOS
- *    (`MirrorOverflowMenu.ios`) trees. The two variants order Input/Scaling
- *    differently (Android: Display, Input, Scaling, Frame rate, Quality…;
- *    iOS: Display, Quality, Frame rate, Scaling, Input…); each variant pins
- *    its own full sequence plus every row's current value and every inline
- *    choice's pick. Any row change fails the pin.
+ * 2. Both platforms use the same menu order and current values.
  * 2b. Grant gating never removes — without a grant, Keyboard (rail), Input
  *    (rail toggle and menu choice) and Keys (menu row and key strip) are
  *    disabled but present; with a grant the same elements enable. Presence is
@@ -346,7 +340,6 @@ function menuProps(extra: Record<string, unknown> = {}) {
     onPage: noop,
     onClose: noop,
     onEscape: noop,
-    display: { name: "Studio Display 2", onOpen: noop },
     input: { mode: "touchpad" as const, enabled: true, onChange: noop },
     scaling: {
       mode: "fit" as const,
@@ -389,66 +382,24 @@ function rowValue(container: HTMLElement, label: string): string | null {
 }
 
 test("the overflow menu keeps its rows, order and current values per platform", async () => {
+  const expected = [
+    "Quality",
+    "Frame rate",
+    "Input",
+    "Scaling",
+    "Keys",
+    "Spaces",
+    "Split at fold",
+    "Gestures & help",
+  ];
   const rows = [
-    {
-      variant: "android",
-      node: <MirrorOverflowMenu {...menuProps()} />,
-      // Android root order: Display, Input, Scaling, Frame rate, Quality…
-      expected: [
-        "Display",
-        "Input",
-        "Scaling",
-        "Frame rate",
-        "Quality",
-        "Keys",
-        "Spaces",
-        "Split at fold",
-        "Gestures & help",
-      ],
-      // The task's core seven in their relative order on this variant.
-      core: ["Display", "Input", "Scaling", "Keys", "Spaces", "Split", "Help"],
-    },
-    {
-      variant: "ios",
-      node: <MirrorOverflowMenuIos {...menuProps()} />,
-      // iOS root order: Display, Quality, Frame rate, Input, Scaling…
-      expected: [
-        "Display",
-        "Quality",
-        "Frame rate",
-        "Input",
-        "Scaling",
-        "Keys",
-        "Spaces",
-        "Split at fold",
-        "Help",
-      ],
-      // Neon §4: Input before Scaling on both variants.
-      core: ["Display", "Input", "Scaling", "Keys", "Spaces", "Split", "Help"],
-    },
+    { variant: "android", node: <MirrorOverflowMenu {...menuProps()} /> },
+    { variant: "ios", node: <MirrorOverflowMenuIos {...menuProps()} /> },
   ];
   for (const row of rows) {
     const view = await render(row.node);
     try {
-      // The full tree in draw order: any added, removed or reordered row fails.
-      expect(menuOrder(view.container), `${row.variant} order`).toEqual(row.expected);
-      // The task's core seven in their relative order on this variant.
-      const core = menuOrder(view.container)
-        .map((label) =>
-          label === "Split at fold"
-            ? "Split"
-            : label === "Gestures & help" || label === "Help"
-              ? "Help"
-              : label,
-        )
-        .filter((label) =>
-          ["Display", "Input", "Scaling", "Keys", "Spaces", "Split", "Help"].includes(label),
-        );
-      expect(core, `${row.variant} core order`).toEqual(row.core);
-      // Every row carries its current value; choices show their pick.
-      expect(rowValue(view.container, "Display"), `${row.variant} display`).toBe(
-        "Studio Display 2",
-      );
+      expect(menuOrder(view.container), `${row.variant} order`).toEqual(expected);
       expect(rowValue(view.container, "Scaling"), `${row.variant} scaling`).toBe("Fit screen");
       expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe(
         "Balanced · 15 Mbps",

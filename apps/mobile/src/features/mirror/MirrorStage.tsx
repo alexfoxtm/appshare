@@ -303,7 +303,7 @@ export function MirrorStage(props: {
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** Which control opened Help; at close it resolves against the live layout. */
   const helpOriginRef = useRef<"help" | "more">("help");
-  /** The More trigger; a Display card opened from its menu belongs to it. */
+  /** The More trigger; a Window card opened from its menu belongs to it. */
   const overflowRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The control that opened the current card: focus returns to this ref. */
   const openingOriginRef = useRef<RefObject<ElementRef<typeof Pressable> | null>>(displayRef);
@@ -567,8 +567,6 @@ export function MirrorStage(props: {
           keyboard: keyboardControl !== undefined && keyboardControl !== null,
         })
       : railChrome.topBarHelp;
-  // The iPhone folds Input into the menu when the bar can no longer hold a
-  // readable Display beside it; every other grammar keeps it in the bar.
   const inputButtonVisible = railChrome.topBarInput;
   /**
    * Drop the IME through the live grant, resolving with the failure line when
@@ -648,7 +646,10 @@ export function MirrorStage(props: {
         ? {
             x: railChrome.topBar.x + barInset + roundChromeSize + chromeGap,
             y: railChrome.topBar.y,
-            width: Math.min(240, Math.max(0, railChrome.topBar.width - 200)),
+            width:
+              Platform.OS === "android"
+                ? roundChromeSize
+                : Math.min(240, Math.max(0, railChrome.topBar.width - 200)),
             height: railChrome.topBar.height,
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
@@ -1538,8 +1539,7 @@ export function MirrorStage(props: {
     isRouteActive: props.isRouteActive,
     captureToken: () => sessionRef.current.captureToken(),
   });
-  /** One Display toggle for every entry point; focus returns to `origin`. */
-  const openDisplay = (origin: RefObject<ElementRef<typeof Pressable> | null>) => {
+  const onOpenDisplay = () => {
     interact();
     const decision = toggleDisplay();
     if (decision.close !== null) {
@@ -1547,12 +1547,8 @@ export function MirrorStage(props: {
       return;
     }
     // Only an opening that was actually admitted owns the shared slot.
-    if (decision.open) openPopover(origin);
+    if (decision.open) openPopover(displayRef);
   };
-  /** One Display handler for every Display button, so they cannot drift. */
-  const onOpenDisplay = () => openDisplay(displayRef);
-  /** The More menu's Display row: the card belongs to the More trigger. */
-  const onOpenDisplayFromOverflow = () => openDisplay(overflowRef);
 
   /**
    * One switch press. Fit returns to the whole picture, Fill grows to cover;
@@ -1683,7 +1679,6 @@ export function MirrorStage(props: {
               onPage={setMenuPage}
               onClose={() => setOverflowOpen(false)}
               onEscape={dismissOverflow}
-              display={{ name: displayName, onOpen: onOpenDisplayFromOverflow }}
               onOpenWindow={
                 panelReachable &&
                 (session.canRequestWindow ||
@@ -1694,7 +1689,7 @@ export function MirrorStage(props: {
                   : null
               }
               input={
-                inputModeControl
+                !railChrome.vertical && !inputButtonVisible && inputModeControl
                   ? {
                       mode: inputModeControl.mode,
                       enabled: !inputModeControl.disabled,

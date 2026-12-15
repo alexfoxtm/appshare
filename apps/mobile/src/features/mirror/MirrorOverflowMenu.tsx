@@ -13,6 +13,7 @@ import type {
   MirrorInputMode,
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import { AppText } from "../../components/ui/AppText";
 import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
@@ -29,7 +30,6 @@ export function MirrorOverflowMenu(props: {
   readonly onClose: () => void;
   /** The one dismissal path: the escape gesture pops a submenu, then closes. */
   readonly onEscape: () => void;
-  readonly display: { readonly name: string; readonly onOpen: () => void };
   readonly onOpenWindow?: (() => void) | null;
   readonly input?: {
     readonly mode: MirrorInputMode;
@@ -109,16 +109,6 @@ export function MirrorOverflowMenu(props: {
     >
       {page === "root" ? (
         <>
-          <MirrorMenuRow
-            icon="desktopcomputer"
-            title={gt`Display`}
-            value={props.display.name}
-            chevron
-            onPress={() => {
-              props.onClose();
-              props.display.onOpen();
-            }}
-          />
           {props.onOpenWindow ? (
             <MirrorMenuRow
               icon="macwindow"
@@ -128,6 +118,27 @@ export function MirrorOverflowMenu(props: {
                 props.onClose();
                 props.onOpenWindow?.();
               }}
+            />
+          ) : null}
+          {qualitySection ? (
+            <MirrorMenuRow
+              icon="slider.horizontal.3"
+              title={gt`Quality`}
+              value={qualityValue}
+              submenu
+              chevron
+              onPress={() => setPage("quality")}
+            />
+          ) : null}
+          {props.frameRate ? (
+            <MirrorMenuChoiceRow
+              icon="timer"
+              title={gt`Frame rate`}
+              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
+              selected={props.frameRate.value}
+              disabled={props.frameRate.disabled}
+              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => props.frameRate?.onChange(value)}
             />
           ) : null}
           {props.input ? (
@@ -151,27 +162,6 @@ export function MirrorOverflowMenu(props: {
             chevron
             onPress={() => setPage("scaling")}
           />
-          {props.frameRate ? (
-            <MirrorMenuChoiceRow
-              icon="timer"
-              title={gt`Frame rate`}
-              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
-              selected={props.frameRate.value}
-              disabled={props.frameRate.disabled}
-              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
-              onSelect={(value) => props.frameRate?.onChange(value)}
-            />
-          ) : null}
-          {qualitySection ? (
-            <MirrorMenuRow
-              icon="slider.horizontal.3"
-              title={gt`Quality`}
-              value={qualityValue}
-              submenu
-              chevron
-              onPress={() => setPage("quality")}
-            />
-          ) : null}
           {props.keys ? (
             <MirrorMenuRow
               icon="keyboard"
@@ -250,6 +240,9 @@ export function MirrorOverflowMenu(props: {
 
       {page === "quality" ? (
         <View className="gap-3 px-1 py-2">
+          {qualitySection && !props.quality?.fields ? (
+            <AppText className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]">{gt`Resolution`}</AppText>
+          ) : null}
           {qualitySection ? (
             <MirrorQualitySection
               settings={props.quality?.settings ?? null}

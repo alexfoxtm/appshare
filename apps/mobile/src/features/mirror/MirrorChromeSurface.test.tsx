@@ -284,6 +284,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   ),
 }));
 
+import { deriveMirrorChrome } from "./mirrorChrome.ts";
 import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import {
   MirrorCornerButtons,
@@ -433,23 +434,33 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(exitIcon.getAttribute("data-size")).toBe(String(iconSize));
     expect(exitIcon.getAttribute("data-tint")).toBe(destructiveTint);
 
-    // Display title: transparent at rest, tonal avatar, one 15 pt line.
     const title = screen.button("Open display options");
-    expect(screen.cls(title)).toContain("active:bg-[#1F2024]");
-    expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
-    expect(title.textContent).toContain("Studio Display (2)");
-    const avatar = title.querySelector("[data-class]")!;
-    expect(screen.cls(avatar)).toContain("size-7");
-    expect(screen.cls(avatar)).toContain("bg-[#282A2E]");
-    // The chip is a fixed dark surface: its avatar glyph, name and chevron use
-    // the fixed pairs, never the light theme's near-black foreground.
-    expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
-    expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(
-      fixedTitleText,
-    );
-    expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
-      fixedBodyTint,
-    );
+    if (platform === "android") {
+      expect(screen.cls(title)).toContain("android:size-12");
+      expect(screen.cls(title)).toContain("rounded-full");
+      expect(screen.cls(title)).toContain(`bg-[${MIRROR_CHROME_ROUND}]`);
+      expect(title.textContent).toBe("");
+      expect(title.getAttribute("aria-valuetext")).toBe(actions.displayName);
+      const icon = title.querySelector('[data-symbol="desktopcomputer"]')!;
+      expect(icon.getAttribute("data-size")).toBe(String(iconSize));
+      expect(icon.getAttribute("data-tint")).toBe(fixedBodyTint);
+    } else {
+      expect(screen.cls(title)).toContain("active:bg-[#1F2024]");
+      expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
+      expect(title.textContent).toContain("Studio Display (2)");
+      const avatar = title.querySelector("[data-class]")!;
+      expect(screen.cls(avatar)).toContain("size-7");
+      expect(screen.cls(avatar)).toContain("bg-[#282A2E]");
+      // The chip is a fixed dark surface: its avatar glyph, name and chevron use
+      // the fixed pairs, never the light theme's near-black foreground.
+      expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+      expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(
+        fixedTitleText,
+      );
+      expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
+        fixedBodyTint,
+      );
+    }
 
     // Rest overflow: the same tonal circle and the fixed body glyph.
     const overflow = screen.button("More options");
@@ -654,6 +665,31 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
       "More options",
     ]) {
       expect(screen.button(label).getAttribute("aria-disabled")).toBe("false");
+    }
+
+    if (platform === "android") {
+      const chrome = deriveMirrorChrome({
+        platform,
+        window: { width: 200, height: 200 },
+        safeArea: { left: 0, right: 0, top: 0, bottom: 0 },
+        hinge: null,
+        keyboardReservedHeight: 100,
+      });
+      expect(chrome.topBarHelp).toBe(false);
+      expect(chrome.topBarInput).toBe(false);
+      expect(chrome.keyboardInTopBar).toBe(true);
+      await screen.mount(
+        <MirrorTopBar
+          {...actions}
+          rect={chrome.topBar!}
+          helpVisible={chrome.topBarHelp}
+          keyboard={{ checked: true, disabled: false, onToggle: () => {} }}
+        />,
+      );
+      const scroller = screen.container.querySelector("[data-scroll]")!;
+      for (const label of ["Disconnect", "Open display options", "Hide keyboard", "More options"]) {
+        expect(scroller.contains(screen.button(label))).toBe(true);
+      }
     }
   } finally {
     await screen.dispose();

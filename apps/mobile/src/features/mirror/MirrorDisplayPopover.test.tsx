@@ -419,6 +419,7 @@ vi.mock("react-native", () => {
       accessibilityActions,
       accessibilityHint,
       accessibilityLabel,
+      accessibilityValue,
       accessibilityRole,
       accessibilityState,
       ref,
@@ -434,6 +435,7 @@ vi.mock("react-native", () => {
       accessibilityActions?: readonly { name: string; label?: string }[];
       accessibilityHint?: string;
       accessibilityLabel?: string;
+      accessibilityValue?: { text?: string };
       accessibilityRole?: string;
       accessibilityState?: {
         checked?: boolean | "mixed";
@@ -473,6 +475,7 @@ vi.mock("react-native", () => {
         }}
         role={accessibilityRole}
         aria-label={accessibilityLabel}
+        aria-valuetext={accessibilityValue?.text}
         aria-description={accessibilityHint}
         aria-selected={accessibilityState?.selected}
         aria-checked={accessibilityState?.checked}
@@ -1224,23 +1227,19 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
   });
 });
 
-it("restores focus to the More trigger after a Display card opened from its menu", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  const frames: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    frames.push(callback);
-    return frames.length;
+it("keeps Display and Input on the rail without repeating them in More", async () => {
+  await using ui = await openPopover({
+    window: { width: 951, height: 669 },
+    isPad: false,
+    posture: { orientation: "vertical", bent: true, rect: { x: 471, y: 0, width: 8, height: 669 } },
   });
-  vi.stubGlobal("cancelAnimationFrame", () => {});
-  // The More menu's Display row belongs to the More trigger, not to the
-  // toolbar Display button the card is about.
+  await startSharedControl(ui);
+  expect(ui.button("Open display options")).not.toBeNull();
+  expect(ui.button("Switch to Trackpad")).not.toBeNull();
   await ui.press("More options");
-  await ui.press("Display");
-  expect(ui.card()).not.toBeNull();
-  await ui.dismissPicker();
-  expect(frames).toHaveLength(1);
-  await act(async () => frames[0]!(0));
-  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+  expect(ui.button("Display")).toBeNull();
+  expect(ui.menu()!.textContent).not.toContain("Direct Touch");
+  expect(ui.button("Scaling")).not.toBeNull();
 });
 
 const screens = {
@@ -1313,13 +1312,13 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
     });
   });
   const picture = () => ui.container.querySelector('[role="img"]')?.getAttribute("aria-label");
-  expect(ui.button("Open display options")?.textContent).toBe("Studio");
+  expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("Studio");
   expect(picture()).toBe("Mac screen, Studio");
   expect(ui.button("Studio, selected")?.getAttribute("aria-selected")).toBe("true");
   expect(ui.container.textContent).toContain("Switching to 1. Desk…");
   expect(ui.button("Renamed")?.disabled).toBe(true);
   await act(async () => frame.resolve());
-  expect(ui.button("Open display options")?.textContent).toBe("1. Desk");
+  expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("1. Desk");
   expect(picture()).toBe("Mac screen, 1. Desk");
   expect(ui.button("Renamed, selected")?.getAttribute("aria-selected")).toBe("true");
   expect(ui.container.textContent).not.toContain("Switching to");
@@ -1633,7 +1632,7 @@ it("chooses one exact window on the paired device and waits for its own visible 
   await act(async () => frame.resolve());
   expect(ui.button("Cancel")).toBeNull();
   expect(captured.announce).toHaveBeenCalledWith("Mirror is ready.");
-  expect(ui.button("Open display options")?.textContent).toBe("Fixture");
+  expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("Fixture");
   expect(ui.container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
     "Mac window, Fixture — Approved sample",
   );
@@ -3048,7 +3047,7 @@ it("keeps every menu row reachable in a tiny strip", async () => {
     const scroller = menu.querySelector<HTMLElement>('[data-scroll="true"]');
     // The bounded panel scrolls instead of clipping its rows.
     expect(scroller).not.toBeNull();
-    expect(scroller!.textContent).toContain("Display");
+    expect(scroller!.textContent).toContain("Scaling");
     expect(scroller!.textContent).toContain("Gestures & help");
     // And it stays above the IME strip.
     const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
@@ -3180,7 +3179,7 @@ it("pops the overflow with Android Back before closing it", async () => {
     captured.back.at(-1)!();
   });
   expect(ui.button("Fill screen")).toBeNull();
-  expect(ui.button("Display")).not.toBeNull();
+  expect(ui.button("Scaling")).not.toBeNull();
   // ...then closes the anchored surface.
   await act(async () => {
     captured.back.at(-1)!();
@@ -3222,7 +3221,7 @@ it("closes the overflow on an outside tap one level at a time, swallowing it", a
   // First outside tap pops the submenu, not the whole menu.
   await act(async () => scrim().click());
   expect(ui.button("Fill screen")).toBeNull();
-  expect(ui.button("Display")).not.toBeNull();
+  expect(ui.button("Scaling")).not.toBeNull();
   // Second outside tap closes the menu.
   await act(async () => scrim().click());
   expect(ui.container.querySelector('[role="menu"]')).toBeNull();
@@ -3660,7 +3659,7 @@ it("draws a bounded overflow menu in a short pane", async () => {
     expect(rect.width).toBe(280);
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
-    expect(ui.button("Display")).not.toBeNull();
+    expect(ui.button("Scaling")).not.toBeNull();
     expect(ui.button("Keys")).not.toBeNull();
   } finally {
     keyboard.visible = false;

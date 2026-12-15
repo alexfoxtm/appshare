@@ -127,6 +127,13 @@ export type MirrorChrome = {
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
 const BANNER_GAP = 8;
+const GALAXY_TARGET = 48;
+const GALAXY_INSET = 12;
+
+// The spacer adds one gap, so each button costs its width plus one gap.
+export function galaxyTopBarSlots(width: number): number {
+  return Math.floor((width - 2 * GALAXY_INSET) / (GALAXY_TARGET + CHROME_GAP));
+}
 
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -271,8 +278,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
 
   const iphone = device === "iphone";
   const topBarHeight = android ? 56 : 52;
-  const round = android ? 48 : 44;
-  const edgeInset = android ? 12 : 16;
+  const round = android ? GALAXY_TARGET : 44;
+  const edgeInset = android ? GALAXY_INSET : 16;
   const cornerBand = h < 480 ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
   const available = w - safe.left - safe.right;
@@ -405,8 +412,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     if (available < 360) help = false;
     if (displayWidth() < 120) help = false;
     if (displayWidth() < 120) inputMode = false;
+  } else if (android) {
+    help = available >= 360;
+    // Keep Disconnect, Display, More and any top-bar Keyboard ahead of Input.
+    inputMode = galaxyTopBarSlots(available) >= (keyboardInTopBar ? 5 : 4);
   } else {
-    // The iPad and Galaxy keep one 360 pt bar: below it Help lives in More.
     help = w >= 360;
   }
   const keyboardButton: MirrorRect | null = !keyboardDrawn

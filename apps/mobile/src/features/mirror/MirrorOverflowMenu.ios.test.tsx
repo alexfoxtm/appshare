@@ -159,7 +159,6 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
     onPage: noop,
     onClose: noop,
     onEscape: noop,
-    display: { name: "Display 1", onOpen: noop },
     input: { mode: "touchpad", enabled: true, onChange: noop },
     scaling: {
       mode: "fit",
@@ -245,28 +244,24 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
   const ui = setup();
   try {
     await ui.render();
-    expect(ui.row("Display")?.getAttribute("aria-valuetext")).toBe("Display 1");
     expect(ui.row("Quality")?.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Scaling")?.getAttribute("aria-valuetext")).toBe("Fit");
     expect(ui.row("Keys")?.getAttribute("aria-valuetext")).toBe("Off");
     expect(ui.row("Spaces")?.getAttribute("aria-valuetext")).toBe("1 / 2");
     expect(ui.row("Split at fold")?.getAttribute("aria-valuetext")).toBe("On");
     expect(ui.rows().map((row) => row.getAttribute("aria-label"))).toEqual([
-      "Display",
       "Quality",
       "Scaling",
       "Keys",
       "Spaces",
       "Split at fold",
-      "Help",
+      "Gestures & help",
     ]);
-    // Only rows that swap the panel for a submenu hint at it. Display and
-    // Help close the menu and open their own surfaces instead.
-    expect(ui.row("Display")?.getAttribute("aria-description")).toBeNull();
+    // Only rows that swap the panel for a submenu hint at it. Help opens a separate surface.
     expect(ui.row("Quality")?.getAttribute("aria-description")).toBe("Opens submenu");
     expect(ui.row("Scaling")?.getAttribute("aria-description")).toBe("Opens submenu");
     expect(ui.row("Spaces")?.getAttribute("aria-description")).toBe("Opens submenu");
-    expect(ui.row("Help")?.getAttribute("aria-description")).toBeNull();
+    expect(ui.row("Gestures & help")?.getAttribute("aria-description")).toBeNull();
     // Input and Frame rate are set in the menu itself, no submenu.
     expect(ui.row("Input")).toBeNull();
     expect(ui.choice("Input")).toMatchObject({
@@ -349,7 +344,7 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     );
     expect(ui.text("Quality")?.getAttribute("data-class")).toContain("text-[#F5F5F5]");
     await ui.press("Back");
-    expect(ui.row("Display")).not.toBeNull();
+    expect(ui.row("Scaling")).not.toBeNull();
     expect(ui.choice("Frame rate")).not.toBeNull();
   } finally {
     await ui.dispose();

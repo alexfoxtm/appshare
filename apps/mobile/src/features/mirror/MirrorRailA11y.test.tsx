@@ -22,9 +22,7 @@ import { expect, it, test, vi } from "vite-plus/test";
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const native = vi.hoisted(() => ({
-  OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as
-    | "ios"
-    | "android",
+  OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as "ios" | "android",
 }));
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
@@ -154,11 +152,9 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({
-    name,
-  }: {
-    name: string | { ios: string; android: string };
-  }) => <span data-symbol={typeof name === "string" ? name : `${name.ios}|${name.android}`} />,
+  SymbolView: ({ name }: { name: string | { ios: string; android: string } }) => (
+    <span data-symbol={typeof name === "string" ? name : `${name.ios}|${name.android}`} />
+  ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -175,11 +171,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     className?: string;
     testID?: string;
   }) => (
-    <div
-      data-testid={testID}
-      data-class={className}
-      data-style={JSON.stringify(style ?? null)}
-    >
+    <div data-testid={testID} data-class={className} data-style={JSON.stringify(style ?? null)}>
       {children}
     </div>
   ),
@@ -230,9 +222,7 @@ async function render(node: ReactNode) {
       return this.buttons().map((button) => button.getAttribute("aria-label")!);
     },
     button(label: string) {
-      const found = container.querySelector<HTMLButtonElement>(
-        `button[aria-label="${label}"]`,
-      );
+      const found = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
       if (!found) throw new Error(`Missing button "${label}"`);
       return found;
     },
@@ -337,9 +327,7 @@ test("the rail states selected, disabled and expanded for every item", async () 
 });
 
 test("collapsed triggers read collapsed, not missing", async () => {
-  const view = await render(
-    topBar({ displayOpen: false, helpOpen: false, overflowOpen: false }),
-  );
+  const view = await render(topBar({ displayOpen: false, helpOpen: false, overflowOpen: false }));
   try {
     expect(view.button("Open display options").getAttribute("aria-expanded")).toBe("false");
     expect(view.button("More options").getAttribute("aria-expanded")).toBe("false");
@@ -349,27 +337,22 @@ test("collapsed triggers read collapsed, not missing", async () => {
   }
 });
 
-it.skipIf(!isAndroid)(
-  "every rail target is at least 48 dp on Android",
-  async () => {
-    const view = await render(topBar());
-    try {
-      for (const button of view.buttons()) {
-        const label = button.getAttribute("aria-label") ?? "";
-        const cls = button.getAttribute("data-class") ?? "";
-        // Round targets draw android:size-12; the Display chip is android:h-12
-        // with roomy padding; every target keeps the 48 dp minimums.
-        const meets =
-          cls.includes("android:size-12") ||
-          cls.includes("android:h-12") ||
-          (cls.includes("android:min-h-[48px]") && cls.includes("android:min-w-[48px]"));
-        expect(meets, label).toBe(true);
-      }
-    } finally {
-      await view.dispose();
+it.skipIf(!isAndroid)("every rail target is at least 48 dp on Android", async () => {
+  const view = await render(topBar());
+  try {
+    for (const button of view.buttons()) {
+      const label = button.getAttribute("aria-label") ?? "";
+      const cls = button.getAttribute("data-class") ?? "";
+      const meets =
+        cls.includes("android:size-12") ||
+        cls.includes("android:h-12") ||
+        (cls.includes("android:min-h-[48px]") && cls.includes("android:min-w-[48px]"));
+      expect(meets, label).toBe(true);
     }
-  },
-);
+  } finally {
+    await view.dispose();
+  }
+});
 
 test("the anchored menu rows announce title plus current value", async () => {
   const view = await render(
@@ -379,7 +362,6 @@ test("the anchored menu rows announce title plus current value", async () => {
       onPage={noop}
       onClose={noop}
       onEscape={noop}
-      display={{ name: "Studio Display 2", onOpen: noop }}
       input={{ mode: "directTouch", enabled: true, onChange: noop }}
       scaling={{
         mode: "fit",
@@ -401,7 +383,6 @@ test("the anchored menu rows announce title plus current value", async () => {
       view.container
         .querySelector(`button[role="menuitem"][aria-label="${label}"]`)
         ?.getAttribute("aria-valuetext");
-    expect(value("Display")).toBe("Studio Display 2");
     expect(value("Scaling")).toBe("Fit screen");
     expect(value("Keys")).toBe("Off");
     expect(value("Split at fold")).toBe("On");
@@ -431,7 +412,6 @@ test("decorative rail and menu icons stay out of the accessibility tree", async 
         onPage={noop}
         onClose={noop}
         onEscape={noop}
-        display={{ name: "Studio Display 2", onOpen: noop }}
         input={{ mode: "directTouch", enabled: true, onChange: noop }}
         scaling={{
           mode: "fit",

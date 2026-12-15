@@ -159,7 +159,6 @@ function fullProps(
     onPage: vi.fn(),
     onClose: vi.fn(),
     onEscape: vi.fn(),
-    display: { name: "Studio Display 2", onOpen: vi.fn() },
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
     scaling: {
       mode: "fit",
@@ -258,15 +257,13 @@ it("draws every root row once, with Input and Frame rate set in place", async ()
     await ui.render();
     expect(ui.labels()).toEqual([
       "Close",
-      "Display",
-      "Scaling",
       "Quality",
+      "Scaling",
       "Keys",
       "Spaces",
       "Split at fold",
       "Gestures & help",
     ]);
-    expect(ui.row("Display")!.getAttribute("aria-valuetext")).toBe("Studio Display 2");
     expect(ui.row("Scaling")!.getAttribute("aria-valuetext")).toBe("Fit screen");
     expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
@@ -283,7 +280,7 @@ it("draws every root row once, with Input and Frame rate set in place", async ()
     });
     // Submenus disclose; direct toggles show their state instead.
     expect(ui.checkmarked()).toEqual(["Split at fold"]);
-    for (const label of ["Display", "Scaling", "Quality", "Spaces", "Gestures & help"]) {
+    for (const label of ["Scaling", "Quality", "Spaces", "Gestures & help"]) {
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
@@ -311,7 +308,7 @@ it("switches Input and Frame rate in one press and ignores a press on the curren
     await ui.render({ frameRate: { value: 120, disabled: false, onChange: onRate } });
     expect(ui.choice("Frame rate")!.picked).toEqual(["120 fps"]);
     // Still on the root: nothing drilled in.
-    expect(ui.row("Display")).not.toBeNull();
+    expect(ui.row("Scaling")).not.toBeNull();
   } finally {
     await ui.dispose();
   }
@@ -347,10 +344,10 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
     await ui.press("Scaling");
     // The same panel now holds the child page behind its back header.
     expect(ui.labels()).toEqual(["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"]);
-    expect(ui.row("Display")).toBeNull();
+    expect(ui.row("Scaling")).toBeNull();
     expect(ui.choice("Input")).toBeNull();
     await ui.press("Back");
-    expect(ui.row("Display")).not.toBeNull();
+    expect(ui.row("Scaling")).not.toBeNull();
   } finally {
     await ui.dispose();
   }
@@ -437,7 +434,7 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       split: null,
       help: null,
     });
-    expect(ui.labels()).toEqual(["Close", "Display", "Scaling"]);
+    expect(ui.labels()).toEqual(["Close", "Scaling"]);
     expect(ui.choice("Input")).toBeNull();
     expect(ui.choice("Frame rate")).toBeNull();
     await ui.render({ spaces: { value: "2 / 4", row: null } });
