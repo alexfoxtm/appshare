@@ -497,7 +497,7 @@ final class VTTerminalViewport: UIView {
     var rect = CGRect(origin: origin, size: cellSize)
     if cellWidth(cells) == GHOSTTY_CELL_WIDE_WIDE { rect.size.width *= 2 }
     return Glyph(
-      text: readGrapheme(cells), rect: rect,
+      text: substitutedPromptSymbols(readGrapheme(cells), fontIndex: index), rect: rect,
       attributes: glyphAttributes(style.flags, fontIndex: index, foreground: style.foreground))
   }
 
@@ -529,6 +529,84 @@ final class VTTerminalViewport: UIView {
     let glyph = found && units.count == 1 ? glyphs[0] : 0
     glyphCache[index][codepoint] = glyph
     return glyph
+  }
+
+  /// The bundled Nerd Font fallback family; keep aligned with
+  /// terminalSymbolFallbackPostScriptName in T3TerminalView.swift. The lookup
+  /// size is irrelevant: coverage checks do not depend on it. Created fresh
+  /// per substitution so a Meslo load that lands after this view does not
+  /// leave a stale handle behind.
+  private static let mesloPromptFamily = "MesloLGS-NF-Regular" as CFString
+
+  /// Mirrors POWERLINE_GLYPH_FALLBACKS in terminalPromptCells.ts: the full
+  /// powerline range plus the prompt icons the text fallback documents. Only
+  /// consulted for codepoints neither the active font nor Meslo draws, so
+  /// genuinely covered glyphs are never touched.
+  private static let promptSymbolFallbacks: [UInt32: String] = [
+    0xE0A0: "*", 0xE0A1: "≡", 0xE0A2: "=", 0xE0A3: "#",
+    0xE0B0: "▶", 0xE0B1: "›", 0xE0B2: "◀", 0xE0B3: "‹",
+    0xE0B4: ")", 0xE0B5: ")", 0xE0B6: "(", 0xE0B7: "(",
+    0xE0B8: "\\", 0xE0B9: "\\", 0xE0BA: "/", 0xE0BB: "/",
+    0xE0BC: "/", 0xE0BD: "/", 0xE0BE: "\\", 0xE0BF: "\\",
+    0xE0C0: "~", 0xE0C1: "~", 0xE0C2: "~", 0xE0C3: "~",
+    0xE0C4: "#", 0xE0C5: "#", 0xE0C6: "#", 0xE0C7: "#",
+    0xE0C8: "~", 0xE0CA: "~",
+    0xE0CC: "o", 0xE0CD: "o",
+    0xE0CE: "#", 0xE0CF: "#", 0xE0D0: "#", 0xE0D1: "#",
+    0xE0D2: "▶", 0xE0D4: "◀",
+    0xF00C: "✓", 0xF00D: "✗", 0xF013: "*", 0xF07B: "~",
+  ]
+
+  /// Mirrors isNerdFontCodepoint in terminalPromptCells.ts.
+  private static func isPromptSymbolCodepoint(_ codepoint: UInt32) -> Bool {
+    (codepoint >= 0xE000 && codepoint <= 0xF8FF)
+      || (codepoint >= 0xF0000 && codepoint <= 0xFFFFD)
+      || (codepoint >= 0x100000 && codepoint <= 0x10FFFD)
+      || (codepoint >= 0x23FB && codepoint <= 0x23FE)
+  }
+
+  private func fontCovers(_ codepoint: UInt32, in font: CTFont) -> Bool {
+    guard let scalar = Unicode.Scalar(codepoint) else { return false }
+    var units = Array(String(Character(scalar)).utf16)
+    guard units.count == 1 else { return false }
+    var glyphs: [CGGlyph] = [0]
+    return CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) && glyphs[0] != 0
+  }
+
+  /// Replaces prompt symbols the active font stack cannot draw with their
+  /// documented fallbacks — "?" for any other private-use codepoint — so a
+  /// prompt glyph never renders as a tofu box. Glyphs the active font or the
+  /// bundled Meslo fallback draws pass through untouched, as does anything
+  /// else (CJK, emoji, box drawing).
+  private func substitutedPromptSymbols(_ text: String, fontIndex: Int) -> String {
+    guard text.unicodeScalars.contains(where: { Self.isPromptSymbolCodepoint($0.value) }) else {
+      return text
+    }
+    let active = styledFonts[fontIndex] as CTFont
+    var missing = false
+    for scalar in text.unicodeScalars where Self.isPromptSymbolCodepoint(scalar.value) {
+      if !fontCovers(scalar.value, in: active) {
+        missing = true
+        break
+      }
+    }
+    guard missing else { return text }
+    let meslo = CTFontCreateWithName(Self.mesloPromptFamily, 12, nil)
+    var out = String()
+    out.reserveCapacity(text.count)
+    for scalar in text.unicodeScalars {
+      let codepoint = scalar.value
+      guard Self.isPromptSymbolCodepoint(codepoint) else {
+        out.unicodeScalars.append(scalar)
+        continue
+      }
+      if fontCovers(codepoint, in: active) || fontCovers(codepoint, in: meslo) {
+        out.unicodeScalars.append(scalar)
+      } else {
+        out += Self.promptSymbolFallbacks[codepoint] ?? "?"
+      }
+    }
+    return out
   }
 
   private func glyphAttributes(
