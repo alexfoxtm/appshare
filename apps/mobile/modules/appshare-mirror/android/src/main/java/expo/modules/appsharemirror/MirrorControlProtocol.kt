@@ -180,6 +180,8 @@ internal object MirrorHid {
   const val LEFT = 80
   const val DOWN = 81
   const val UP = 82
+  const val F1 = 58
+  const val F12 = 69
   const val MAX_USAGE = 0xFF
 
   const val SHIFT = 0x2_0000L
@@ -193,4 +195,10 @@ internal object MirrorHid {
   /** The compact key row's fixed set: Esc, Tab, the four arrows and Return. */
   fun isKeyRowUsage(usage: Int): Boolean = usage == RETURN || usage == ESCAPE ||
     usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP
+
+  /** The command strip's set: the row plus F1-F12. Modifiers ride the event's bits. */
+  fun isCommandUsage(usage: Int): Boolean = isKeyRowUsage(usage) || usage in F1..F12
+
+  /** Whether a modifier field is exactly inside the schema's mask. */
+  fun admitsModifiers(modifiers: Long): Boolean = (modifiers and MODIFIER_MASK.inv()) == 0L
 }
