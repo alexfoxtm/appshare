@@ -261,8 +261,22 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       };
     }
   } else if (input.keysOpen === true) {
-    keysStrip = bottomBand;
-    bottomCeiling = bottomBand.y - CHROME_GAP;
+    // The resting Keys row takes the corner band. An ultra-short landscape
+    // collapses that band, but on the Galaxy the person still asked for keys:
+    // the row keeps its real height at the bottom instead of drawing zero.
+    const keysBand =
+      bottomBand.height > 0
+        ? bottomBand
+        : android
+          ? {
+              x: bottomBand.x,
+              y: h - Math.max(safe.bottom, 8) - keyStripHeight,
+              width: bottomBand.width,
+              height: keyStripHeight,
+            }
+          : bottomBand;
+    keysStrip = keysBand;
+    bottomCeiling = keysBand.y - CHROME_GAP;
     // The strip's pinned close button owns the action.
     keyboardButton = null;
   } else {

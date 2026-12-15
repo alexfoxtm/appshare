@@ -326,6 +326,47 @@ test("a disabled chrome button washes out with no press feedback", async () => {
   }
 });
 
+test("the horizontal top bar holds the full item set: a missing grant disables, never removes", async () => {
+  // The Galaxy's rail is this one row (rail spec §2.1, §4.1): every control
+  // stays drawn in order, and only its disabled state follows the grant.
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 24, width: 712, height: 56 }}
+        keyboard={{ checked: false, disabled: true, onToggle: () => {} }}
+        inputMode={{ mode: "directTouch", disabled: true, onSelect: () => {} }}
+      />,
+    );
+    const labels = [...screen.container.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual([
+      "Disconnect",
+      "Open display options",
+      "Switch to Trackpad",
+      "Show keyboard",
+      "Gestures and help",
+      "More options",
+    ]);
+    for (const label of ["Switch to Trackpad", "Show keyboard"]) {
+      expect(screen.button(label).getAttribute("aria-disabled")).toBe("true");
+    }
+    // The rest of the set stays live beside the disabled pair.
+    for (const label of [
+      "Disconnect",
+      "Open display options",
+      "Gestures and help",
+      "More options",
+    ]) {
+      expect(screen.button(label).getAttribute("aria-disabled")).toBe("false");
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
   const screen = setup();
   try {

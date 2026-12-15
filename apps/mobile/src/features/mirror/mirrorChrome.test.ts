@@ -17,7 +17,39 @@ import {
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
 
 const overlap = (a: MirrorRect, b: MirrorRect): boolean =>
-  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  a.width > 0 &&
+  a.height > 0 &&
+  b.width > 0 &&
+  b.height > 0 &&
+  a.x < b.x + b.width &&
+  b.x < a.x + a.width &&
+  a.y < b.y + b.height &&
+  b.y < a.y + a.height;
+
+/** The picture as Fit draws it: maximal, aspect-preserving, centred in the slot. */
+const fitted = (pane: MirrorRect, picture: { width: number; height: number }): MirrorRect => {
+  const scale = Math.min(pane.width / picture.width, pane.height / picture.height);
+  const width = picture.width * scale;
+  const height = picture.height * scale;
+  return {
+    x: pane.x + (pane.width - width) / 2,
+    y: pane.y + (pane.height - height) / 2,
+    width,
+    height,
+  };
+};
+
+/** The conservative Mac Dock zone mirrorLayout keeps every control off. */
+const dockZone = (picture: MirrorRect): MirrorRect => {
+  const width = picture.width * 0.4;
+  const height = picture.height * 0.08;
+  return {
+    x: picture.x + (picture.width - width) / 2,
+    y: picture.y + picture.height - height,
+    width,
+    height,
+  };
+};
 
 const base = (overrides: Partial<MirrorChromeInput> = {}): MirrorChromeInput => ({
   window: { width: 712, height: 844 },
@@ -65,59 +97,6 @@ describe("device class resolution", () => {
 });
 
 describe("reserved bands and picture slot", () => {
-  test("Galaxy folded portrait: top bar, bottom corner band, content between", () => {
-    const chrome = deriveMirrorChrome(
-      base({
-        window: { width: 360, height: 840 },
-        safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
-      }),
-    );
-    expect(chrome.device).toBe("galaxy");
-    expect(chrome.vertical).toBe(false);
-    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 360, height: 56 });
-    expect(chrome.bottomBand).toEqual({ x: 0, y: 768, width: 360, height: 56 });
-    expect(chrome.keyboardButton).toEqual({ x: 300, y: 772, width: 48, height: 48 });
-    expect(chrome.clipboardButton).toBeNull();
-    expect(chrome.content).toEqual({ x: 0, y: 84, width: 360, height: 680 });
-    // Nothing overlaps: bar and picture, band and picture.
-    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
-    expect(overlap(chrome.content, chrome.bottomBand)).toBe(false);
-  });
-
-  test("Galaxy unfolded flat: full width content, no right column", () => {
-    for (const window of [
-      { width: 712, height: 844 },
-      { width: 844, height: 712 },
-    ]) {
-      const chrome = deriveMirrorChrome(base({ window }));
-      expect(chrome.device).toBe("galaxy");
-      expect(chrome.duoRail).toBeNull();
-      expect(chrome.topBar).not.toBeNull();
-      // Edge-to-edge: the picture slot is the full safe width.
-      expect(chrome.content.width).toBe(window.width);
-    }
-  });
-
-  test("Galaxy book posture (vertical hinge) still docks the top bar, never the right rail", () => {
-    const chrome = deriveMirrorChrome(
-      base({ window: { width: 712, height: 844 }, hinge: verticalHinge(356, 844) }),
-    );
-    expect(chrome.device).toBe("galaxy");
-    expect(chrome.duoRail).toBeNull();
-    expect(chrome.vertical).toBe(false);
-    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
-    expect(chrome.content.width).toBe(712);
-  });
-
-  test("Galaxy tabletop: content ends above the horizontal hinge, buttons in the lower deck", () => {
-    const chrome = deriveMirrorChrome(
-      base({ window: { width: 712, height: 844 }, hinge: horizontalHinge(400, 712) }),
-    );
-    expect(chrome.content.y + chrome.content.height).toBe(400 - 8);
-    expect(chrome.bottomBand.y).toBe(844 - 16 - 56);
-    expect(chrome.content.y + chrome.content.height).toBeLessThanOrEqual(chrome.bottomBand.y);
-  });
-
   test("iPad portrait and landscape: top bar clears the status area, never a right rail", () => {
     for (const window of [
       { width: 820, height: 1180 },
@@ -278,14 +257,187 @@ describe("reserved bands and picture slot", () => {
     expect(overlap(chrome.banner!, chrome.topBar!)).toBe(false);
     expect(overlap(chrome.banner!, chrome.content)).toBe(false);
   });
+});
 
-  test("Fit fills the content rect edge-to-edge on the unfolded Galaxy", () => {
-    const chrome = deriveMirrorChrome(base({ window: { width: 712, height: 844 } }));
-    // A 16:9 Mac stream in the 712-wide slot is width-limited: Fit uses every
-    // horizontal point the slot has.
-    const scale = Math.min(chrome.content.width / 1512, chrome.content.height / 945);
-    expect(1512 * scale).toBeCloseTo(chrome.content.width);
-    expect(945 * scale).toBeLessThanOrEqual(chrome.content.height);
+/**
+ * The Galaxy grammar (rail spec §2.1, §3.2, §7): Android is always the Galaxy
+ * chrome. Folded cover, unfolded flat, book and tabletop keep the same
+ * horizontal top bar and justified bottom band; the right column is the Duo's
+ * alone, even when a vertical (book) crease is reported.
+ */
+describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtures", () => {
+  type GalaxyFixture = {
+    readonly name: string;
+    readonly window: { readonly width: number; readonly height: number };
+    readonly safeArea: MirrorChromeInput["safeArea"];
+    readonly hinge: MirrorHinge | null;
+    readonly topBar: MirrorRect;
+    readonly bottomBand: MirrorRect;
+    readonly keyboardButton: MirrorRect;
+    readonly keyboardInTopBar: boolean;
+    readonly content: MirrorRect;
+  };
+
+  test.each<GalaxyFixture>([
+    {
+      name: "folded cover portrait 360x840",
+      window: { width: 360, height: 840 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      hinge: null,
+      topBar: { x: 0, y: 24, width: 360, height: 56 },
+      bottomBand: { x: 0, y: 768, width: 360, height: 56 },
+      keyboardButton: { x: 300, y: 772, width: 48, height: 48 },
+      keyboardInTopBar: false,
+      content: { x: 0, y: 84, width: 360, height: 680 },
+    },
+    {
+      name: "folded cover landscape 840x360 (band collapses)",
+      window: { width: 840, height: 360 },
+      safeArea: { top: 0, bottom: 12, left: 0, right: 0 },
+      hinge: null,
+      topBar: { x: 0, y: 0, width: 840, height: 56 },
+      bottomBand: { x: 0, y: 348, width: 840, height: 0 },
+      keyboardButton: { x: 676, y: 4, width: 48, height: 48 },
+      keyboardInTopBar: true,
+      content: { x: 0, y: 60, width: 840, height: 288 },
+    },
+    {
+      name: "unfolded portrait 712x844",
+      window: { width: 712, height: 844 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      hinge: null,
+      topBar: { x: 0, y: 24, width: 712, height: 56 },
+      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
+      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
+      keyboardInTopBar: false,
+      content: { x: 0, y: 84, width: 712, height: 684 },
+    },
+    {
+      name: "unfolded landscape 844x712",
+      window: { width: 844, height: 712 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      hinge: null,
+      topBar: { x: 0, y: 24, width: 844, height: 56 },
+      bottomBand: { x: 0, y: 640, width: 844, height: 56 },
+      keyboardButton: { x: 784, y: 644, width: 48, height: 48 },
+      keyboardInTopBar: false,
+      content: { x: 0, y: 84, width: 844, height: 552 },
+    },
+    {
+      name: "book posture, vertical hinge 712x844",
+      window: { width: 712, height: 844 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      hinge: verticalHinge(356, 844),
+      topBar: { x: 0, y: 24, width: 712, height: 56 },
+      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
+      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
+      keyboardInTopBar: false,
+      content: { x: 0, y: 84, width: 712, height: 684 },
+    },
+    {
+      name: "tabletop, horizontal hinge at 420",
+      window: { width: 712, height: 844 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      hinge: horizontalHinge(420, 712),
+      topBar: { x: 0, y: 24, width: 712, height: 56 },
+      bottomBand: { x: 0, y: 772, width: 712, height: 56 },
+      keyboardButton: { x: 652, y: 776, width: 48, height: 48 },
+      keyboardInTopBar: false,
+      content: { x: 0, y: 84, width: 712, height: 328 },
+    },
+  ])("$name: horizontal top bar, justified bottom, picture between", (fixture) => {
+    const chrome = deriveMirrorChrome(
+      base({ window: fixture.window, safeArea: fixture.safeArea, hinge: fixture.hinge }),
+    );
+    // The Galaxy grammar is the horizontal one in every posture: never the
+    // Duo's right column, never a vertical rail.
+    expect(chrome.device).toBe("galaxy");
+    expect(chrome.vertical).toBe(false);
+    expect(chrome.duoRail).toBeNull();
+    expect(chrome.duoRailItems).toBeNull();
+    // Exact reserved bands (§3.2.1, §3.2.3): the top bar, the bottom band
+    // justified to the safe edge, and the round button inside one of them.
+    expect(chrome.topBar).toEqual(fixture.topBar);
+    expect(chrome.bottomBand).toEqual(fixture.bottomBand);
+    expect(chrome.bottomBand.y + chrome.bottomBand.height).toBe(
+      fixture.window.height - Math.max(fixture.safeArea.bottom, 8),
+    );
+    expect(chrome.keyboardButton).toEqual(fixture.keyboardButton);
+    expect(chrome.keyboardInTopBar).toBe(fixture.keyboardInTopBar);
+    expect(chrome.banner).toBeNull();
+    expect(chrome.keysStrip).toBeNull();
+    expect(chrome.clipboardButton).toBeNull();
+    // The picture is the remainder (§3.2.5): full safe width, strictly below
+    // the bar and above the bottom reservation.
+    expect(chrome.content).toEqual(fixture.content);
+    expect(chrome.content.x).toBe(fixture.safeArea.left);
+    expect(chrome.content.width).toBe(
+      fixture.window.width - fixture.safeArea.left - fixture.safeArea.right,
+    );
+    expect(chrome.content.y).toBe(fixture.topBar.y + fixture.topBar.height + 4);
+    for (const band of [chrome.topBar!, chrome.bottomBand, chrome.keyboardButton!]) {
+      expect(overlap(chrome.content, band)).toBe(false);
+    }
+    // Fit fills the slot: a 16:9 Mac stream touches its limiting axis.
+    const fit = fitted(chrome.content, { width: 1512, height: 945 });
+    expect(fit.width).toBeLessThanOrEqual(chrome.content.width + 0.001);
+    expect(fit.height).toBeLessThanOrEqual(chrome.content.height + 0.001);
+    expect(
+      Math.abs(fit.width - chrome.content.width) < 0.005 ||
+        Math.abs(fit.height - chrome.content.height) < 0.005,
+    ).toBe(true);
+    // The Mac Dock lives inside the picture: no chrome surface may touch it
+    // (§2.2.4, §8.1), and Fill/zoom never moves the reserved bands.
+    const dock = dockZone(fit);
+    for (const band of [chrome.topBar!, chrome.bottomBand, chrome.keyboardButton!]) {
+      expect(overlap(dock, band)).toBe(false);
+    }
+    if (fixture.hinge?.orientation === "horizontal") {
+      // Tabletop (§3.2.4): the picture is capped above the hinge and the
+      // controls stay in the lower deck below it.
+      expect(chrome.content.y + chrome.content.height).toBeLessThanOrEqual(
+        fixture.hinge.rect.y - 8,
+      );
+      expect(chrome.bottomBand.y).toBeGreaterThanOrEqual(
+        fixture.hinge.rect.y + fixture.hinge.rect.height + 8,
+      );
+    }
+  });
+
+  test("keys toggled on in the collapsed folded landscape keep a real row", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        window: { width: 840, height: 360 },
+        safeArea: { top: 0, bottom: 12, left: 0, right: 0 },
+        keysOpen: true,
+      }),
+    );
+    // §7: the band collapses only while the Keys row is closed; the row the
+    // person asked for is never drawn as a zero-height strip.
+    expect(chrome.bottomBand).toEqual({ x: 0, y: 348, width: 840, height: 0 });
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 300, width: 840, height: 48 });
+    expect(chrome.content.y + chrome.content.height).toBe(300 - 4);
+    expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
+  });
+
+  test("tabletop with a banner and the IME: picture capped by the hinge, strip in the lower deck", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        hinge: horizontalHinge(420, 712),
+        bannerHeight: 52,
+        keyboardReservedHeight: 300,
+      }),
+    );
+    expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
+    expect(chrome.banner).toEqual({ x: 12, y: 88, width: 688, height: 52 });
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 496, width: 712, height: 48 });
+    expect(chrome.content).toEqual({ x: 0, y: 148, width: 712, height: 264 });
+    // The hinge caps the picture; the strip sits below hinge + clearance.
+    expect(chrome.content.y + chrome.content.height).toBe(420 - 8);
+    expect(chrome.keysStrip!.y).toBeGreaterThanOrEqual(420 + 8 + 8);
+    expect(overlap(chrome.banner!, chrome.topBar!)).toBe(false);
+    expect(overlap(chrome.keysStrip!, chrome.banner!)).toBe(false);
+    expect(overlap(chrome.keysStrip!, chrome.content)).toBe(false);
   });
 });
 
