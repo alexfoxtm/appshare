@@ -3,8 +3,11 @@ import { Pressable, View } from "react-native";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
+import { ListChoiceRow as SettingsChoiceRow } from "../../../../components/ui/ListChoiceRow";
 import type { MobileThemeAppearance } from "../../../../lib/mobileTheme";
 import { cn } from "../../../../lib/cn";
+import { DEFAULT_MOBILE_THEME_ID } from "../../../../lib/mobileTheme";
+import { SettingsSection } from "../../components/SettingsSection";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 
 const APPEARANCE_MODES: ReadonlyArray<{
@@ -103,23 +106,53 @@ function SectionLabel({ children }: { readonly children: string }) {
 export function ThemeAppearanceSection() {
   const gt = useGT();
   const m = useMessages();
-  const { isReady, setThemeMode, themeAppearance } = useAppearancePreferences();
+  const {
+    isReady,
+    setThemeIdForBothAppearances,
+    setThemeMode,
+    systemColorsActive,
+    systemColorsAvailable,
+    themeAppearance,
+  } = useAppearancePreferences();
 
   return (
-    <View className="gap-2">
-      <SectionLabel>{gt`Color scheme`}</SectionLabel>
-      <View accessibilityRole="radiogroup" className="flex-row gap-2">
-        {APPEARANCE_MODES.map((mode) => (
-          <ModeCard
-            disabled={!isReady}
-            key={mode.id}
-            label={m(mode.label)}
-            mode={mode.id}
-            onPress={() => setThemeMode(mode.id)}
-            selected={mode.id === themeAppearance}
-          />
-        ))}
+    <View className="gap-6">
+      <View className="gap-2">
+        <SectionLabel>{gt`Color scheme`}</SectionLabel>
+        <View accessibilityRole="radiogroup" className="flex-row gap-2">
+          {APPEARANCE_MODES.map((mode) => (
+            <ModeCard
+              disabled={!isReady}
+              key={mode.id}
+              label={m(mode.label)}
+              mode={mode.id}
+              onPress={() => setThemeMode(mode.id)}
+              selected={mode.id === themeAppearance}
+            />
+          ))}
+        </View>
       </View>
+      {systemColorsAvailable ? (
+        <SettingsSection title={gt({ context: "app color palette" })`Colors`}>
+          <View accessibilityRole="radiogroup">
+            <SettingsChoiceRow
+              label="AppShare"
+              description={gt`The AppShare palette.`}
+              disabled={!isReady}
+              selected={!systemColorsActive}
+              onPress={() => setThemeIdForBothAppearances(DEFAULT_MOBILE_THEME_ID)}
+            />
+            <SettingsChoiceRow
+              label="Material You"
+              description={gt`Colors from your wallpaper.`}
+              disabled={!isReady}
+              selected={systemColorsActive}
+              onPress={() => setThemeIdForBothAppearances("material-you")}
+              separated
+            />
+          </View>
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }
