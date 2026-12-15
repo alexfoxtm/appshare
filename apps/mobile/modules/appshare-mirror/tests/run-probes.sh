@@ -166,6 +166,9 @@ probe_sources() {
     MirrorReconnectPolicyProbe)
       printf '%s\n' MirrorReconnectPolicy.swift
       ;;
+    MirrorPictureSuspensionProbe)
+      printf '%s\n' MirrorPictureSuspension.swift
+      ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
       ;;

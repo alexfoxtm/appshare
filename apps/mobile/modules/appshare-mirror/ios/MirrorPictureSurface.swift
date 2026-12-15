@@ -10,6 +10,10 @@ final class MirrorPictureSurface: UIView {
   private weak var session: MirrorSession?
   private weak var intendedHost: AppShareMirrorView?
   private var liveAck: (@MainActor (MirrorRenderDriver.Ack) -> Bool)?
+  /// Bounded screenshot/foreground-loss state. A short loss keeps the grant
+  /// while frames may stall waiting for a keyframe; resume re-asks with the
+  /// exact owner/grant revalidation as any other path.
+  private var suspension = MirrorPictureSuspension()
 
   private lazy var pictureLayer: CALayer = {
     let pictureLayer = CALayer()
@@ -70,6 +74,7 @@ final class MirrorPictureSurface: UIView {
 
   func attach(tag: MirrorPictureGrantTag, nonce: UInt64, onAck: @escaping @MainActor (MirrorRenderDriver.Ack) -> Bool) {
     guard driver.bind(tag: tag, nonce: nonce) else { return }
+    suspension.clear()
     liveAck = onAck
     setPictureContents(nil)
   }
@@ -77,6 +82,7 @@ final class MirrorPictureSurface: UIView {
   @discardableResult
   func revoke(expectedTag: MirrorPictureGrantTag, expectedNonce: UInt64) -> Bool {
     guard driver.revoke(expectedTag: expectedTag, expectedNonce: expectedNonce) else { return false }
+    suspension.clear()
     liveAck = nil
     setPictureContents(nil)
     return true
@@ -132,6 +138,17 @@ final class MirrorPictureSurface: UIView {
         center.addObserver(self, selector: #selector(presentationChanged(_:)), name: name, object: observed)
       }
     }
+    // App-wide: a screenshot keeps the app active, so the window/scene pair
+    // above never fires for it. Resume runs here too, on returning to active
+    // and right after the screenshot notification.
+    center.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(appBecameActive), name: UIApplication.didBecomeActiveNotification,
+      object: nil)
+    center.removeObserver(self, name: UIApplication.userDidTakeScreenshotNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(screenshotTaken), name: UIApplication.userDidTakeScreenshotNotification,
+      object: nil)
     reevaluateReady()
   }
 
@@ -142,10 +159,68 @@ final class MirrorPictureSurface: UIView {
             (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
     else { return }
     if note.name == UIWindow.didResignKeyNotification || note.name == UIScene.willDeactivateNotification {
-      session.controlViewDetached(session.viewCallbackOwner)
+      suspendPicture()
     } else {
-      reevaluateReady()
+      resumePicture()
     }
+  }
+
+  /// A short loss keeps the grant: mark it suspended, then pause control
+  /// exactly as before. Frames may stall waiting for a keyframe; resume
+  /// re-asks for one. A repeat never extends the bound.
+  private func suspendPicture() {
+    guard let session, let host = intendedHost, session.liveViewHost === host else { return }
+    _ = suspension.suspend(now: MirrorPictureSuspension.now)
+    session.controlViewDetached(session.viewCallbackOwner)
+  }
+
+  /// Resume without a reconnect: revalidate the exact owner/grant the same
+  /// way the attach/ack paths do, re-run the existing readiness resume, then
+  /// ask for one keyframe so a stalled decoder redraws. An expired bound or a
+  /// replaced grant never resumes.
+  private func resumePicture() {
+    guard let session, let host = intendedHost, session.liveViewHost === host,
+          superview === host, let window, host.window === window
+    else { return }
+    guard suspension.isSuspended else {
+      reevaluateReady()
+      return
+    }
+    guard window.isKeyWindow,
+          window.windowScene?.activationState == .foregroundActive,
+          UIApplication.shared.applicationState == .active
+    else { return }
+    switch suspension.resume(now: MirrorPictureSuspension.now) {
+    case .expired:
+      return
+    case .resumed:
+      break
+    }
+    guard let grant = driver.activeGrant,
+          session.isCurrent(owner: grant.owner),
+          session.pictureGrant(owner: grant.owner) == grant
+    else {
+      reevaluateReady()
+      return
+    }
+    reevaluateReady()
+    session.requestKeyframe(origin: grant) { [weak session] in
+      guard let session else { return false }
+      return session.isCurrent(owner: grant.owner)
+        && session.pictureGrant(owner: grant.owner) == grant
+    }
+  }
+
+  @objc private func appBecameActive() {
+    resumePicture()
+  }
+
+  @objc private func screenshotTaken() {
+    // The capture is already taken and the app is still active: mark the
+    // loss, then immediately run the same resume so the stream continues
+    // with no reconnect.
+    suspendPicture()
+    resumePicture()
   }
 
   func canAcceptControl(for host: AppShareMirrorView) -> Bool {
