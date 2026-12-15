@@ -132,6 +132,10 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
         // Hardware DEL stays ordinary input even when there is no tracked history.
         onDelete?.invoke(sentLengths.removeCodePoints(1).coerceAtLeast(1))
       }
+      keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> {
+        // The terminal owns everything after its cursor, as for IME forward deletes.
+        onForwardDelete?.invoke(1)
+      }
       keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
         // Return commits held composition once, then sends CR.
         commitComposition()
