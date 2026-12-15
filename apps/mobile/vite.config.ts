@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/features/mirror/MirrorCommandStrip.test.tsx",
   "src/features/mirror/MirrorDisplayPopover.test.tsx",
   "src/features/mirror/MirrorWindowList.test.tsx",
   "src/features/mirror/useMirrorKeyboard.mounted.test.tsx",
