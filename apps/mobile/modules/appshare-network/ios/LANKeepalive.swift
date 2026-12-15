@@ -14,15 +14,19 @@ enum LANKeepalive {
     static let intervalSeconds = 2
     /// Unanswered probes before the connection fails.
     static let probes = 3
+    /// Seconds of unacknowledged data before the connection is dropped.
+    static let dropSeconds = 15
 
-    /// Worst-case silence before the kernel fails the connection.
-    static var boundSeconds: Int { idleSeconds + intervalSeconds * probes }
+    /// Worst-case silence before the kernel fails the connection. The probe
+    /// budget bounds an idle link; the drop timer bounds unacknowledged data,
+    /// which pauses probes, so the wider of the two wins.
+    static var boundSeconds: Int { max(idleSeconds + intervalSeconds * probes, dropSeconds) }
 
     static func configure(_ tcp: NWProtocolTCP.Options) {
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = idleSeconds
         tcp.keepaliveInterval = intervalSeconds
         tcp.keepaliveCount = probes
-        tcp.connectionDropTime = 15
+        tcp.connectionDropTime = dropSeconds
     }
 }

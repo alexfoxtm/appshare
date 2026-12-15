@@ -290,15 +290,10 @@ class LanAuthenticatedSessionTest {
   @Test fun keepaliveTimersBoundASilentPeer() {
     val options = LinkedHashMap<Int, Int>()
     LanKeepalive.tune { name, value -> options[name] = value }
-    assertEquals(
-      mapOf(
-        LanKeepalive.TCP_KEEPIDLE to LanKeepalive.IDLE_SECONDS,
-        LanKeepalive.TCP_KEEPINTVL to LanKeepalive.INTERVAL_SECONDS,
-        LanKeepalive.TCP_KEEPCNT to LanKeepalive.PROBES,
-      ),
-      options,
-    )
-    assertTrue("the liveness bound must stay short", LanKeepalive.BOUND_SECONDS <= 30)
+    // Literal tcp(7) values: keepalive idle and interval in seconds, probe
+    // count, and the user timeout in milliseconds (15 s).
+    assertEquals(mapOf(4 to 5, 5 to 2, 6 to 3, 18 to 15_000), options)
+    assertEquals("the liveness bound is the 15 s drop window", 15, LanKeepalive.BOUND_SECONDS)
   }
 
   private fun attempt(
