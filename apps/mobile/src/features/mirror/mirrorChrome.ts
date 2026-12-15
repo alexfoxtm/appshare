@@ -3,7 +3,8 @@
  * first, the mirror picture strictly inside what remains. Galaxy (Android)
  * and iPad get the top bar plus corner buttons; the iPhone Duo gets the right
  * rail in every posture, with every control in it, and the picture takes all
- * the rest of the screen. No device names are read.
+ * the rest of the screen. No device names are read: the stage reports only
+ * whether it is an iPad, and that flag reserves the status pill.
  */
 
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -21,6 +22,12 @@ export type MirrorChromeInput = {
   };
   /** The runtime platform: Android is always the Galaxy chrome. */
   readonly platform: "ios" | "android";
+  /**
+   * The stage runs on an iPad. Only the iPad reserves the 24 pt status pill
+   * above its top bar; an iPhone's safe area already covers its island, so a
+   * zero or small reported top inset must not gain that minimum there.
+   */
+  readonly ipad?: boolean;
   readonly hinge: MirrorHinge | null;
   /**
    * The native layout reports this iPhone as a Duo (it has a hinge). The Duo
@@ -77,6 +84,10 @@ export type MirrorChrome = {
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
+/** Below this window height the corner band collapses; its controls move into the top bar. */
+export const MIRROR_CORNER_BAND_MIN_HEIGHT = 480;
+/** The top bar folds Help into More below this width (rail spec §4.1). */
+export const MIRROR_TOP_BAR_HELP_MIN_WIDTH = 360;
 /** A rail button's square target and the column's gap between items. */
 const DUO_RAIL_BUTTON = 44;
 const DUO_RAIL_GAP = 4;
@@ -96,6 +107,14 @@ export function mirrorChromeDevice(input: {
 }): MirrorChromeDevice {
   if (input.platform === "android") return "galaxy";
   return input.duo === true || input.hinge?.orientation === "vertical" ? "duo" : "ipad";
+}
+
+/**
+ * Whether the top bar draws Help as its own button. Width decides the fold,
+ * never height: below 360 pt Help lives in More, at or above it Help shows.
+ */
+export function mirrorTopBarHelpVisible(width: number): boolean {
+  return width >= MIRROR_TOP_BAR_HELP_MIN_WIDTH;
 }
 
 /**
@@ -193,9 +212,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const topBarHeight = android ? 56 : 52;
   const round = android ? 48 : 44;
   const edgeInset = android ? 12 : 16;
-  const cornerBand = h < 480 ? 0 : android ? 56 : 52;
+  const cornerBand = h < MIRROR_CORNER_BAND_MIN_HEIGHT ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
-  const topBarY = android ? safe.top : Math.max(safe.top, 24) + 4;
+  // The 24 pt status pill is an iPad reservation only: on iPhone (including
+  // the Duo, which has no top bar) the safe area already covers the island.
+  const topBarY = android ? safe.top : Math.max(safe.top, input.ipad === true ? 24 : 0) + 4;
   const topBar: MirrorRect = {
     x: safe.left,
     y: topBarY,

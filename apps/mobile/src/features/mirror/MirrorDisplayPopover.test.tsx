@@ -280,7 +280,10 @@ vi.mock("react-native", () => {
       </div>
     ),
     ActivityIndicator: () => null,
-    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+      isPad: true,
+    },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => environment.screenReader,

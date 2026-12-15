@@ -12,6 +12,7 @@ import {
   duoRailSlots,
   duoRailStackHeight,
   mirrorChromeDevice,
+  mirrorTopBarHelpVisible,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -105,6 +106,7 @@ describe("reserved bands and picture slot", () => {
       const chrome = deriveMirrorChrome(
         base({
           platform: "ios",
+          ipad: true,
           window,
           safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
         }),
@@ -445,7 +447,7 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
   const ipad = (
     window: { width: number; height: number },
     safeArea: MirrorChromeInput["safeArea"],
-  ) => deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null }));
+  ) => deriveMirrorChrome(base({ platform: "ios", ipad: true, window, safeArea, hinge: null }));
 
   test.each([
     {
@@ -553,7 +555,7 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
     const window = { width: 900, height: 430 };
     const safeArea = { top: 0, bottom: 8, left: 0, right: 0 };
     const chrome = deriveMirrorChrome(
-      base({ platform: "ios", window, safeArea, hinge: null, keysOpen: true }),
+      base({ platform: "ios", ipad: true, window, safeArea, hinge: null, keysOpen: true }),
     );
     expect(chrome.device).toBe("ipad");
     // The corner band is gone, but the Keys row the person asked for is real:
@@ -566,6 +568,77 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
     expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
     // The strip's pinned close button owns the action.
     expect(chrome.keyboardButton).toBeNull();
+  });
+
+  test("the 24 pt status-pill reservation is iPad-only, never iPhone", () => {
+    const window = { width: 390, height: 844 };
+    const safeArea = { top: 0, bottom: 20, left: 0, right: 0 };
+    // A zero top inset on iPad still clears the status bar and the "..."
+    // multitasking pill; the same inset on iPhone reserves nothing extra.
+    expect(
+      deriveMirrorChrome(base({ platform: "ios", ipad: true, window, safeArea, hinge: null }))
+        .topBar,
+    ).toEqual({ x: 0, y: 28, width: 390, height: 52 });
+    expect(
+      deriveMirrorChrome(base({ platform: "ios", ipad: false, window, safeArea, hinge: null }))
+        .topBar,
+    ).toEqual({ x: 0, y: 4, width: 390, height: 52 });
+    // A real reported inset wins on both: the pill is a floor, not extra pad.
+    for (const ipad of [true, false]) {
+      expect(
+        deriveMirrorChrome(
+          base({ platform: "ios", ipad, window, safeArea: { ...safeArea, top: 47 }, hinge: null }),
+        ).topBar!.y,
+      ).toBe(51);
+    }
+  });
+
+  test("window HEIGHT moves the bottom controls up: 480 reserves the band, 479 folds into the bar", () => {
+    const safeArea = { top: 24, bottom: 20, left: 0, right: 0 };
+    const at = (width: number, height: number) =>
+      deriveMirrorChrome(
+        base({ platform: "ios", ipad: true, window: { width, height }, safeArea, hinge: null }),
+      );
+
+    const tall = at(820, 480);
+    expect(tall.keyboardInTopBar).toBe(false);
+    expect(tall.bottomBand).toEqual({ x: 0, y: 408, width: 820, height: 52 });
+    expect(tall.keyboardButton).toEqual({ x: 760, y: 412, width: 44, height: 44 });
+    expect(tall.content).toEqual({ x: 0, y: 84, width: 820, height: 320 });
+
+    const short = at(820, 479);
+    expect(short.keyboardInTopBar).toBe(true);
+    expect(short.bottomBand).toEqual({ x: 0, y: 459, width: 820, height: 0 });
+    expect(short.keyboardButton).toEqual({ x: 664, y: 32, width: 44, height: 44 });
+    expect(short.content).toEqual({ x: 0, y: 84, width: 820, height: 375 });
+
+    // Width never moves the bottom controls: a narrow Split View slice keeps
+    // the band, and a wide Stage Manager window at 479 still folds.
+    expect(at(320, 1024).bottomBand.height).toBe(52);
+    expect(at(1366, 479).keyboardInTopBar).toBe(true);
+  });
+
+  test("window WIDTH decides the Help fold: 360 keeps Help, 359 folds it into More", () => {
+    expect(mirrorTopBarHelpVisible(359)).toBe(false);
+    expect(mirrorTopBarHelpVisible(360)).toBe(true);
+    expect(mirrorTopBarHelpVisible(1366)).toBe(true);
+    // The fold changes no reserved band: height and insets decide those.
+    const at = (width: number) =>
+      deriveMirrorChrome(
+        base({
+          platform: "ios",
+          ipad: true,
+          window: { width, height: 1024 },
+          safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+          hinge: null,
+        }),
+      );
+    expect(at(359).topBar).toEqual({ x: 0, y: 28, width: 359, height: 52 });
+    expect(at(360).topBar).toEqual({ x: 0, y: 28, width: 360, height: 52 });
+    expect(at(359).bottomBand).toEqual({ x: 0, y: 952, width: 359, height: 52 });
+    expect(at(360).bottomBand).toEqual({ x: 0, y: 952, width: 360, height: 52 });
+    expect(at(359).content.width).toBe(359);
+    expect(at(360).content.width).toBe(360);
   });
 });
 

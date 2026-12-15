@@ -82,7 +82,12 @@ import {
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
-import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
+import {
+  deriveMirrorChrome,
+  duoRailSlots,
+  duoRailStackHeight,
+  mirrorTopBarHelpVisible,
+} from "./mirrorChrome.ts";
 import {
   MirrorCornerButtons,
   MirrorDismissLayer,
@@ -403,6 +408,7 @@ export function MirrorStage(props: {
     window: { width, height },
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
+    ipad: Platform.OS === "ios" && Platform.isPad,
     hinge,
     duo: duoPhone,
     keyboardReservedHeight: keyboardReservedHeight,
@@ -526,7 +532,7 @@ export function MirrorStage(props: {
           help: true,
           keyboard: keyboardControl !== undefined && keyboardControl !== null,
         })
-      : width >= 360;
+      : mirrorTopBarHelpVisible(width);
   // The Duo keeps every control on its rail: the Keyboard item stays put
   // while the software keyboard is up, and it also closes the key row, so
   // the strip draws no Hide button of its own there.
