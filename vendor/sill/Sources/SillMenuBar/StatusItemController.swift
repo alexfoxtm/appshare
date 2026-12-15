@@ -250,6 +250,15 @@ enum MenuBuilder {
                     let session = LiveAppShareStatusPanel.session(for: model, chooserOpen: chooserOpen)
                     primary = compactShareActions(access: session.access,
                                                   readiness: LiveAppShareStatusPanel.readiness(for: model))
+                    // Beside Stop, never in its place: the live share's own warning, which the
+                    // panel already carries, and which an open menu re-reads with the rest.
+                    if let notice = ShareNotice.active(coordinator.scopedWindowNoteRecord,
+                                                       owner: coordinator.liveShareNoteOwner,
+                                                       sharing: session.access == .sharing,
+                                                       mirror: coordinator.mirrorRecipientName != nil) {
+                        primary.append(MenuEntry(kind: .item, title: "Sharing Warning", subtitle: notice,
+                                                 enabled: false, attention: true, help: notice))
+                    }
                     if primary.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
                         // Top level only: the Permissions submenu row is the
                         // only recovery for a denied grant and must survive
@@ -273,7 +282,7 @@ enum MenuBuilder {
                     else if localCancel { title = "Cancel Window Choice"; action = .cancelWindowChoice }
                     else if choosing { title = "Cancel Window Choice"; action = .stopWindowShare }
                     else { title = "Share One Window…"; action = .shareOneWindow }
-                    primary = [MenuEntry(kind: .item, title: title, subtitle: coordinator.scopedWindowNote,
+                    primary = [MenuEntry(kind: .item, title: title, subtitle: coordinator.liveScopedWindowNote,
                                          action: action)]
                 }
                 menu.insert(contentsOf: primary, at: 1)
@@ -342,6 +351,16 @@ enum MenuBuilder {
         menu.removeAll(where: matches)
         for index in menu.indices where !menu[index].children.isEmpty {
             remove(from: &menu[index].children, where: matches)
+        }
+    }
+
+    /// The live share's warning in the native menu: the current share's own note, and only while
+    /// that exact share is live. Mirror, Terminal and idle have their own state, so a note left
+    /// from an earlier session is never shown there.
+    enum ShareNotice {
+        static func active(_ note: LiveShareNote?, owner live: LiveShareNoteOwner?,
+                           sharing: Bool, mirror: Bool) -> String? {
+            LiveShareNote.shown(note, owner: live, sharing: sharing, mirror: mirror)
         }
     }
 
@@ -714,6 +733,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             if #available(macOS 14.4, *) { item.subtitle = "" }
             item.toolTip = nil
         }
+        if let help = entry.help { item.toolTip = help }
         item.image = entry.attention ? Self.attentionImage : nil
     }
 
@@ -738,6 +758,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             if let subtitle = e.subtitle {
                 if #available(macOS 14.4, *) { menuItem.subtitle = subtitle } else { menuItem.toolTip = subtitle }
             }
+            if let help = e.help { menuItem.toolTip = help }
             if e.attention { menuItem.image = Self.attentionImage }
             if !e.children.isEmpty {
                 let submenu = NSMenu(title: e.title)

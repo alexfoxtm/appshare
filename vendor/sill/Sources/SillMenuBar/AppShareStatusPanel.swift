@@ -679,12 +679,12 @@ struct LiveAppShareStatusPanel: View {
             return .init(access: VirtualDesktopPanelText.isStarting(recipient: recipient) ? .starting : .sharing,
                          title: "Virtual Desktop",
                          detail: VirtualDesktopPanelText.detail(recipient: recipient),
-                         notice: coordinator.scopedWindowNote, symbol: "display")
+                         notice: coordinator.liveScopedWindowNote, symbol: "display")
         }
         if let viewer = coordinator.publishedWindowRecipientName {
             return .init(access: .sharing, title: status.source?.title ?? "Shared window",
                          detail: "Sharing with \(StatusText.shortName(viewer))",
-                         notice: coordinator.scopedWindowNote, symbol: "macwindow")
+                         notice: coordinator.liveScopedWindowNote, symbol: "macwindow")
         }
         if coordinator.screenSignInHandoffHeld {
             return .init(access: .signedInRemotely, title: "Remote sign-in connected",
@@ -700,11 +700,11 @@ struct LiveAppShareStatusPanel: View {
         // still needs the global stop.
         if chooserOpen {
             return .init(access: .localChoosing, title: "Choosing an App", detail: "The viewer is selecting what to share.",
-                         notice: coordinator.scopedWindowNote, symbol: "macwindow")
+                         notice: coordinator.liveScopedWindowNote, symbol: "macwindow")
         }
         if coordinator.windowChoiceInProgress {
             return .init(access: .choosing, title: "Choosing an App", detail: "The viewer is selecting what to share.",
-                         notice: coordinator.scopedWindowNote, symbol: "macwindow")
+                         notice: coordinator.liveScopedWindowNote, symbol: "macwindow")
         }
         if coordinator.sharingOneWindow {
             return .init(access: .finishing, title: "Finishing the Share…", symbol: "macwindow")
@@ -717,11 +717,11 @@ struct LiveAppShareStatusPanel: View {
             let paired = coordinator.status.snapshot.remote?.paired.isEmpty == false
             return .init(access: paired ? .waiting : .pair, title: "No device connected",
                          detail: paired ? "Open this Mac in AppShare on a paired device." : nil,
-                         notice: coordinator.scopedWindowNote)
+                         notice: coordinator.liveScopedWindowNote)
         }
         let title = viewers.count == 1 ? viewerName(for: viewers[0].id, coordinator: coordinator)
             : "\(viewers.count) devices connected"
-        return .init(access: .ready, title: title, notice: coordinator.scopedWindowNote)
+        return .init(access: .ready, title: title, notice: coordinator.liveScopedWindowNote)
     }
 
     private static func viewerName(for id: ObjectIdentifier, coordinator: StreamCoordinator) -> String {

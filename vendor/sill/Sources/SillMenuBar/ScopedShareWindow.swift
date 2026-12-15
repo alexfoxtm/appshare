@@ -261,7 +261,7 @@ private struct ScopedSharePicker: View {
                           canUseAppAudio: selectedRecipient.map { coordinator.scopedAppAudioAvailable(for: $0) } ?? false,
                           accessNote: readiness.detail,
                           grants: $grants, working: working,
-                          failure: failed ? coordinator.scopedWindowNote ?? "The window or device became unavailable. Refresh and check the selections." : nil,
+                          failure: failed ? coordinator.lastScopedWindowNote ?? "The window or device became unavailable. Refresh and check the selections." : nil,
                           refresh: { Task { await refresh() } },
                           cancel: { approval.task?.cancel(); close() }, share: share) {
             VStack(alignment: .leading, spacing: AppShareDesign.Layout.lineGap) {
