@@ -604,10 +604,7 @@ export interface AppShareAccountIdentity {
 }
 
 export function formatAppShareAccountIdentity(
-  status: Pick<
-    AppShareAccountStatus,
-    "account" | "tailnet" | "displayName" | "name" | "selfID"
-  >,
+  status: Pick<AppShareAccountStatus, "account" | "tailnet" | "displayName" | "name" | "selfID">,
 ): AppShareAccountIdentity {
   return {
     login: status.account,

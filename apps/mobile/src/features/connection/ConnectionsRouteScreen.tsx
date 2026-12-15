@@ -1,24 +1,22 @@
 import { useGT } from "gt-react-native";
 
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type RouteProp } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
+import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { home } from "../../connection/homePairing";
-import { ANDROID_FLOATING_TABS } from "../../lib/androidNavigationColors";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import {
-  useAndroidFloatingTabs,
-  useAppearancePreferences,
-} from "../settings/appearance/AppearancePreferencesProvider";
+import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
+import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
@@ -54,9 +52,14 @@ function PersonGlyph() {
   );
 }
 
-export function ConnectionsRouteScreen() {
+export function ConnectionsRouteScreen({
+  route,
+}: {
+  readonly route: RouteProp<RootStackParamList, "Connections">;
+}) {
   const [draftUrls, setDraftUrls] = useState<DraftUrls>({});
-  const [tab, setTab] = useState<ConnectionsTab>("devices");
+  const [tab, setTab] = useHomeTab();
+  const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const gt = useGT();
@@ -84,10 +87,6 @@ export function ConnectionsRouteScreen() {
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  // One UI's floating tab bar sits over the list, so the last row scrolls clear of it.
-  const floatingTabs = useAndroidFloatingTabs();
-  const { fabSize } = useAndroidControlSizing();
-  const tabBarOverlap = floatingTabs ? insets.bottom + ANDROID_FLOATING_TABS.bottom + fabSize : 0;
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const pinIntent = useRef<PinIntent | null>(null);
@@ -133,6 +132,14 @@ export function ConnectionsRouteScreen() {
   const openPairing = () => {
     if (navigation.isFocused() && offerPairing) setPairingOpen(true);
   };
+  // The root compose button asks this route to open pairing. Consume the
+  // request once focused so returning to the tab never reopens the sheet.
+  useEffect(() => {
+    if (route.params?.compose === undefined || !focused) return;
+    navigation.setParams({ compose: undefined });
+    if (offerPairing) setPairingOpen(true);
+  }, [route.params?.compose, focused, offerPairing, navigation]);
+  const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
   // Invalidate pending saves at the event, even if React batches a collapse and reopen.
   const editorRevision = useRef(0);
   const getEditorRevision = () => editorRevision.current;
@@ -322,7 +329,7 @@ export function ConnectionsRouteScreen() {
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingBottom: 18 + tabBarOverlap,
+          paddingBottom: 18 + navigationClearance,
           paddingHorizontal: HEADER_HORIZONTAL_PADDING,
           paddingTop: 8,
         }}
@@ -442,14 +449,16 @@ export function ConnectionsRouteScreen() {
             : null}
         </View>
       </ConnectionScrollView>
-      <ConnectionsTabBar
-        bottomInset={insets.bottom}
-        dark={dark}
-        leftInset={insets.left}
-        onChange={selectTab}
-        rightInset={insets.right}
-        tab={tab}
-      />
+      {hostedRootNavigation ? null : (
+        <ConnectionsTabBar
+          bottomInset={insets.bottom}
+          dark={dark}
+          leftInset={insets.left}
+          onChange={selectTab}
+          rightInset={insets.right}
+          tab={tab}
+        />
+      )}
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
           onSaved={refreshSavedMacs}

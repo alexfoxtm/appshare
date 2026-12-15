@@ -114,6 +114,32 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           }
         : null;
     const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
+    // The Duo gets the same single-row key strip; it reserves its height
+    // from the picture exactly like the horizontal grammar.
+    const keyStripHeight = android ? 48 : 44;
+    let keysStrip: MirrorRect | null = null;
+    let contentBottom = Math.min(h - safe.bottom, h - keyboard);
+    if (keyboard > 0) {
+      const stripY = keyboardTop - keyStripHeight;
+      if (stripY >= safe.top) {
+        keysStrip = {
+          x: safe.left,
+          y: stripY,
+          width: Math.max(0, w - safe.left - safe.right),
+          height: keyStripHeight,
+        };
+        contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+      }
+    } else if (input.keysOpen === true) {
+      const stripY = h - Math.max(safe.bottom, 8) - keyStripHeight;
+      keysStrip = {
+        x: safe.left,
+        y: stripY,
+        width: Math.max(0, w - safe.left - safe.right),
+        height: keyStripHeight,
+      };
+      contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
+    }
     return {
       device,
       vertical: true,
@@ -123,13 +149,13 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keyboardButton: null,
       keyboardInTopBar: false,
       clipboardButton: null,
-      keysStrip: null,
+      keysStrip,
       duoRail: { x: railX, y: railTop, width: DUO_RAIL_WIDTH, height: railHeight },
       content: {
         x: safe.left,
         y: contentTop,
         width: Math.max(0, creaseLeft - safe.left),
-        height: Math.max(0, Math.min(h - safe.bottom, h - keyboard) - contentTop),
+        height: Math.max(0, contentBottom - contentTop),
       },
     };
   }
@@ -178,7 +204,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
 
   let bottomCeiling: number;
   let keysStrip: MirrorRect | null = null;
-  let keyboardButton: MirrorRect;
+  let keyboardButton: MirrorRect | null;
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
@@ -192,12 +218,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      keyboardButton = {
-        x: w - safe.right - edgeInset - round,
-        y: stripY + (keyStripHeight - round) / 2,
-        width: round,
-        height: round,
-      };
+      // The strip's pinned hide button is the one Hide action: no corner
+      // Keyboard is drawn beside it.
+      keyboardButton = null;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
       keyboardButton = {
@@ -210,12 +233,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   } else if (input.keysOpen === true) {
     keysStrip = bottomBand;
     bottomCeiling = bottomBand.y - CHROME_GAP;
-    keyboardButton = {
-      x: w - safe.right - edgeInset - round,
-      y: bottomBand.y + (bottomBand.height - round) / 2,
-      width: round,
-      height: round,
-    };
+    // The strip's pinned close button owns the action.
+    keyboardButton = null;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
     // Ultra-short landscape folds the button into the top bar's right group.

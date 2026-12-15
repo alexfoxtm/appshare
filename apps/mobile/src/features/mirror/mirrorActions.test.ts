@@ -43,9 +43,9 @@ const connectedA: ConnectionState = {
 describe("isConnectionActionable", () => {
   test("allows a live connection to this route's Mac", () => {
     expect(isConnectionActionable(connectedA, MAC_A)).toBe(true);
-    expect(
-      isConnectionActionable({ phase: "reconnecting", macId: MAC_A, attempt: 2 }, MAC_A),
-    ).toBe(true);
+    expect(isConnectionActionable({ phase: "reconnecting", macId: MAC_A, attempt: 2 }, MAC_A)).toBe(
+      true,
+    );
   });
 
   test("denies a live connection to another Mac (never act on B)", () => {
@@ -68,14 +68,18 @@ describe("isConnectionActionable", () => {
 describe("shouldInvalidatePending", () => {
   test("keeps pending actions across benign transitions of the same Mac", () => {
     expect(
-      shouldInvalidatePending(connectedA, { phase: "reconnecting", macId: MAC_A, attempt: 1 }, MAC_A),
+      shouldInvalidatePending(
+        connectedA,
+        { phase: "reconnecting", macId: MAC_A, attempt: 1 },
+        MAC_A,
+      ),
     ).toBe(false);
   });
 
   test("invalidates when another Mac takes the singleton", () => {
-    expect(
-      shouldInvalidatePending(connectedA, { ...connectedA, macId: "mac-b" }, MAC_A),
-    ).toBe(true);
+    expect(shouldInvalidatePending(connectedA, { ...connectedA, macId: "mac-b" }, MAC_A)).toBe(
+      true,
+    );
   });
 
   test("invalidates when the connection closes", () => {

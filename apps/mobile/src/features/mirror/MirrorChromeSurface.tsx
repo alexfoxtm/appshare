@@ -6,14 +6,15 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
-import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
+import { MirrorCommandStrip } from "./MirrorCommandStrip";
+import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
@@ -31,6 +32,7 @@ const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "acce
 
 /** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+const ACTIVE_TEXT = Platform.OS === "ios" ? "text-white" : "text-primary-foreground";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
@@ -355,6 +357,29 @@ export function MirrorCornerButtons(props: {
   );
 }
 
+/**
+ * A full-window tap catcher for an open dropdown: it claims the touch so no
+ * native view behind it sees a down/up/click, and dismisses the top-most level
+ * on release. Hidden from the accessibility tree; the panel owns the reading
+ * order.
+ */
+export function MirrorDismissLayer(props: {
+  readonly onDismiss: () => void;
+  readonly testID?: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      // Claim the responder before any view underneath can.
+      onStartShouldSetResponder={() => true}
+      onResponderRelease={props.onDismiss}
+      style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+    />
+  );
+}
+
 /** One anchored menu panel: a dark M3 surface with an optional back header. */
 export function MirrorMenuPanel(props: {
   readonly rect: MirrorRect;
@@ -526,6 +551,8 @@ export function MirrorHelpPopover(props: {
     readonly left: number;
     readonly right: number;
   };
+  /** The IME-safe bottom: the sheet never extends behind the keyboard. */
+  readonly bottomBound?: number;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -542,10 +569,13 @@ export function MirrorHelpPopover(props: {
     ),
   );
   const below = props.anchor.y + props.anchor.height + 6;
-  const top = Math.max(
-    props.safeArea.top + 8,
-    Math.min(below, props.window.height - props.safeArea.bottom - 8 - height),
+  const bottom = Math.min(
+    props.window.height - props.safeArea.bottom,
+    props.bottomBound ?? Number.POSITIVE_INFINITY,
   );
+  const top = Math.max(props.safeArea.top + 8, Math.min(below, bottom - 8 - height));
+  // Never taller than the bound leaves it, even on a cramped Duo.
+  const panelHeight = Math.max(0, Math.min(height, bottom - 8 - top));
   const rows =
     props.mode === "touchpad"
       ? [
@@ -564,16 +594,10 @@ export function MirrorHelpPopover(props: {
         ];
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Close help`}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        onPress={props.onClose}
-        style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
-      />
+      <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
       <View
-        style={{ position: "absolute", left, top, width, maxHeight: height }}
+        testID="mirror-help"
+        style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
         className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
       >
         <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">
@@ -589,17 +613,6 @@ export function MirrorHelpPopover(props: {
   );
 }
 
-/** The short face of each key; the accessible name stays the full word. */
-const KEY_GLYPHS: Record<MirrorKeyName, string> = {
-  escape: "esc",
-  tab: "tab",
-  left: "←",
-  down: "↓",
-  up: "↑",
-  right: "→",
-  return: "⏎",
-};
-
 /**
  * The single-row key accessory strip: special keys scroll sideways (never a
  * second row, never an orphan return) and the hide button stays pinned right.
@@ -607,21 +620,15 @@ const KEY_GLYPHS: Record<MirrorKeyName, string> = {
 export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
-  readonly onPress: (usage: number) => void;
+  /** One HID key with the latched modifier bits the key event schema carries. */
+  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => void;
   readonly onHide: () => void;
   readonly hideLabel: string;
   readonly hideIcon: AppSymbolName;
+  /** Only when a text sender exists; absent leaves paste disabled. */
+  readonly onPasteText?: ((text: string) => void) | undefined;
 }) {
   const gt = useGT();
-  const labels: Record<MirrorKeyName, string> = {
-    escape: gt`Escape key`,
-    tab: gt`Tab key`,
-    left: gt`Arrow left key`,
-    down: gt`Arrow down key`,
-    up: gt`Arrow up key`,
-    right: gt`Arrow right key`,
-    return: gt`Return key`,
-  };
   return (
     <View
       accessibilityRole="toolbar"
@@ -635,34 +642,16 @@ export function MirrorKeyStrip(props: {
       }}
       className="flex-row items-center gap-1 border-t border-white/[0.08] bg-[#141517] px-2"
     >
-      <ScrollView
-        horizontal
-        bounces={false}
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="always"
-        className="flex-1"
-        contentContainerStyle={{ alignItems: "center", gap: 6 }}
-      >
-        {MIRROR_KEY_ROW.map((entry) => (
-          <Pressable
-            key={entry.name}
-            accessibilityRole="button"
-            accessibilityLabel={labels[entry.name]}
-            accessibilityState={{ disabled: props.disabled }}
-            disabled={props.disabled}
-            onPress={() => props.onPress(entry.usage)}
-            className={[
-              // Neon spec §4.3: 36-high keys with a 48 min-width inside the strip.
-              "h-9 min-h-[36px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3 android:min-w-[48px]",
-              props.disabled ? "opacity-60" : "active:opacity-70",
-            ].join(" ")}
-          >
-            <AppText numberOfLines={1} className="text-sm font-t3-medium text-foreground">
-              {KEY_GLYPHS[entry.name]}
-            </AppText>
-          </Pressable>
-        ))}
-      </ScrollView>
+      {/* One command strip owns the single scrolling row: modifiers, the
+          compact keys, F1-F12 and paste. The base-key map lives there, not
+          here, so no key is drawn twice. */}
+      <View className="flex-1">
+        <MirrorCommandStrip
+          disabled={props.disabled}
+          onPress={props.onPress}
+          onPasteText={props.onPasteText}
+        />
+      </View>
       <View className="shrink-0">
         <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
       </View>

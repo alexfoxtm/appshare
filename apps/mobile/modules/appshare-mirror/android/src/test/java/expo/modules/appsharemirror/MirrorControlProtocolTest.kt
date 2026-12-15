@@ -112,6 +112,50 @@ class MirrorControlProtocolTest {
   }
 
   @Test
+  fun theCommandPathAdmitsTheRowAndFunctionKeysButNoArbitraryUsage() {
+    for (usage in listOf(
+      MirrorHid.RETURN, MirrorHid.ESCAPE, MirrorHid.TAB,
+      MirrorHid.RIGHT, MirrorHid.LEFT, MirrorHid.DOWN, MirrorHid.UP,
+    )) {
+      assertTrue(MirrorHid.isCommandUsage(usage))
+    }
+    for (usage in MirrorHid.F1..MirrorHid.F12) assertTrue(MirrorHid.isCommandUsage(usage))
+    // A modifier is a field on the event, never a usage: its HID keys never ride.
+    for (usage in listOf(0, 4, MirrorHid.BACKSPACE, MirrorHid.DELETE_FORWARD, 78, 83, 224, 225, 226, 227, 255)) {
+      assertFalse(MirrorHid.isCommandUsage(usage))
+    }
+  }
+
+  @Test
+  fun theModifierFieldIsStrictlyMasked() {
+    assertTrue(MirrorHid.admitsModifiers(0))
+    assertTrue(MirrorHid.admitsModifiers(MirrorHid.SHIFT or MirrorHid.COMMAND))
+    assertTrue(MirrorHid.admitsModifiers(MirrorHid.MODIFIER_MASK))
+    assertFalse(MirrorHid.admitsModifiers(1))
+    assertFalse(MirrorHid.admitsModifiers(-1))
+    assertFalse(MirrorHid.admitsModifiers(MirrorHid.MODIFIER_MASK or (1L shl 21)))
+  }
+
+  @Test
+  fun aFunctionKeyEventCarriesItsUsageAndModifierBits() {
+    val event = json(
+      MirrorControlEvent.Key(
+        MirrorHid.F12, true, MirrorHid.COMMAND or MirrorHid.SHIFT,
+      ).payload(scope),
+    )
+    assertEquals(MirrorHid.F12, event.getJSONObject("key").getInt("hidUsage"))
+    assertEquals(
+      MirrorHid.COMMAND or MirrorHid.SHIFT,
+      event.getJSONObject("key").getLong("modifiers"),
+    )
+    assertEquals(true, event.getJSONObject("key").getBoolean("down"))
+    // Outside the mask the wire event itself refuses to build.
+    assertThrows(IllegalArgumentException::class.java) {
+      MirrorControlEvent.Key(MirrorHid.F12, true, 1L).payload(scope)
+    }
+  }
+
+  @Test
   fun malformedConsentAndUnscopedEventsAreRejected() {
     assertNull(MirrorControlConsent.parse(JSONObject("""{"version":2,"phase":"offered"}""")))
     assertNull(MirrorControlConsent.parse(JSONObject("""{"version":1,"phase":"granted"}""")))

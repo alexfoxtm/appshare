@@ -12,6 +12,7 @@ import { Button } from "../../../components/ui/Button";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
+import { useNavigationContentClearance } from "../../navigation/useNavigationContentClearance";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
@@ -115,14 +116,8 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
         detail={pathLabel}
       />
       <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
-      <ListRowLayout
-        label={gt`Tailnet IP`}
-        detail={path.tailnetAddress ?? gt`Not reported`}
-      />
-      <ListRowLayout
-        label={gt`Peer endpoint`}
-        detail={path.peerEndpoint ?? gt`Not reported`}
-      />
+      <ListRowLayout label={gt`Tailnet IP`} detail={path.tailnetAddress ?? gt`Not reported`} />
+      <ListRowLayout label={gt`Peer endpoint`} detail={path.peerEndpoint ?? gt`Not reported`} />
       {local && !path.stale && path.localAddress ? (
         <ListRowLayout label={gt`This device`} detail={path.localAddress} />
       ) : null}
@@ -196,6 +191,7 @@ export function SettingsAppShareNetworkRouteScreen({
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const navigationClearance = useNavigationContentClearance();
   const management = useAppShareNetworkManagement();
   const [read, setRead] = useState<AppShareStatusRead | null>(null);
   const [signingOut, setSigningOut] = useState(false);
@@ -574,7 +570,7 @@ export function SettingsAppShareNetworkRouteScreen({
         showsVerticalScrollIndicator={false}
         className="flex-1"
         contentContainerClassName="gap-6 pt-4"
-        contentContainerStyle={appShareNetworkContentPadding(insets)}
+        contentContainerStyle={appShareNetworkContentPadding(insets, navigationClearance)}
       >
         {read === null ? (
           <SettingsSection title={gt`Account`}>

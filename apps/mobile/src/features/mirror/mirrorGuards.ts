@@ -49,11 +49,7 @@ export function shouldInvalidatePending(
   const prevId = identityOf(prev);
   const nextId = identityOf(next);
   if (prevId !== nextId) {
-    if (
-      prevId === null &&
-      nextId === routeMacId &&
-      isConnectionActionable(next, routeMacId)
-    ) {
+    if (prevId === null && nextId === routeMacId && isConnectionActionable(next, routeMacId)) {
       return false;
     }
     return true;

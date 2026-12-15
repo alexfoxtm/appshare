@@ -6,6 +6,7 @@ import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 import { useCSSVariable } from "uniwind";
 
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -18,6 +19,7 @@ import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSec
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const navigationClearance = useNavigationContentClearance();
   const [rowHover, groupedCard] = useCSSVariable(["--color-row-hover", "--color-grouped-card"]);
   const destinationHover =
     rowHover !== undefined && rowHover === groupedCard ? "bg-card" : undefined;
@@ -30,7 +32,10 @@ export function SettingsAppearanceRouteScreen() {
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom, 18) + 18,
+          // The floating chrome owns the bottom edge on Android; elsewhere the
+          // screen keeps its safe-area padding.
+          paddingBottom:
+            navigationClearance > 0 ? navigationClearance + 18 : Math.max(insets.bottom, 18) + 18,
         }}
       >
         <ThemeAppearanceSection />

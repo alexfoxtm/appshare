@@ -13,8 +13,8 @@ import {
 export function useAppShareNetworkManagement() {
   return useMemo(
     () =>
-      createAppShareNetworkManagement(() =>
-        requireOptionalNativeModule<AppShareNetworkNative>("AppShareNetwork") ?? undefined,
+      createAppShareNetworkManagement(
+        () => requireOptionalNativeModule<AppShareNetworkNative>("AppShareNetwork") ?? undefined,
       ),
     [],
   );

@@ -78,6 +78,10 @@ it("keeps a saved account across Stop and credits its exact logout reply after a
     paddingBottom: 52,
     paddingRight: 48,
   });
+  // The floating navigation adds its own clearance on top of the safe area.
+  expect(
+    appShareNetworkContentPadding({ top: 0, bottom: 34, left: 0, right: 48 }, 82),
+  ).toMatchObject({ paddingBottom: 52 + 82 });
 
   const read = await management.readStatus();
   if (read.kind !== "status") throw new Error("expected status");
@@ -923,9 +927,11 @@ it("formats one deterministic identity regardless of the reported underlay", () 
 
   // Missing email: the tailnet still identifies the login context; the
   // login reads as not reported instead of alternating to a generic line.
-  expect(
-    formatAppShareAccountIdentity({ ...identity, account: null }),
-  ).toEqual({ login: null, tailnet: "example.ts.net", device: "Ada iPad" });
+  expect(formatAppShareAccountIdentity({ ...identity, account: null })).toEqual({
+    login: null,
+    tailnet: "example.ts.net",
+    device: "Ada iPad",
+  });
 
   // Missing tailnet: the login still stands on its own.
   expect(formatAppShareAccountIdentity({ ...identity, tailnet: null })).toEqual({
@@ -935,9 +941,7 @@ it("formats one deterministic identity regardless of the reported underlay", () 
   });
 
   // The device prefers the display name, then the bare name.
-  expect(
-    formatAppShareAccountIdentity({ ...identity, displayName: null }).device,
-  ).toBe("iPad");
+  expect(formatAppShareAccountIdentity({ ...identity, displayName: null }).device).toBe("iPad");
 
   // Node-id-only fallback: the node id names the device inside the
   // structured triple, never as the whole account row on its own.

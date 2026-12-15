@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
 
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => ({
   View: ({
     children,
@@ -115,8 +116,14 @@ const settings: HostSettings = {
   stream: { width: 1512, height: 982, fps: 60, mbps: 15 },
   away: null,
   pinnedBitrate: null,
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
   pendingBitrate: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
   presets: [4_000_000, 15_000_000, 25_000_000],
+  maxFPSChoices: [30, 60],
+  captureScaleChoices: [1, 2],
 };
 
 type MenuProps = ComponentProps<typeof MirrorOverflowMenu>;

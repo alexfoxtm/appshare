@@ -5,8 +5,8 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useEffect, useState, type ReactNode } from "react";
-import { BackHandler, View } from "react-native";
+import type { ReactNode } from "react";
+import { View } from "react-native";
 
 import type {
   HostSettings,
@@ -23,6 +23,9 @@ export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
+  /** The open submenu page; the stage owns it so hardware Back can pop it. */
+  readonly page: MirrorMenuPage;
+  readonly onPage: (page: MirrorMenuPage) => void;
   readonly onClose: () => void;
   readonly display: { readonly name: string; readonly onOpen: () => void };
   readonly input?: {
@@ -64,7 +67,8 @@ export function MirrorOverflowMenu(props: {
   readonly help?: (() => void) | null;
 }) {
   const gt = useGT();
-  const [page, setPage] = useState<MirrorMenuPage>("root");
+  const setPage = props.onPage;
+  const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
     scaling: gt`Scaling`,
@@ -75,19 +79,8 @@ export function MirrorOverflowMenu(props: {
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
 
-  // Android hardware Back pops one submenu level before closing the dropdown.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to BackHandler while the menu is open
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (page !== "root") {
-        setPage("root");
-        return true;
-      }
-      props.onClose();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [page, props.onClose]);
+  // Android hardware Back is owned by the stage, which pops one submenu level
+  // before closing the anchored surface.
 
   // A row exists only when its submenu has something to show: no entry point
   // leads to an empty page.

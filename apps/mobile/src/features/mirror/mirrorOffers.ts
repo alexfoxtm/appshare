@@ -6,10 +6,7 @@
  * inheriting the first page's. Rows act only on `ready` offers.
  */
 
-import type {
-  WindowChoice,
-  WindowOffer,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
 
 export type WindowOfferPhase = WindowOffer["phase"];
 

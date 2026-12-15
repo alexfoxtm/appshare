@@ -3,6 +3,7 @@ import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
 import { manufacturer } from "expo-device";
 import {
+  resolveAndroidFloatingTabs,
   resolveAndroidNavigationStyle,
   type AndroidNavigationStyle,
 } from "../../../lib/androidNavigationStyle";
@@ -26,10 +27,7 @@ import {
   type MobileFontId,
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
-import {
-  normalizeMirrorFrameRate,
-  type MirrorFrameRate,
-} from "../../../lib/mirrorFrameRate";
+import { normalizeMirrorFrameRate, type MirrorFrameRate } from "../../../lib/mirrorFrameRate";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -420,5 +418,5 @@ export function useAppearancePreferences(): AppearancePreferencesContextValue {
 
 export function useAndroidFloatingTabs() {
   const { androidNavigationStyle } = useAppearancePreferences();
-  return Platform.OS === "android" && androidNavigationStyle === "one-ui";
+  return resolveAndroidFloatingTabs(Platform.OS, androidNavigationStyle);
 }

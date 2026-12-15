@@ -2,10 +2,7 @@ import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import { ListChoiceRow } from "../../../../components/ui/ListChoiceRow";
-import {
-  MIRROR_FRAME_RATE_CHOICES,
-  type MirrorFrameRate,
-} from "../../../../lib/mirrorFrameRate";
+import { MIRROR_FRAME_RATE_CHOICES, type MirrorFrameRate } from "../../../../lib/mirrorFrameRate";
 import { SettingsSection } from "../../components/SettingsSection";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 

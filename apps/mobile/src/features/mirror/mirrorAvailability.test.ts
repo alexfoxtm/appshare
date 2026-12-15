@@ -218,7 +218,11 @@ it.each(["disabled", "rejected", "missing"])(
             Fragment,
             null,
             createElement(MirrorRouteScreen, {
-              route: { name: "Mirror", key: "mirror-1", params: { selection: { macId: "mac-1", revision: "r1" } } },
+              route: {
+                name: "Mirror",
+                key: "mirror-1",
+                params: { selection: { macId: "mac-1", revision: "r1" } },
+              },
             }),
             createElement(SavedMacMirrorSection),
           ),
