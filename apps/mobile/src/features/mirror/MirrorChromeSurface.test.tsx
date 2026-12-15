@@ -185,8 +185,18 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines?: number }) => (
-    <span data-number-of-lines={numberOfLines}>{children}</span>
+  AppText: ({
+    children,
+    numberOfLines,
+    className,
+  }: {
+    children?: ReactNode;
+    numberOfLines?: number;
+    className?: string;
+  }) => (
+    <span data-number-of-lines={numberOfLines} data-class={className}>
+      {children}
+    </span>
   ),
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
@@ -221,7 +231,9 @@ import {
   MirrorMenuPanel,
   MirrorMenuRow,
   MirrorTopBar,
+  helpPanelMinimums,
 } from "./MirrorChromeSurface";
+import { MIRROR_CHROME_BODY, MIRROR_CHROME_PANEL, MIRROR_CHROME_TITLE } from "./mirrorChromeTokens";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -724,13 +736,56 @@ test("the help popover is the compact anchored platter with five gesture rows", 
         onClose={() => {}}
       />,
     );
-    const popover = screen.container.querySelector("[data-class]")!;
+    const popover = screen.container.querySelector('[data-testid="mirror-help"]')!;
     const width = (screen.styleOf(popover).width ?? 0) as number;
     expect(width).toBeLessThanOrEqual(272);
     expect(screen.cls(popover)).toContain("rounded-2xl");
-    expect(screen.cls(popover)).toContain("bg-[#1C1D20]");
+    expect(screen.cls(popover)).toContain(`bg-[${MIRROR_CHROME_PANEL}]`);
     expect(screen.container.textContent).toContain("Direct Touch gestures");
-    expect(screen.container.textContent).toContain("Pinch = local zoom (double-tap resets)");
+    // Fit is the supported reset the zoom switch offers; no double-tap
+    // recognizer exists on the picture, so the sheet never promises one.
+    expect(screen.container.textContent).toContain("Pinch = local zoom (Fit resets)");
+    expect(screen.container.textContent).not.toContain("double-tap");
+    // The panel is a fixed dark platter in every theme: its title and rows use
+    // the fixed chrome pairs, never the theme's foreground roles.
+    const spans = [...popover.querySelectorAll("span")];
+    const title = spans.find((span) => span.textContent === "Direct Touch gestures")!;
+    expect(title.getAttribute("data-class")).toContain(`text-[${MIRROR_CHROME_TITLE}]`);
+    const row = spans.find((span) => span.textContent === "Pinch = local zoom (Fit resets)")!;
+    expect(row.getAttribute("data-class")).toContain(`text-[${MIRROR_CHROME_BODY}]`);
+    for (const span of spans.filter((candidate) => candidate.getAttribute("data-class") !== null)) {
+      expect(span.getAttribute("data-class")).not.toContain("text-foreground");
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a cramped help sheet keeps its floor and asks the IME to drop", async () => {
+  const screen = setup();
+  const dismiss = vi.fn();
+  try {
+    await screen.mount(
+      <MirrorHelpPopover
+        anchor={{ x: 300, y: 120, width: 48, height: 48 }}
+        mode="touchpad"
+        window={{ width: 320, height: 200 }}
+        safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
+        bottomBound={60}
+        imeVisible
+        onDismissIme={dismiss}
+        fontScale={3.12}
+        onClose={() => {}}
+      />,
+    );
+    const popover = screen.container.querySelector('[data-testid="mirror-help"]')!;
+    const style = screen.styleOf(popover);
+    // The header and one row at max type, never the zero the IME left.
+    expect(style.maxHeight).toBeGreaterThanOrEqual(helpPanelMinimums(3.12).readable);
+    // And the guaranteed panel still sits inside the window.
+    expect((style.top ?? 0) + (style.maxHeight ?? 0)).toBeLessThanOrEqual(200);
+    // One ask per cramped opening, so the IME drops and the layout recomputes.
+    expect(dismiss).toHaveBeenCalledOnce();
   } finally {
     await screen.dispose();
   }
