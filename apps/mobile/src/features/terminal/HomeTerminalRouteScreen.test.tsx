@@ -840,6 +840,55 @@ it("refuses a different Mac while the first Terminal is hidden", async () => {
   }
 });
 
+it("system Back on the held-owner refusal restores instead of popping", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // No refusal, no interception: system Back pops normally.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(0);
+    await screen.blur();
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    expect(screen.container.textContent).toContain("Another Terminal is still running.");
+    const listeners = mocks.navListeners.get("beforeRemove");
+    expect(listeners?.size).toBe(1);
+    const event = { preventDefault: vi.fn(), data: { action: { type: "GO_BACK" } } };
+    act(() => {
+      for (const listener of listeners!) (listener as (e: unknown) => void)(event);
+    });
+    await settle();
+    // The route removal is blocked and the held owner is restored, exactly
+    // like the visible Back button: no pop, no cancel.
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
+    expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: { selection: mocks.top.selection },
+    });
+    await screen.focus();
+    // The refusal is gone, so the interceptor is removed and system Back pops.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(0);
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+    await screen.press("End terminal");
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
 it("Back leaves without ending the owner; only the real dismiss retires it", async () => {
   reset();
   const screen = setup();
