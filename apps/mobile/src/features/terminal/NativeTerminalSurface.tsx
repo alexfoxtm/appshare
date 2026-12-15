@@ -41,6 +41,7 @@ import {
 import type { HomeTerminalViewProps } from "./homeTerminalView";
 import { useTerminalSurfaceBuffer } from "./useTerminalSurfaceBuffer";
 import { createTerminalOutputWriter } from "./terminalOutputWriter";
+import { monoFontCoversNerdGlyphs, replaceNerdFontGlyphs } from "./terminalPromptCells";
 
 interface TerminalInputEvent {
   readonly data: string;
@@ -108,6 +109,11 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
     : props.isRunning
       ? gt`Native terminal unavailable. Using text fallback.`
       : gt`Open terminal to start a shell.`;
+  // The text fallback draws with the app font, which may lack Nerd Font
+  // coverage; map prompt symbols to their documented fallbacks then.
+  const displayBuffer = monoFontCoversNerdGlyphs(monoFontFamily)
+    ? props.buffer
+    : replaceNerdFontGlyphs(props.buffer);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -160,7 +166,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
               lineHeight: Math.round(fontSize * 1.35),
             }}
           >
-            {props.buffer || "$ "}
+            {displayBuffer || "$ "}
           </Text>
         </ScrollView>
       </View>
