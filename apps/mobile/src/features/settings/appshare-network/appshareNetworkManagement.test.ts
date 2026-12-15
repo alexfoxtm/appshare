@@ -700,6 +700,60 @@ it("projects only observed path facts and keeps addresses for the local path alo
   });
 });
 
+it("accepts exactly the well-formed IPv6 literals", async () => {
+  const localAddressOf = async (localAddress: string) => {
+    const read = await createAppShareNetworkManagement(() => ({
+      call: async () =>
+        JSON.stringify({ ok: true, state: "running", peers: [], path: { kind: "local", localAddress } }),
+    })).readStatus();
+    if (read.kind !== "status") throw new Error("expected status");
+    return read.status.path.localAddress;
+  };
+
+  // Compressed leading, trailing and middle forms, a full address and the
+  // uppercase hex spelling all round-trip untouched.
+  const accepted = [
+    "::",
+    "::1",
+    "::1:2:3:4:5:6:7",
+    "1::",
+    "1:2:3:4:5:6:7::",
+    "1::8",
+    "1:2:3:4:5:6::8",
+    "1:2:3:4:5::6:7",
+    "fd00::20",
+    "1:2:3:4:5:6:7:8",
+    "FD00:0:0:0:0:0:0:1",
+  ];
+  for (const address of accepted) {
+    expect(await localAddressOf(address)).toBe(address);
+  }
+
+  // Wrong group counts, a lone boundary colon, a second compression, oversized
+  // groups, zones and the embedded-IPv4 shorthand are all refused.
+  const refused = [
+    "1:2:3:4:5:6:7",
+    "1:2:3:4:5:6:7:8:9",
+    "1:2:3:4:5:6:7:8::",
+    "::1:2:3:4:5:6:7:8",
+    "1::2:3:4:5:6:7:8",
+    ":1:2:3:4:5:6:7",
+    "1:2:3:4:5:6:7:",
+    ":",
+    ":::",
+    "1:::2",
+    "1::2::3",
+    "12345::1",
+    "fd00::1%en0",
+    "::ffff:192.168.0.1",
+    "::g",
+    "",
+  ];
+  for (const address of refused) {
+    expect(await localAddressOf(address)).toBeNull();
+  }
+});
+
 it("accepts the reported route facts and refuses anything that is not an exact token", async () => {
   const managementFor = (path: unknown) =>
     createAppShareNetworkManagement(() => ({

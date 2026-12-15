@@ -420,11 +420,15 @@ function isNumericAddress(value: unknown): value is string {
   }
   // IPv6: hex groups and at most one `::`, no zone, port or embedded IPv4 shorthand.
   if (!/^[0-9a-fA-F:]+$/.test(value) || !value.includes(":")) return false;
-  if (value.indexOf("::") !== value.lastIndexOf("::")) return false;
-  const groups = value.split(":");
-  if (groups.length > 8) return false;
-  if (!value.includes("::") && groups.length !== 8) return false;
-  return groups.every((group) => group.length <= 4);
+  // `::` stands for at least one zero group, so at most seven explicit groups
+  // may surround it (exactly eight without it). Splitting on `::` refuses a
+  // second compression, and a lone boundary colon leaves an empty group that
+  // the group check rejects.
+  const halves = value.split("::");
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap((half) => (half === "" ? [] : half.split(":")));
+  if (!groups.every((group) => /^[0-9a-fA-F]{1,4}$/.test(group))) return false;
+  return halves.length === 1 ? groups.length === 8 : groups.length <= 7;
 }
 
 /**
