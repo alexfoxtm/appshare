@@ -1,0 +1,6 @@
+build: dev.appshare.ipad.permissionsqa 0.0.1 (18), Debug, unsigned iOS Simulator. AppShare.debug.dylib SHA-256 dceb7471b1134823ec17deedf94dbff2396911ce0fb35dc6040398c988be1cc1
+executable-sha256: 463d0d1bf36311bf33a84c06d431de5be61c50e86cf1b3862fe4fdd964982ca6
+device: iPad Pro 13-inch (M5), iPadOS 27.0 Simulator
+captured: 2026-11-25T03:54:24+00:00, Codex via T3 agent-device snapshot --json
+fixture: -SillLayout 820x1100 -SillConnectCase denied. Synthetic Local Network state and signed-out AppShare Network.
+snapshot-sha256: 98ef3ce549b6aaae9fa10cea15ee4b8b0be4d567ff970ba8e7d7f19646b29383

@@ -1,0 +1,221 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "_TtC7SwiftUIP33_ACC2C5639A7D76F611E170E831FCA49118SwiftUIApplication",
+        "subrole": "UIApplication",
+        "label": "AppShare",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1032,
+          "height": 1376
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 83605,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Parity Notes, Release notes",
+        "rect": {
+          "x": 14,
+          "y": 39.75,
+          "width": 129.5,
+          "height": 40.5
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "text"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Window",
+        "identifier": "macwindow",
+        "rect": {
+          "x": 14,
+          "y": 52.5,
+          "width": 20,
+          "height": 15.5
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "image"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Parity Notes",
+        "rect": {
+          "x": 46,
+          "y": 39.75,
+          "width": 97.5,
+          "height": 20.5
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "text"
+      },
+      {
+        "index": 4,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Release notes",
+        "rect": {
+          "x": 46,
+          "y": 62.25,
+          "width": 96,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "text"
+      },
+      {
+        "index": 5,
+        "parentIndex": 0,
+        "type": "PopUpButton",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Session controls",
+        "rect": {
+          "x": 976,
+          "y": 38,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "popupbutton"
+      },
+      {
+        "index": 6,
+        "parentIndex": 5,
+        "type": "Button",
+        "role": "SwiftUI.HostingUIButton",
+        "subrole": "UIButton",
+        "rect": {
+          "x": 976,
+          "y": 38,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "button"
+      },
+      {
+        "index": 7,
+        "parentIndex": 6,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "More",
+        "identifier": "ellipsis.circle",
+        "rect": {
+          "x": 976,
+          "y": 38,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "image"
+      },
+      {
+        "index": 8,
+        "parentIndex": 0,
+        "type": "TextView",
+        "role": "AppShare.InputOverlayView",
+        "subrole": "UIView",
+        "rect": {
+          "x": 0,
+          "y": 88,
+          "width": 1032,
+          "height": 1288
+        },
+        "enabled": true,
+        "depth": 1,
+        "password": false,
+        "editable": true,
+        "pid": 83605,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "text-view"
+      }
+    ],
+    "truncated": false,
+    "appName": "dev.appshare.ipad",
+    "appBundleId": "dev.appshare.ipad",
+    "visibility": {
+      "partial": false,
+      "visibleNodeCount": 9,
+      "totalNodeCount": 9,
+      "reasons": []
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 1032,
+      "height": 1376
+    },
+    "presentedSurface": "absent",
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 570,
+        "p50Ms": 53,
+        "p95Ms": 129,
+        "maxMs": 1892,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 545,
+          "apple-runner": 25
+        }
+      }
+    },
+    "refsGeneration": 622291
+  }
+}
