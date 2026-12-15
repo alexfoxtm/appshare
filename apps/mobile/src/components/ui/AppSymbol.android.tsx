@@ -289,6 +289,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "star.fill": IconStarFilled,
   "sun.max": IconSun,
   "stop.fill": IconPlayerStopFilled,
+  // The enclosed Stop mark: same Tabler glyph, one shared typed entry so the
+  // Stop row never falls back to an empty slot on Android.
+  "stop.circle.fill": IconPlayerStopFilled,
   "speaker.wave.2": IconVolume,
   target: IconTarget,
   terminal: IconTerminal2,

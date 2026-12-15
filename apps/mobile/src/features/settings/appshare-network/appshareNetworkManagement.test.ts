@@ -4,9 +4,12 @@ import { SETTINGS_PAGE_TARGETS } from "../components/settings-page-targets";
 import { appShareNetworkContentPadding } from "./appshareNetworkLayout";
 import {
   accountStateOf,
+  APP_SHARE_SAMPLE_FRESH_MS,
   APP_SHARE_STATUS_EVENT,
   createAppShareNetworkManagement,
   formatAppShareAccountIdentity,
+  presentAppShareAccount,
+  presentAppSharePath,
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareNetworkNative,
@@ -698,13 +701,82 @@ it("projects only observed path facts and keeps addresses for the local path alo
     sampleAgeMs: null,
     transport: "unknown",
   });
+
+  // Presentation omits absent facts instead of naming them. A zero RTT is a
+  // real measurement, not a missing one.
+  expect(presentAppSharePath(absentPath.status.path)).toMatchObject({
+    unconfirmed: false,
+    kind: "unknown",
+    via: "unknown",
+    region: null,
+    interface: null,
+    localAddress: null,
+    peerAddress: null,
+    tailnetAddress: null,
+    peerEndpoint: null,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+    hasDetails: false,
+  });
+  const zero = presentAppSharePath({
+    ...absentPath.status.path,
+    kind: "local",
+    interface: "wifi",
+    localAddress: "192.0.2.5",
+    peerAddress: "192.0.2.20",
+    rttMs: 0,
+    sampleAgeMs: 10,
+    transport: "tcp",
+  });
+  expect(zero.rttMs).toBe(0);
+  expect(zero.hasDetails).toBe(true);
+
+  // Stale, expired and half-sample records drop every observation-derived
+  // value; the strict freshness boundary keeps an exactly-fresh sample.
+  expect(presentAppSharePath(stale.status.path)).toMatchObject({
+    unconfirmed: true,
+    kind: "unknown",
+    via: "unknown",
+    region: null,
+    interface: null,
+    localAddress: null,
+    peerAddress: null,
+    tailnetAddress: null,
+    peerEndpoint: null,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+    hasDetails: false,
+  });
+  expect(presentAppSharePath(absentPath.status.path, true).hasDetails).toBe(false);
+  expect(
+    presentAppSharePath({ ...absentPath.status.path, rttMs: 24, sampleAgeMs: null }).rttMs,
+  ).toBeNull();
+  expect(
+    presentAppSharePath({
+      ...absentPath.status.path,
+      sampleAgeMs: APP_SHARE_SAMPLE_FRESH_MS,
+    }).unconfirmed,
+  ).toBe(false);
+  expect(
+    presentAppSharePath({
+      ...absentPath.status.path,
+      sampleAgeMs: APP_SHARE_SAMPLE_FRESH_MS + 1,
+    }).unconfirmed,
+  ).toBe(true);
 });
 
 it("accepts exactly the well-formed IPv6 literals", async () => {
   const localAddressOf = async (localAddress: string) => {
     const read = await createAppShareNetworkManagement(() => ({
       call: async () =>
-        JSON.stringify({ ok: true, state: "running", peers: [], path: { kind: "local", localAddress } }),
+        JSON.stringify({
+          ok: true,
+          state: "running",
+          peers: [],
+          path: { kind: "local", localAddress },
+        }),
     })).readStatus();
     if (read.kind !== "status") throw new Error("expected status");
     return read.status.path.localAddress;
@@ -1019,6 +1091,36 @@ it("formats one deterministic identity regardless of the reported underlay", () 
       selfID: null,
     }),
   ).toEqual({ login: null, tailnet: null, device: null });
+
+  // Presentation drops placeholders and a repeated part, spells a generic
+  // host token, prefers a real display label and never shows a node id.
+  expect(
+    presentAppShareAccount({
+      account: "Unknown",
+      tailnet: "  ",
+      displayName: null,
+      name: "iphone",
+      selfID: "node-abc123",
+    }),
+  ).toEqual({ login: null, tailnet: null, device: "iPhone" });
+  expect(
+    presentAppShareAccount({
+      account: "ada@example.com",
+      tailnet: "ada@example.com",
+      displayName: "Studio Phone",
+      name: "iphone",
+      selfID: "node-abc123",
+    }),
+  ).toEqual({ login: "ada@example.com", tailnet: null, device: "Studio Phone" });
+  expect(
+    presentAppShareAccount({
+      account: null,
+      tailnet: null,
+      displayName: null,
+      name: null,
+      selfID: "node-abc123",
+    }).device,
+  ).toBeNull();
 });
 
 it("keeps a tailnet-only account signed in across a handover that drops the email", async () => {

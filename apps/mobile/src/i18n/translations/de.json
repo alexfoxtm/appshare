@@ -1,6 +1,12 @@
 {
   "506c0056e168e233": "Relaunch AppShare on your Mac",
-  "8a5e90e3cb4b2435": ["Your Mac runs AppShare ",["mac"],", older than ",["client"]," on this device."],
+  "8a5e90e3cb4b2435": [
+    "Your Mac runs AppShare ",
+    ["mac"],
+    ", older than ",
+    ["client"],
+    " on this device."
+  ],
   "70d1c51eb6624b50": "This device runs the newer AppShare",
   "278d628f846311ae": "Relaunch AppShare on the Mac",
   "270e60affdab27ad": "Allow Screen Recording",
@@ -43,14 +49,14 @@
   "42980f5d054e7913": "The Mac allows control",
   "5800d26cbadde60a": "Display",
   "e28620d739dabd57": "To do",
-"3041639087e14021": "Wake the Mac, then Retry.",
-"967899e2954bdcf1": "Check Wi-Fi or AppShare Network on both devices, then Retry.",
-"00e6a5aa5ce3e5eb": "Try again in a little while.",
-"97e00530d1caa748": "Connect again to start sharing.",
-"033a3c315f79e251": "This route opened a different Mac.",
-"2c0a6ff861defe76": "Go back and open the right one.",
-"96133efddaa232f8": "Mac is locked. Unlock it on the Mac, then try again.",
-"90cb3d89ddd05a87": "Another user is on screen. Try again when the Mac is free.",
+  "3041639087e14021": "Wake the Mac, then Retry.",
+  "967899e2954bdcf1": "Check Wi-Fi or AppShare Network on both devices, then Retry.",
+  "00e6a5aa5ce3e5eb": "Try again in a little while.",
+  "97e00530d1caa748": "Connect again to start sharing.",
+  "033a3c315f79e251": "This route opened a different Mac.",
+  "2c0a6ff861defe76": "Go back and open the right one.",
+  "96133efddaa232f8": "Mac is locked. Unlock it on the Mac, then try again.",
+  "90cb3d89ddd05a87": "Another user is on screen. Try again when the Mac is free.",
   "f21b8b932eec1899": "Entsperre deinen Mac, um fortzufahren",
   "42f99ae98d7ff5b7": "Deine Mac-Sitzung ist nicht verfügbar",
   "67acdbe5237e44e3": "Entsperre deinen Mac und versuche dann erneut, dich zu verbinden.",
@@ -13701,7 +13707,11 @@
   "d026e4c5624bd14c": [["title"], " anheften"],
   "4b3c32488aeb6888": ["Die Sitzung dieses Geräts auf ", ["host"], " ist abgelaufen"],
   "4f999b756625e3c9": ["Der Zugriff dieses Geräts auf ", ["host"], " wurde widerrufen"],
-  "2c0262f6931c8c4d": ["AppShare auf ", ["host"], " hat die Anmeldung dieses Geräts nicht erhalten"],
+  "2c0262f6931c8c4d": [
+    "AppShare auf ",
+    ["host"],
+    " hat die Anmeldung dieses Geräts nicht erhalten"
+  ],
   "96b19540d3b0d48b": "relay hat den Anmeldenachweis dieses Geräts abgelehnt",
   "133b5b6c6db541b9": [
     "AppShare auf ",
@@ -14276,13 +14286,7 @@
   "973fd2716e0d81ae": "Aktiviere in den Einstellungen Lokales Netzwerk für AppShare. Tippe dann auf Macs in der Nähe suchen.",
   "13b977e630eb5b89": "QR-Code von AppShare Network scannen",
   "e46b25843db86fc9": "Dieser Mac kann in AppShare keine Arbeitsbereichssitzung öffnen.",
-  "3fa79153f47677fb": [
-    "Prüfe auf ",
-    [
-      "host"
-    ],
-    ", ob die Freigabe in AppShare aktiviert ist."
-  ],
+  "3fa79153f47677fb": ["Prüfe auf ", ["host"], ", ob die Freigabe in AppShare aktiviert ist."],
   "034ee6f78037a8de": "Gespeicherte Macs erweitern",
   "061b2664606d9b8c": "Füllen",
   "0658cb2a1670d306": "Verbindung zu deinem Mac…",
@@ -14353,13 +14357,7 @@
   "e4cd81c4d4912dc4": "Switching input mode…",
   "f8983497555ebf83": "Touchpad",
   "c6a45ae552e3ecce": "Direct Touch",
-  "266823e81c701cbc": [
-    "Reconnecting… (attempt ",
-    [
-      "attempt"
-    ],
-    ")"
-  ],
+  "266823e81c701cbc": ["Reconnecting… (attempt ", ["attempt"], ")"],
   "524b7afbadadf50a": "AppShare Network is stopped. Start it to connect this device.",
   "27880e83eabad002": "AppShare Network reported an error.",
   "18bb4adf70237606": "Starts AppShare Network again.",
@@ -14367,5 +14365,15 @@
   "ac6f3cae01bf1613": "Tilde key",
   "95b825b55890b296": "Pipe key",
   "faa93ab6e65d611e": "Slash key",
-  "26a98cca8291b32b": "Dash key"
+  "26a98cca8291b32b": "Dash key",
+  "4d4b96606a81a42c": "Connection details unavailable.",
+  "9bf1e66cc33b39e8": "Your Mac is connected through AppShare Network.",
+  "12e927c10900928f": "No current route to a Mac was reported.",
+  "5c290c835d36cba6": ["Tailnet · ", ["tailnet"]],
+  "a4492675697e3a08": ["This device · ", ["device"]],
+  "f19743e7ac3ff5c7": "Sign-in required.",
+  "7ab3adbed753b695": "Connected to AppShare Network.",
+  "961d9b0d4d142bea": "Network status unavailable.",
+  "1f5413d1cbf89939": "Local network · Direct",
+  "a9371a20ad94da14": "Mac path unavailable"
 }

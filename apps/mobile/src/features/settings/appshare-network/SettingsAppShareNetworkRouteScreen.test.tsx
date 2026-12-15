@@ -21,6 +21,7 @@ import {
   type AppShareSignInResult,
   type AppShareSignOutResult,
   type AppShareStatusRead,
+  type AppShareStopResult,
 } from "./appshareNetworkManagement";
 
 const mocks = vi.hoisted(() => ({
@@ -98,8 +99,27 @@ vi.mock("../../../components/ui/ListRowLayout", () => ({
   ),
 }));
 vi.mock("../../../components/ui/RowPressable", () => ({
-  RowPressable: ({ onPress, children }: { onPress: () => void; children?: ReactNode }) => (
-    <button type="button" onClick={onPress}>
+  RowPressable: ({
+    onPress,
+    children,
+    accessibilityLabel,
+    accessibilityState,
+    disabled,
+  }: {
+    onPress: () => void;
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityState?: { disabled?: boolean; busy?: boolean };
+    disabled?: boolean;
+  }) => (
+    <button
+      type="button"
+      aria-label={accessibilityLabel}
+      aria-busy={accessibilityState?.busy}
+      aria-disabled={accessibilityState?.disabled ?? disabled}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
@@ -407,6 +427,34 @@ it("reads the engine after Cancel and ignores the old sign-in completion", async
   }
 });
 
+it("never claims a sign-in success over a later failed read", async () => {
+  const page = setup();
+  const signIn = deferred<AppShareSignInResult>();
+  const engine = mocks.management as AppShareNetworkManagement;
+  mocks.management = {
+    ...engine,
+    beginSignIn: () => ({ requestId: "one", cancel: () => {}, result: signIn.promise }),
+  } satisfies AppShareNetworkManagement;
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "stopped" },
+    });
+    await page.click("Sign In");
+    // The sign-in settles connected, but the read it triggers has failed:
+    // the later read supersedes the success phase instead of being overridden.
+    await page.deliver(signIn, { kind: "connected" });
+    await page.deliver(page.reads[1]!, { kind: "failed", code: "invalid-reply" });
+    expect(page.hasText("AppShare Network is connected.")).toBe(false);
+    expect(page.hasText("Couldn't read the account")).toBe(true);
+    expect(page.button("Try again")).not.toBeNull();
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("shows the observed path and withholds addresses for overlay or stale observations", async () => {
   const page = setup();
   try {
@@ -487,6 +535,8 @@ it("shows the observed path and withholds addresses for overlay or stale observa
       },
     });
     expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Interface: Ethernet")).toBe(false);
     expect(page.hasText("10.0.0.5")).toBe(false);
     expect(page.hasText("10.0.0.20")).toBe(false);
   } finally {
@@ -494,15 +544,20 @@ it("shows the observed path and withholds addresses for overlay or stale observa
   }
 });
 
-it("states the path as unknown when native reports no observation", async () => {
+it("states the path as unavailable when native reports no observation", async () => {
   const page = setup();
   try {
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: Not reported")).toBe(true);
-    expect(page.hasText("Interface: Unknown")).toBe(true);
-    expect(page.hasText("AppShare Network hasn't reported a connection path.")).toBe(true);
+    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
+    expect(page.hasText("No current route to a Mac was reported.")).toBe(true);
+    // No placeholder rows for facts native never reported.
+    expect(page.hasText("Interface")).toBe(false);
+    expect(page.hasText("Peer endpoint")).toBe(false);
+    expect(page.hasText("Tailnet IP")).toBe(false);
+    expect(page.hasText("Not reported")).toBe(false);
+    expect(page.hasText("Unknown")).toBe(false);
   } finally {
     await page.dispose();
   }
@@ -834,9 +889,8 @@ it("renders one deterministic account identity on Wi-Fi and on cellular", async 
     await page.focus();
     await page.deliver(page.reads[0]!, identified("wifi"));
     const onWifi = page.rowByIcon("person.crop.circle");
-    expect(onWifi).toContain("ada@example.com");
-    expect(onWifi).toContain("example.ts.net");
-    expect(onWifi).toContain("Ada iPad");
+    expect(onWifi).toContain("ada@example.com · example.ts.net");
+    expect(onWifi).toContain("This device · Ada iPad");
     expect(page.hasText("has this device's sign-in")).toBe(false);
 
     // The handover to cellular reports the same identity under a new
@@ -846,6 +900,28 @@ it("renders one deterministic account identity on Wi-Fi and on cellular", async 
     expect(page.hasText("Interface: Cellular")).toBe(true);
     expect(page.rowByIcon("person.crop.circle")).toBe(onWifi);
     expect(page.hasText("ada@example.com")).toBe(true);
+
+    // Tailnet-only fallback: no orphan separator or Unknown, and the generic
+    // host token becomes the product spelling instead of masking the device.
+    await page.focus();
+    await page.deliver(page.reads[2]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        account: null,
+        tailnet: "example.ts.net",
+        displayName: null,
+        name: "iphone",
+        selfID: "node-abc123",
+      },
+    });
+    const tailnetOnly = page.rowByIcon("person.crop.circle");
+    expect(tailnetOnly).toContain("Tailnet · example.ts.net");
+    expect(tailnetOnly).toContain("This device · iPhone");
+    expect(tailnetOnly).not.toContain("Unknown");
+    expect(tailnetOnly).not.toContain("node-abc123");
+    expect(tailnetOnly).not.toContain("· ·");
+    expect(page.hasText("Connected to AppShare Network.")).toBe(true);
   } finally {
     await page.dispose();
   }
@@ -939,7 +1015,7 @@ it("shows the reported route and never infers relay or direct", async () => {
         },
       },
     });
-    expect(page.hasText("Path: Direct")).toBe(true);
+    expect(page.hasText("Path: Local network · Direct")).toBe(true);
 
     // A path with no reported route claims no route: no Direct, no DERP.
     await page.focus();
@@ -953,8 +1029,8 @@ it("shows the reported route and never infers relay or direct", async () => {
     expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Path: Direct")).toBe(false);
     expect(page.hasText("DERP relay")).toBe(false);
-    expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
-    expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+    expect(page.hasText("Peer endpoint")).toBe(false);
+    expect(page.hasText("Tailnet IP")).toBe(false);
   } finally {
     await page.dispose();
   }
@@ -1282,24 +1358,26 @@ it("withholds every stale or expired route diagnostic, not only the addresses", 
       });
       for (const fact of facts) expect(page.hasText(fact), fact).toBe(false);
       expect(page.hasText("Path: Not confirmed")).toBe(true);
-      expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
-      expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+      expect(page.hasText("Peer endpoint")).toBe(false);
+      expect(page.hasText("Tailnet IP")).toBe(false);
     }
   } finally {
     await page.dispose();
   }
 });
 
-it("states a missing peer path as Not reported with no inferred route", async () => {
+it("states a missing peer path as unavailable with no inferred route", async () => {
   const page = setup();
   try {
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: Not reported")).toBe(true);
-    expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
-    expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
-    expect(page.footerLive("AppShare Network hasn't reported a connection path.")).toBe("polite");
+    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
+    expect(page.footerLive("No current route to a Mac was reported.")).toBe("polite");
+    // Absent facts are omitted, not repeated as placeholders.
+    expect(page.hasText("Peer endpoint")).toBe(false);
+    expect(page.hasText("Tailnet IP")).toBe(false);
+    expect(page.hasText("Not reported")).toBe(false);
     expect(page.hasText("Direct")).toBe(false);
     expect(page.hasText("DERP")).toBe(false);
   } finally {
@@ -1307,23 +1385,70 @@ it("states a missing peer path as Not reported with no inferred route", async ()
   }
 });
 
-it("stops with a proper stop icon, not a checkbox or square", async () => {
+it("stops with an enclosed Stop mark, one guarded operation and no checkbox semantics", async () => {
   const page = setup();
-  const engine = mocks.management as AppShareNetworkManagement;
-  mocks.management = {
-    ...engine,
-    stop: async () => ({ kind: "stopped", status: null }),
-  } satisfies AppShareNetworkManagement;
+  const held = deferred<AppShareStopResult>();
+  let stopCalls = 0;
+  withEngineActions({
+    stop: () => {
+      stopCalls += 1;
+      return held.promise;
+    },
+  });
   try {
     await page.mount();
     await page.focus();
-    await page.deliver(page.reads[0]!, SIGNED_IN);
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          ...SIGNED_IN.status.path,
+          kind: "overlay",
+          interface: "cellular",
+          via: "derp",
+          region: "fra",
+          peerEndpoint: "192.0.2.20:41641",
+        },
+      },
+    });
     const stop = page.button("Stop AppShare Network");
     expect(stop).not.toBeNull();
-    const icon = stop?.querySelector("[data-icon]");
-    expect(icon?.getAttribute("data-icon")).toBe("stop.fill");
+    // The enclosed mark, not a bare square and not a checkbox.
+    expect(stop?.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("stop.circle.fill");
     expect(stop?.querySelector('[role="checkbox"]')).toBeNull();
+    // The row keeps its visible and accessible name.
+    expect(stop?.getAttribute("aria-label")).toBe("Stop AppShare Network");
     expect(page.hasText("Stop AppShare Network")).toBe(true);
+
+    // Activating twice against a held engine sends exactly one stop.
+    await page.click("Stop AppShare Network");
+    expect(stopCalls).toBe(1);
+    const busy = page.button("Stop AppShare Network");
+    expect(busy?.getAttribute("aria-busy")).toBe("true");
+    expect(busy?.hasAttribute("disabled")).toBe(true);
+    await page.click("Stop AppShare Network");
+    expect(stopCalls).toBe(1);
+    expect(page.logoutCalls()).toBe(0);
+
+    // A confirmed stop keeps the saved account, offers Start and drops the
+    // old overlay facts from the applied status.
+    await page.deliver(held, {
+      kind: "stopped",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        account: "ada@example.com",
+        tailnet: "example.ts.net",
+        accountSaved: true,
+      },
+    });
+    expect(page.hasText("Signed in")).toBe(true);
+    expect(page.button("Start")).not.toBeNull();
+    expect(page.hasText("Path: DERP relay")).toBe(false);
+    expect(page.hasText("fra")).toBe(false);
+    expect(page.hasText("192.0.2.20:41641")).toBe(false);
+    expect(page.hasText("AppShare Network is stopped.")).toBe(true);
   } finally {
     await page.dispose();
   }

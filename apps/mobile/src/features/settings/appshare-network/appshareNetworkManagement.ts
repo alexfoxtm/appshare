@@ -595,7 +595,7 @@ export function signOutAvailable(status: AppShareAccountStatus | null): boolean 
  * formatter over the native identity fields only: it never reads the path,
  * the interface or any other underlay fact, so a Wi-Fi to cellular handover
  * cannot change how the same account renders. Each fact is null when native
- * reported nothing; the screen renders those honestly as Unknown.
+ * reported nothing; what is shown for a null fact is the presentation's call.
  *
  * The device name prefers the display name over the bare name over the
  * stable node id, and the node id is only ever a fallback inside this triple:
@@ -614,6 +614,135 @@ export function formatAppShareAccountIdentity(
     login: status.account,
     tailnet: status.tailnet,
     device: status.displayName ?? status.name ?? status.selfID,
+  };
+}
+
+/** A reported label that may stand as a fact: blanks and the literal placeholder Unknown do not. */
+function presentLabel(value: string | null): string | null {
+  if (value === null) return null;
+  const label = value.trim();
+  return label.length === 0 || label.toLowerCase() === "unknown" ? null : label;
+}
+
+/**
+ * Platform host tokens native sometimes reports as a device name. The product
+ * spelling is a generic device label, never a better label's replacement.
+ */
+const GENERIC_DEVICE_LABELS: Readonly<Record<string, string>> = {
+  iphone: "iPhone",
+  ipad: "iPad",
+  ipod: "iPod",
+  android: "Android",
+};
+
+export interface AppShareAccountPresentation {
+  readonly login: string | null;
+  readonly tailnet: string | null;
+  readonly device: string | null;
+}
+
+/**
+ * The Account row's identity, resolved for presentation only. Placeholders, a
+ * node id and a generic host token are settled here so the row never shows
+ * "Unknown", an orphan separator or an identifier as a person or device. It
+ * reads no path or underlay fact, and requests no permission or profile.
+ */
+export function presentAppShareAccount(
+  status: Pick<AppShareAccountStatus, "account" | "tailnet" | "displayName" | "name" | "selfID">,
+): AppShareAccountPresentation {
+  const identity = formatAppShareAccountIdentity(status);
+  const login = presentLabel(identity.login);
+  const reportedTailnet = presentLabel(identity.tailnet);
+  // One fact said twice is one part: no `a · a`, and no separator without a second part.
+  const tailnet = reportedTailnet === login ? null : reportedTailnet;
+  // A node id is the stable identifier behind a device, never its visible name.
+  const named = [presentLabel(status.displayName), presentLabel(status.name)].filter(
+    (label): label is string => label !== null && label !== status.selfID,
+  );
+  // A generic host token never masks a better label; alone it becomes the
+  // product spelling ("iPhone") instead of a lowercase host name.
+  const device =
+    named.find((label) => GENERIC_DEVICE_LABELS[label] === undefined) ?? named[0] ?? null;
+  return {
+    login,
+    tailnet,
+    device: device === null ? null : (GENERIC_DEVICE_LABELS[device] ?? device),
+  };
+}
+
+export interface AppSharePathPresentation {
+  /** The record is stale or its sample expired: nothing observed survives. */
+  readonly unconfirmed: boolean;
+  readonly kind: AppSharePathKind;
+  readonly via: AppSharePathVia;
+  readonly region: string | null;
+  /** null when native reported no interface for this path. */
+  readonly interface: AppSharePathInterface | null;
+  readonly localAddress: string | null;
+  readonly peerAddress: string | null;
+  readonly tailnetAddress: string | null;
+  readonly peerEndpoint: string | null;
+  readonly rttMs: number | null;
+  readonly sampleAgeMs: number | null;
+  readonly transport: AppSharePathTransport;
+  /** Whether any observed detail beyond the route itself is present. */
+  readonly hasDetails: boolean;
+}
+
+/**
+ * The path card's facts from the newest accepted read. A stale record or an
+ * expired sample is dropped whole: no kind, route, region, interface,
+ * address, endpoint, measurement or transport survives it, so no row can
+ * resurrect a retired value. Absent facts are null, never the string Unknown.
+ */
+export function presentAppSharePath(
+  path: AppSharePathStatus,
+  expired = false,
+): AppSharePathPresentation {
+  const agedOut = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
+  if (path.stale || expired || agedOut) {
+    return {
+      unconfirmed: true,
+      kind: "unknown",
+      via: "unknown",
+      region: null,
+      interface: null,
+      localAddress: null,
+      peerAddress: null,
+      tailnetAddress: null,
+      peerEndpoint: null,
+      rttMs: null,
+      sampleAgeMs: null,
+      transport: "unknown",
+      hasDetails: false,
+    };
+  }
+  const local = path.kind === "local";
+  const pathInterface = path.interface === "unknown" ? null : path.interface;
+  const localAddress = local ? path.localAddress : null;
+  const peerAddress = local ? path.peerAddress : null;
+  // A round trip and its age are one sample: neither half alone is shown.
+  const hasSample = path.rttMs !== null && path.sampleAgeMs !== null;
+  return {
+    unconfirmed: false,
+    kind: path.kind,
+    via: path.via,
+    region: path.region,
+    interface: pathInterface,
+    localAddress,
+    peerAddress,
+    tailnetAddress: path.tailnetAddress,
+    peerEndpoint: path.peerEndpoint,
+    rttMs: hasSample ? path.rttMs : null,
+    sampleAgeMs: hasSample ? path.sampleAgeMs : null,
+    transport: hasSample ? path.transport : "unknown",
+    hasDetails:
+      pathInterface !== null ||
+      localAddress !== null ||
+      peerAddress !== null ||
+      path.tailnetAddress !== null ||
+      path.peerEndpoint !== null ||
+      hasSample,
   };
 }
 

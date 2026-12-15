@@ -18,12 +18,13 @@ import { SettingsSection } from "../components/SettingsSection";
 import {
   accountStateOf,
   APP_SHARE_SAMPLE_FRESH_MS,
-  formatAppShareAccountIdentity,
+  presentAppShareAccount,
+  presentAppSharePath,
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareAccountStatus,
   type AppSharePathInterface,
-  type AppSharePathStatus,
+  type AppSharePathPresentation,
   type AppSharePathTransport,
   type AppShareSignInAttempt,
   type AppShareSignOutResult,
@@ -75,22 +76,23 @@ function interfaceLabel(gt: ReturnType<typeof useGT>, kind: AppSharePathInterfac
 
 /**
  * The route in use, exactly as native reported it. A reported relay or
- * direct route names itself with its region; anything else falls back to
- * the reported kind, and a path native never described stays Not reported.
+ * direct route names itself with its region; otherwise only the reported kind
+ * remains, and a path native never described says the Mac path is unavailable.
  * No relay or direct route is ever inferred from the kind or the underlay.
  */
-function connectionPathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathStatus): string {
+function connectionPathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathPresentation): string {
   // A stale record is dropped whole by the projection: its kind, route and
-  // addresses are no longer evidence. Say that instead of "Not reported",
-  // which would contradict the stale note below.
-  if (path.stale) return gt`Not confirmed`;
-  if (path.via === "direct") return gt`Direct`;
+  // addresses are no longer evidence. Say that instead of a route name.
+  if (path.unconfirmed) return gt`Not confirmed`;
   if (path.via === "derp") {
     return path.region ? gt`DERP relay · ${{ region: path.region }}` : gt`DERP relay`;
   }
+  if (path.via === "direct") {
+    return path.kind === "local" ? gt`Local network · Direct` : gt`Direct`;
+  }
   if (path.kind === "local") return gt`Local network`;
   if (path.kind === "overlay") return gt`AppShare Network`;
-  return gt`Not reported`;
+  return gt`Mac path unavailable`;
 }
 
 function DiagnosticValue({ children }: { children: string }) {
@@ -102,24 +104,23 @@ function DiagnosticValue({ children }: { children: string }) {
 }
 
 /**
- * The path actually in use, as native observed it. Addresses are shown only
- * for a fresh local path: the overlay path is managed by AppShare Network and
- * a stale observation may no longer describe anything. Reported route facts
- * (relay/direct, region, peer endpoint, tailnet address) render as reported;
- * anything native did not report reads as Not reported, never as a guess.
+ * The path actually in use, as native observed it. One Path row plus only
+ * meaningful supporting rows: absent facts are omitted, never repeated as
+ * Unknown or Not reported. Addresses belong to a current local path only;
+ * a stale observation may no longer describe anything.
  */
-function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
+function ConnectionPathSection({ path }: { path: AppSharePathPresentation }) {
   const gt = useGT();
-  const local = path.kind === "local";
-  const overlay = path.kind === "overlay";
   const pathLabel = connectionPathLabel(gt, path);
-  const footer = path.stale
+  const footer = path.unconfirmed
     ? gt`This path was observed earlier and may be out of date.`
-    : local
-      ? gt`Direct connection to your Mac on the same network.`
-      : overlay
-        ? gt`Your Mac is reached through AppShare Network.`
-        : gt`AppShare Network hasn't reported a connection path.`;
+    : !path.hasDetails && path.kind !== "unknown"
+      ? gt`Connection details unavailable.`
+      : path.kind === "local"
+        ? gt`Direct connection to your Mac on the same network.`
+        : path.kind === "overlay"
+          ? gt`Your Mac is connected through AppShare Network.`
+          : gt`No current route to a Mac was reported.`;
   return (
     <SettingsSection
       title={gt`Connection path`}
@@ -131,22 +132,28 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
         label={gt`Path`}
         meta={<DiagnosticValue>{pathLabel}</DiagnosticValue>}
       />
-      <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
-      <ListRowLayout
-        label={gt`Tailnet IP`}
-        meta={<DiagnosticValue>{path.tailnetAddress ?? gt`Not reported`}</DiagnosticValue>}
-      />
-      <ListRowLayout
-        label={gt`Peer endpoint`}
-        meta={<DiagnosticValue>{path.peerEndpoint ?? gt`Not reported`}</DiagnosticValue>}
-      />
-      {local && !path.stale && path.localAddress ? (
+      {path.interface ? (
+        <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
+      ) : null}
+      {path.tailnetAddress ? (
+        <ListRowLayout
+          label={gt`Tailnet IP`}
+          meta={<DiagnosticValue>{path.tailnetAddress}</DiagnosticValue>}
+        />
+      ) : null}
+      {path.peerEndpoint ? (
+        <ListRowLayout
+          label={gt`Peer endpoint`}
+          meta={<DiagnosticValue>{path.peerEndpoint}</DiagnosticValue>}
+        />
+      ) : null}
+      {path.localAddress ? (
         <ListRowLayout
           label={gt`This device`}
           meta={<DiagnosticValue>{path.localAddress}</DiagnosticValue>}
         />
       ) : null}
-      {local && !path.stale && path.peerAddress ? (
+      {path.peerAddress ? (
         <ListRowLayout
           label={gt`Mac`}
           meta={<DiagnosticValue>{path.peerAddress}</DiagnosticValue>}
@@ -178,15 +185,13 @@ function transportLabel(gt: ReturnType<typeof useGT>, transport: AppSharePathTra
 /**
  * The latency native measured for the path in use. Values are shown exactly as
  * reported: a missing metric is Unavailable, a missing transport is Unknown.
- * An old sample never reaches this section: the single expiry projection
- * below drops it (with the LAN addresses) before render, so nothing here is
- * estimated and nothing stale is passed off as current.
+ * An old sample never reaches this section: the projection above drops it
+ * before render, so nothing here is estimated.
  */
-function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
+function ConnectionQualitySection({ path }: { path: AppSharePathPresentation }) {
   const gt = useGT();
-  const hasSample = path.rttMs !== null || path.sampleAgeMs !== null;
-  const hasTransport = path.transport !== "unknown";
-  if (!hasSample && !hasTransport) return null;
+  const hasSample = path.rttMs !== null && path.sampleAgeMs !== null;
+  if (!hasSample) return null;
   const footer = gt`Measured while opening the connection to your Mac.`;
   return (
     <SettingsSection title={gt`Connection quality`} footer={footer}>
@@ -208,25 +213,8 @@ function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
   );
 }
 
-// A stale observation cannot supply even a copyable endpoint or interface.
-function displayPath(path: AppSharePathStatus, timedOut: boolean): AppSharePathStatus {
-  const expired = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
-  if (!path.stale && !timedOut && !expired) return path;
-  return {
-    kind: "unknown",
-    interface: "unknown",
-    via: "unknown",
-    region: null,
-    tailnetAddress: null,
-    peerEndpoint: null,
-    localAddress: null,
-    peerAddress: null,
-    stale: true,
-    rttMs: null,
-    sampleAgeMs: null,
-    transport: "unknown",
-  };
-}
+// A stale or expired observation is dropped whole by presentAppSharePath:
+// no interface, route, region, address, endpoint or measured value survives.
 
 export function SettingsAppShareNetworkRouteScreen({
   navigation,
@@ -555,7 +543,9 @@ export function SettingsAppShareNetworkRouteScreen({
 
     switch (result.kind) {
       case "connected":
-        setNotice(gt`AppShare Network is connected.`);
+        // The service footer already states the connected service: a second
+        // success notice would announce the same change twice, and a later
+        // read that contradicts it must not be overridden by this phase.
         break;
       case "opened":
         setNotice(gt`Continue in your browser to finish signing in.`);
@@ -622,14 +612,25 @@ export function SettingsAppShareNetworkRouteScreen({
   }, [applyRead, applyStatus, gt, management, navigation, setNotice]);
 
   const status = read?.kind === "status" ? read.status : null;
-  const path = status ? displayPath(status.path, pathExpired) : null;
+  const path = status ? presentAppSharePath(status.path, pathExpired) : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
-  // Identity only: the formatter reads no path or interface fact, so the
-  // same login renders identically on Wi-Fi and on cellular.
-  const identity = status ? formatAppShareAccountIdentity(status) : null;
-  const identityLogin = identity?.login ?? gt`Unknown`;
-  const identityTailnet = identity?.tailnet ?? gt`Unknown`;
-  const identityDevice = identity?.device ?? gt`Unknown`;
+  // Identity only: the presenter reads no path or interface fact, so the same
+  // account renders identically on Wi-Fi and on cellular.
+  const identity = status ? presentAppShareAccount(status) : null;
+  // The account line is private identity: only a signed-in account shows it.
+  const accountLine =
+    accountKind === "signed-in" && identity
+      ? identity.login && identity.tailnet
+        ? gt`${{ login: identity.login }} · ${{ tailnet: identity.tailnet }}`
+        : (identity.login ??
+          (identity.tailnet ? gt`Tailnet · ${{ tailnet: identity.tailnet }}` : null))
+      : null;
+  const deviceLabel = identity?.device ? gt`This device · ${{ device: identity.device }}` : null;
+  // A reported route, a stale one that must say so, or a connected service with
+  // no observed Mac route all have something to say. A starting, stopped,
+  // signed-out or failed service with no route is already explained above.
+  const showPath =
+    path !== null && (path.unconfirmed || path.kind !== "unknown" || status?.state === "running");
   const busy = signingIn !== null || stopping || signingOut;
   const canSignIn =
     management.beginSignIn !== undefined &&
@@ -655,8 +656,10 @@ export function SettingsAppShareNetworkRouteScreen({
       : accountKind === "signed-in"
         ? "start"
         : "signIn";
-  // One honest state detail. Causes the native side never reported (a taken
-  // port, a down tunnel) are not named; the engine only says it failed.
+  // One honest service state, independent of identity: a running service is
+  // not proof that a Mac is reachable, and a stopped one does not mean the LAN
+  // is gone. Causes native never reported (a taken port, a down tunnel) are
+  // not named; the engine only says it failed.
   const accountFooter = !status
     ? undefined
     : status.state === "needsApproval"
@@ -671,9 +674,15 @@ export function SettingsAppShareNetworkRouteScreen({
               : gt`AppShare Network is stopped.`
           : status.state === "error"
             ? gt`AppShare Network reported an error.`
-            : accountKind === "signed-out"
-              ? gt`Sign in to connect AppShare Network.`
-              : gt`Sign in with the same Tailscale account in AppShare on both devices. Your paired Macs will work away from Wi-Fi without pairing again.`;
+            : status.state === "needsLogin"
+              ? primaryAction === "signIn"
+                ? gt`Sign in to connect AppShare Network.`
+                : gt`Sign-in required.`
+              : status.state === "running"
+                ? gt`Connected to AppShare Network.`
+                : accountKind === "signed-out"
+                  ? gt`Sign in to connect AppShare Network.`
+                  : gt`Network status unavailable.`;
 
   return (
     <SettingsScreen title={gt`AppShare Network`}>
@@ -776,20 +785,18 @@ export function SettingsAppShareNetworkRouteScreen({
                   labelAccessibilityRole="header"
                   labelAccessibilityLiveRegion="polite"
                   meta={
-                    <>
-                      {accountKind !== "signed-out" ? (
-                        <DiagnosticValue>
-                          {gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`}
-                        </DiagnosticValue>
-                      ) : null}
-                      <DiagnosticValue>{identityDevice}</DiagnosticValue>
-                    </>
+                    accountLine || deviceLabel ? (
+                      <>
+                        {accountLine ? <DiagnosticValue>{accountLine}</DiagnosticValue> : null}
+                        {deviceLabel ? <DiagnosticValue>{deviceLabel}</DiagnosticValue> : null}
+                      </>
+                    ) : undefined
                   }
                 />
               </SettingsSection>
             )}
-            {path ? <ConnectionPathSection path={path} /> : null}
-            {path ? <ConnectionQualitySection path={path} /> : null}
+            {showPath ? <ConnectionPathSection path={path} /> : null}
+            {showPath ? <ConnectionQualitySection path={path} /> : null}
             {primaryAction ? (
               <Button
                 label={
@@ -828,7 +835,7 @@ export function SettingsAppShareNetworkRouteScreen({
                   onPress={() => void stopNetwork()}
                 >
                   <ListRowLayout
-                    icon="stop.fill"
+                    icon="stop.circle.fill"
                     label={gt`Stop AppShare Network`}
                     accessory={stopping ? <AppActivityIndicator /> : undefined}
                   />
