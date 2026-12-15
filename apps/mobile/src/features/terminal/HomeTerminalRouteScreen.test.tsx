@@ -1093,3 +1093,20 @@ it("names this device as the cause when the terminal module is unavailable", asy
     await screen.dispose();
   }
 });
+
+it("does not blame the installed version when the native session reports unavailable", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "unavailable" });
+    expect(screen.container.textContent).toContain("Terminal isn’t available right now.");
+    expect(screen.container.textContent).toContain("Try again in a moment.");
+    // Route acquisition, renderer and host failures all report this phase:
+    // none of them is evidence that this build is missing the Terminal.
+    expect(screen.container.textContent).not.toContain("Update AppShare");
+    expect(screen.container.textContent).not.toContain("version");
+  } finally {
+    await screen.dispose();
+  }
+});

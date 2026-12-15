@@ -111,6 +111,10 @@ type SessionState =
       readonly selection: TerminalSelection;
       readonly phase: TerminalPhase;
     }
+  // This build has no native Terminal bridge: a fact about the installed app,
+  // unlike a native "unavailable", which also covers route, renderer and host
+  // failures.
+  | { readonly kind: "missing-bridge" }
   | { readonly kind: "rejected" }
   | { readonly kind: "retired" };
 
@@ -764,7 +768,7 @@ function HomeTerminalSession({
         if (!mounted || stopped) return;
         claim.current = null;
         if (!ownsRoute() || !activity.current()) return finish();
-        if (!bridge) return finish({ kind: "live", selection, phase: "unavailable" });
+        if (!bridge) return finish({ kind: "missing-bridge" });
         try {
           reserved = bridge.module.reserveHomeTerminal(
             selection.owner,
@@ -886,9 +890,11 @@ function HomeTerminalSession({
       case "ended":
         return { title: gt`The terminal ended.` };
       case "unavailable":
+        // Native reports this for route, renderer and host failures too: it is
+        // no evidence that the installed version is missing anything.
         return {
-          title: gt`Terminal isn’t available on this version.`,
-          detail: gt`Update AppShare on this device and try again.`,
+          title: gt`Terminal isn’t available right now.`,
+          detail: gt`Try again in a moment.`,
         };
       case "closed":
         return { title: gt`The terminal closed.` };
@@ -898,13 +904,18 @@ function HomeTerminalSession({
   };
 
   const copy: { title: string; detail?: string; busy?: boolean } | null =
-    state.kind === "rejected"
-      ? { title: gt`This Terminal session is no longer available.` }
-      : state.kind === "retired"
-        ? { title: gt`The terminal closed.` }
-        : phase === null
-          ? null
-          : describePhase(phase);
+    state.kind === "missing-bridge"
+      ? {
+          title: gt`Terminal isn’t available on this version.`,
+          detail: gt`Update AppShare on this device and try again.`,
+        }
+      : state.kind === "rejected"
+        ? { title: gt`This Terminal session is no longer available.` }
+        : state.kind === "retired"
+          ? { title: gt`The terminal closed.` }
+          : phase === null
+            ? null
+            : describePhase(phase);
 
   function keyLabel(key: TerminalToolbarAction["key"]) {
     return key === "clear" ? gt`Clear` : undefined;
