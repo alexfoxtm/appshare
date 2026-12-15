@@ -290,11 +290,11 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   }
 
   /**
-   * Accessibility entry point for keyboard activation. Touch taps reach the
-   * keyboard via the gesture detector's onDown, which accessibility services
-   * never dispatch; routing the request through performClick keeps a labelled
-   * ("Terminal keyboard") click working while selection gestures stay on the
-   * touch path.
+   * Accessibility entry point for keyboard activation, and the only keyboard
+   * request on the touch path: a completed tap reaches it through
+   * onSingleTapUp, which accessibility services never dispatch themselves.
+   * Scrolling, flinging and long-press selection never call it, so they leave
+   * the IME exactly as it was.
    *
    * Returns true when the canvas handled activation, so accessibility services
    * see ACTION_CLICK succeed instead of falling back to
@@ -606,14 +606,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     override fun onDown(event: MotionEvent): Boolean {
       scroller.forceFinished(true)
       removeCallbacks(flingRunnable)
-      onRequestKeyboard?.invoke()
       return true
     }
 
     override fun onSingleTapUp(event: MotionEvent): Boolean {
-      // Touch already requested the keyboard in onDown; performClick repeats
-      // the request idempotently and clears an active selection, so touch and
-      // accessibility clicks share one path.
+      // The completed tap is the one gesture that asks for the keyboard.
+      // performClick also clears an active selection, so touch and
+      // accessibility activation share one path; scrolling, flinging and
+      // long-press selection never reach here.
       performClick()
       return true
     }

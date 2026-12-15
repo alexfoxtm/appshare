@@ -22,7 +22,14 @@ const mocks = vi.hoisted(() => {
     bridge: true,
   };
   const focusListeners = new Set<() => void>();
-  const goBack = vi.fn();
+  // A real goBack is a removal request, so the native beforeRemove guard sees
+  // it before the route would pop. Tests can still observe the call itself.
+  const goBack = vi.fn(() => {
+    const event = { preventDefault: vi.fn(), data: { action: { type: "GO_BACK" } } };
+    for (const listener of navListeners.get("beforeRemove") ?? []) {
+      (listener as unknown as (event: unknown) => void)(event);
+    }
+  });
   const navigate = vi.fn();
   // What the top route currently carries, as navigate() replaces it.
   const top = { selection } as { selection: unknown };
@@ -35,6 +42,7 @@ const mocks = vi.hoisted(() => {
   const navigation = {
     isFocused: () => flags.focused,
     setParams,
+    dispatch: vi.fn(),
     addListener: (event: string, listener: () => void) => {
       const listeners = navListeners.get(event) ?? new Set();
       listeners.add(listener);
@@ -60,6 +68,8 @@ const mocks = vi.hoisted(() => {
     goBack,
     navigate,
     setParams,
+    confirm: vi.fn(),
+    alert: vi.fn(),
     reserve: vi.fn(() => true),
     cancel: vi.fn(),
     sendKey: vi.fn(async () => true),
@@ -221,6 +231,11 @@ vi.mock("react-native-keyboard-controller", async () => {
 
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+
+vi.mock("../../components/ui/Dialog", () => ({
+  confirm: mocks.confirm,
+  alert: mocks.alert,
 }));
 
 vi.mock("../../components/ui/AppText", async () => {
@@ -473,6 +488,9 @@ function reset() {
   mocks.goBack.mockClear();
   mocks.navigate.mockClear();
   mocks.setParams.mockClear();
+  mocks.confirm.mockClear();
+  mocks.alert.mockClear();
+  mocks.navigation.dispatch.mockClear();
   mocks.sendKey.mockReset().mockResolvedValue(true);
   mocks.sendScopedKey.mockReset().mockResolvedValue(true);
   mocks.readInput.mockReset().mockResolvedValue(null);
@@ -481,6 +499,43 @@ function reset() {
   mocks.surface = undefined;
   mocks.surfaceProps = undefined;
   mocks.measure = (callback) => callback(6, 100, 320, 480);
+}
+
+type ConfirmRequest = {
+  readonly title: string;
+  readonly message?: string;
+  readonly confirmText: string;
+  readonly cancelText?: string;
+  readonly destructive?: boolean;
+  readonly onConfirm: () => void;
+  readonly onCancel?: () => void;
+};
+
+/** The native confirmation the screen last opened; real buttons are native. */
+function lastConfirm(): ConfirmRequest {
+  const request = mocks.confirm.mock.calls.at(-1)?.[0] as ConfirmRequest | undefined;
+  if (!request) throw new Error("no confirmation was opened");
+  return request;
+}
+
+async function confirmDialog(): Promise<void> {
+  const request = lastConfirm();
+  await act(async () => request.onConfirm());
+  await settle();
+}
+
+/** System Back and the in-screen Back both arrive as a navigation removal. */
+async function removeRoute() {
+  const listeners = [...(mocks.navListeners.get("beforeRemove") ?? [])];
+  const event = {
+    preventDefault: vi.fn(),
+    data: { action: { type: "GO_BACK" } },
+  };
+  act(() => {
+    for (const listener of listeners) (listener as (e: unknown) => void)(event);
+  });
+  await settle();
+  return event;
 }
 
 it("keeps the same owner across a short background and only covers it", async () => {
@@ -733,13 +788,22 @@ it("ends honestly when native ends the kept owner and never reopens it", async (
   }
 });
 
-it("an explicit close cancels exactly once, navigates and releases", async () => {
+it("asks before an explicit end, then cancels exactly once, navigates and releases", async () => {
   reset();
   const screen = setup();
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
     await screen.press("End terminal");
+    // Nothing is retired until the deliberate confirmation.
+    expect(lastConfirm()).toMatchObject({
+      title: "End terminal?",
+      confirmText: "End terminal",
+      destructive: true,
+    });
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    await confirmDialog();
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.cancel).toHaveBeenCalledWith(mocks.selection.owner);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
@@ -747,6 +811,48 @@ it("an explicit close cancels exactly once, navigates and releases", async () =>
   } finally {
     await screen.dispose();
   }
+});
+
+it("cancels a terminal that has not opened without a confirmation", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    // Connecting is not usable yet: the control already says Cancel terminal.
+    await screen.press("Cancel terminal");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("explains that dismissing the route ends a ready terminal", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const event = await removeRoute();
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(lastConfirm()).toMatchObject({
+      title: "Leave terminal?",
+      cancelText: "Stay",
+      confirmText: "Leave and end",
+      destructive: true,
+    });
+    expect(lastConfirm().message).toContain("ends this Terminal session");
+    expect(mocks.navigation.dispatch).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    await confirmDialog();
+    // The confirmed removal is dispatched exactly as the navigator sent it.
+    expect(mocks.navigation.dispatch).toHaveBeenCalledWith(event.data.action);
+  } finally {
+    await screen.dispose();
+  }
+  // The real dismiss unmounts the route, which retires the owner.
+  expect(mocks.cancel).toHaveBeenCalledTimes(1);
 });
 
 it("unmount cancels the reservation and releases the screen-on lock", async () => {
@@ -896,6 +1002,7 @@ it("refuses a different Mac while the first Terminal is hidden", async () => {
     await screen.press("Show keyboard");
     expect(mocks.sendKey).toHaveBeenCalledTimes(1);
     await screen.press("End terminal");
+    await confirmDialog();
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {
@@ -909,8 +1016,9 @@ it("system Back on the held-owner refusal restores instead of popping", async ()
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    // No refusal, no interception: system Back pops normally.
-    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(0);
+    // A ready session registers its own removal guard (it asks before
+    // ending); the refusal adds a second one only while it is shown.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(1);
     await screen.blur();
     await screen.rerender({
       key: "route-1",
@@ -941,11 +1049,12 @@ it("system Back on the held-owner refusal restores instead of popping", async ()
       params: { selection: mocks.top.selection },
     });
     await screen.focus();
-    // The refusal is gone, so the interceptor is removed and system Back pops.
-    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(0);
+    // The refusal is gone: only the session's own removal guard remains.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(1);
     await screen.press("Show keyboard");
     expect(mocks.sendKey).toHaveBeenCalledTimes(1);
     await screen.press("End terminal");
+    await confirmDialog();
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {
@@ -953,15 +1062,19 @@ it("system Back on the held-owner refusal restores instead of popping", async ()
   }
 });
 
-it("Back leaves without ending the owner; only the real dismiss retires it", async () => {
+it("Back asks before ending a ready owner; only the confirmed dismiss retires it", async () => {
   reset();
   const screen = setup();
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
     await screen.press("Back");
+    // Back starts the dismissal; the removal guard holds it for an answer.
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
+    expect(lastConfirm().title).toBe("Leave terminal?");
     expect(mocks.cancel).not.toHaveBeenCalled();
+    await confirmDialog();
+    expect(mocks.navigation.dispatch).toHaveBeenCalledTimes(1);
   } finally {
     await screen.dispose();
   }
@@ -1050,6 +1163,7 @@ it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar",
     await screen.press("Show keyboard");
     expect(mocks.sendKey).toHaveBeenCalledOnce();
     await screen.press("End terminal");
+    await confirmDialog();
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {

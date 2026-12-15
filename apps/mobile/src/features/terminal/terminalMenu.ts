@@ -168,6 +168,30 @@ export function projectScriptMenuIcon(icon: ProjectScript["icon"]) {
   return "play";
 }
 
+/**
+ * The Terminal options menu's Close terminal entry. iOS has no toolbar trash
+ * action, so the menu is the only way to end the session there; Android keeps
+ * the action button and must not offer the same command twice.
+ */
+export function terminalCloseMenuItem(
+  input: {
+    readonly offered: boolean;
+    readonly canOperate: boolean;
+    readonly onPress: () => void;
+  },
+  resolve: MessageResolver = m,
+): AppBarMenuItem | null {
+  if (!input.offered) return null;
+  return {
+    id: "terminal-close",
+    title: resolve(msg("Close terminal")),
+    icon: "trash",
+    destructive: true,
+    disabled: !input.canOperate,
+    onPress: input.onPress,
+  };
+}
+
 export interface ThreadTerminalMenuInput {
   readonly canOpenTerminal: boolean;
   readonly canOperateTerminal: boolean;
