@@ -2,13 +2,14 @@
  * One Mac's remembered display: the last successfully shared display id per
  * paired Mac. Preselection only — the Display card marks the remembered row
  * selected when nothing is shared yet and never shares it automatically.
- * Removing the pairing forgets its entry.
+ * Removing the pairing forgets its display and quality entries.
  *
  * Pure helpers with no runtime imports, so the saved-Macs list and the
  * Mirror route can use them without pulling the app runtime chain into
  * their render graphs. Storage itself lives in mobile-preferences.
  */
 
+import { forgetMirrorMacQuality } from "./mirrorQualityMemory";
 import type * as MobilePreferences from "../persistence/mobile-preferences";
 
 export type MirrorDisplayMap = Readonly<Record<string, string>>;
@@ -67,10 +68,11 @@ export function shouldForgetMirrorDisplayOnRemoval(status: MacRemovalStatus): bo
 }
 
 /**
- * Forget one removed Mac's display through the preferences store. Resolves
- * true when an entry was dropped, false when nothing was remembered.
- * Rejects when the write fails: the pairing itself is already gone, so
- * callers surface that instead of swallowing it.
+ * Forget one removed Mac's display and quality picks through the preferences
+ * store in a single transaction. Resolves true when an entry was dropped,
+ * false when nothing was remembered. Rejects when the write fails: the
+ * pairing itself is already gone, so callers surface that instead of
+ * swallowing it.
  */
 export async function forgetMirrorDisplayAfterRemoval(options: {
   readonly macId: string;
@@ -80,9 +82,16 @@ export async function forgetMirrorDisplayAfterRemoval(options: {
 }): Promise<boolean> {
   let forgotten = false;
   await options.updatePreferences((current) => {
-    const next = forgetMirrorMacDisplay(current.mirrorLastDisplayByMac, options.macId);
-    forgotten = next !== current.mirrorLastDisplayByMac;
-    return forgotten ? { mirrorLastDisplayByMac: next } : {};
+    const nextDisplay = forgetMirrorMacDisplay(current.mirrorLastDisplayByMac, options.macId);
+    const displayDropped = nextDisplay !== current.mirrorLastDisplayByMac;
+    const nextQuality = forgetMirrorMacQuality(current.mirrorQualityByMac, options.macId);
+    const qualityDropped = nextQuality !== current.mirrorQualityByMac;
+    forgotten = displayDropped || qualityDropped;
+    if (!forgotten) return {};
+    return {
+      ...(displayDropped ? { mirrorLastDisplayByMac: nextDisplay } : {}),
+      ...(qualityDropped ? { mirrorQualityByMac: nextQuality } : {}),
+    };
   });
   return forgotten;
 }

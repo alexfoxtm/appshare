@@ -40,6 +40,7 @@ import {
 } from "../lib/mirrorDisplayMemory";
 import { isMirrorFrameRate, type MirrorFrameRate } from "../lib/mirrorFrameRate";
 import {
+  forgetMirrorMacQuality as forgetMirrorMacQualityInMap,
   rememberMirrorQuality as rememberMirrorQualityInMap,
   sanitizeMirrorQualityMap,
   type MirrorQualityMap,
@@ -793,6 +794,33 @@ export function forgetMirrorMacDisplay(
 ): Partial<Preferences> {
   const next = forgetMirrorMacFromMap(preferences.mirrorLastDisplayByMac, macId);
   return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
+}
+
+/**
+ * Forget one Mac's remembered quality picks when its pairing is removed.
+ * Returns a store patch: empty when nothing was remembered.
+ */
+export function forgetMirrorMacQuality(
+  preferences: Preferences,
+  macId: string,
+): Partial<Preferences> {
+  const next = forgetMirrorMacQualityInMap(preferences.mirrorQualityByMac, macId);
+  return next === preferences.mirrorQualityByMac ? {} : { mirrorQualityByMac: next };
+}
+
+/**
+ * Forget one removed Mac's remembered display and quality picks in a single
+ * patch, so one preferences save clears both. Returns empty when neither was
+ * remembered.
+ */
+export function forgetMirrorMacMemory(
+  preferences: Preferences,
+  macId: string,
+): Partial<Preferences> {
+  return {
+    ...forgetMirrorMacDisplay(preferences, macId),
+    ...forgetMirrorMacQuality(preferences, macId),
+  };
 }
 
 /**

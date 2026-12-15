@@ -55,3 +55,17 @@ export function rememberMirrorQuality(
   if (!isPick(value) || existing?.[row] === value) return current;
   return { ...current, [macId]: { ...existing, [row]: value } };
 }
+
+/**
+ * The map without one Mac's entry. An unknown Mac (or no map) changes
+ * nothing: the return is identical to the input.
+ */
+export function forgetMirrorMacQuality(
+  current: MirrorQualityMap | undefined,
+  macId: string,
+): MirrorQualityMap | undefined {
+  if (current === undefined || !(macId in current)) return current;
+  const next = { ...current };
+  delete next[macId];
+  return next;
+}

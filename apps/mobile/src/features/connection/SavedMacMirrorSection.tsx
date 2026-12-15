@@ -21,6 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -50,6 +51,8 @@ import {
   forgetMirrorDisplayAfterRemoval,
   shouldForgetMirrorDisplayOnRemoval,
 } from "../../lib/mirrorDisplayMemory";
+import { saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
@@ -711,6 +714,10 @@ export function SavedMacMirrorSection({
   const gt = useGT();
   const navigation = useNavigation();
   const reduceMotion = useReduceMotion();
+  // The remembered display lives in the reactive preferences atom the Mirror
+  // screen reads; forgetting through the same command keeps the re-pair from
+  // seeing a stale pick in this session.
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
   const [snapshot, publish] = useState<Snapshot | null>(null);
   const [viewable, setViewable] = useState<boolean | null>(null);
   const [notice, report] = useState("");
@@ -893,16 +900,25 @@ export function SavedMacMirrorSection({
         setOpenKey(null);
         const request = generation.current;
         const result = await home.forgetHomeMac(row.macId, row.revision);
-        // A confirmed removal forgets the Mac's remembered display before
-        // the focus/generation guards below: a blur or background during the
-        // await retires this prompt, but the pairing is gone either way.
+        // A confirmed removal forgets the Mac's remembered display and quality
+        // before the focus/generation guards below: a blur or background during
+        // the await retires this prompt, but the pairing is gone either way.
         // Only a confirmed `forgotten` removal forgets; a stale pairing, a
-        // network-managed row or a failed removal keeps its pick.
+        // network-managed row or a failed removal keeps its picks. The write
+        // goes through the reactive preferences command so the Mirror screen's
+        // atom sees it in this session; a save failure surfaces in the notice
+        // instead of leaving a stale preselection silently.
         let memoryLingered = false;
         if (shouldForgetMirrorDisplayOnRemoval(result.status)) {
           try {
-            const { updatePreferences } = await import("../../persistence/imperative");
-            await forgetMirrorDisplayAfterRemoval({ macId: row.macId, updatePreferences });
+            await forgetMirrorDisplayAfterRemoval({
+              macId: row.macId,
+              updatePreferences: async (transform) => {
+                const memoryResult = await savePreferences({ transform });
+                if (!AsyncResult.isSuccess(memoryResult)) throw memoryResult.cause;
+                return memoryResult;
+              },
+            });
           } catch {
             // The pairing is still forgotten; only its display preselection
             // survives, and the notice below says so instead of swallowing it.
@@ -914,7 +930,7 @@ export function SavedMacMirrorSection({
         if (!active()) return;
         report(
           memoryLingered
-            ? gt`Forgotten on this device, but its saved display pick may linger.`
+            ? gt`Forgotten on this device, but its saved display or quality picks may linger.`
             : result.status === "forgotten"
               ? gt`Forgotten on this device.`
               : result.status === "stale"
