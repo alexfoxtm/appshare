@@ -347,6 +347,7 @@ test("the anchored menu rows announce title plus current value", async () => {
       page="root"
       onPage={noop}
       onClose={noop}
+      onEscape={noop}
       display={{ name: "Studio Display 2", onOpen: noop }}
       input={{ mode: "directTouch", enabled: true, onChange: noop }}
       scaling={{
@@ -398,6 +399,7 @@ test("decorative rail and menu icons stay out of the accessibility tree", async 
         page="scaling"
         onPage={noop}
         onClose={noop}
+        onEscape={noop}
         display={{ name: "Studio Display 2", onOpen: noop }}
         input={{ mode: "directTouch", enabled: true, onChange: noop }}
         scaling={{

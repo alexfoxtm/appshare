@@ -51,6 +51,8 @@ vi.mock("react-native", () => {
       testID,
       accessibilityElementsHidden,
       importantForAccessibility,
+      accessibilityViewIsModal,
+      onAccessibilityEscape,
       ...rest
     }: {
       children?: ReactNode;
@@ -61,6 +63,8 @@ vi.mock("react-native", () => {
       accessibilityLabel?: string;
       accessibilityElementsHidden?: boolean;
       importantForAccessibility?: string;
+      accessibilityViewIsModal?: boolean;
+      onAccessibilityEscape?: () => void;
     }) => (
       <div
         data-testid={testID}
@@ -68,6 +72,10 @@ vi.mock("react-native", () => {
         data-style={JSON.stringify(style ?? null)}
         data-a11y-hidden={accessibilityElementsHidden ? "true" : undefined}
         data-important={importantForAccessibility}
+        data-view-is-modal={accessibilityViewIsModal ? "true" : undefined}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onAccessibilityEscape?.();
+        }}
         {...a11y(rest)}
       >
         {children}
@@ -464,6 +472,37 @@ test("the overflow panel is the dark M3 surface with a 48 back header", async ()
     expect(screen.cls(panel)).toContain("border-white/[0.08]");
     expect(screen.styleOf(panel).elevation).toBe(6);
     expect(screen.cls(screen.button("Back"))).toContain("min-h-[48px]");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the menu panel is a named modal with a labeled Close and an escape route", async () => {
+  const screen = setup();
+  const onClose = vi.fn();
+  const onEscape = vi.fn();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel
+        rect={{ x: 98, y: 92, width: 280, height: 300 }}
+        onClose={onClose}
+        onEscape={onEscape}
+      >
+        <MirrorMenuRow icon="keyboard" title="Keys" onPress={() => {}} />
+      </MirrorMenuPanel>,
+    );
+    const panel = screen.container.querySelector('[role="menu"]')!;
+    expect(panel.getAttribute("aria-label")).toBe("More options");
+    // VoiceOver is held inside the panel, so it must own both ways out.
+    expect(panel.getAttribute("data-view-is-modal")).toBe("true");
+    await act(async () => {
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onEscape).toHaveBeenCalledOnce();
+    // The root has no Back; the labeled Close is the visible way out.
+    expect(screen.container.querySelector('button[aria-label="Back"]')).toBeNull();
+    await act(async () => (screen.button("Close") as HTMLElement).click());
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await screen.dispose();
   }

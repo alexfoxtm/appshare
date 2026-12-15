@@ -1320,6 +1320,7 @@ export function MirrorStage(props: {
               page={menuPage}
               onPage={setMenuPage}
               onClose={() => setOverflowOpen(false)}
+              onEscape={dismissOverflow}
               display={{ name: displayName, onOpen: onOpenDisplay }}
               input={
                 inputModeControl

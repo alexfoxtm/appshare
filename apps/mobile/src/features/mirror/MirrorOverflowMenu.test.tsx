@@ -22,12 +22,23 @@ vi.mock("react-native", () => ({
     children,
     accessibilityRole,
     accessibilityLabel,
+    accessibilityViewIsModal,
+    onAccessibilityEscape,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    accessibilityViewIsModal?: boolean;
+    onAccessibilityEscape?: () => void;
   }) => (
-    <div role={accessibilityRole} aria-label={accessibilityLabel}>
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      aria-modal={accessibilityViewIsModal ? "true" : undefined}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onAccessibilityEscape?.();
+      }}
+    >
       {children}
     </div>
   ),
@@ -146,6 +157,7 @@ function fullProps(
     page: "root",
     onPage: vi.fn(),
     onClose: vi.fn(),
+    onEscape: vi.fn(),
     display: { name: "Studio Display 2", onOpen: vi.fn() },
     input: { mode: "touchpad", enabled: true, onChange: vi.fn() },
     scaling: {
@@ -191,6 +203,7 @@ function setup() {
     );
   };
   return {
+    container,
     render,
     rows() {
       return [
@@ -243,6 +256,7 @@ it("draws every root row once, with Input and Frame rate set in place", async ()
   try {
     await ui.render();
     expect(ui.labels()).toEqual([
+      "Close",
       "Display",
       "Scaling",
       "Quality",
@@ -331,11 +345,32 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
     await ui.render({ onClose });
     await ui.press("Scaling");
     // The same panel now holds the child page behind its back header.
-    expect(ui.labels()).toEqual(["Back", "Fit screen", "Fill screen", "Reset zoom"]);
+    expect(ui.labels()).toEqual(["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"]);
     expect(ui.row("Display")).toBeNull();
     expect(ui.choice("Input")).toBeNull();
     await ui.press("Back");
     expect(ui.row("Display")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("leaves the menu without a pick: the labeled Close and the escape gesture", async () => {
+  const ui = setup();
+  const onClose = vi.fn();
+  const onEscape = vi.fn();
+  try {
+    await ui.render({ onClose, onEscape });
+    const menu = ui.container.querySelector('[role="menu"]')!;
+    // The panel is modal, so it must answer the reader's escape gesture…
+    expect(menu.getAttribute("aria-modal")).toBe("true");
+    await act(async () => {
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onEscape).toHaveBeenCalledOnce();
+    // …and the header keeps a labeled close for readers who cannot perform it.
+    await act(async () => ui.row("Close")!.click());
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }
@@ -375,8 +410,8 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
   try {
     await ui.render();
     for (const [page, rows, shown] of [
-      ["Scaling", ["Back", "Fit screen", "Fill screen", "Reset zoom"], "Fill screen"],
-      ["Spaces", ["Back"], "Space rows"],
+      ["Scaling", ["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"], "Fill screen"],
+      ["Spaces", ["Back", "Close"], "Space rows"],
     ] as const) {
       await ui.press(page);
       expect(ui.labels()).toEqual([...rows]);
@@ -401,7 +436,7 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       split: null,
       help: null,
     });
-    expect(ui.labels()).toEqual(["Display", "Scaling"]);
+    expect(ui.labels()).toEqual(["Close", "Display", "Scaling"]);
     expect(ui.choice("Input")).toBeNull();
     expect(ui.choice("Frame rate")).toBeNull();
     await ui.render({ spaces: { value: "2 / 4", row: null } });
