@@ -414,6 +414,17 @@ class AppShareMirrorModule : Module() {
         HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key, observed)
     }.runOnQueue(Queues.MAIN)
 
+    // An owned confirmation (leave/end Alert) is an app window over the
+    // Terminal, not a leave: while it holds, the 120s foreground bound never
+    // runs under a pending answer. Each opening owns its token.
+    Function("holdHomeTerminalConfirmation") { owner: String, token: Double, held: Boolean ->
+      val exact = token.toLong()
+      Handler(Looper.getMainLooper()).post {
+        HomeTerminalRegistry.holdConfirmation(this@AppShareMirrorModule.owner, owner, exact, held)
+      }
+      Unit
+    }
+
     // Read-only reconciliation when RN focus and native view events arrive
     // in a different order. Never opens or resumes an attachment.
     AsyncFunction("currentHomeTerminalInputPresentation") { terminalOwner: String ->

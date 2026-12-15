@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => {
     setParams,
     confirm: vi.fn(),
     alert: vi.fn(),
+    hold: vi.fn(),
     reserve: vi.fn(() => true),
     cancel: vi.fn(),
     sendKey: vi.fn(async () => true),
@@ -364,6 +365,7 @@ vi.mock("./homeTerminalView", async (importOriginal) => ({
             ...(mocks.flags.focusRead
               ? { currentHomeTerminalInputPresentation: mocks.readInput }
               : {}),
+            holdHomeTerminalConfirmation: mocks.hold,
           },
           View: () => null,
         }
@@ -490,6 +492,7 @@ function reset() {
   mocks.setParams.mockClear();
   mocks.confirm.mockClear();
   mocks.alert.mockClear();
+  mocks.hold.mockClear();
   mocks.navigation.dispatch.mockClear();
   mocks.sendKey.mockReset().mockResolvedValue(true);
   mocks.sendScopedKey.mockReset().mockResolvedValue(true);
@@ -801,9 +804,16 @@ it("asks before an explicit end, then cancels exactly once, navigates and releas
       confirmText: "End terminal",
       destructive: true,
     });
+    expect(mocks.hold).toHaveBeenCalledTimes(1);
+    expect(mocks.hold.mock.calls[0]?.[2]).toBe(true);
     expect(mocks.cancel).not.toHaveBeenCalled();
     expect(mocks.goBack).not.toHaveBeenCalled();
     await confirmDialog();
+    expect(mocks.hold).toHaveBeenLastCalledWith(
+      mocks.selection.owner,
+      mocks.hold.mock.calls[0]?.[1],
+      false,
+    );
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.cancel).toHaveBeenCalledWith(mocks.selection.owner);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
@@ -853,6 +863,32 @@ it("explains that dismissing the route ends a ready terminal", async () => {
   }
   // The real dismiss unmounts the route, which retires the owner.
   expect(mocks.cancel).toHaveBeenCalledTimes(1);
+});
+
+it("holds the foreground bound while a leave confirmation is pending, then releases it", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await removeRoute();
+    // The dialog is an app window, not a leave: native must not run the 120s
+    // bound under a pending answer.
+    expect(mocks.hold).toHaveBeenCalledTimes(1);
+    const call = mocks.hold.mock.calls[0] as [string, number, boolean] | undefined;
+    expect(call?.[0]).toBe(mocks.selection.owner);
+    expect(typeof call?.[1]).toBe("number");
+    expect(call?.[2]).toBe(true);
+    // Stay keeps the Terminal: the exact opening ends its own hold.
+    await act(async () => lastConfirm().onCancel?.());
+    await settle();
+    expect(mocks.hold).toHaveBeenLastCalledWith(call?.[0], call?.[1], false);
+    expect(mocks.hold).toHaveBeenCalledTimes(2);
+    expect(mocks.navigation.dispatch).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
 });
 
 it("unmount cancels the reservation and releases the screen-on lock", async () => {

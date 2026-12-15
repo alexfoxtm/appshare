@@ -875,6 +875,37 @@ function HomeTerminalSession({
 
   const leaveConfirmed = useRef(false);
 
+  // One owned confirmation at a time: each opening owns its token, so a late
+  // release from an older dialog can never clear a newer hold. The native hold
+  // keeps the 120s foreground bound from ending the shell under a pending
+  // answer; the dialog itself still guards the ending.
+  const confirmation = useRef(0);
+  const confirmEnding = useCallback(
+    (request: Dialog.ConfirmDialogRequest) => {
+      const token = ++confirmation.current;
+      const owner = selection?.owner;
+      const module = bridge?.module;
+      const hold = (held: boolean) => {
+        if (!module || owner === undefined) return;
+        try {
+          module.holdHomeTerminalConfirmation?.(owner, token, held);
+        } catch {
+          // An unavailable hold only restores the bounded foreground policy.
+        }
+      };
+      hold(true);
+      Dialog.confirm({
+        ...request,
+        onCancel: () => hold(false),
+        onConfirm: () => {
+          hold(false);
+          request.onConfirm();
+        },
+      });
+    },
+    [bridge, selection],
+  );
+
   // Ending is deliberate: a ready Terminal asks before its native owner is
   // retired. A session that has not opened yet is only cancelled, which its
   // "Cancel terminal" label already says.
@@ -885,7 +916,7 @@ function HomeTerminalSession({
       current.close();
       return;
     }
-    Dialog.confirm({
+    confirmEnding({
       title: gt`End terminal?`,
       message: gt`This ends the Terminal session, so anything running in it on your Mac stops.`,
       confirmText: gt`End terminal`,
@@ -912,7 +943,7 @@ function HomeTerminalSession({
         return;
       }
       event.preventDefault();
-      Dialog.confirm({
+      confirmEnding({
         title: gt`Leave terminal?`,
         message: gt`Leaving ends this Terminal session too, so anything running in it on your Mac stops.`,
         cancelText: gt`Stay`,
@@ -925,7 +956,7 @@ function HomeTerminalSession({
       });
     });
     return unsubscribe;
-  }, [gt, navigation, ready, viewerActive]);
+  }, [confirmEnding, gt, navigation, ready, viewerActive]);
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`

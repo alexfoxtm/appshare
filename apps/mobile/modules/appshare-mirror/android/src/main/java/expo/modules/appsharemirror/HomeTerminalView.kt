@@ -55,6 +55,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   // A short foreground loss suspends an opened owner; it never restarts it.
   private val suspension = HomeTerminalSuspension(HomeTerminalSuspension.BOUND_MILLIS)
   private val suspendExpiry = Runnable { expireSuspension() }
+  // An owned confirmation (leave/end Alert) is an app window, not a leave.
+  private val confirmation = HomeTerminalConfirmation()
+  private var heldFocusLoss = false
   private val cover = View(context)
   private var watchingScreen = false
   private val screenOff = object : BroadcastReceiver() {
@@ -241,13 +244,24 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     focused = hasWindowFocus
     if (hasWindowFocus) everFocused = true
     if (!attached) return
-    // A real window blur (notification shade, dialog, app switcher) suspends an
-    // opened owner; an initially unfocused attach is not a blur.
+    // A real window blur (notification shade, app switcher) suspends an
+    // opened owner; an initially unfocused attach is not a blur. A blur owned
+    // by our own confirmation dialog is not a leave: the 120s bound must not
+    // run out while the answer is still pending.
     if (!hasWindowFocus) {
-      if (everFocused) loseForeground()
+      if (everFocused) loseForeground(ownedConfirmation = confirmation.held)
     } else {
       gainForeground()
     }
+  }
+
+  /**
+   * Holds the bounded foreground loss while an owned confirmation owns window
+   * focus. The exact token makes a late release from an older dialog harmless.
+   */
+  fun holdConfirmation(owner: String, token: Long, held: Boolean) {
+    if (owner != activeOwner) return
+    if (held) confirmation.hold(token) else confirmation.release(token)
   }
 
   /**
@@ -278,12 +292,26 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
    * A short foreground loss. Only an opened (`ready`) attachment is kept: the
    * same claim, attachment and link stay, input is off and the cells are
    * covered. A lock, or anything not yet opened, is still a final exit.
+   *
+   * [ownedConfirmation] marks a window blur our own confirmation dialog caused:
+   * the user has not left, so input retires for the dialog's focus but the
+   * bounded suspension never starts under a pending answer.
    */
-  private fun loseForeground() {
+  private fun loseForeground(ownedConfirmation: Boolean = false) {
     if (deviceLocked()) return terminate("closed")
     if (suspension.isSuspended) return
     val session = active ?: return terminate("closed")
     if (!bound || phase != "ready") return terminate("closed")
+    if (ownedConfirmation) {
+      heldFocusLoss = true
+      session.suspendInput()
+      modifier = Modifier.NONE
+      terminal.setNativeInputEnabled(false)
+      terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+      publishModifier()
+      return
+    }
+    heldFocusLoss = false
     val now = SystemClock.elapsedRealtime()
     session.suspendInput()
     if (!suspension.suspend(now)) return
@@ -304,6 +332,16 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun gainForeground() {
     if (!suspension.isSuspended) {
       maybeStart()
+      if (heldFocusLoss) {
+        // The owned dialog's blur is over. Restore only on a real focus
+        // return; a host resume while the dialog still owns focus keeps
+        // input retired.
+        if (!focused) return
+        heldFocusLoss = false
+        terminal.descendantFocusability =
+          if (viewerActive) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        terminal.setNativeInputEnabled(viewerActive)
+      }
       // A viewer loss retires input without suspending the owner; a real
       // focus regain republishes it only while the viewer is showing.
       if (viewerActive) resumeInputAfterFocusGain()
@@ -498,6 +536,8 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     else HomeTerminalAdmission.retire(owner, module)
     if (activeOwner != owner) return
     clearSuspension()
+    confirmation.clear()
+    heldFocusLoss = false
     modifier = Modifier.NONE
     active = null
     activeSelection = null
@@ -521,6 +561,8 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun terminate(reason: String) {
     clearSuspension()
+    confirmation.clear()
+    heldFocusLoss = false
     active?.close(reason)
     pending?.let {
       HomeTerminalAdmission.retirePending(it.owner, it.macId, it.revision, module)
@@ -781,6 +823,10 @@ internal object HomeTerminalRegistry {
   fun cancel(claim: HomeTerminalAdmission.Reservation) {
     val issuer = claim.module ?: return
     viewsFor(issuer).forEach { it.cancelOwner(claim) }
+  }
+
+  fun holdConfirmation(module: Any, owner: String, token: Long, held: Boolean) {
+    for (view in viewsFor(module)) view.holdConfirmation(owner, token, held)
   }
 
   fun admissionChanged(module: Any) {
