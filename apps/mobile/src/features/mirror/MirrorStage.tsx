@@ -254,7 +254,9 @@ export function MirrorStage(props: {
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
   const [splitAtFold, setSplitAtFold] = useState(true);
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [picker, setPicker] = useState<"screens" | "windows" | null>(null);
+  const pickerOpen = picker !== null;
+  const popoverOpen = picker === "screens";
   const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
   const gt = useGT();
   const resolve = useMessages();
@@ -312,7 +314,7 @@ export function MirrorStage(props: {
     if (current === null) return;
     openingRef.current = retire(current);
     pendingFocusRef.current = null;
-    setPopoverOpen(false);
+    setPicker(null);
   }, []);
 
   // One token per opening: the session's own retireRouteFocus bumps the
@@ -617,7 +619,7 @@ export function MirrorStage(props: {
       ? duoSlots.display
       : railChrome.topBar !== null
         ? {
-            x: railChrome.topBar.x + (Platform.OS === "android" ? 12 : 16) + 48,
+            x: railChrome.topBar.x + barInset + roundChromeSize + chromeGap,
             y: railChrome.topBar.y,
             width: Math.min(240, Math.max(0, railChrome.topBar.width - 200)),
             height: railChrome.topBar.height,
@@ -705,7 +707,7 @@ export function MirrorStage(props: {
   });
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
-  const dropdownOpen = popoverOpen || overflowOpen || helpOpen;
+  const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
   const controlsColumn = railChrome.vertical;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
@@ -887,7 +889,7 @@ export function MirrorStage(props: {
     if (!actionable) {
       openingRef.current = null;
       pendingFocusRef.current = null;
-      setPopoverOpen(false);
+      setPicker(null);
       return;
     }
     if (
@@ -906,7 +908,7 @@ export function MirrorStage(props: {
   useEffect(() => {
     const env = chromeEnvRef.current;
     dispatchChrome({
-      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow },
+      event: { type: "hold", key: "popover", on: pickerOpen || waitingForWindow },
       env,
       now: Date.now(),
     });
@@ -920,7 +922,7 @@ export function MirrorStage(props: {
       env,
       now: Date.now(),
     });
-  }, [popoverOpen, waitingForWindow, screenReader, session.disconnecting]);
+  }, [pickerOpen, waitingForWindow, screenReader, session.disconnecting]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
@@ -979,10 +981,11 @@ export function MirrorStage(props: {
   // the safe top has no room above it; the slot then moves to another side or
   // becomes a safe-area sheet, never a zero-height modal with a scrim. The
   // layout's own popover area keeps a book card on its side of the crease.
+  const pickerAnchor = picker === "windows" ? overflowAnchor : displayAnchor;
   const popoverSlot = derivePopoverSlot({
     window: { width, height },
     safeArea: insets,
-    rail: displayAnchor,
+    rail: pickerAnchor,
     bounds: layout.popoverBounds,
     inputDeck: trackpadDeck,
     keyboardHeight,
@@ -994,6 +997,7 @@ export function MirrorStage(props: {
 
   const openPopover = (
     origin: RefObject<ElementRef<typeof Pressable> | null> = displayRef,
+    kind: "screens" | "windows" = "screens",
   ): boolean => {
     if (waitingForWindow) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
@@ -1005,12 +1009,12 @@ export function MirrorStage(props: {
     openingOriginRef.current = origin;
     openingRef.current = beginOpening(session.captureToken(), controlTag(origin));
     pendingFocusRef.current = null;
-    setPopoverOpen(true);
+    setPicker(kind);
     return true;
   };
 
   /**
-   * One dismissal path: the popover's head close, the scrim, Android back and
+   * One dismissal path: the trigger, the scrim, Android back and
    * the assistive escape gesture all land here with the opening they belong
    * to. Each opening is dismissed at most once, and a callback from an older
    * opening can neither dismiss nor focus a newer one. Focus returns only
@@ -1023,14 +1027,14 @@ export function MirrorStage(props: {
     const result = requestDismissal(opening);
     openingRef.current = result.opening;
     if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
-    setPopoverOpen(false);
+    setPicker(null);
   }, []);
 
   // The restore waits one frame: by then the overlay host has rendered the
   // removed entry, so focus never targets a card that is still present. Every
   // condition is rechecked at delivery; the frame is harmless otherwise.
   useEffect(() => {
-    if (popoverOpen) return;
+    if (pickerOpen) return;
     const pending = pendingFocusRef.current;
     if (pending === null) return;
     pendingFocusRef.current = null;
@@ -1060,7 +1064,7 @@ export function MirrorStage(props: {
     // A stage that unmounts (or reopens) before the frame must not leave the
     // restore scheduled against a tree that no longer draws the button.
     return () => cancelAnimationFrame(frame);
-  }, [popoverOpen, props.isRouteActive]);
+  }, [pickerOpen, props.isRouteActive]);
 
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
@@ -1068,7 +1072,7 @@ export function MirrorStage(props: {
   // opening that registered it. The window chooser is a separate native dialog
   // window, so its Back never reaches this listener.
   useEffect(() => {
-    if (!popoverOpen || !showChrome) return;
+    if (!pickerOpen || !showChrome) return;
     const opening = openingRef.current;
     if (opening === null) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -1079,7 +1083,7 @@ export function MirrorStage(props: {
       return true;
     });
     return () => subscription.remove();
-  }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
+  }, [pickerOpen, showChrome, props.isRouteActive, closePopover]);
 
   /** Outside tap and Back share one rule: pop a submenu, then close. */
   const dismissOverflow = () => {
@@ -1187,6 +1191,13 @@ export function MirrorStage(props: {
     Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
+    const cardPosition = (slot: MirrorRect, margin: number) => {
+      const width = Math.min(288, slot.width - 2 * margin);
+      const start =
+        picker === "windows" ? pickerAnchor.x + pickerAnchor.width - width : pickerAnchor.x;
+      const left = Math.max(slot.x + margin, Math.min(start, slot.x + slot.width - margin - width));
+      return { left, width };
+    };
     if (deckDocked && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the rail when
       // the deck holds it, beside the rail on a wide short deck, or in
@@ -1194,8 +1205,7 @@ export function MirrorStage(props: {
       const card = layout.deck.panel.rect;
       const base: ViewStyle = {
         position: "absolute",
-        left: card.x,
-        width: card.width,
+        ...cardPosition(card, 0),
         maxHeight: card.height,
       };
       // Above the rail the card grows up from its trigger; a top anchor
@@ -1214,17 +1224,15 @@ export function MirrorStage(props: {
       const sheet = popoverSlot.rect;
       return {
         position: "absolute",
-        left: sheet.x,
+        ...cardPosition(sheet, 0),
         top: sheet.y,
-        width: sheet.width,
         maxHeight: sheet.height,
       };
     }
     // The card is anchored to the same rail rect the controls draw in, so it
     // cannot drift from its trigger, and it never grows past the safe top.
     const slot = popoverSlot.rect;
-    const slotWidth = Math.min(360, Math.max(0, slot.width - 32));
-    const left = Math.max(slot.x + 16, slot.x + (slot.width - slotWidth) / 2);
+    const { left, width: slotWidth } = cardPosition(slot, barInset);
     if (popoverSlot.placement === "above") {
       return {
         position: "absolute",
@@ -1240,12 +1248,12 @@ export function MirrorStage(props: {
     const columnHeight = Math.min(slot.height, 520);
     return {
       position: "absolute",
-      left: slot.x + 16,
+      left,
       width: slotWidth,
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, deckDocked, height, insets, popoverSlot, trackpadDeck]);
+  }, [layout, deckDocked, height, popoverSlot, picker, pickerAnchor, barInset]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
@@ -1282,9 +1290,9 @@ export function MirrorStage(props: {
    * at delivery it may act only while this record still holds authority.
    * An unreachable panel is never held: the card it belongs to cannot draw.
    */
-  const held = popoverOpen && showChrome && panelReachable ? opening : null;
+  const held = pickerOpen && showChrome && panelReachable ? opening : null;
   /** The live opening this render can no longer draw; retired before paint. */
-  const unreachableOpening = popoverOpen && showChrome && !panelReachable ? opening : null;
+  const unreachableOpening = pickerOpen && showChrome && !panelReachable ? opening : null;
   // A held opening whose card the current layout can no longer draw is retired
   // in the same commit, before paint: no scrim, no card, no focus restore and
   // no notice. Only the exact live record is retired; a newer opening or a
@@ -1295,7 +1303,7 @@ export function MirrorStage(props: {
     if (retired === null) return;
     openingRef.current = retired;
     pendingFocusRef.current = null;
-    setPopoverOpen(false);
+    setPicker(null);
   }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
@@ -1452,6 +1460,15 @@ export function MirrorStage(props: {
               onClose={() => setOverflowOpen(false)}
               onEscape={dismissOverflow}
               display={{ name: displayName, onOpen: onOpenDisplayFromOverflow }}
+              onOpenWindow={
+                panelReachable &&
+                (session.canRequestWindow ||
+                  currentWindowLabel !== null ||
+                  session.sources.window.offered ||
+                  session.sources.window.offer !== undefined)
+                  ? () => openPopover(overflowRef, "windows")
+                  : null
+              }
               input={
                 inputModeControl
                   ? {
@@ -1577,10 +1594,8 @@ export function MirrorStage(props: {
           </View>
         ) : null}
 
-        {popoverOpen && showChrome && panelReachable && opening !== null ? (
+        {pickerOpen && showChrome && panelReachable && opening !== null ? (
           <>
-            {/* The card head owns the one close in the reading order; the
-                dismiss layer stays for sighted taps but leaves the tree. */}
             <MirrorDismissLayer
               testID="mirror-display-scrim"
               onDismiss={() => {
@@ -1589,6 +1604,7 @@ export function MirrorStage(props: {
             />
             <MirrorDisplayPopover
               key={opening.id}
+              picker={picker}
               cardStyle={popoverCardStyle}
               sources={session.sources}
               windowEpoch={session.windowEpoch}

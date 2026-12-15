@@ -1,8 +1,4 @@
-/**
- * Round-4 window list: the Display card lists a ready offer's windows
- * inline (no chooser step), validates every pick, preselects the remembered
- * display without sharing, and names its honest states.
- */
+/** The Window picker validates live offers. A remembered screen is only a preselection. */
 
 import { act, type ReactNode, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
@@ -158,6 +154,7 @@ async function renderCard(overrides: Partial<CardProps> = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   let epoch = overrides.windowEpoch ?? 0;
   const props = {
+    picker: "windows" as const,
     sources: offeredSources,
     windowEpoch: epoch,
     getWindowEpoch: () => epoch,
@@ -287,10 +284,12 @@ it("preselects the remembered display without sharing on open", async () => {
   };
   await using ui = await renderCard({
     sources,
+    picker: "screens",
     rememberedDisplayId: "b",
     onShareScreen,
   });
   expect(ui.button("Desk, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("Desk, selected")?.textContent).toContain("Last used");
   expect(ui.button("Studio, selected")).toBeNull();
   // Preselection is paint only: opening the card shares nothing.
   expect(onShareScreen).not.toHaveBeenCalled();

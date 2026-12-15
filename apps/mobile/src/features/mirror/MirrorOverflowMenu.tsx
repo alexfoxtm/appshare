@@ -30,6 +30,7 @@ export function MirrorOverflowMenu(props: {
   /** The one dismissal path: the escape gesture pops a submenu, then closes. */
   readonly onEscape: () => void;
   readonly display: { readonly name: string; readonly onOpen: () => void };
+  readonly onOpenWindow?: (() => void) | null;
   readonly input?: {
     readonly mode: MirrorInputMode;
     readonly enabled: boolean;
@@ -118,6 +119,17 @@ export function MirrorOverflowMenu(props: {
               props.display.onOpen();
             }}
           />
+          {props.onOpenWindow ? (
+            <MirrorMenuRow
+              icon="macwindow"
+              title={gt`Window`}
+              chevron
+              onPress={() => {
+                props.onClose();
+                props.onOpenWindow?.();
+              }}
+            />
+          ) : null}
           {props.input ? (
             <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}

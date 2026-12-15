@@ -699,11 +699,21 @@ async function openPopover(options: PopoverEnvironment = {}) {
       if (!handler) throw new Error(`No accessibility action on ${label}`);
       handler(actionName);
     });
+  const dismissPicker = () =>
+    act(async () =>
+      container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
+    );
+  const openWindow = async () => {
+    await press("More options");
+    await press("Window");
+  };
   if (options.openDisplay !== false) await press("Open display options");
   return {
     button,
     press,
     longPress,
+    dismissPicker,
+    openWindow,
     actions,
     accessibilityAction,
     async rerender() {
@@ -754,12 +764,12 @@ async function openPopover(options: PopoverEnvironment = {}) {
       owner = nextOwner;
       native.getSources.mockResolvedValue(sources);
       await press("Retry");
-      await press("Open display options");
+      await openWindow();
     },
     container,
     routeInactive,
     callback: (label: string) => captured.presses.get(button(label)!)!,
-    // The Display card is also a dialog; the chooser sheet is the <section>.
+    // Only the native chooser sheet is a dialog.
     sheet: () => container.querySelector('section[role="dialog"]'),
     reoffer() {
       emit({ ...available, window: { offered: false } });
@@ -793,7 +803,7 @@ async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Vi
 async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
-  await ui.press("Close display options");
+  await ui.dismissPicker();
   await act(async () => ui.share(sharing));
   await act(async () => ui.emit(activeControl));
   await act(async () => ui.emitViewport(viewport));
@@ -996,7 +1006,8 @@ it("treats an old bridge without a retry fact as a plain close", async () => {
 });
 
 it("retires an open chooser at delivery even when React batches the revoke and reoffer", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   const launch = "Share a window";
   await ui.press(launch);
   const paginate = ui.callback("Load more windows");
@@ -1041,7 +1052,8 @@ it("retires an open chooser at delivery even when React batches the revoke and r
 });
 
 it("names a failed window page and waits for Retry instead of retrying", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
   await ui.press("Share a window");
   // A rejected request is a failure, not an empty (or denied) offer.
@@ -1058,7 +1070,8 @@ it("names a failed window page and waits for Retry instead of retrying", async (
 });
 
 it("keeps loaded rows and retries the page that failed, not the first one", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   await ui.press("Share a window");
   native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
   await act(async () => ui.callback("Load more windows")());
@@ -1074,7 +1087,8 @@ it("keeps loaded rows and retries the page that failed, not the first one", asyn
 });
 
 it("shows an empty offer as the empty state, without a Retry", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   native.requestWindowChoices.mockResolvedValue({
     ...offeredWindow,
     choices: [],
@@ -1087,7 +1101,8 @@ it("shows an empty offer as the empty state, without a Retry", async () => {
 });
 
 it("drops queued focus, stale presses and dismissals before the reoffer commits", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   const launch = "Share a window";
   const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
   vi.stubGlobal("requestAnimationFrame", frame);
@@ -1124,6 +1139,8 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
   expect(frame).not.toHaveBeenCalled();
   expect(native.shareRoute).not.toHaveBeenCalled();
   expect(ui.sheet()).toBeNull();
+  await ui.dismissPicker();
+  await ui.press("Open display options");
   await act(async () => {
     ui.callback("Start screen mirror")();
     ui.reoffer();
@@ -1146,8 +1163,8 @@ it("restores focus to the More trigger after a Display card opened from its menu
   // toolbar Display button the card is about.
   await ui.press("More options");
   await ui.press("Display");
-  expect(ui.button("Close display options")).not.toBeNull();
-  await ui.press("Close display options");
+  expect(ui.card()).not.toBeNull();
+  await ui.dismissPicker();
   expect(frames).toHaveLength(1);
   await act(async () => frames[0]!(0));
   expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
@@ -1238,6 +1255,8 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
 it("keeps the key row off a live window share even with an armed control grant", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(macOffer));
+  await ui.dismissPicker();
+  await ui.openWindow();
   const frame = Promise.withResolvers<void>();
   native.shareRoute.mockReturnValueOnce(frame.promise);
   await ui.press(requestWindow);
@@ -1361,6 +1380,8 @@ it("chooses one exact window on the paired device and waits for its own visible 
   await act(async () => ui.emit(macOffer));
   expect(ui.button("Share a window")).toBeNull();
   expect(ui.button("Start screen mirror")).not.toBeNull();
+  await ui.dismissPicker();
+  await ui.openWindow();
   const frame = Promise.withResolvers<void>();
   native.shareRoute.mockReturnValueOnce(frame.promise);
   await ui.press(requestWindow);
@@ -1399,7 +1420,7 @@ it("chooses one exact window on the paired device and waits for its own visible 
   );
   await act(async () => lateCancel());
   expect(native.stopSharingRoute).not.toHaveBeenCalled();
-  await ui.press("Open display options");
+  await ui.openWindow();
   expect(ui.container.textContent).toContain("Fixture — Approved sample");
   expect(ui.button(requestWindow)).toBeNull();
   expect(ui.button("Start screen mirror")).toBeNull();
@@ -1427,8 +1448,9 @@ const offerWith = (phase: WindowOffer["phase"], choices: WindowOffer["choices"] 
 
 /** The full-screen chooser, held open by a start that never settles. */
 async function openWindowChooser() {
-  const ui = await openPopover();
+  const ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emit(macOffer));
+  await ui.openWindow();
   native.shareRoute.mockReturnValueOnce(new Promise(() => {}));
   await ui.press(requestWindow);
   await act(async () => {
@@ -1494,7 +1516,8 @@ it("names a closed window list in the chooser instead of spinning forever", asyn
 });
 
 it("rejects invalid offers and fences a cancelled start and late ACK across a fresh View", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   for (const window of [
     { offered: false },
     { offered: false, devicePicker: 1 },
@@ -1603,7 +1626,7 @@ it("keeps the bar controls while the Display picker is open and idle", async () 
     await using ui = await openPopover();
     await act(async () => ui.emit(screens));
     await ui.press("Studio");
-    await ui.press("Close display options");
+    await ui.dismissPicker();
     await act(async () => ui.share(sharing));
     await act(async () => ui.emit(activeControl));
     await act(async () => ui.emitViewport(viewport));
@@ -1612,7 +1635,7 @@ it("keeps the bar controls while the Display picker is open and idle", async () 
     expect(ui.button("Fit screen")).toBeNull();
     // Opening the Display picker never hides or collapses the bar (spec §4).
     await ui.press("Open display options");
-    expect(ui.button("Close display options")).not.toBeNull();
+    expect(ui.card()).not.toBeNull();
     expect(ui.button("Show keyboard")).not.toBeNull();
     // A docked bar does not tuck on idle.
     await act(async () => vi.advanceTimersByTime(5_000));
@@ -1632,7 +1655,7 @@ it("keeps the bar docked while typing, past the idle timeout and a blur", async 
   keyboard.height = 300;
   try {
     await using ui = await openPopover();
-    await ui.press("Close display options");
+    await ui.dismissPicker();
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Open display options")).not.toBeNull();
     await ui.blur();
@@ -1660,7 +1683,7 @@ it("fills the Duo screen up to the right rail", async () => {
   });
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
-  await ui.press("Close display options");
+  await ui.dismissPicker();
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(viewport));
   const controls = ui.controls()!;
@@ -1796,8 +1819,9 @@ it("marks native's current display while sharing, never the remembered pick", as
 it("lists window rows only when the Mac offers windows", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit({ ...screens, window: { offered: false }, siblings: [] }));
-  // Nothing window-shaped is offered: no Window header and no orphan rows.
-  expect(ui.card()!.textContent).not.toContain("Window");
+  await ui.dismissPicker();
+  await ui.press("More options");
+  expect(ui.button("Window")).toBeNull();
   await act(async () =>
     ui.emit({
       ...screens,
@@ -1805,7 +1829,8 @@ it("lists window rows only when the Mac offers windows", async () => {
       siblings: [{ windowId: 12, app: "Editor", title: "Stale entry" }],
     }),
   );
-  expect(ui.card()!.textContent).toContain("Window");
+  await ui.press("Window");
+  expect(ui.button("Studio")).toBeNull();
   expect(ui.button("Share Editor, Stale entry")).not.toBeNull();
   expect(ui.button("Share a window")).not.toBeNull();
   // A ready offer lists its choices inline and drops the chooser step.
@@ -1820,11 +1845,15 @@ it("lists window rows only when the Mac offers windows", async () => {
   expect(ui.button("Share a window")).toBeNull();
 });
 
-it("lists only Screens and Windows: the settings live in the overflow", async () => {
-  await using ui = await openPopover();
+it("keeps window choices and settings out of the iPhone display list", async () => {
+  await using ui = await openPopover({ isPad: false });
   await act(async () => ui.emit(screens));
   const card = ui.card()!;
-  expect(card.textContent).toContain("Screens");
+  expect(ui.button("Studio")).not.toBeNull();
+  expect(ui.button("Share Editor, Stale entry")).toBeNull();
+  expect(ui.button("Share a window")).toBeNull();
+  expect(ui.button("Close display options")).toBeNull();
+  expect(card.style.width).toBe("288px");
   for (const moved of ["Quality", "Keys", "Spaces", "Split at fold"]) {
     expect(card.textContent, moved).not.toContain(moved);
   }
@@ -1832,10 +1861,8 @@ it("lists only Screens and Windows: the settings live in the overflow", async ()
 
 it("dismisses the Display picker on an outside tap", async () => {
   await using ui = await openPopover();
-  // The anchored header owns the close button; the scrim behind it is the
-  // outside tap.
-  expect(ui.button("Close display options")).not.toBeNull();
-  await ui.press("Close display options");
+  expect(ui.card()).not.toBeNull();
+  await ui.dismissPicker();
   expect(ui.card()).toBeNull();
 });
 
@@ -2002,7 +2029,7 @@ it("cuts the docked Display card above an input deck", async () => {
     height: Number.parseFloat(card!.style.maxHeight || "0"),
   };
   // The planned card starts at y696 with 292 of room; the deck cuts it to 104.
-  expect(cardRect).toEqual({ x: 120, y: 696, width: 560, height: 104 });
+  expect(cardRect).toEqual({ x: 120, y: 696, width: 288, height: 104 });
   expect(overlaps(cardRect, inputDeck)).toBe(false);
 
   // A deck over the card's head leaves nothing to open: the opening retires.
@@ -2449,11 +2476,11 @@ it("reopens the Display picker without duplicating any bar control", async () =>
   await using ui = await openPopover({ openDisplay: false });
   await showPicture(ui);
   await ui.press("Open display options");
-  expect(ui.button("Close display options")).not.toBeNull();
+  expect(ui.card()).not.toBeNull();
   // The bar keeps its Display trigger while the picker is open (spec §4).
   expect(ui.button("Open display options")).not.toBeNull();
-  await ui.press("Close display options");
-  expect(ui.button("Close display options")).toBeNull();
+  await ui.dismissPicker();
+  expect(ui.card()).toBeNull();
   expect(ui.container.querySelectorAll('[aria-label="Open display options"]')).toHaveLength(1);
 });
 
@@ -2788,7 +2815,7 @@ it("sends no input while any dropdown is open", async () => {
   // mirrored view refuses touches.
   if (ui.card() === null) await ui.press("Open display options");
   expect(pointer()).toBe("none");
-  await ui.press("Close display options");
+  await ui.dismissPicker();
   expect(pointer()).toBe("auto");
   // The overflow owns the screen the same way.
   await ui.press("More options");
@@ -2825,7 +2852,7 @@ it("hides the picture from assistive tech while any dropdown is open", async () 
 
   await ui.press("Open display options");
   expect(hidden()).toBe(true);
-  await ui.press("Close display options");
+  await ui.dismissPicker();
   expect(hidden()).toBe(false);
 });
 
@@ -2859,7 +2886,7 @@ it("hides the background controls from assistive tech while any dropdown is open
 
   await ui.press("Open display options");
   expect(hidden()).toBe(true);
-  await ui.press("Close display options");
+  await ui.dismissPicker();
   expect(hidden()).toBe(false);
 });
 
@@ -3413,7 +3440,7 @@ it("releases listeners, subscriptions and timers across twenty stage lifetimes",
         stubFrames();
         // Closing the card arms one delayed focus restore and, with the
         // popover hold released, one auto-tuck deadline.
-        await ui.press("Close display options");
+        await ui.dismissPicker();
         expect(frames.pending.size).toBe(1);
         expect(vi.getTimerCount()).toBeGreaterThan(0);
         await ui[Symbol.asyncDispose]();
@@ -3439,7 +3466,8 @@ it("releases listeners, subscriptions and timers across twenty stage lifetimes",
 
 it("cancels the chooser focus frame when the card unmounts before it runs", async () => {
   const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
-  const ui = await openPopover();
+  const ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     const id = frames.next++;
     frames.pending.set(id, callback);
@@ -3456,7 +3484,8 @@ it("cancels the chooser focus frame when the card unmounts before it runs", asyn
 
 it("cancels a superseded chooser focus frame instead of overwriting its id", async () => {
   const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
-  const ui = await openPopover();
+  const ui = await openPopover({ openDisplay: false });
+  await ui.openWindow();
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     const id = frames.next++;
     frames.pending.set(id, callback);

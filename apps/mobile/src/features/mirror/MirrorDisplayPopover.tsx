@@ -1,25 +1,7 @@
 /**
- * The Display picker: a compact anchored dropdown from the Display chip in
- * the top bar (or beside the Duo rail), per the Neon rail spec §4 row 1.
- *
- * It lists only the two choices it owns: Screens (each Mac display with a
- * checkmark on the active one, or the default start action) and Windows when
- * the Mac offers them (the active window, inline choices, and the chooser).
- * Quality, Keys, Spaces and the split setting live in the overflow menu, so
- * this surface never grows an orphan section. The card keeps window focus (no
- * RN Modal), so the keyboard stays up while choosing.
- *
- * Round 2 kept the picker honest about ownership: chooser rows each carry
- * their own offer (choice ids are offer-scoped), rows act only on `ready`
- * offers, and the card answers the assistive escape gesture.
- *
- * Round 4 lists a ready window offer's choices right in the card (no extra
- * chooser step while the Mac's offer is already shareable), validated again
- * at pick time against the live offer, the opening and the window epoch. A
- * superseded offer refuses with an honest notice, and the window states are
- * named (loading, empty, refused, failed with a Retry for that page) instead of
- * an empty list. Displays preselect the Mac's remembered pick without ever
- * sharing it automatically.
+ * Display and More → Window share the same anchored surface and opening
+ * lifetime. Only Window can open a native chooser. The screen list keeps
+ * keyboard focus and never shares the remembered display on open.
  */
 
 import { useGT } from "gt-react-native";
@@ -37,15 +19,12 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   findNodeHandle,
-  Platform,
   Pressable,
   ScrollView,
   View,
   type ViewStyle,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
@@ -67,8 +46,6 @@ import {
 } from "./mirrorOffers.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
 
-const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
-
 /**
  * Spoken name for one window choice. The visible row already shows the
  * choice's detail ("Minimized", …), so the accessibility label must carry a
@@ -86,6 +63,7 @@ function windowChoicePendingLabel(choice: Pick<WindowChoice, "app" | "title" | "
 }
 
 export function MirrorDisplayPopover(props: {
+  readonly picker: "screens" | "windows";
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
   readonly windowEpoch: number;
@@ -131,8 +109,9 @@ export function MirrorDisplayPopover(props: {
   const gt = useGT();
   const requestWindowLabel = gt`Choose a window`;
   const startScreenMirrorLabel = gt`Start screen mirror`;
-  const insets = useSafeAreaInsets();
-  const windowOffered = props.sources.window.offered;
+  const screensOnly = props.picker === "screens";
+  const lastUsed = gt`Last used`;
+  const windowOffered = !screensOnly && props.sources.window.offered;
   const [chooserOpen, setChooserOpen] = useState(false);
   /** Focus returns here, not to the stage, when the chooser closes. */
   const shareWindowRowRef = useRef<ElementRef<typeof Pressable>>(null);
@@ -291,8 +270,6 @@ export function MirrorDisplayPopover(props: {
    * the list keys off the live offer itself, never the legacy flag.
    */
   const liveWindowOffer = props.liveOffer;
-  const showWindowSection =
-    windowOffered || props.currentWindowLabel !== null || liveWindowOffer !== undefined;
   const inlineOffer =
     liveWindowOffer !== undefined &&
     liveWindowOffer.phase === "ready" &&
@@ -323,7 +300,7 @@ export function MirrorDisplayPopover(props: {
   const showDefaultScreenAction =
     screen.displays.length === 0 && screen.currentDisplayId === undefined;
   const screenRows =
-    screen.offered && (screen.displays.length > 0 || showDefaultScreenAction)
+    screensOnly && screen.offered && (screen.displays.length > 0 || showDefaultScreenAction)
       ? [
           ...(showDefaultScreenAction
             ? [
@@ -355,7 +332,7 @@ export function MirrorDisplayPopover(props: {
                 text={label}
                 label={`${label}${selected ? ", selected" : ""}`}
                 selected={selected}
-                checked={selected}
+                detail={selected && props.currentDisplayId === undefined ? lastUsed : undefined}
                 disabled={props.disabled}
                 onPress={() => props.onShareScreen(display.id, label)}
               />
@@ -363,54 +340,76 @@ export function MirrorDisplayPopover(props: {
           }),
         ]
       : [];
-  const windowRows = [
-    ...(props.onRequestWindow
-      ? [
-          <PickerRow
-            key="request-window"
-            icon="macwindow"
-            text={requestWindowLabel}
-            disabled={props.disabled}
-            onPress={props.onRequestWindow}
-          />,
-        ]
-      : []),
-    ...(showWindowSection
-      ? [
-          ...(props.currentWindowLabel
-            ? [
+  const hasWindowList = windowOffered || liveWindowOffer !== undefined;
+  const hasWindows =
+    props.onRequestWindow !== null || props.currentWindowLabel !== null || hasWindowList;
+
+  return (
+    <OverlayPortal>
+      <GlassSurface
+        opaque
+        role="menu"
+        accessibilityLabel={screensOnly ? gt`Display options` : gt`Window`}
+        onAccessibilityEscape={props.onClose}
+        style={[
+          {
+            borderRadius: 20,
+            overflow: "hidden",
+            backgroundColor: "#1C1D20",
+            borderColor: "rgba(255,255,255,0.08)",
+            borderWidth: 1,
+            elevation: 6,
+          },
+          props.cardStyle,
+        ]}
+      >
+        <ScrollView
+          ref={scrollRef}
+          bounces={false}
+          keyboardShouldPersistTaps="handled"
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ paddingVertical: 4 }}
+        >
+          {props.unavailableNotice ? (
+            <AppText className="px-3 py-2 text-sm text-white/75">{props.unavailableNotice}</AppText>
+          ) : screensOnly ? (
+            screenRows.length > 0 ? (
+              screenRows
+            ) : (
+              <AppText className="px-3 py-2 text-sm text-white/75">
+                {gt`No screens are offered right now.`}
+              </AppText>
+            )
+          ) : hasWindows ? (
+            <>
+              {props.onRequestWindow ? (
                 <PickerRow
-                  key="current-window"
                   icon="macwindow"
-                  text={props.currentWindowLabel}
-                  label={props.currentWindowLabel}
-                />,
-              ]
-            : []),
-          ...(windowOffered || liveWindowOffer !== undefined
-            ? [
-                ...(windowNotice
-                  ? [
-                      <AppText
-                        key="window-notice"
-                        className="px-3 py-1 text-xs text-foreground-muted"
-                      >
-                        {windowNotice}
-                      </AppText>,
-                    ]
-                  : []),
-                ...props.sources.siblings.map((sibling) => (
-                  <PickerRow
-                    key={`sibling-${sibling.windowId}`}
-                    icon="macwindow"
-                    text={`${sibling.app} — ${sibling.title}`}
-                    label={`Share ${sibling.app}, ${sibling.title}`}
-                    disabled={props.disabled}
-                    onPress={() => props.onShareWindowId(sibling.windowId)}
-                  />
-                )),
-                ...(inlineOffer !== null
-                  ? inlineOffer.choices.map((choice) => (
+                  text={requestWindowLabel}
+                  disabled={props.disabled}
+                  onPress={props.onRequestWindow}
+                />
+              ) : null}
+              {props.currentWindowLabel ? (
+                <PickerRow icon="macwindow" text={props.currentWindowLabel} />
+              ) : null}
+              {hasWindowList ? (
+                <>
+                  {windowNotice ? (
+                    <AppText className="px-3 py-1 text-xs text-white/75">{windowNotice}</AppText>
+                  ) : null}
+                  {props.sources.siblings.map((sibling) => (
+                    <PickerRow
+                      key={sibling.windowId}
+                      icon="macwindow"
+                      text={`${sibling.app} — ${sibling.title}`}
+                      label={`Share ${sibling.app}, ${sibling.title}`}
+                      disabled={props.disabled}
+                      onPress={() => props.onShareWindowId(sibling.windowId)}
+                    />
+                  ))}
+                  {inlineOffer !== null ? (
+                    inlineOffer.choices.map((choice) => (
                       <PickerRow
                         key={`${inlineOffer.offerId}:${choice.id}`}
                         icon="macwindow"
@@ -421,232 +420,43 @@ export function MirrorDisplayPopover(props: {
                         onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
                       />
                     ))
-                  : [
-                      ...(liveWindowOffer === undefined ||
-                      liveWindowOffer.phase === "pending" ||
-                      liveWindowOffer.phase === "available"
-                        ? [
-                            <View
-                              key="window-loading"
-                              className="flex-row items-center gap-2 px-3 py-2"
-                            >
-                              <ActivityIndicator accessibilityLabel="Loading windows" />
-                              <AppText className="text-sm text-foreground-muted">
-                                {gt`Loading windows…`}
-                              </AppText>
-                            </View>,
-                          ]
-                        : liveWindowOffer.phase === "denied"
-                          ? [
-                              <AppText
-                                key="window-denied"
-                                className="px-3 py-2 text-sm text-foreground-muted"
-                              >
-                                {gt`The Mac did not allow window sharing.`}
-                              </AppText>,
-                            ]
-                          : [
-                              <AppText
-                                key="window-empty"
-                                className="px-3 py-2 text-sm text-foreground-muted"
-                              >
-                                {gt`No windows are available.`}
-                              </AppText>,
-                            ]),
-                      <PickerRow
-                        key="open-chooser"
-                        ref={shareWindowRowRef}
-                        icon="macwindow"
-                        text={gt`Share a window…`}
-                        label="Share a window"
-                        hint="Opens the window chooser"
-                        disabled={props.disabled}
-                        onPress={openChooser}
-                      />,
-                    ]),
-              ]
-            : []),
-        ]
-      : []),
-  ];
-  const hasSections = screenRows.length > 0 || windowRows.length > 0;
-  const sectionLabel = (text: string) => (
-    <AppText
-      accessibilityRole="header"
-      className="px-3 pb-1 pt-2 text-xs font-t3-bold uppercase text-foreground-muted"
-    >
-      {text}
-    </AppText>
-  );
-
-  return (
-    <OverlayPortal>
-      <GlassSurface
-        glassEffectStyle="regular"
-        role="menu"
-        accessibilityLabel="Display options"
-        onAccessibilityEscape={props.onClose}
-        style={[
-          {
-            borderRadius:
-              Platform.OS === "android" ? MOBILE_SHAPE.group.android : MOBILE_SHAPE.group.ios,
-            overflow: "hidden",
-          },
-          props.cardStyle,
-        ]}
-      >
-        <View className="gap-2 pl-5 pr-2 pt-2">
-          <View className="flex-row items-center justify-between gap-3">
-            <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
-              Display
-            </AppText>
-            {/* Dismissal is not cancellation: this stays enabled while a share
-                action is in flight, exactly like the scrim behind it. */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close display options"
-              onPress={props.onClose}
-              className={`items-center justify-center rounded-full ${HIT_TARGET}`}
-            >
-              <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
-            </Pressable>
-          </View>
-        </View>
-        <ScrollView
-          ref={scrollRef}
-          showsVerticalScrollIndicator
-          contentContainerStyle={{
-            paddingVertical: 4,
-            paddingBottom: Math.max(insets.bottom, 6),
-          }}
-        >
-          {props.unavailableNotice ? (
-            <AppText className="px-3 py-2 text-sm text-foreground-muted">
-              {props.unavailableNotice}
-            </AppText>
-          ) : hasSections ? (
-            <View>
-              {screenRows.length > 0 ? (
-                <View>
-                  {sectionLabel(gt`Screens`)}
-                  {screenRows}
-                </View>
-              ) : null}
-
-              {props.onRequestWindow ? (
-                <RowPressable
-                  accessibilityRole="button"
-                  accessibilityLabel={requestWindowLabel}
-                  disabled={props.disabled}
-                  onPress={props.onRequestWindow}
-                  className="min-h-[48px] items-center justify-center rounded-2xl border border-border px-4 py-3"
-                >
-                  <AppText className="text-center text-base font-t3-medium text-foreground">
-                    {requestWindowLabel}
-                  </AppText>
-                </RowPressable>
-              ) : null}
-
-              {showWindowSection ? (
-                <View className="gap-2">
-                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
-                    {gt`Window`}
-                  </AppText>
-                  {props.currentWindowLabel ? (
-                    <View className="rounded-2xl bg-secondary px-4 py-3">
-                      <AppText
-                        numberOfLines={1}
-                        className="text-base font-t3-medium text-secondary-foreground"
-                      >
-                        {props.currentWindowLabel}
-                      </AppText>
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-              {windowOffered || liveWindowOffer !== undefined ? (
-                <View className="gap-2">
-                  {windowNotice ? (
-                    <AppText className="px-2 py-1 text-xs text-foreground-muted">
-                      {windowNotice}
-                    </AppText>
-                  ) : null}
-                  {props.sources.siblings.map((sibling) => (
-                    <RowPressable
-                      key={sibling.windowId}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
-                      disabled={props.disabled}
-                      onPress={() => props.onShareWindowId(sibling.windowId)}
-                      className="rounded-2xl bg-secondary px-4 py-3"
-                    >
-                      <AppText
-                        numberOfLines={1}
-                        className="text-base text-secondary-foreground"
-                      >{`${sibling.app} — ${sibling.title}`}</AppText>
-                    </RowPressable>
-                  ))}
-                  {inlineOffer !== null ? (
-                    inlineOffer.choices.map((choice) => (
-                      <RowPressable
-                        key={`${inlineOffer.offerId}:${choice.id}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={windowChoiceLabel(choice)}
-                        disabled={props.disabled}
-                        onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
-                        className="rounded-2xl bg-secondary px-4 py-3"
-                      >
-                        <View className="gap-0.5">
-                          <AppText className="text-base font-t3-medium text-secondary-foreground">
-                            {choice.title}
-                          </AppText>
-                          <AppText className="text-xs text-foreground-muted">
-                            {[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                          </AppText>
-                        </View>
-                      </RowPressable>
-                    ))
                   ) : (
                     <>
                       {liveWindowOffer === undefined ||
                       liveWindowOffer.phase === "pending" ||
                       liveWindowOffer.phase === "available" ? (
-                        <View className="flex-row items-center gap-2 px-2 py-3">
+                        <View className="flex-row items-center gap-2 px-3 py-2">
                           <ActivityIndicator accessibilityLabel="Loading windows" />
-                          <AppText className="text-sm text-foreground-muted">
+                          <AppText className="shrink text-sm text-white/75">
                             {gt`Loading windows…`}
                           </AppText>
                         </View>
-                      ) : liveWindowOffer.phase === "denied" ? (
-                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
-                          {gt`The Mac did not allow window sharing.`}
-                        </AppText>
                       ) : (
-                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
-                          {gt`No windows are available.`}
+                        <AppText className="px-3 py-2 text-sm text-white/75">
+                          {liveWindowOffer.phase === "denied"
+                            ? gt`The Mac did not allow window sharing.`
+                            : gt`No windows are available.`}
                         </AppText>
                       )}
-                      <RowPressable
-                        ref={shareWindowRowRef}
-                        accessibilityRole="button"
-                        accessibilityLabel="Share a window"
-                        accessibilityHint="Opens the window chooser"
-                        disabled={props.disabled}
-                        onPress={openChooser}
-                        className="items-center rounded-2xl border border-border px-4 py-3"
-                      >
-                        <AppText className="text-base font-t3-medium text-foreground">
-                          Share a window…
-                        </AppText>
-                      </RowPressable>
+                      {windowOffered ? (
+                        <PickerRow
+                          ref={shareWindowRowRef}
+                          icon="macwindow"
+                          text={gt`Share a window…`}
+                          label="Share a window"
+                          hint="Opens the window chooser"
+                          disabled={props.disabled}
+                          onPress={openChooser}
+                        />
+                      ) : null}
                     </>
                   )}
-                </View>
+                </>
               ) : null}
-            </View>
+            </>
           ) : (
-            <AppText className="px-3 py-2 text-sm text-foreground-muted">
-              {gt`No screens or windows are offered right now.`}
+            <AppText className="px-3 py-2 text-sm text-white/75">
+              {gt`No windows are available.`}
             </AppText>
           )}
         </ScrollView>
@@ -681,32 +491,35 @@ function PickerRow(props: {
   readonly detail?: string;
   readonly label?: string;
   readonly selected?: boolean;
-  readonly checked?: boolean;
   readonly disabled?: boolean;
   readonly hint?: string;
   readonly onPress?: () => void;
   readonly ref?: Ref<ElementRef<typeof Pressable>>;
 }) {
   const className = [
-    "min-h-[44px] flex-row items-center gap-3 px-3 py-2",
+    "min-h-[44px] android:min-h-[48px] flex-row items-center gap-3 px-3 py-2",
     props.disabled ? "opacity-[0.38]" : props.onPress ? "active:bg-white/10" : "",
     props.selected ? "bg-white/5" : "",
   ].join(" ");
   const body = (
     <>
-      <SymbolView name={props.icon} size={18} tintColorClassName="accent-foreground-muted" />
+      <SymbolView name={props.icon} size={18} tintColorClassName="accent-white/75" />
       <View className="min-w-0 flex-1">
-        <AppText numberOfLines={1} className="text-[15px] font-t3-medium text-foreground">
+        <AppText
+          numberOfLines={props.icon === "macwindow" ? 2 : 1}
+          ellipsizeMode="middle"
+          className="text-[15px] font-t3-medium text-white"
+        >
           {props.text}
         </AppText>
-        {props.detail ? (
-          <AppText numberOfLines={1} className="text-xs text-foreground-muted">
-            {props.detail}
-          </AppText>
-        ) : null}
+        {props.detail ? <AppText className="text-xs text-white/75">{props.detail}</AppText> : null}
       </View>
-      {props.checked ? (
-        <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary" />
+      {props.selected !== undefined ? (
+        <View className="w-4 shrink-0 items-center">
+          {props.selected ? (
+            <SymbolView name="checkmark" size={16} tintColorClassName="accent-white" />
+          ) : null}
+        </View>
       ) : null}
     </>
   );
@@ -727,6 +540,7 @@ function PickerRow(props: {
       ref={props.ref}
       accessibilityRole="button"
       accessibilityLabel={props.label ?? props.text}
+      accessibilityValue={props.selected && props.detail ? { text: props.detail } : undefined}
       accessibilityHint={props.hint}
       accessibilityState={{ selected: props.selected, disabled: props.disabled }}
       disabled={props.disabled}
