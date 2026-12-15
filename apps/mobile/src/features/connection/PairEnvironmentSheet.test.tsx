@@ -141,8 +141,8 @@ vi.mock("react-native", async () => {
         {children}
       </button>
     ),
-    View: (props: { readonly children?: ReactNode }) =>
-      React.createElement("div", null, props.children),
+    View: (props: { readonly children?: ReactNode; readonly accessibilityLabel?: string }) =>
+      React.createElement("div", { "aria-label": props.accessibilityLabel }, props.children),
     findNodeHandle: () => harness.anchorTag,
   };
 });
@@ -526,4 +526,38 @@ networkTest("stays silent on an interrupt and generic on a defect", async () => 
   await defect.press("Scan AppShare Network QR");
   expect(defect.text()).toContain("Pairing didn't finish. Try again.");
   expect(defect.text()).not.toContain("boom");
+});
+
+it("walks Wi-Fi pairing as Find, Compare, Done and moves to Compare while the Mac is chosen", async () => {
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  let settle!: (value: unknown) => void;
+  harness.present.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  using sheet = setup();
+  const steps = () =>
+    Array.from(sheet.container.querySelectorAll('[aria-label^="Step "]'), (step) =>
+      step.getAttribute("aria-label"),
+    );
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Now.",
+    "Step 2 of 3: Compare. Next.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  expect(sheet.text()).toContain("same six digits");
+  // Steps add no second way in: Find stays the only local button.
+  expect(Array.from(sheet.container.querySelectorAll("button"), (b) => b.textContent)).toContain(
+    "Find nearby Macs",
+  );
+  await sheet.press("Find nearby Macs");
+  expect(steps()).toEqual([
+    "Step 1 of 3: Find. Done.",
+    "Step 2 of 3: Compare. Now.",
+    "Step 3 of 3: Done. Next.",
+  ]);
+  await act(async () => settle({ status: "cancelled" }));
 });

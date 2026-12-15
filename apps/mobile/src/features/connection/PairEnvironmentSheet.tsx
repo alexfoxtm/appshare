@@ -47,6 +47,7 @@ import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { PairingScanCard } from "./PairingScanCard";
+import { PairingStep, pairingStepStates } from "./PairingSteps";
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
@@ -510,6 +511,7 @@ export function PairEnvironmentSheet(props: {
     queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
+  const steps = pairingStepStates(pending === "local");
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
@@ -550,47 +552,64 @@ export function PairEnvironmentSheet(props: {
           />
         )}
         {local ? (
-          <View className="gap-2">
+          <View className="gap-3">
             <Text accessibilityRole="header" className="font-t3-bold text-foreground">
               {gt`Pair over Wi-Fi`}
             </Text>
-            <Text className="text-sm text-foreground-muted">
-              {gt`1. On your Mac, open AppShare → Pair Device… No account needed.`}
-            </Text>
-            <Text className="text-sm text-foreground-muted">
-              {Platform.OS === "android"
-                ? gt`2. Join the same Wi-Fi as your Mac. Allow Nearby devices if asked.`
-                : gt`2. Join the same Wi-Fi as your Mac. Allow Local Network access if asked.`}
-            </Text>
-            {anchorTag === null ? (
-              <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text>
-            ) : (
-              <Pressable
-                ref={findButton}
-                accessibilityRole="button"
-                disabled={scanning || closing}
-                accessibilityState={{ disabled: scanning || closing }}
-                onPress={() => offer("local")}
-                className="min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
+            <View>
+              <PairingStep
+                index={1}
+                count={3}
+                title={gt`Find`}
+                state={steps[0]!}
+                detail={
+                  Platform.OS === "android"
+                    ? gt`On your Mac, open AppShare → Pair Device… No account needed. Join the same Wi-Fi as your Mac and allow Nearby devices if asked.`
+                    : gt`On your Mac, open AppShare → Pair Device… No account needed. Join the same Wi-Fi as your Mac and allow Local Network access if asked.`
+                }
               >
-                <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
-              </Pressable>
-            )}
-            {error?.settings ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
-            {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
-            {showNetworkHelp || error?.settings ? (
-              <PermissionSettings
-                disabled={scanning || closing}
-                onPress={() => void openSettings()}
+                {anchorTag === null ? (
+                  <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text>
+                ) : (
+                  <Pressable
+                    ref={findButton}
+                    accessibilityRole="button"
+                    disabled={scanning || closing}
+                    accessibilityState={{ disabled: scanning || closing }}
+                    onPress={() => offer("local")}
+                    className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
+                  >
+                    <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
+                  </Pressable>
+                )}
+                {error?.settings ? (
+                  <PairingError error={error} pending={pendingAnnouncement} />
+                ) : null}
+                {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
+                {showNetworkHelp || error?.settings ? (
+                  <PermissionSettings
+                    disabled={scanning || closing}
+                    onPress={() => void openSettings()}
+                  />
+                ) : null}
+                {settingsFailed ? <SettingsNotice text={settingsFailure} failure /> : null}
+              </PairingStep>
+              <PairingStep
+                index={2}
+                count={3}
+                title={gt`Compare`}
+                state={steps[1]!}
+                detail={gt`Pick your Mac and scan its QR code. Pair only if both screens show the same six digits, then confirm here and on your Mac.`}
               />
-            ) : null}
-            {settingsFailed ? <SettingsNotice text={settingsFailure} failure /> : null}
-            <Text className="text-sm text-foreground-muted">
-              {gt`3. Select your Mac, then tap Scan Mac QR. Allow camera access to scan the code.`}
-            </Text>
-            <Text className="text-sm text-foreground-muted">
-              {gt`4. Confirm the digits match on both devices.`}
-            </Text>
+              <PairingStep
+                index={3}
+                count={3}
+                title={gt`Done`}
+                state={steps[2]!}
+                last
+                detail={gt`The Mac is saved on this device and shows on Home.`}
+              />
+            </View>
           </View>
         ) : scanAvailable ? (
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -139,7 +140,12 @@ class AppSharePairingActivity : ComponentActivity() {
           "compareCaption",
           "Pair only if both screens show the same six digits. Accept here and on your Mac.",
         ))
-        text(next.digits, 36).gravity = Gravity.CENTER
+        // Large, in two runs of three like the Mac's window; read one digit at a time.
+        text(groupedDigits(next.digits), 48).apply {
+          gravity = Gravity.CENTER
+          typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+          contentDescription = next.digits.toList().joinToString(", ")
+        }
         button(copy("codesMatch", "Codes Match")) { mounted?.session?.answer(next.attempt, true) }
         button(copy("dontMatch", "Don't Match")) { mounted?.session?.answer(next.attempt, false) }
       }
@@ -157,6 +163,10 @@ class AppSharePairingActivity : ComponentActivity() {
       mounted?.session?.close("not-presentable")
     }
   }
+
+  /** "123456" as "123 456"; any other length shows as it came. */
+  private fun groupedDigits(digits: String): String =
+    if (digits.length == 6) digits.substring(0, 3) + " " + digits.substring(3) else digits
 
   private fun copy(key: String, fallback: String): String = mounted?.copy(key, fallback) ?: fallback
 

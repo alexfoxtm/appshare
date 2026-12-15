@@ -297,6 +297,13 @@ final class HomePresentation: NSObject, ObservableObject {
 private struct HomeSheet: View {
     @ObservedObject var model: HomePresentation
 
+    /// "123456" as "123 456"; any other length shows as it came.
+    static func grouped(_ digits: [String]) -> String {
+        let all = digits.joined()
+        guard all.count == 6 else { return digits.joined(separator: " ") }
+        return String(all.prefix(3)) + " " + String(all.suffix(3))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -332,7 +339,12 @@ private struct HomeSheet: View {
                     case .checking: Text(model.text("compare"))
                     case .comparing(let id, let digits):
                         Text(model.text("compare")).font(.headline)
-                        Text(verbatim: digits.joined(separator: " ")).font(.largeTitle.monospacedDigit().bold())
+                        // Large, in two runs of three like the Mac's window, so the
+                        // person can compare at arm's length.
+                        Text(verbatim: HomeSheet.grouped(digits))
+                            .font(.system(size: 48, weight: .bold, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                            .frame(maxWidth: .infinity, alignment: .center)
                             .accessibilityLabel(digits.joined().map(String.init).joined(separator: ", "))
                         Button { model.answer(id, match: true) } label: {
                             Text(model.text("accept")).frame(maxWidth: .infinity, minHeight: 48)
