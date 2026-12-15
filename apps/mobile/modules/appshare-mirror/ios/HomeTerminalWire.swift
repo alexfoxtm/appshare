@@ -18,6 +18,59 @@ enum HomeTerminalLimits {
   static let maxJSONDepth = 32
 }
 
+/// FIFO for stalled Terminal input, kept pure so the offline probe can
+/// exercise the exact ordering and byte accounting the socket relies on.
+///
+/// The session used to `removeFirst()` a plain array on every write: each pop
+/// shifted every queued chunk, so draining many small entries behind a stalled
+/// connection cost O(n^2) on the main actor under the same 64 KiB cap. This
+/// keeps a head index instead and compacts the dead prefix only once it grows
+/// past a threshold, giving amortized O(1) pops while preserving FIFO order
+/// and exact byte counts.
+struct HomeTerminalPendingInput {
+  private var chunks: [Data] = []
+  private(set) var head = 0
+  private(set) var bytes = 0
+
+  /// The dead prefix compacts once it reaches this size and holds at least
+  /// half the storage, so a full stall of tiny chunks drains in amortized O(1)
+  /// per pop instead of shifting the array every time.
+  static let compactionThreshold = 64
+
+  var isEmpty: Bool { head >= chunks.count }
+  var count: Int { chunks.count - head }
+
+  mutating func append(_ chunk: Data) {
+    chunks.append(chunk)
+    bytes += chunk.count
+  }
+
+  mutating func popFirst() -> Data? {
+    guard head < chunks.count else { return nil }
+    let chunk = chunks[head]
+    head += 1
+    bytes -= chunk.count
+    compactIfNeeded()
+    return chunk
+  }
+
+  mutating func removeAll() {
+    chunks.removeAll(keepingCapacity: false)
+    head = 0
+    bytes = 0
+  }
+
+  private mutating func compactIfNeeded() {
+    if head >= chunks.count {
+      chunks.removeAll(keepingCapacity: false)
+      head = 0
+    } else if head >= Self.compactionThreshold, head * 2 >= chunks.count {
+      chunks.removeFirst(head)
+      head = 0
+    }
+  }
+}
+
 /// The PTY grid as the renderer and the session agree on it.
 struct HomeTerminalGrid: Equatable {
   let cols: Int

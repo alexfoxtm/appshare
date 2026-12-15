@@ -100,8 +100,7 @@ final class HomeTerminalSession {
   private var waitTimeout: Task<Void, Never>?
   private var openExpiry: Task<Void, Never>?
   private var writer: Task<Void, Never>?
-  private var pendingInput: [Data] = []
-  private var pendingInputBytes = 0
+  private var pendingInput = HomeTerminalPendingInput()
   private var pendingResize: HomeTerminalGrid?
   private var lastSentGrid: HomeTerminalGrid?
   private var inFlightResize: HomeTerminalGrid?
@@ -173,7 +172,7 @@ final class HomeTerminalSession {
     guard !finished, opened, attachment != nil, owner.isCurrent(epoch),
       isAttached(), UIApplication.shared.applicationState == .active, !data.isEmpty
     else { return }
-    guard pendingInputBytes + data.count <= HomeTerminalLimits.maxPendingInputBytes else {
+    guard pendingInput.bytes + data.count <= HomeTerminalLimits.maxPendingInputBytes else {
       end(.failed)
       return
     }
@@ -181,7 +180,6 @@ final class HomeTerminalSession {
     while !remaining.isEmpty {
       let chunk = Data(remaining.prefix(HomeTerminalLimits.maxChunkBytes))
       pendingInput.append(chunk)
-      pendingInputBytes += chunk.count
       remaining = remaining.dropFirst(chunk.count)
     }
     pumpWrites()
@@ -204,7 +202,6 @@ final class HomeTerminalSession {
     openExpiry?.cancel()
     openExpiry = nil
     pendingInput.removeAll()
-    pendingInputBytes = 0
     pendingResize = nil
     inFlightResize = nil
     let pendingWaiter = waiter
@@ -647,9 +644,7 @@ final class HomeTerminalSession {
     while !finished, opened, let link = link, let attachment = attachment {
       let frame: HomeTerminalFrame
       let resize: HomeTerminalGrid?
-      if !pendingInput.isEmpty {
-        let chunk = pendingInput.removeFirst()
-        pendingInputBytes -= chunk.count
+      if let chunk = pendingInput.popFirst() {
         frame = HomeTerminalFrame(id: attachment, command: .input(chunk))
         resize = nil
       } else if let next = pendingResize {
@@ -685,7 +680,6 @@ final class HomeTerminalSession {
     }
     if !opened {
       pendingInput.removeAll()
-      pendingInputBytes = 0
       pendingResize = nil
       inFlightResize = nil
     }
