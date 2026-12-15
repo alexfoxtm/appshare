@@ -613,12 +613,6 @@ final class AppModel {
             return SessionSummary(mode: .mirror, recipient: viewer,
                                   authority: coordinator.mirrorControlActive ? .controlling : .viewing)
         }
-        if coordinator.terminalConsentApprovalPending {
-            return SessionSummary(mode: .terminal, authority: .pending)
-        }
-        if let viewer = coordinator.terminalModeRecipientName {
-            return SessionSummary(mode: .terminal, recipient: viewer, authority: .terminalAccess)
-        }
         if let viewer = coordinator.virtualDesktopRecipientName {
             return SessionSummary(mode: .virtualDesktop, recipient: viewer,
                                   authority: coordinator.virtualDesktopControlActive ? .controlling : .viewing)
@@ -639,6 +633,12 @@ final class AppModel {
         }
         if coordinator.windowChoiceInProgress {
             return SessionSummary(mode: .choosing)
+        }
+        if coordinator.terminalSessions.contains(where: { $0.pending }) {
+            return SessionSummary(mode: .terminal, authority: .pending)
+        }
+        if let terminal = coordinator.terminalSessions.first {
+            return SessionSummary(mode: .terminal, recipient: terminal.recipientName, authority: .terminalAccess)
         }
         if coordinator.sharingOneWindow { return SessionSummary(mode: .finishing) }
         return nil

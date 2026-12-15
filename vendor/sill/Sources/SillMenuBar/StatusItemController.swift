@@ -272,13 +272,10 @@ enum MenuBuilder {
                     // the global shutdown (viewer-mode reset, terminal detach, screen
                     // sign-in end) that stopScopedShareAtMac performs.
                     let localCancel = chooserOpen && !sharing && !coordinator.screenSignInHandoffHeld
-                        && !coordinator.terminalConsentApprovalPending && coordinator.terminalModeRecipientName == nil
                     let title: String
                     let action: MenuEntry.Action
                     if sharing { title = "Stop Sharing"; action = .stopWindowShare }
                     else if coordinator.screenSignInHandoffHeld { title = "End Screen Sharing"; action = .stopWindowShare }
-                    else if coordinator.terminalConsentApprovalPending { title = "Stop Terminal Request"; action = .stopWindowShare }
-                    else if coordinator.terminalModeRecipientName != nil { title = "Stop Terminal"; action = .stopWindowShare }
                     else if localCancel { title = "Cancel Window Choice"; action = .cancelWindowChoice }
                     else if choosing { title = "Cancel Window Choice"; action = .stopWindowShare }
                     else { title = "Share One Window…"; action = .shareOneWindow }
@@ -287,13 +284,21 @@ enum MenuBuilder {
                 }
                 menu.insert(contentsOf: primary, at: 1)
                 var next = 1 + primary.count
-                // The Mac's visible authority over Mirror input: a separate item from Stop Sharing,
-                // which keeps the picture. It is read live at each open, so a grant and a withdrawal
-                // both show on the next open, and acting rebuilds immediately.
-                if let target = coordinator.mirrorStopTarget {
-                    menu.insert(MenuEntry(kind: .item, title: "Stop Control",
-                                          subtitle: "The display keeps sharing", attention: true,
-                                          action: .stopMirrorControl(target)), at: next)
+                // The Mac's visible authority over each independent session: Mirror's input
+                // control and every dedicated Terminal, separate items from Stop Sharing, which
+                // keeps the picture. Read live at each open, so a grant and a withdrawal both
+                // show on the next open, and acting rebuilds immediately.
+                for row in LiveIndependentSessions(coordinator: coordinator).rows {
+                    switch row {
+                    case let .mirror(mirror):
+                        menu.insert(MenuEntry(kind: .item, title: "Stop Control",
+                                              subtitle: "The display keeps sharing", attention: true,
+                                              action: .stopMirrorControl(mirror.target)), at: next)
+                    case let .terminal(terminal):
+                        menu.insert(MenuEntry(kind: .item, title: terminal.menuTitle,
+                                              subtitle: terminal.menuSubtitle, attention: terminal.pending,
+                                              action: .stopTerminal(terminal.target)), at: next)
+                    }
                     next += 1
                 }
                 let fileRows = outgoingEntries(coordinator.fileTransferStatus,
@@ -816,8 +821,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             model.relaunchDesktopMode(enabled)
         case let .stopTerminal(target):
             // The menu can stay open across a change: act only on the session the item showed.
-            guard model.coordinator?.terminalStopTarget == target else { refreshCommandsWhileOpen(); return }
-            model.coordinator?.stopTerminal(target)
+            guard let coordinator = model.coordinator,
+                  LiveIndependentSessions(coordinator: coordinator).stillLive(target) else {
+                refreshCommandsWhileOpen(); return
+            }
+            coordinator.stopTerminal(target)
             rebuild()
         case .stopWindowShare:
             guard let coordinator = model.coordinator,
@@ -826,7 +834,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 return
             }
             shareWindow?.close()
-            model.coordinator?.stopScopedShareAtMac()
+            coordinator.stopScopedShareAtMac(preservingTerminals: true)
         case .cancelWindowChoice:
             // Local only: closing the chooser cancels its own approval (ScopedShareWindow
             // windowWillClose/onDisappear), so no viewer-mode reset, terminal detach or
@@ -835,8 +843,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             shareWindow?.close()
             rebuild()
         case let .stopMirrorControl(target):
-            guard model.coordinator?.mirrorStopTarget == target else { refreshCommandsWhileOpen(); return }
-            model.coordinator?.stopMirrorControl(target)
+            // As for Terminal: the item's exact grant, never whatever holds the scope now.
+            guard let coordinator = model.coordinator,
+                  LiveIndependentSessions(coordinator: coordinator).stillLiveMirror(target) else {
+                refreshCommandsWhileOpen(); return
+            }
+            coordinator.stopMirrorControl(target)
             rebuild()
         case .stopMacTerminals:
             model.terminalEndProblem = false

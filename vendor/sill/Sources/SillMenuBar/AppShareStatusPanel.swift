@@ -11,10 +11,9 @@ struct AppShareStatusPanel: View {
         case waiting
         case ready
         case choosing
-        /// A dedicated Terminal request waits at this Mac: its button is Terminal's own, not the
-        /// window chooser's.
-        case terminalChoosing(StreamCoordinator.TerminalStopTarget)
-        case terminal(StreamCoordinator.TerminalStopTarget)
+        /// One or more dedicated Terminal sessions. Each is its own row with its own Stop, so
+        /// this summary never carries an ambiguous one.
+        case terminals
         case signedInRemotely
         case sharing
         /// A Virtual Desktop start that has claimed the display but not yet armed its capture:
@@ -35,8 +34,7 @@ struct AppShareStatusPanel: View {
             case .ready: .shareOneWindow
             case .localChoosing: .cancelWindowChoice
             case .choosing, .signedInRemotely, .sharing, .starting: .stopWindowShare
-            case let .terminalChoosing(target), let .terminal(target): .stopTerminal(target)
-            case .unavailable, .waiting, .finishing, .desktop: nil
+            case .unavailable, .waiting, .finishing, .desktop, .terminals: nil
             }
         }
 
@@ -44,8 +42,7 @@ struct AppShareStatusPanel: View {
             switch self {
             case .pair: "Pair Device…"
             case .choosing, .localChoosing: "Cancel Window Choice"
-            case .terminalChoosing: "Stop Terminal Request"
-            case .terminal: "Stop Terminal"
+            case .terminals: "Stop Terminal"
             case .signedInRemotely: "End Screen Sharing"
             case .sharing, .starting: "Stop Sharing"
             default: "Share Window…"
@@ -56,8 +53,7 @@ struct AppShareStatusPanel: View {
             switch self {
             case .pair: "appshare-menu-pair-device"
             case .choosing, .localChoosing: "appshare-menu-cancel-window-choice"
-            case .terminalChoosing: "appshare-menu-stop-terminal-request"
-            case .terminal: "appshare-menu-stop-terminal"
+            case .terminals: "appshare-menu-terminals"
             case .signedInRemotely: "appshare-menu-end-remote-sign-in"
             case .sharing, .starting: "appshare-menu-stop-sharing"
             default: "appshare-menu-share-window"
@@ -150,10 +146,9 @@ struct AppShareStatusPanel: View {
     var dismissIncoming: (UUID) -> Void = { _ in }
     var revealIncoming: (UUID) -> Void = { _ in }
     var dismissFileTransfer: (UUID) -> Void = { _ in }
-    /// A paired device holds the Mac's approved Mirror control right now.
-    var controlActive = false
-    /// The Mac's Stop Control: it ends input only; Stop Sharing stays independent.
-    var stopControl: () -> Void = {}
+    /// The sessions beside the share that each own their own Stop: every dedicated Terminal
+    /// and Mirror's input control, in one list so neither hides the other.
+    var sessions = LiveIndependentSessions()
 
     private var idleReadiness: Readiness? {
         session.access.checksCapture ? readiness : nil
@@ -192,19 +187,10 @@ struct AppShareStatusPanel: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // Independent of Stop Sharing: withdraws this device's mouse and keyboard while the
-            // display keeps streaming (StreamCoordinator.stopMirrorControl).
-            if controlActive {
-                HStack {
-                    Label("Control active", systemImage: "cursorarrow.click")
-                        .font(.callout)
-                    Spacer()
-                    Button("Stop Control", action: stopControl)
-                        .buttonStyle(CompactPanelAction(primary: false))
-                        .help("Stop this device’s mouse and keyboard access. The display keeps sharing.")
-                        .accessibilityIdentifier("appshare-menu-stop-control")
-                }
-            }
+            // Independent of Stop Sharing: Mirror's input control and every dedicated Terminal,
+            // one row each. A row's button carries the exact target it showed
+            // (StreamCoordinator.stopMirrorControl / stopTerminal).
+            independentSessionRows
             if fileTransfer.phase != .idle { fileTransferSection }
             incomingFileSection
             if !noticesOutsideReadiness.isEmpty { notices(noticesOutsideReadiness) }
@@ -340,6 +326,45 @@ struct AppShareStatusPanel: View {
                     .buttonStyle(CompactPanelAction(primary: false))
                     .disabled(fileTransfer.isActive)
                     .accessibilityIdentifier("appshare-menu-send-file")
+                }
+            }
+        }
+    }
+
+    /// Mirror's input control and every dedicated Terminal, one row each. Each button carries
+    /// the exact target of the row it was drawn from, never a name or the first session.
+    @ViewBuilder private var independentSessionRows: some View {
+        ForEach(Array(sessions.rows.enumerated()), id: \.offset) { index, row in
+            switch row {
+            case let .mirror(mirror):
+                HStack {
+                    Label("Control active", systemImage: "cursorarrow.click")
+                        .font(.callout)
+                    Spacer()
+                    Button("Stop Control") { perform(.stopMirrorControl(mirror.target)) }
+                        .buttonStyle(CompactPanelAction(primary: false))
+                        .help("Stop this device’s mouse and keyboard access. The display keeps sharing.")
+                        .accessibilityIdentifier("appshare-menu-stop-control")
+                }
+            case let .terminal(terminal):
+                HStack {
+                    Label(terminal.pending ? "Opening Terminal" : "Terminal", systemImage: "terminal")
+                        .font(.callout)
+                    if !terminal.pending {
+                        Text(terminal.recipient)
+                            .font(.callout)
+                            .foregroundStyle(AppShareAppearance.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: AppShareDesign.Space.sm)
+                    Button(terminal.pending ? "Stop Request" : "Stop") {
+                        perform(.stopTerminal(terminal.target))
+                    }
+                    .buttonStyle(CompactPanelAction(primary: false))
+                    .help(terminal.panelDetail)
+                    .accessibilityLabel(terminal.panelDetail)
+                    .accessibilityIdentifier("appshare-menu-stop-terminal-\(index)")
                 }
             }
         }
@@ -607,7 +632,7 @@ struct LiveAppShareStatusPanel: View {
             let recipients = (model.coordinator?.fileTransferRecipients ?? []).map { recipient in
                 StatusText.shortName(recipient.label.components(separatedBy: " · ").first ?? recipient.label)
             }
-            let stopTarget = model.coordinator?.mirrorStopTarget
+            let sessions = model.coordinator.map(LiveIndependentSessions.init(coordinator:)) ?? .init()
             AppShareStatusPanel(session: Self.session(for: model, chooserOpen: chooserIsShowing()),
                                 localDiscovery: model.synthetic ? nil : model.permissions.checklist.network,
                                 readiness: Self.readiness(for: model), attention: model.presentation.attention,
@@ -622,10 +647,7 @@ struct LiveAppShareStatusPanel: View {
                                 dismissIncoming: { model.coordinator?.dismissIncomingFile($0) },
                                 revealIncoming: { model.coordinator?.revealIncomingFile($0) },
                                 dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus($0) },
-                                controlActive: stopTarget != nil,
-                                stopControl: {
-                                    if let stopTarget { model.coordinator?.stopMirrorControl(stopTarget) }
-                                })
+                                sessions: sessions)
         }
     }
 
@@ -663,15 +685,6 @@ struct LiveAppShareStatusPanel: View {
                              : "\(StatusText.shortName(viewer)) can view this display.",
                          symbol: "display")
         }
-        if coordinator.terminalConsentApprovalPending, let target = coordinator.terminalStopTarget {
-            return .init(access: .terminalChoosing(target), title: "Opening Terminal",
-                         detail: "A paired device is opening Terminal on this Mac.",
-                         symbol: "terminal")
-        }
-        if let viewer = coordinator.terminalModeRecipientName, let target = coordinator.terminalStopTarget {
-            return .init(access: .terminal(target), title: "Terminal",
-                         detail: "\(StatusText.shortName(viewer)) selected Terminal.", symbol: "terminal")
-        }
         if coordinator.virtualDesktopActive {
             // A start claims the display before its capture is armed: Stop Sharing stays, but
             // only a live grant reads as sharing, in the header and the detail alike.
@@ -705,6 +718,25 @@ struct LiveAppShareStatusPanel: View {
         if coordinator.windowChoiceInProgress {
             return .init(access: .choosing, title: "Choosing an App", detail: "The viewer is selecting what to share.",
                          notice: coordinator.liveScopedWindowNote, symbol: "macwindow")
+        }
+        let terminals = coordinator.terminalSessions
+        if !terminals.isEmpty {
+            let pending = terminals.filter(\.pending).count
+            if pending == terminals.count {
+                return .init(access: .terminals, title: "Opening Terminal",
+                             detail: pending == 1
+                                 ? "A paired device is opening Terminal on this Mac."
+                                 : "\(pending) paired devices are opening Terminal on this Mac.",
+                             symbol: "terminal")
+            }
+            if terminals.count == 1, let only = terminals.first {
+                return .init(access: .terminals, title: "Terminal",
+                             detail: "\(StatusText.shortName(only.recipientName)) selected Terminal.",
+                             symbol: "terminal")
+            }
+            return .init(access: .terminals, title: "\(terminals.count) Terminals",
+                         detail: "Paired devices have Terminal sessions on this Mac.",
+                         symbol: "terminal")
         }
         if coordinator.sharingOneWindow {
             return .init(access: .finishing, title: "Finishing the Share…", symbol: "macwindow")

@@ -81,9 +81,9 @@ package final class StreamCoordinator {
     private var singleWindowChoices: [ObjectIdentifier: (selection: UUID, request: String,
                                                          recipient: ScopedRecipientChoice,
                                                          choices: [String: ScopedWindowChoice])] = [:]
-    /// The bounded watch of a dedicated Terminal request from its pending list through its grant to
-    /// the attachment open.
-    private var terminalConsentWatch: Task<Void, Never>?
+    /// The bounded watch of each dedicated Terminal request, by the connection that owns it: one
+    /// authenticated viewer's consent never holds or ends another's.
+    private var terminalConsentWatches: [ObjectIdentifier: Task<Void, Never>] = [:]
     /// The one pending Mirror control ask, consumed once from the viewer's offer.
     private struct MirrorControlPending {
         let recipient: ObjectIdentifier
@@ -516,31 +516,55 @@ package final class StreamCoordinator {
         fileprivate let selection: UUID
     }
 
-    package var terminalStopTarget: TerminalStopTarget? {
-        guard let id = viewerModeOwner, let selection = viewerModes[id]?.selected,
-              selection.mode == .terminal else { return nil }
-        return TerminalStopTarget(connection: id, selection: selection.id)
+    /// One dedicated Terminal on this Mac: the exact Stop target, the paired viewer it belongs to,
+    /// whether its grant is still being asked for, and whether it is open. Two paired phones are
+    /// two entries; a legacy Terminal elevation is one too.
+    package struct TerminalSession: Equatable {
+        package let target: TerminalStopTarget
+        package let recipientName: String
+        package let pending: Bool
+        package let active: Bool
     }
 
+    /// Every Terminal, one per authenticated viewer, a pending consent first. Each entry is its own
+    /// session: one viewer's Stop never acts on another's.
+    package var terminalSessions: [TerminalSession] {
+        viewerModes.compactMap { id, modes in
+            guard let selection = modes.selected, selection.mode == .terminal else { return nil }
+            let name = routes[id]?.pairedName
+                ?? status.snapshot.devices.first(where: { $0.id == id })?.name ?? "Paired device"
+            return TerminalSession(target: TerminalStopTarget(connection: id, selection: selection.id),
+                                   recipientName: name,
+                                   pending: selection.terminalRequest != nil && modes.activeMode == nil,
+                                   active: modes.activeMode == .terminal)
+        }.sorted {
+            if $0.pending != $1.pending { return $0.pending }
+            if $0.active != $1.active { return $0.active }
+            if $0.recipientName != $1.recipientName { return $0.recipientName < $1.recipientName }
+            return $0.target.selection.uuidString < $1.target.selection.uuidString
+        }
+    }
+
+    /// The first Terminal, for a menu still built for one: `terminalSessions` is the full list.
+    package var terminalStopTarget: TerminalStopTarget? { terminalSessions.first?.target }
+
+    /// Stops exactly the Terminal the menu showed, if that viewer's selection is still the one.
     package func stopTerminal(_ target: TerminalStopTarget) {
-        guard terminalStopTarget == target else { return }
-        let staysConnected = viewerModes[target.connection]?.selected?.terminalRequest == nil
+        guard let modes = viewerModes[target.connection], let selection = modes.selected,
+              selection.mode == .terminal, selection.id == target.selection else { return }
+        let staysConnected = selection.terminalRequest == nil
         resetViewerMode(target.connection)
         if staysConnected { republishPickers() }
     }
 
-    package var terminalConsentApprovalPending: Bool {
-        guard let id = viewerModeOwner, let session = viewerModes[id] else { return false }
-        return session.selected?.terminalRequest != nil && session.activeMode == nil
-    }
+    package var terminalConsentApprovalPending: Bool { terminalSessions.contains(where: \.pending) }
+
     package var mirrorRecipientName: String? {
         guard let mirror = mirrorCapture, publication.grant?.generation == mirror.generation else { return nil }
         return routes[mirror.recipient]?.pairedName
     }
-    package var terminalModeRecipientName: String? {
-        guard let id = viewerModeOwner, viewerModes[id]?.activeMode == .terminal else { return nil }
-        return routes[id]?.pairedName
-    }
+
+    package var terminalModeRecipientName: String? { terminalSessions.first(where: \.active)?.recipientName }
     /// The live share's note with the exact owner that set it. The menu and panel read it only
     /// while that owner is live, so a later share or an unrelated Virtual Desktop never inherits it.
     package private(set) var scopedWindowNoteRecord: LiveShareNote?
@@ -6985,10 +7009,15 @@ package final class StreamCoordinator {
     }
 
     /// A consent link that cannot be served now is closed, never handed the general list: its only
-    /// possible content is the dedicated Terminal state. Another owner's flow is untouched.
+    /// possible content is the dedicated Terminal state. Only this viewer's link, watch and PTY end,
+    /// and a selected one ends exactly once, in `resetViewerMode`.
     private func closeTerminalConsentLink(_ id: ObjectIdentifier) {
         guard let modes = viewerModes[id], modes.supportsTerminalConsent else { return }
-        if viewerModeOwner == id { resetViewerMode(id) } else { modes.reset() }
+        if modes.selected?.terminalRequest != nil {
+            resetViewerMode(id)
+            return
+        }
+        modes.reset()
         macTerminal.disconnect(id)
         connections[id]?.cancel()
     }
@@ -9044,10 +9073,17 @@ extension StreamCoordinator {
 
     /// Stop at the Mac: the share, and every device's sheet, offer, pick in flight, handoff and manual grant under
     /// way, also before anything streams.
-    package func stopScopedShareAtMac(processExiting: Bool = false, sleeping: Bool = false) {
-        resetViewerModes()
+    package func stopScopedShareAtMac(processExiting: Bool = false, sleeping: Bool = false,
+                                      preservingTerminals: Bool = false) {
+        if preservingTerminals && !sleeping && !processExiting {
+            for (id, modes) in viewerModes where !modes.supportsTerminalConsent && modes.selected?.mode != .terminal {
+                resetViewerMode(id)
+            }
+        } else {
+            resetViewerModes()
+            detachMacTerminals(reason: .paused)
+        }
         stopVirtualDesktop(reason: processExiting ? .quit : .stopped)
-        detachMacTerminals(reason: .paused)
         cancelBackgroundHold()
         screenSignInStopAll()
         closeScopedLockedRecipient()
@@ -10026,12 +10062,20 @@ extension StreamCoordinator {
         }
     }
 
-    package func stopMacTerminals(completed: @escaping @MainActor (Bool) -> Void) {
-        // A consent link's grant is retired with the session it authorized: no open survives a Stop.
-        for id in Array(viewerModes.keys) where viewerModes[id]?.supportsTerminalConsent == true {
-            resetViewerMode(id)
+    private func retireTerminalRequests() {
+        for (id, modes) in viewerModes {
+            if modes.supportsTerminalConsent || modes.selected?.mode == .terminal {
+                resetViewerMode(id)
+            } else {
+                modes.withdrawLegacyTerminalOffer()
+            }
         }
+    }
+
+    package func stopMacTerminals(completed: @escaping @MainActor (Bool) -> Void) {
+        retireTerminalRequests()
         endMacTerminals(reason: .exited, completed: completed)
+        republishPickers()
     }
 
     /// Settings can be used before the identity and host coordinator finish starting.
@@ -10046,9 +10090,7 @@ extension StreamCoordinator {
 
     package func setMacTerminalAllowed(_ enabled: Bool, completed: @escaping @MainActor (Bool) -> Void = { _ in }) {
         allowsMacTerminal = enabled && scopedWindowMode
-        if !allowsMacTerminal, let owner = viewerModeOwner, viewerModes[owner]?.selected?.mode == .terminal {
-            resetViewerMode(owner)
-        }
+        if !allowsMacTerminal { retireTerminalRequests() }
         if allowsMacTerminal { completed(true) }
         else { endMacTerminals(reason: .unavailable, completed: completed) }
         republishPickers()
@@ -10092,7 +10134,7 @@ extension StreamCoordinator {
 
     /// The one completion of a dedicated Terminal open: matched to its connection, original
     /// selection and attachment, so a failure, send failure or real PTY exit clears the grant,
-    /// releases the shared viewer slot and closes the link exactly once.
+    /// closes the matching link and leaves other viewers connected.
     private func terminalSessionFinished(_ connection: NWConnection, attachment: UUID) {
         let id = ObjectIdentifier(connection)
         guard let modes = viewerModes[id], modes.supportsTerminalConsent,
@@ -10106,20 +10148,16 @@ extension StreamCoordinator {
         if !reading.locked, let modes = viewerModes[id], let connection = connections[id],
            modes.isDedicated || (modes.selected == nil
                && ((modes.supportsSingleWindow && (modes.isSingleWindowV2 ? canRequestSingleWindowV2 : canRequestSingleWindow))
-                   || (modes.supportsTerminalConsent && canRequestTerminalConsent))) {
+                   || modes.supportsTerminalConsent)) {
             let offered = offeredViewerModes(to: connection)
             let narrowed: [ViewerMode]
             if modes.isDedicated {
                 // One dedicated flow only: nothing else is ever offered on this socket.
                 if modes.supportsTerminalConsent { narrowed = offered.contains(.terminal) ? [.terminal] : [] }
                 else { narrowed = offered.contains(.windows) ? [.windows] : [] }
-            } else if modes.supportsTerminalConsent {
-                // No Terminal state without the grant path, and never a bare Terminal mode.
-                narrowed = canRequestTerminalConsent ? offered : []
             } else { narrowed = offered }
             let state = modes.offer(narrowed, at: lock.revision,
-                                    allowSingleWindow: modes.isSingleWindowV2 ? canRequestSingleWindowV2 : canRequestSingleWindow,
-                                    allowTerminalConsent: canRequestTerminalConsent)
+                                    allowSingleWindow: modes.isSingleWindowV2 ? canRequestSingleWindowV2 : canRequestSingleWindow)
             if let narrow = HostViewerModeSession.terminalConsentList(state, macName: macName,
                                                                       launchID: launchID) { return narrow }
             if let narrow = HostViewerModeSession.singleWindowList(state, macName: macName, launchID: launchID,
@@ -10183,13 +10221,8 @@ extension StreamCoordinator {
                                          fieldTap: controlScope != nil && mirrorFieldTaps(id, connection)
                                              ? ScopedFieldTap.mirrorGeneration : nil)
             }
-            // A consent link never advertises a bare Terminal mode: without the grant path it
-            // offers nothing, not even the legacy Terminal activation.
-            let generalOffered = session.supportsTerminalConsent && !canRequestTerminalConsent
-                ? [] : offeredViewerModes(to: connection)
-            list.viewerModes = session.offer(generalOffered, at: lock.revision,
-                                             mirror: mirror, allowSingleWindow: false,
-                                             allowTerminalConsent: canRequestTerminalConsent)
+            list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision,
+                                             mirror: mirror, allowSingleWindow: false)
             if let mirror {
                 list.active = .desktop
                 if mirror.controlScope != nil { list.keyRepeat = KeyRepeat.generation }
@@ -10299,7 +10332,7 @@ extension StreamCoordinator {
         let snapshot = lockGate.snapshot
         var list = scopedList(share: share, for: id, at: snapshot)
         // A consent link only ever carries its dedicated Terminal list: an ineligible, stale or
-        // unavailable one (switch off, another owner, no prompt) is closed here, never published
+        // unavailable one (switch off or pairing withdrawn) is closed here, never published
         // as a general list.
         if viewerModes[id]?.supportsTerminalConsent == true, list.viewerModes?.terminalConsent == nil {
             closeTerminalConsentLink(id)
@@ -12494,19 +12527,22 @@ extension StreamCoordinator {
               let route = routes[id], route.encrypted,
               !route.origin.awayFromLocalNetwork || (route.admitsNewViewerProfile && viewerModes[id] != nil),
               sessionPaired(id),
-              currentMacTerminalPairing(for: id) != nil, windowPickerPolicy != nil,
-              viewerModeOwner == nil || viewerModeOwner == id,
-              scopedShare == nil || scopedShare?.connection === connection,
-              virtualDesktopGrant == nil, virtualDesktopAttempt == nil, manualGrantsInFlight == 0,
-              !screenSignInHandoffHeld, !pickerBroker.inProgress || viewerModeOwner == id else { return [] }
+              currentMacTerminalPairing(for: id) != nil, windowPickerPolicy != nil else { return [] }
         let offersTerminal = offersMacTerminal(to: id, connection)
         // The consent link is Terminal and nothing else, from its first list on, at this Mac's own
         // Home door or on its verified Tailscale ingress: a generic remote session from a LAN
-        // address is not local.
+        // address is not local. It holds no picture, picker or shared capture slot, so another
+        // viewer's Mirror, window share or pick never gates it: each authenticated viewer's
+        // Terminal is admitted on its own.
         if viewerModes[id]?.supportsTerminalConsent == true {
             guard route.admitsNewViewerProfile else { return [] }
             return offersTerminal ? [.terminal] : []
         }
+        // Visual modes keep their one owner and their one shared capture: a second viewer waits.
+        guard viewerModeOwner == nil || viewerModeOwner == id,
+              scopedShare == nil || scopedShare?.connection === connection,
+              virtualDesktopGrant == nil, virtualDesktopAttempt == nil, manualGrantsInFlight == 0,
+              !screenSignInHandoffHeld, !pickerBroker.inProgress || viewerModeOwner == id else { return [] }
         if route.tailscaleIngress != nil {
             // Only the exact marked Mirror control + single window profile runs here: never the
             // legacy Terminal, a bare picker, or a later profile this predicate has not named.
@@ -12523,6 +12559,16 @@ extension StreamCoordinator {
         let single = modes.selected?.singleRequest != nil
         let terminal = modes.selected?.terminalRequest != nil
         modes.reset(note: note)
+        if terminal {
+            // A dedicated Terminal is this viewer's own link: its watch, PTY attachment and socket
+            // end here, and no other viewer's Terminal or visual session is touched.
+            terminalConsentWatches[id]?.cancel()
+            terminalConsentWatches[id] = nil
+            if viewerModeOwner == id { viewerModeOwner = nil }
+            macTerminal.disconnect(id)
+            connections[id]?.cancel()
+            return
+        }
         guard viewerModeOwner == id else { return }
         viewerModeOwner = nil
         if single {
@@ -12539,13 +12585,6 @@ extension StreamCoordinator {
             let dismiss = dismissSingleWindow
             dismissSingleWindow = nil
             dismiss?()
-            return
-        }
-        if terminal {
-            terminalConsentWatch?.cancel()
-            terminalConsentWatch = nil
-            macTerminal.disconnect(id)
-            connections[id]?.cancel()
             return
         }
         stopMirror(for: id)
@@ -12611,13 +12650,6 @@ extension StreamCoordinator {
         return false
     }
 
-    /// A Terminal request needs the link free of another chooser or grant. The master Terminal
-    /// switch and the paired route are judged again in `offeredViewerModes`.
-    private var canRequestTerminalConsent: Bool {
-        viewerModeOwner == nil && !sharingOneWindow
-            && !pickerBroker.inProgress && backgroundHold == nil && pickTasks.isEmpty
-    }
-
     private func awaitSingleWindow(_ selection: HostViewerModeSession.Selection, for recipient: ScopedRecipientChoice,
                                    session: HostViewerModeSession, lock: LockGate.Snapshot,
                                    foreground: @escaping @Sendable () -> Bool) {
@@ -12672,26 +12704,27 @@ extension StreamCoordinator {
     /// the grant be made. The fixed 60 s deadline, the pairing (fingerprint and pairedAt), the local
     /// route, the selection, the foreground, the lock revision and the Terminal epoch are rechecked at
     /// approval and again at I/O. Stop, cancellation, timeout or a lost recheck closes the link.
+    /// Nothing here is a shared visual slot: no viewer-mode owner, and no picker epoch, so another
+    /// viewer starting Mirror or a window share never invalidates this consent.
     private func awaitTerminalConsent(_ selection: HostViewerModeSession.Selection, for recipient: ScopedRecipientChoice,
                                       session: HostViewerModeSession, lock: LockGate.Snapshot,
                                       foreground: @escaping @Sendable () -> Bool) {
         let id = recipient.id
         let pairing = macTerminalPairings[id]
         let epoch = macTerminalEpoch.withLock { $0 }
-        let pickerEpoch = grantEpoch
         let current = { [weak self] in
             guard let self else { return false }
             return self.viewerModes[id] === session && session.selected == selection
-                && self.viewerModeOwner == id && foreground() && self.lockGate.snapshot == lock
+                && foreground() && self.lockGate.snapshot == lock
                 && self.routes[id]?.admitsNewViewerProfile == true
                 && self.macTerminalPairings[id] == pairing && self.macTerminalEpoch.withLock({ $0 }) == epoch
-                && self.grantEpoch == pickerEpoch && self.scopedRecipientIsCurrent(recipient)
+                && self.scopedRecipientIsCurrent(recipient)
                 && self.offeredViewerModes(to: recipient.connection) == [.terminal]
                 && session.terminalHandoffLive
         }
         publishPicker(id)
-        terminalConsentWatch?.cancel()
-        terminalConsentWatch = Task { @MainActor [weak self] in
+        terminalConsentWatches[id]?.cancel()
+        terminalConsentWatches[id] = Task { @MainActor [weak self] in
             var granted = false
             while !Task.isCancelled, let self, session.selected == selection {
                 guard current() else { self.resetViewerMode(id); return }
@@ -12967,14 +13000,15 @@ extension StreamCoordinator {
                 return
             }
             guard request.mode == .terminal, request.terminalConsent == ViewerTerminalConsent.version,
-                  offered.contains(.terminal), canRequestTerminalConsent,
+                  offered.contains(.terminal),
                   let recipient = scopedRecipients.first(where: { $0.connection === connection }),
                   let next = session.begin(request, at: lock.revision) else {
                 // One offer, one exact request: a stale, mixed or ineligible one closes the link.
                 closeTerminalConsentLink(id)
                 return
             }
-            viewerModeOwner = id
+            // No viewer-mode owner: each authenticated viewer's Terminal runs beside the others
+            // and beside any visual owner, on its own link and its own consent watch.
             awaitTerminalConsent(next, for: recipient, session: session, lock: lock, foreground: foreground)
             return
         }

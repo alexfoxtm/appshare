@@ -564,6 +564,12 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    // A legacy offer can include Mirror and Terminal together. Removing only Terminal
+    // preserves the live picture and ensures a later Terminal offer gets a fresh generation.
+    func withdrawLegacyTerminalOffer() {
+        lock.withLock { offered.removeAll { $0 == .terminal } }
+    }
+
     func rejected(_ request: ViewerModeRequest) {
         lock.withLock {
             guard !dedicated else { return }

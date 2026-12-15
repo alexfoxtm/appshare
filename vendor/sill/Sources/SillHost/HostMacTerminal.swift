@@ -101,7 +101,11 @@ final class HostMacTerminal {
     private let accessHint: (MacTerminal.AccessHint) -> Void
     private var keeperCount = 0
     private var keeperStatusTask: Task<Void, Never>?
+    /// Serializes the capacity check with the open it guards. A second device waits for the
+    /// current opener instead of being refused, and the wait is bounded to the session cap.
     private var openingShell = false
+    private var waitingShellOpens: [CheckedContinuation<Void, Never>] = []
+    private static let maxWaitingShellOpens = 3
     private var sessions: [SessionKey: Session] = [:]
     private var attachments: [ObjectIdentifier: Session] = [:]
 
@@ -133,6 +137,17 @@ final class HostMacTerminal {
         }
         switch frame.command {
         case let .open(columns, rows):
+            guard await beginOpening() else {
+                server.sendMacTerminalEnded(.busy, id: frame.id, to: connection)
+                finished(connection, frame.id)
+                return
+            }
+            defer { endOpening() }
+            guard live(), allowed() else {
+                finished(connection, frame.id)
+                return
+            }
+            // A preceding open may have installed this pairing's shell while we waited.
             reapExpired()
             let legacy = resumableOwner.flatMap { pairing in
                 sessions.values.first {
@@ -141,14 +156,7 @@ final class HostMacTerminal {
                 }
             }
             if legacy == nil {
-                guard !openingShell else {
-                    server.sendMacTerminalEnded(.busy, id: frame.id, to: connection)
-                    finished(connection, frame.id)
-                    return
-                }
-                openingShell = true
                 let countIsKnown = await checkCapacity(live: live)
-                openingShell = false
                 guard live(), allowed() else {
                     finished(connection, frame.id)
                     return
@@ -214,6 +222,23 @@ final class HostMacTerminal {
         }
     }
 
+    /// Takes the open turn. A bounded wait turns a flood into refusals instead of growth.
+    private func beginOpening() async -> Bool {
+        if !openingShell {
+            openingShell = true
+            return true
+        }
+        guard waitingShellOpens.count < Self.maxWaitingShellOpens else { return false }
+        await withCheckedContinuation { waitingShellOpens.append($0) }
+        return true
+    }
+
+    /// Hands the turn straight to the next waiter, so no other open can slip in between.
+    private func endOpening() {
+        if waitingShellOpens.isEmpty { openingShell = false }
+        else { waitingShellOpens.removeFirst().resume() }
+    }
+
     private func checkCapacity(live: @escaping @Sendable () -> Bool) async -> Bool {
         guard let keeper else { return !requiresKeeper || MacTerminalKeeperClient.isAbsent() }
         guard let receipt = await keeper.request(.init(operation: .status), live: live),
@@ -226,6 +251,14 @@ final class HostMacTerminal {
                             key: SessionKey, pairing: ResumeOwner, start: Bool, id: UUID, to connection: NWConnection,
                             grid: [Int], live: @escaping @Sendable () -> Bool, allowed: @escaping () -> Bool) async {
         let route = ObjectIdentifier(connection)
+        guard await beginOpening() else {
+            server.sendMacTerminalEnded(.busy, id: id, to: connection)
+            return
+        }
+        defer { endOpening() }
+        guard live(), allowed() else { return }
+        // Checked under the turn: another open from this connection may have installed its
+        // attachment while this one waited.
         if let attached = attachments[route] {
             if attached.attachment?.stillLive() != true || attached.attachment?.allowed() != true {
                 disconnect(route)
@@ -235,12 +268,6 @@ final class HostMacTerminal {
                 return
             }
         }
-        guard !openingShell else {
-            server.sendMacTerminalEnded(.busy, id: id, to: connection)
-            return
-        }
-        openingShell = true
-        defer { openingShell = false }
         if start {
             let countIsKnown = await checkCapacity(live: live)
             guard live(), allowed() else { return }
