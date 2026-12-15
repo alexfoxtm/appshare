@@ -29,7 +29,11 @@ export function SettingsSection(props: ComponentProps<typeof ListSection>) {
       ) : null}
       <View>{props.children}</View>
       {props.footer ? (
-        <Text textRole="footnote" className="px-2 text-foreground-muted">
+        <Text
+          accessibilityLiveRegion={props.footerAccessibilityLiveRegion}
+          textRole="footnote"
+          className="px-2 text-foreground-muted"
+        >
           {props.footer}
         </Text>
       ) : null}
