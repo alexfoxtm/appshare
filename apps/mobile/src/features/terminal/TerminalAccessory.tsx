@@ -112,6 +112,22 @@ export function TerminalAccessory({
   readonly keyLabel?: (key: TerminalToolbarAction["key"]) => string | undefined;
 }) {
   const gt = useGT();
+  // Punctuation keys show only the glyph, so a screen reader may skip them
+  // depending on the reader's punctuation preference; name them instead.
+  const punctuationKeyLabel = (key: TerminalToolbarAction["key"]): string | undefined => {
+    switch (key) {
+      case "tilde":
+        return gt`Tilde key`;
+      case "pipe":
+        return gt`Pipe key`;
+      case "slash":
+        return gt`Slash key`;
+      case "dash":
+        return gt`Dash key`;
+      default:
+        return undefined;
+    }
+  };
   const terminalToolbarActions = useMemo<ReadonlyArray<TerminalToolbarAction>>(() => {
     const modifierActions: ReadonlyArray<TerminalToolbarAction> =
       hostPlatform === "mac"
@@ -173,7 +189,7 @@ export function TerminalAccessory({
               return (
                 <ComposerToolbarButton
                   key={action.key}
-                  accessibilityLabel={keyLabel?.(action.key)}
+                  accessibilityLabel={keyLabel?.(action.key) ?? punctuationKeyLabel(action.key)}
                   active={active}
                   label={action.label}
                   maxWidth={120}
