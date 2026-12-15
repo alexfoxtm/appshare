@@ -109,6 +109,30 @@ enum HomeTerminalResize: Equatable {
   }
 }
 
+/// The writer's interleave bound, kept pure so the offline probe can prove
+/// the exact scheduling the socket relies on. The iOS writer stages input
+/// chunks in a FIFO and holds at most one latest-wins resize; serving input
+/// strictly first lets sustained input (or VT replies re-fed as input)
+/// starve a pending resize and leave the Mac on obsolete dimensions. After
+/// this many consecutive input frames the writer serves one pending resize
+/// before resuming input. Input chunks keep their FIFO order throughout;
+/// only the resize slots between them.
+enum HomeTerminalWriteInterleave {
+  /// At most this many input frames precede one resize frame. It fits inside
+  /// a full input FIFO (64 KiB / 4 KiB = 16 chunks), so even a stalled drain
+  /// reaches the resize without waiting out the queue.
+  static let maxInputsBeforeResize = 8
+
+  /// Whether the writer serves the pending resize next. With no input queued
+  /// the resize goes immediately; with input queued it goes once the bound
+  /// is reached, so a continuously refilled FIFO still yields every bound frames.
+  static func servesResize(hasInput: Bool, hasResize: Bool, inputsSinceResize: Int) -> Bool {
+    guard hasResize else { return false }
+    guard hasInput else { return true }
+    return inputsSinceResize >= maxInputsBeforeResize
+  }
+}
+
 /// The delivery policy of one link, kept pure so the offline probe can exercise
 /// the exact decision the socket makes. A dedicated Terminal link delivers its
 /// catalog, a goodbye and bounded kind 210 frames, and nothing else. An ordinary
