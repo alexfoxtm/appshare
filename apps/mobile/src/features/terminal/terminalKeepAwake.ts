@@ -17,18 +17,22 @@ const expoDriver: KeepAwakeDriver = {
   deactivate: (tag) => deactivateKeepAwake(tag),
 };
 
-// Backoff for a release that rejected with no holder left to drive another
-// transition. Bounded: after these attempts the flag waits for the next hold.
-const RELEASE_RETRY_DELAYS_MS = [0, 250, 1000] as const;
+// Backoff for a native transition that rejected. Bounded: after these
+// attempts the flag waits for the next hold or release to drive it.
+const RETRY_DELAYS_MS = [0, 250, 1000] as const;
 
 // Exact tag ownership: serialized transitions, first hold activates, last
 // release deactivates. A non-holder can never clear another flag. A rejected
-// release stays pending and reconciles on the next transition or retry timer.
+// activation or release stays pending and reconciles on the next transition
+// or retry timer.
 export class TerminalKeepAwake {
   private holders = 0;
+  private acquirePending = false;
   private releasePending = false;
-  private retryAttempt = 0;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private acquireRetryAttempt = 0;
+  private releaseRetryAttempt = 0;
+  private acquireRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private releaseRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private transition: Promise<void> = Promise.resolve();
 
   constructor(
@@ -51,8 +55,19 @@ export class TerminalKeepAwake {
 
   private async acquire(): Promise<void> {
     this.cancelReleaseRetry();
+    this.cancelAcquireRetry();
+    this.acquireRetryAttempt = 0;
     if (this.releasePending) await this.retryRelease();
-    await this.driver.activate(this.tag);
+    try {
+      await this.driver.activate(this.tag);
+      this.settleAcquire();
+    } catch (error) {
+      // Holders remain, so this flag is the only memory that screen-on is
+      // still wanted; retry until the bound or a successful activation.
+      this.acquirePending = true;
+      this.scheduleAcquireRetry();
+      throw error;
+    }
   }
 
   private async release(): Promise<void> {
@@ -68,6 +83,18 @@ export class TerminalKeepAwake {
     }
   }
 
+  // One attempt per trigger: a failure re-arms the next bounded timer, so an
+  // active Terminal reconciles after a rejected activation without a new hold.
+  private async retryAcquire(): Promise<void> {
+    if (!this.acquirePending || this.holders === 0) return;
+    try {
+      await this.driver.activate(this.tag);
+      this.settleAcquire();
+    } catch {
+      this.scheduleAcquireRetry();
+    }
+  }
+
   // One attempt per trigger: a failure re-arms the next bounded timer, so a
   // final release still reconciles after unmount without any new transition.
   private async retryRelease(): Promise<void> {
@@ -80,27 +107,54 @@ export class TerminalKeepAwake {
     }
   }
 
+  private scheduleAcquireRetry(): void {
+    if (this.acquireRetryTimer !== null || this.acquireRetryAttempt >= RETRY_DELAYS_MS.length) {
+      return;
+    }
+    const delay = RETRY_DELAYS_MS[this.acquireRetryAttempt] ?? 0;
+    this.acquireRetryAttempt += 1;
+    this.acquireRetryTimer = setTimeout(() => {
+      this.acquireRetryTimer = null;
+      if (this.holders === 0) return; // the release owns the flag again
+      this.enqueue(() => this.retryAcquire());
+    }, delay);
+  }
+
   private scheduleReleaseRetry(): void {
-    if (this.retryTimer !== null || this.retryAttempt >= RELEASE_RETRY_DELAYS_MS.length) return;
-    const delay = RELEASE_RETRY_DELAYS_MS[this.retryAttempt] ?? 0;
-    this.retryAttempt += 1;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
+    if (this.releaseRetryTimer !== null || this.releaseRetryAttempt >= RETRY_DELAYS_MS.length) {
+      return;
+    }
+    const delay = RETRY_DELAYS_MS[this.releaseRetryAttempt] ?? 0;
+    this.releaseRetryAttempt += 1;
+    this.releaseRetryTimer = setTimeout(() => {
+      this.releaseRetryTimer = null;
       if (this.holders > 0) return; // the next release owns the flag again
       this.enqueue(() => this.retryRelease());
     }, delay);
   }
 
+  private settleAcquire(): void {
+    this.acquirePending = false;
+    this.acquireRetryAttempt = 0;
+    this.cancelAcquireRetry();
+  }
+
   private settleRelease(): void {
     this.releasePending = false;
-    this.retryAttempt = 0;
+    this.releaseRetryAttempt = 0;
     this.cancelReleaseRetry();
   }
 
+  private cancelAcquireRetry(): void {
+    if (this.acquireRetryTimer === null) return;
+    clearTimeout(this.acquireRetryTimer);
+    this.acquireRetryTimer = null;
+  }
+
   private cancelReleaseRetry(): void {
-    if (this.retryTimer === null) return;
-    clearTimeout(this.retryTimer);
-    this.retryTimer = null;
+    if (this.releaseRetryTimer === null) return;
+    clearTimeout(this.releaseRetryTimer);
+    this.releaseRetryTimer = null;
   }
 
   private enqueue(step: () => Promise<void>): void {

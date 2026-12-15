@@ -199,6 +199,103 @@ it("stops retrying a failed release after the bounded attempts", async () => {
   }
 });
 
+it("retries a failed activation on the bounded timer while holders remain", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("native activation failed"))
+      .mockRejectedValueOnce(new Error("activation retry failed"))
+      .mockResolvedValue(undefined);
+    const deactivate = vi.fn(async (_tag: string) => {});
+    const controller = new TerminalKeepAwake({ activate, deactivate });
+
+    const first = controller.hold();
+    const second = controller.hold();
+    await settle();
+    expect(activate).toHaveBeenCalledTimes(1);
+
+    // A second holder never re-runs the first activation, so only the retry
+    // chain can recover the missing screen-on while holders stay positive.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(activate).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(activate).toHaveBeenCalledTimes(3);
+
+    // The successful retry ends the chain with both holders still active.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(activate).toHaveBeenCalledTimes(3);
+    second();
+    await settle();
+    expect(deactivate).not.toHaveBeenCalled();
+    first();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops retrying a failed activation after the bound and resets on the next hold", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValue(new Error("still failing"));
+    const deactivate = vi.fn(async (_tag: string) => {});
+    const controller = new TerminalKeepAwake({ activate, deactivate });
+
+    const release = controller.hold();
+    await settle();
+    expect(activate).toHaveBeenCalledTimes(1);
+
+    // The hold plus three bounded timer attempts, then silence.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(activate).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(activate).toHaveBeenCalledTimes(4);
+
+    // A new hold cycle gets a fresh budget instead of inheriting the spent one.
+    activate.mockResolvedValue(undefined);
+    release();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
+    const next = controller.hold();
+    await settle();
+    expect(activate).toHaveBeenCalledTimes(5);
+    next();
+    await settle();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never reactivates after the last holder released while activation was pending", async () => {
+  vi.useFakeTimers();
+  try {
+    const activate = vi
+      .fn<(tag: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("activation failed"))
+      .mockResolvedValue(undefined);
+    const deactivate = vi.fn(async (_tag: string) => {});
+    const controller = new TerminalKeepAwake({ activate, deactivate });
+
+    const release = controller.hold();
+    await settle();
+    expect(activate).toHaveBeenCalledTimes(1);
+    release();
+    await settle();
+    expect(deactivate).toHaveBeenCalledTimes(1);
+
+    // The armed activation retry must not turn screen-on back on with no holder.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(deactivate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("releases when the app is backgrounded or locked and re-acquires on return", async () => {
   reset();
   const root = createRoot(container());
