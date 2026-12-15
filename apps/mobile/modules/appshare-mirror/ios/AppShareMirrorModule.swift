@@ -501,6 +501,27 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // The generation-aware form the JS toolbar uses when it is present: a key
+    // from an ended or replaced input episode is refused, never delivered
+    // across a resume.
+    AsyncFunction("sendHomeTerminalKeyForPresentation") {
+      (owner: String, sequence: Double, key: String, generation: Double, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(
+          HomeTerminalView.sendKey(
+            owner: owner, sequence: sequence, key: key, generation: generation))
+      }
+    }
+
+    // Read-only reconciliation when RN focus and native view events arrive in
+    // a different order. Never opens or resumes an attachment.
+    AsyncFunction("currentHomeTerminalInputPresentation") {
+      (owner: String, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(HomeTerminalView.inputPresentation(owner: owner))
+      }
+    }
+
     // A second named view on this module: the Terminal is its own connection
     // and never shares the Mirror picture, window or input paths.
     View(HomeTerminalView.self) {

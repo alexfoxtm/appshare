@@ -100,6 +100,9 @@ final class HomeTerminalSession {
   private var waitTimeout: Task<Void, Never>?
   private var openExpiry: Task<Void, Never>?
   private var writer: Task<Void, Never>?
+  // User input is fenced by a generation: every suspend and resume is a new
+  // episode, so a chunk still queued in the link can never commit after resume.
+  private var inputFence = HomeTerminalInputFence()
   private var pendingInput = HomeTerminalPendingInput()
   private var pendingResize: HomeTerminalGrid?
   private var lastSentGrid: HomeTerminalGrid?
@@ -169,7 +172,8 @@ final class HomeTerminalSession {
 
   /// Native keyboard and VT replies only. Nothing here reaches JavaScript.
   func sendInput(_ data: Data) {
-    guard !finished, opened, attachment != nil, owner.isCurrent(epoch),
+    let input = inputFence.snapshot()
+    guard !finished, opened, input.active, attachment != nil, owner.isCurrent(epoch),
       isAttached(), UIApplication.shared.applicationState == .active, !data.isEmpty
     else { return }
     guard pendingInput.bytes + data.count <= HomeTerminalLimits.maxPendingInputBytes else {
@@ -183,6 +187,44 @@ final class HomeTerminalSession {
       remaining = remaining.dropFirst(chunk.count)
     }
     pumpWrites()
+  }
+
+  /// Stops input for a short foreground loss. Queued user input is dropped,
+  /// never replayed after resume; output stays live under the cover.
+  func suspendInput() {
+    inputFence.setActive(false)
+    pendingInput.removeAll()
+  }
+
+  /// Re-enables input only for the exact kept attachment, still current. The
+  /// resume is a new generation: nothing authorized before it can authorize
+  /// input now.
+  func resumeInput() -> Bool {
+    guard !finished, opened, attachment != nil, owner.isCurrent(epoch), isAttached(),
+      UIApplication.shared.applicationState == .active
+    else { return false }
+    inputFence.setActive(true)
+    pumpWrites()
+    return true
+  }
+
+  /// The current input episode for the JS presentation. Never opens one.
+  func inputState() -> HomeTerminalInputFence.State { inputFence.snapshot() }
+
+  /// Read-only reconciliation for a delayed JS focus event: the exact kept
+  /// attachment's interactive input, or nothing.
+  func currentInteractiveInput() -> HomeTerminalInputFence.State? {
+    guard !finished, opened, attachment != nil, owner.isCurrent(epoch), isAttached(),
+      UIApplication.shared.applicationState == .active
+    else { return nil }
+    let input = inputFence.snapshot()
+    return inputFence.allows(input.generation) ? input : nil
+  }
+
+  /// A fixed toolbar key is accepted only from the generation the JS saw.
+  func allowsToolbar(_ generation: UInt64?) -> Bool {
+    guard !finished, opened, owner.isCurrent(epoch) else { return false }
+    return inputFence.allowsToolbar(generation)
   }
 
   /// Closes the exact link, wipes the grant and publishes one final phase.
@@ -460,9 +502,9 @@ final class HomeTerminalSession {
     // A stale socket owner is dropped; a lost owner closes instead of silently
     // discarding output or an ended frame and resuming with stale state.
     guard !finished, inbound.owner == epoch else { return }
-    guard owner.isCurrent(epoch), isAttached(),
-      UIApplication.shared.applicationState == .active
-    else {
+    // A bounded suspension keeps the attachment, so output is still received
+    // under the cover; a real background or retirement fails `isAttached`.
+    guard owner.isCurrent(epoch), isAttached() else {
       end(.closed)
       return
     }
@@ -647,8 +689,11 @@ final class HomeTerminalSession {
     // queued the resize goes on the next frame. Input chunks keep FIFO order.
     var inputsSinceResize = 0
     while !finished, opened, let link = link, let attachment = attachment {
+      // A suspension pauses the writer; the resumed one drains what is left.
+      guard inputFence.snapshot().active else { return }
       let frame: HomeTerminalFrame
       let resize: HomeTerminalGrid?
+      let inputGenerationAtSend: UInt64?
       if HomeTerminalWriteInterleave.servesResize(
         hasInput: !pendingInput.isEmpty, hasResize: pendingResize != nil,
         inputsSinceResize: inputsSinceResize), let next = pendingResize
@@ -657,16 +702,19 @@ final class HomeTerminalSession {
         inFlightResize = next
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
+        inputGenerationAtSend = nil
         inputsSinceResize = 0
       } else if let chunk = pendingInput.popFirst() {
         frame = HomeTerminalFrame(id: attachment, command: .input(chunk))
         resize = nil
+        inputGenerationAtSend = inputFence.snapshot().generation
         inputsSinceResize += 1
       } else if let next = pendingResize {
         pendingResize = nil
         inFlightResize = next
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
+        inputGenerationAtSend = nil
         inputsSinceResize = 0
       } else {
         return
@@ -679,7 +727,11 @@ final class HomeTerminalSession {
           return self.handoff(
             epoch: epoch,
             recheck: {
-              self.link === link && self.opened && self.attachment == attachment
+              guard self.link === link, self.opened, self.attachment == attachment else {
+                return false
+              }
+              guard let inputGenerationAtSend else { return true }
+              return self.inputFence.allows(inputGenerationAtSend)
             },
             write: {
               write()
@@ -690,6 +742,18 @@ final class HomeTerminalSession {
             })
         })
       } catch {
+        if let inputGenerationAtSend, !inputFence.allows(inputGenerationAtSend) {
+          // The input episode ended (or was replaced) while this chunk waited:
+          // drop it, never replay it across a resume, and keep the attachment.
+          inputsSinceResize = max(inputsSinceResize - 1, 0)
+          continue
+        }
+        if !inputFence.snapshot().active, let resize, inFlightResize == resize {
+          // Nothing was committed; the resize waits for the resumed writer.
+          pendingResize = resize
+          inFlightResize = nil
+          return
+        }
         end(.failed)
         return
       }

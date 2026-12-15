@@ -133,6 +133,44 @@ enum HomeTerminalWriteInterleave {
   }
 }
 
+/// User input belongs to one continuous foreground episode of one attachment.
+/// Every active-state change is a new generation, so neither a queued chunk nor
+/// a delayed toolbar call from before an interruption can authorize input after
+/// the resume. Kept pure so the offline probe proves the exact transitions.
+struct HomeTerminalInputFence {
+  struct State: Equatable {
+    let generation: UInt64
+    let active: Bool
+  }
+
+  /// The JS contract starts its generation at one; zero is never accepted.
+  static let initialGeneration: UInt64 = 1
+
+  private var state = State(generation: initialGeneration, active: true)
+
+  func snapshot() -> State { state }
+
+  /// Starts or ends one input episode. Repeating the same state keeps it.
+  @discardableResult
+  mutating func setActive(_ active: Bool) -> State {
+    if state.active != active {
+      state = State(generation: state.generation + 1, active: active)
+    }
+    return state
+  }
+
+  /// The exact generation of the currently active episode.
+  func allows(_ generation: UInt64) -> Bool {
+    state.active && state.generation == generation
+  }
+
+  /// Legacy JS cannot prove it belongs to any resumed presentation: it may
+  /// only use the initial generation, before the first interruption.
+  func allowsToolbar(_ generation: UInt64?) -> Bool {
+    allows(generation ?? Self.initialGeneration)
+  }
+}
+
 /// The delivery policy of one link, kept pure so the offline probe can exercise
 /// the exact decision the socket makes. A dedicated Terminal link delivers its
 /// catalog, a goodbye and bounded kind 210 frames, and nothing else. An ordinary

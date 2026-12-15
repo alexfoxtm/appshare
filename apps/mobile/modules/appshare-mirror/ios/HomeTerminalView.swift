@@ -61,8 +61,13 @@ final class HomeTerminalView: ExpoView {
   private var currentFit: (cols: Int, rows: Int)?
   private var observers: [NSObjectProtocol] = []
   private weak var boundWindow: UIWindow?
+  // A short foreground loss suspends an opened owner; it never restarts it.
+  private var suspension = HomeTerminalSuspension()
+  private var suspendExpiry: Task<Void, Never>?
+  private var wasInputFocused = false
 
   deinit {
+    suspendExpiry?.cancel()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
   }
 
@@ -162,8 +167,8 @@ final class HomeTerminalView: ExpoView {
       onResize: { [weak self] cols, rows in self?.rendererResized(cols: cols, rows: rows) },
       onFocusRequest: { [weak self] in self?.focusInput() },
       withSelectionOwner: { [weak self] present in
-        guard let self, self.viewerActive, self.ready, self.isAttachedNow, !self.ended,
-          let owner = self.admitted
+        guard let self, self.viewerActive, self.ready, !self.suspension.isSuspended,
+          self.isAttachedNow, !self.ended, let owner = self.admitted
         else { return }
         _ = HomeTerminalAdmission.shared.deliver(owner) {
           _ = self.inputResponder.resignFirstResponder()
@@ -180,15 +185,33 @@ final class HomeTerminalView: ExpoView {
       // Synchronous, so the app-switcher snapshot is the opaque cover, not terminal cells.
       MainActor.assumeIsolated {
         guard let self else { return }
-        self.end()
+        self.loseForeground()
       }
+    })
+    observers.append(center.addObserver(
+      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.gainForeground() }
+    })
+    observers.append(center.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      // A real background is final, exactly as before.
+      MainActor.assumeIsolated { self?.end() }
+    })
+    observers.append(center.addObserver(
+      forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      // A locked display is a final exit, never a suspension.
+      MainActor.assumeIsolated { self?.end() }
     })
     observers.append(center.addObserver(
       forName: UIWindow.didResignKeyNotification, object: nil, queue: .main
     ) { [weak self] note in
       MainActor.assumeIsolated {
         guard let self, let window = note.object as? UIWindow, window === self.window else { return }
-        self.end()
+        self.loseForeground()
       }
     })
     observers.append(center.addObserver(
@@ -196,7 +219,7 @@ final class HomeTerminalView: ExpoView {
     ) { [weak self] note in
       MainActor.assumeIsolated {
         guard let self, let window = note.object as? UIWindow, window === self.window else { return }
-        self.mountIfPossible()
+        self.gainForeground()
       }
     })
     observers.append(center.addObserver(
@@ -213,12 +236,13 @@ final class HomeTerminalView: ExpoView {
       forName: UIScene.willDeactivateNotification, object: nil, queue: .main
     ) { [weak self] note in
       // The owning scene can lose foreground while another scene keeps the app
-      // active and this window key. Obscure, retire and close synchronously.
+      // active and this window key. A short loss suspends; a real background,
+      // a lock and a disconnect still end.
       MainActor.assumeIsolated {
         guard let self, let scene = note.object as? UIScene,
           scene === self.window?.windowScene
         else { return }
-        self.end()
+        self.loseForeground()
       }
     })
     observers.append(center.addObserver(
@@ -230,8 +254,7 @@ final class HomeTerminalView: ExpoView {
         guard let self, let scene = note.object as? UIScene,
           scene === self.window?.windowScene
         else { return }
-        self.mountIfPossible()
-        if self.ready { self.focusInput() }
+        self.gainForeground()
       }
     })
   }
@@ -294,11 +317,13 @@ final class HomeTerminalView: ExpoView {
         if let phase = payload["phase"] as? String {
           switch phase {
           case "ready":
-            if !self.ended {
+            if !self.ended, !self.suspension.isSuspended {
               self.ready = true
               self.inputResponder.acceptsInput = self.viewerActive
               // T3 focuses on first availability; never before approval.
               self.focusInput()
+              // The toolbar's generation starts with this ready presentation.
+              self.publishModifier()
             }
           case "ended", "unavailable", "closed", "failed":
             self.end()
@@ -314,15 +339,32 @@ final class HomeTerminalView: ExpoView {
     session.start(macId: admitted.macId, revision: admitted.revision)
   }
 
-  /// Owner-level attachment: the exact window is key, visible, its scene is
-  /// foreground active and the app is active. A transient zero-sized layout is
-  /// not owner loss.
+  /// Owner-level attachment. The exact window is key, visible, its scene is
+  /// foreground active and the app is active. While a bounded suspension holds
+  /// the exact owner, the attachment and link stay (output is received under
+  /// the opaque cover); start, focus and writes still require the foreground.
+  /// A transient zero-sized layout is not owner loss.
   private var isAttachedNow: Bool {
+    if suspension.isSuspended {
+      guard !suspension.expired(now: HomeTerminalSuspension.now), !isDeviceLocked else {
+        return false
+      }
+      return window != nil && !isHidden && alpha > 0
+    }
+    return isForegroundAndKey
+  }
+
+  private var isForegroundAndKey: Bool {
     guard let window, window.isKeyWindow, !isHidden, alpha > 0,
       window.windowScene?.activationState == .foregroundActive,
       UIApplication.shared.applicationState == .active
     else { return false }
     return true
+  }
+
+  private var isDeviceLocked: Bool {
+    HomeTerminalSuspension.isLocked(
+      protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
   }
 
   private var hasUsableLayout: Bool {
@@ -369,9 +411,110 @@ final class HomeTerminalView: ExpoView {
     terminal.isHidden = true
   }
 
+  /// A short foreground loss of an opened owner: the same claim, attachment
+  /// and link stay, input is off and the cells are covered. A repeat never
+  /// extends the bound; a lock, a revocation or an unopened owner still ends.
+  private func loseForeground() {
+    guard !ended else { return }
+    if isDeviceLocked {
+      end()
+      return
+    }
+    guard !suspension.isSuspended else { return }
+    guard started, ready, let admitted, session != nil,
+      HomeTerminalAdmission.shared.isActive(
+        owner: admitted.owner, generation: admitted.generation)
+    else {
+      end()
+      return
+    }
+    let now = HomeTerminalSuspension.now
+    guard suspension.suspend(now: now) else { return }
+    // A Select Text sheet or menu is presented outside the cover; dismiss it
+    // synchronously so the snapshot and the whole bound show no terminal text.
+    terminal.dismissNativeSelection()
+    wasInputFocused = inputResponder.isFirstResponder
+    inputResponder.acceptsInput = false
+    _ = inputResponder.resignFirstResponder()
+    inputResponder.reset()
+    session?.suspendInput()
+    if var state = Self.keyState[admitted.owner] {
+      state.modifier = nil
+      Self.keyState[admitted.owner] = state
+    }
+    // The suspension is a new input generation: the toolbar hears it now.
+    publishModifier()
+    // Opaque cover, never hidden or transparent: the app-switcher snapshot and
+    // the whole bound show no terminal cells and accept no touches.
+    cover.isHidden = false
+    armSuspendExpiry(remaining: suspension.remaining(now: now))
+  }
+
+  /// Revalidates the kept owner before anything types again: the exact claim
+  /// must still be held, the attachment and link the same, the scene and app
+  /// foreground, the window key, the display unlocked and the bound unexpired.
+  private func gainForeground() {
+    guard !ended else { return }
+    guard suspension.isSuspended else {
+      mountIfPossible()
+      if ready { focusInput() }
+      return
+    }
+    if isDeviceLocked {
+      end()
+      return
+    }
+    // Wait, still suspended and still bounded, until every condition is back.
+    guard isForegroundAndKey else { return }
+    switch suspension.resume(now: HomeTerminalSuspension.now) {
+    case .expired:
+      end()
+    case .resumed:
+      suspendExpiry?.cancel()
+      suspendExpiry = nil
+      guard let admitted,
+        HomeTerminalAdmission.shared.isActive(
+          owner: admitted.owner, generation: admitted.generation)
+      else {
+        end()
+        return
+      }
+      if viewerActive {
+        guard session?.resumeInput() == true else {
+          end()
+          return
+        }
+      } else {
+        // Covered again while away: keep the episode retired until a
+        // validated viewer return.
+        session?.suspendInput()
+      }
+      cover.isHidden = true
+      inputResponder.acceptsInput = viewerActive
+      if viewerActive, wasInputFocused { focusInput() }
+      wasInputFocused = false
+      // The resume is a new input generation: the toolbar hears it now.
+      publishModifier()
+    }
+  }
+
+  private func armSuspendExpiry(remaining: TimeInterval) {
+    suspendExpiry?.cancel()
+    suspendExpiry = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+      guard let self, !self.ended, self.suspension.isSuspended,
+        self.suspension.expired(now: HomeTerminalSuspension.now)
+      else { return }
+      self.end()
+    }
+  }
+
   private func end(_ outcome: HomeTerminalSession.Outcome = .closed) {
     guard !ended else { return }
     ended = true
+    suspension.clear()
+    suspendExpiry?.cancel()
+    suspendExpiry = nil
     // Obscure first: a snapshot taken after this turn sees no terminal cells.
     obscure()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -425,7 +568,9 @@ final class HomeTerminalView: ExpoView {
   }
 
   private func focusInput() {
-    guard viewerActive, ready, started, !ended, isAttachedNow, let admitted else { return }
+    guard viewerActive, ready, started, !ended, !suspension.isSuspended, isAttachedNow,
+      let admitted
+    else { return }
     _ = HomeTerminalAdmission.shared.deliver(admitted) {
       _ = inputResponder.becomeFirstResponder()
     }
@@ -437,9 +582,21 @@ final class HomeTerminalView: ExpoView {
     guard !ended else { return }
     terminal.accessibilityElementsHidden = !viewerActive
     if viewerActive {
-      inputResponder.acceptsInput = ready && started
-      if ready && started { focusInput() }
+      // The viewer can return after a suspension resumed while it was away;
+      // the kept session takes input again only through the same revalidation.
+      let accepting =
+        ready && started && !suspension.isSuspended && session?.resumeInput() == true
+      inputResponder.acceptsInput = accepting
+      if accepting {
+        focusInput()
+        // A covering route retired the input episode; this validated return
+        // republishes it, with a fresh generation for the toolbar.
+        publishModifier()
+      }
     } else {
+      // User bytes queued before the blur still carry the old generation:
+      // retire it now so a later return can never deliver them.
+      session?.suspendInput()
       inputResponder.acceptsInput = false
       _ = inputResponder.resignFirstResponder()
     }
@@ -455,9 +612,15 @@ final class HomeTerminalView: ExpoView {
   }
 
   private func publishModifier() {
-    guard ready, let owner = admitted?.owner else { return }
+    guard ready, let owner = admitted?.owner, let input = session?.inputState() else { return }
     let modifier = Self.keyState[owner]?.modifier ?? "none"
-    onStatus(["owner": owner, "phase": "ready", "modifier": modifier])
+    onStatus([
+      "owner": owner, "phase": "ready", "modifier": modifier,
+      "input": [
+        "state": input.active ? "active" : "suspended",
+        "generation": Int(input.generation),
+      ],
+    ])
   }
 
   /// The unmodified sequence for one fixed toolbar key.
@@ -494,7 +657,7 @@ final class HomeTerminalView: ExpoView {
   /// an armed modifier is consumed by exactly the next user input. VT replies
   /// use their own sink and never consume one.
   private func sendUserText(_ text: String) {
-    guard !ended, !text.isEmpty else { return }
+    guard !ended, !suspension.isSuspended, !text.isEmpty else { return }
     var output = text
     if ready, let owner = admitted?.owner, var state = Self.keyState[owner],
       let modifier = state.modifier
@@ -533,13 +696,34 @@ final class HomeTerminalView: ExpoView {
     }
   }
 
+  /// A JS number is a generation only when it is exactly a positive integer.
+  private static func exactGeneration(_ value: Double) -> UInt64? {
+    guard value.isFinite, value >= 1, value.rounded() == value,
+      value <= 9_007_199_254_740_992
+    else { return nil }
+    return UInt64(value)
+  }
+
   @MainActor
-  static func sendKey(owner: String, sequence: Double, key: String) -> Bool {
+  static func sendKey(
+    owner: String, sequence: Double, key: String, generation: Double? = nil
+  ) -> Bool {
+    let fence: UInt64?
+    if let generation {
+      // A malformed generation never reaches the fence; it is not a stale one.
+      guard let exact = exactGeneration(generation) else { return false }
+      fence = exact
+    } else {
+      // Legacy JS cannot prove it belongs to a resumed presentation.
+      fence = nil
+    }
     guard sequence.isFinite, sequence > 0, sequence.rounded() == sequence,
       sequence <= 9_007_199_254_740_992, allowedKeys.contains(key),
-      let view = live[owner]?.view, !view.ended, view.viewerActive, view.ready, view.isAttachedNow,
-      let claim = view.admitted, claim.owner == owner,
+      let view = live[owner]?.view, !view.ended, view.viewerActive, view.ready,
+      !view.suspension.isSuspended, view.isAttachedNow, let claim = view.admitted,
+      claim.owner == owner,
       HomeTerminalAdmission.shared.isActive(owner: owner, generation: claim.generation),
+      view.session?.allowsToolbar(fence) == true,
       var state = keyState[owner], sequence > state.sequence
     else { return false }
     state.sequence = sequence
@@ -566,6 +750,27 @@ final class HomeTerminalView: ExpoView {
       view.sendUserText(base)
       return true
     }
+  }
+
+  /// Read-only reconciliation when RN focus and native view events arrive in
+  /// a different order. Never opens, resumes or re-arms an attachment.
+  @MainActor
+  static func inputPresentation(owner: String) -> [String: Any]? {
+    guard let view = live[owner]?.view, !view.ended, view.viewerActive, view.ready,
+      view.isForegroundAndKey, !view.isDeviceLocked,
+      let claim = view.admitted, claim.owner == owner,
+      HomeTerminalAdmission.shared.isActive(owner: owner, generation: claim.generation),
+      let input = view.session?.currentInteractiveInput()
+    else { return nil }
+    return [
+      "owner": owner,
+      "phase": "ready",
+      "modifier": keyState[owner]?.modifier ?? "none",
+      "input": [
+        "state": input.active ? "active" : "suspended",
+        "generation": Int(input.generation),
+      ],
+    ]
   }
 
   private static func phase(_ outcome: HomeTerminalSession.Outcome) -> String {

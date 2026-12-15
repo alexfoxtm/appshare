@@ -151,6 +151,9 @@ probe_sources() {
     HomeTerminalWireProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
+    HomeTerminalSuspensionProbe)
+      printf '%s\n' HomeTerminalWire.swift HomeTerminalSuspension.swift
+      ;;
     MirrorControlConsentProbe|MirrorPictureIdentityProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
