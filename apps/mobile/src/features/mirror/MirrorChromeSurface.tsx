@@ -273,6 +273,29 @@ export function MirrorCornerButtons(props: {
   );
 }
 
+/**
+ * A full-window tap catcher for an open dropdown: it claims the touch so no
+ * native view behind it sees a down/up/click, and dismisses the top-most level
+ * on release. Hidden from the accessibility tree; the panel owns the reading
+ * order.
+ */
+export function MirrorDismissLayer(props: {
+  readonly onDismiss: () => void;
+  readonly testID?: string;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      // Claim the responder before any view underneath can.
+      onStartShouldSetResponder={() => true}
+      onResponderRelease={props.onDismiss}
+      style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+    />
+  );
+}
+
 /** One anchored menu panel: a dark M3 surface with an optional back header. */
 export function MirrorMenuPanel(props: {
   readonly rect: MirrorRect;
@@ -412,14 +435,7 @@ export function MirrorHelpPopover(props: {
         ];
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Close help`}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        onPress={props.onClose}
-        style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
-      />
+      <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
       <View
         testID="mirror-help"
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}

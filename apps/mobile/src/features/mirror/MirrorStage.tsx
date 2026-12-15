@@ -85,6 +85,7 @@ import {
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
 import {
   MirrorCornerButtons,
+  MirrorDismissLayer,
   MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
@@ -587,6 +588,9 @@ export function MirrorStage(props: {
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
+  // Any open dropdown owns the screen: the mirrored view must not see a touch
+  // even if a platform draws a native surface above the dismiss layer.
+  const dropdownOpen = popoverOpen || overflowOpen || helpOpen;
   const controlsColumn = railChrome.vertical;
   const backLabel = gt`Back`;
   const disconnectLabel = resolve(msg("Disconnect"));
@@ -946,6 +950,12 @@ export function MirrorStage(props: {
     });
     return () => subscription.remove();
   }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
+
+  /** Outside tap and Back share one rule: pop a submenu, then close. */
+  const dismissOverflow = () => {
+    if (menuPage !== "root") setMenuPage("root");
+    else setOverflowOpen(false);
+  };
 
   // Android hardware Back pops one overflow submenu level before closing the
   // anchored surface, and closes the help sheet first.
@@ -1334,15 +1344,8 @@ export function MirrorStage(props: {
 
         {overflowOpen ? (
           <>
-            {/* Sighted taps dismiss; Back pops one submenu level first. */}
-            <Pressable
-              testID="mirror-menu-scrim"
-              accessibilityRole="button"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              onPress={() => setOverflowOpen(false)}
-              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
-            />
+            {/* Sighted taps dismiss one level; Back pops the same way. */}
+            <MirrorDismissLayer testID="mirror-menu-scrim" onDismiss={dismissOverflow} />
             <MirrorOverflowMenu
               rect={overflowRect}
               page={menuPage}
@@ -1461,16 +1464,12 @@ export function MirrorStage(props: {
         {popoverOpen && showChrome && panelReachable && opening !== null ? (
           <>
             {/* The card head owns the one close in the reading order; the
-                scrim stays for sighted taps but leaves the accessibility tree. */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close display options"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              onPress={() => {
+                dismiss layer stays for sighted taps but leaves the tree. */}
+            <MirrorDismissLayer
+              testID="mirror-display-scrim"
+              onDismiss={() => {
                 if (opening !== null) closePopover(opening);
               }}
-              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
             />
             <MirrorDisplayPopover
               key={opening.id}
@@ -1590,6 +1589,7 @@ export function MirrorStage(props: {
             key={zoom.key}
             ref={zoom.ref}
             startAt="fit"
+            pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
             maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
             accessible={!waitingForWindow}

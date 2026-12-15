@@ -165,6 +165,7 @@ vi.mock("expo", () => {
       () =>
       (props: {
         accessibilityLabel?: string;
+        pointerEvents?: string;
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
@@ -189,7 +190,14 @@ vi.mock("expo", () => {
             attached.set(ref, setRef);
           }
         }
-        return <div role="img" aria-label={props.accessibilityLabel} ref={setRef} />;
+        return (
+          <div
+            role="img"
+            aria-label={props.accessibilityLabel}
+            data-pointer-events={props.pointerEvents ?? "auto"}
+            ref={setRef}
+          />
+        );
       },
     requireOptionalNativeModule: () => ({
       ...native,
@@ -207,17 +215,20 @@ vi.mock("react-native", () => {
     accessibilityRole,
     accessibilityLabel,
     testID,
+    onResponderRelease,
   }: {
     children?: ReactNode;
     style?: unknown;
     accessibilityRole?: string;
     accessibilityLabel?: string;
     testID?: string;
+    onResponderRelease?: () => void;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       data-testid={testID}
+      onClick={onResponderRelease}
       style={domStyles.toDom(style) as CSSProperties | undefined}
     >
       {children}
@@ -1970,6 +1981,69 @@ it("pops the overflow with Android Back before closing it", async () => {
     captured.back.at(-1)!();
   });
   expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("closes the overflow on an outside tap one level at a time, swallowing it", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("More options");
+  // A row tap still acts: it drills into Scaling.
+  await ui.press("Scaling");
+  expect(ui.button("Fill screen")).not.toBeNull();
+  const scrim = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!;
+  expect(scrim()).not.toBeNull();
+  // First outside tap pops the submenu, not the whole menu.
+  await act(async () => scrim().click());
+  expect(ui.button("Fill screen")).toBeNull();
+  expect(ui.button("Display")).not.toBeNull();
+  // Second outside tap closes the menu.
+  await act(async () => scrim().click());
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  // The taps never became Mac input.
+  expect(native.sendRouteKey).not.toHaveBeenCalled();
+});
+
+it("closes the Display picker and the help sheet on an outside tap", async () => {
+  await using ui = await openPopover();
+  expect(ui.card()).not.toBeNull();
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-display-scrim"]')!.click(),
+  );
+  expect(ui.card()).toBeNull();
+
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-help-scrim"]')!.click(),
+  );
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+});
+
+it("sends no input while any dropdown is open", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(viewport));
+  const picture = () => ui.container.querySelector<HTMLElement>('[role="img"]');
+  const pointer = () => picture()?.getAttribute("data-pointer-events") ?? null;
+  // The Display picker is open (reopen only if the share closed it): the
+  // mirrored view refuses touches.
+  if (ui.card() === null) await ui.press("Open display options");
+  expect(pointer()).toBe("none");
+  await ui.press("Close display options");
+  expect(pointer()).toBe("auto");
+  // The overflow owns the screen the same way.
+  await ui.press("More options");
+  expect(pointer()).toBe("none");
+});
+
+it("closes the help sheet with Back before the menu", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
 });
 
 it("draws one item set in every chrome grammar", async () => {
