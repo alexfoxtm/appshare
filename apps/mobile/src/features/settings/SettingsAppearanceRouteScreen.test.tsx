@@ -89,15 +89,17 @@ async function mount() {
   };
 }
 
-it("mounts the Navigation appearance section on Android only", async () => {
+it("mounts exactly one Navigation appearance section on Android only", async () => {
   native.OS = "android";
   const screen = await mount();
   expect(
-    screen.container.querySelector('[data-testid="android-navigation-section"]'),
-  ).not.toBeNull();
+    screen.container.querySelectorAll('[data-testid="android-navigation-section"]'),
+  ).toHaveLength(1);
 
   native.OS = "ios";
   await screen.renderAgain();
-  expect(screen.container.querySelector('[data-testid="android-navigation-section"]')).toBeNull();
+  expect(
+    screen.container.querySelectorAll('[data-testid="android-navigation-section"]'),
+  ).toHaveLength(0);
   await screen.unmount();
 });
