@@ -869,6 +869,7 @@ it("system Back on the held-owner refusal restores instead of popping", async ()
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(mocks.goBack).not.toHaveBeenCalled();
     expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.setParams).toHaveBeenCalledTimes(1);
     expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
     expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
     await screen.rerender({
