@@ -56,6 +56,14 @@ Galaxy is **not** verified end to end.
 | Adaptation            | `WindowFocusChangeListener` is a plain Kotlin interface in RN 0.88.1; the lambda was replaced by an equivalent `object :` in a separate reviewed commit (independent review PASS). |
 | Unqualified           | Physical Galaxy behavior and the exact release.                                                                                                                                    |
 
+## iOS Podfile.lock approval state
+
+| Lock SHA-256                                                       | Applies to                                                                                                  | Evidence                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `d3571b566277de92d57d08745396121478293d2ff2b219d6ec6a23bd07ca81c2` | heads BEFORE `db78f2de` (the approved lock)                                                                 | owner approval, builds 335-345                                                                                                                                                                                                                                                        |
+| `a7202dabbab62a598d6f0b68812496331cfa7764a842098ec17d2330f1d333e6` | heads containing `db78f2de` (the extended @expo/ui patch)                                                   | `pod install --deployment` fails on the approved lock (`M ExpoUI`); `diff -r` of `@expo/ui/ios` between both checkouts is empty (only Android Kotlin + one TS declaration differ); the regenerated lock differs only in the two ExpoUI path lines; deployment passes with `cmp` clean |
+| status                                                             | the regenerated hash is **NOT yet owner-approved** - a single approved hash going forward needs re-approval | builds 347/348 used it with the proof above                                                                                                                                                                                                                                           |
+
 ## iPhone/iPad
 
 | Field              | Value                                                                        |
