@@ -43,6 +43,8 @@ const environment = vi.hoisted(() => ({
   keyboardReserved: null as number | null,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  /** The form factor Platform reports: pad by default, phone for iPhone cases. */
+  isPad: true,
   /** The gesture lane's trackpad deck rect; null is no deck. */
   inputDeck: null as MirrorRect | null,
   posture: null as {
@@ -302,7 +304,12 @@ vi.mock("react-native", () => {
       </div>
     ),
     ActivityIndicator: () => null,
-    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+      get isPad() {
+        return environment.isPad;
+      },
+    },
     // Distinct native tags per control, so a focus restore can be traced back
     // to the control that opened the card; no handle stays no handle.
     findNodeHandle: (node?: { tag?: number } | null) =>
@@ -507,6 +514,8 @@ const offeredWindow: WindowOffer = {
 type PopoverEnvironment = {
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
+  /** Platform's form factor; pad unless a case is the iPhone grammar. */
+  isPad?: boolean;
   posture?: (typeof environment)["posture"];
   /** The gesture lane's trackpad deck rect; absent mounts no deck. */
   inputDeck?: MirrorRect;
@@ -536,6 +545,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.isPad = options.isPad ?? true;
   environment.inputDeck = options.inputDeck ?? null;
   environment.posture = options.posture ?? null;
   environment.routeActive = true;
@@ -2020,6 +2030,68 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
   }
 });
 
+it("short landscape with no IME room keeps one keyboard owner: dismissal reachable, lost grant inert", async () => {
+  // A 390 pt pane with a 300 pt IME cannot hold the 44 pt strip under the
+  // bar: the bar owns the one Keyboard control instead of inventing a strip.
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      window: { width: 844, height: 700 },
+      insets: { top: 0, bottom: 21, left: 59, right: 59 },
+    });
+    await startSharedControl(ui);
+    const keyboardButtons = () =>
+      [...ui.container.querySelectorAll("button")].filter((button) =>
+        /^(Hide|Show) keyboard$/.test(button.getAttribute("aria-label") ?? ""),
+      );
+    // The IME arrives, then the pane turns into a short landscape with room
+    // for the strip: the strip owns the one Hide action, the bar none.
+    keyboard.visible = true;
+    keyboard.height = 200;
+    environment.window = { width: 844, height: 390 };
+    await ui.rerender();
+    const strip = ui.container.querySelector('[aria-label="Key row"]');
+    expect(strip).not.toBeNull();
+    expect(keyboardButtons()).toHaveLength(1);
+    expect(strip!.contains(keyboardButtons()[0]!)).toBe(true);
+    // The IME grows past that room: no strip is invented, the bar owns the
+    // one control instead of both drawing it.
+    keyboard.height = 300;
+    await ui.rerender();
+    expect(ui.container.querySelector('[aria-label="Key row"]')).toBeNull();
+    expect(keyboardButtons()).toHaveLength(1);
+    await act(async () =>
+      ui.emit({
+        ...activeControl,
+        screen: { ...activeControl.screen, controlKeyboard: true },
+      }),
+    );
+    await ui.rerender();
+    expect(keyboardButtons()).toHaveLength(1);
+    expect(keyboardButtons()[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
+    // Reachable dismissal: the press hides the IME through the live grant.
+    await act(async () => keyboardButtons()[0]!.click());
+    expect(native.setRouteKeyboard).toHaveBeenCalledExactlyOnceWith(
+      "fixture-owner",
+      "fixture-focus",
+      false,
+      "11111111-1111-4111-8111-111111111111",
+    );
+    // Lost grant: the control stays drawn but disabled, and sends nothing.
+    await act(async () => ui.emit(screens));
+    await ui.rerender();
+    expect(keyboardButtons()).toHaveLength(1);
+    expect(keyboardButtons()[0]!.disabled).toBe(true);
+    await act(async () => keyboardButtons()[0]!.click());
+    expect(native.setRouteKeyboard).toHaveBeenCalledTimes(1);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
 it("moves every control between the Duo rail and the bar as the posture changes", async () => {
   await using ui = await openPopover({
     openDisplay: false,
@@ -3048,7 +3120,7 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     const exit = ui.button("Disconnect")!;
     expect(exit.getAttribute("data-class")).toContain("rounded-full");
     expect(exit.getAttribute("data-class")).toContain("bg-[#222326]");
-    expect(exit.getAttribute("data-class")).toContain("bg-[#2B1517]");
+    expect(exit.getAttribute("data-class")).toContain("bg-[#FF6961]/[0.16]");
     expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
     // The strip docks above the IME, so its hide action carries the resting
     // tonal circle (the corner toggle is not drawn while the strip is up; the
@@ -3061,8 +3133,8 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     // The overflow menu is the dark M3 surface with tonal selected rows.
     await ui.press("More options");
     const menu = ui.container.querySelector('[role="menu"]')!;
-    expect(menu.getAttribute("data-class")).toContain("rounded-[20px]");
-    expect(menu.getAttribute("data-class")).toContain("bg-[#1C1D20]");
+    expect(menu.getAttribute("data-class")).toContain("rounded-2xl");
+    expect(menu.getAttribute("data-class")).toContain("bg-[#1C1C1E]");
     // The IME-open Keys toggle is checked, so its row carries the tonal fill.
     const keysRow = ui.button("Keys")!;
     expect(keysRow.getAttribute("aria-checked")).toBe("true");

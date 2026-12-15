@@ -1,7 +1,11 @@
 /**
  * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands
- * first, the picture strictly inside what remains. Galaxy and iPad get the top
- * bar plus corner buttons; the iPhone Duo gets the right rail in every posture.
+ * first, the mirror picture strictly inside what remains. Galaxy (Android),
+ * iPad and the ordinary iPhone get the top bar plus corner buttons; the
+ * iPhone Duo gets the right rail in every posture, with every control in it,
+ * and the picture takes all the rest of the screen. The iPhone's horizontal
+ * grammar is the Neon one in both orientations, sized from its real insets.
+ * No device names are read.
  */
 
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -15,8 +19,8 @@ import {
   duoRailItemsTop,
 } from "../../lib/duoRail.ts";
 
-/** The three chrome classes the spec resolves from platform + hinge. */
-export type MirrorChromeDevice = "galaxy" | "ipad" | "duo";
+/** The chrome classes the spec resolves from platform + hinge + form. */
+export type MirrorChromeDevice = "galaxy" | "ipad" | "iphone" | "duo";
 
 export type MirrorChromeInput = {
   readonly window: { readonly width: number; readonly height: number };
@@ -35,6 +39,12 @@ export type MirrorChromeInput = {
    * reported, so its controls never fall back to the top bar and corners.
    */
   readonly duo?: boolean;
+  /**
+   * This iOS window is an ordinary iPhone (not an iPad, not a Duo). It uses
+   * the horizontal Neon grammar in both orientations, with the bar 4 pt under
+   * the real safe top. Defaults to false so existing callers keep the iPad.
+   */
+  readonly iphone?: boolean;
   /**
    * The height the lift still occupies: raised on willShow, held through a
    * shrink or hide, lowered only on didShow/didHide (useMirrorKeyboard).
@@ -58,8 +68,12 @@ export type MirrorChrome = {
   readonly bottomBand: MirrorRect;
   /** The round keyboard button: bottom-right, in the top bar when short, or the Duo rail's own bottom item (null: the rail owns it). */
   readonly keyboardButton: MirrorRect | null;
-  /** True when the ultra-short landscape folded Keyboard into the top bar. */
+  /** True when the top bar owns the keyboard button (never beside a key strip). */
   readonly keyboardInTopBar: boolean;
+  /** The top bar draws Help; false folds it into More. */
+  readonly topBarHelp: boolean;
+  /** The top bar draws the Input switch; false folds it into the menu. */
+  readonly topBarInput: boolean;
   /**
    * The round clipboard button in the bottom-left corner. Null until the
    * native clipboard-send capability exists: no fake or dead button.
@@ -95,9 +109,11 @@ export function mirrorChromeDevice(input: {
   readonly platform: "ios" | "android";
   readonly hinge: MirrorHinge | null;
   readonly duo?: boolean;
+  readonly iphone?: boolean;
 }): MirrorChromeDevice {
   if (input.platform === "android") return "galaxy";
-  return input.duo === true || input.hinge?.orientation === "vertical" ? "duo" : "ipad";
+  if (input.duo === true || input.hinge?.orientation === "vertical") return "duo";
+  return input.iphone === true ? "iphone" : "ipad";
 }
 
 /**
@@ -173,6 +189,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       bottomBand: { x: safe.left, y: h - safe.bottom, width: 0, height: 0 },
       keyboardButton: null,
       keyboardInTopBar: false,
+      // The rail scrolls its column, so nothing folds there.
+      topBarHelp: true,
+      topBarInput: true,
       clipboardButton: null,
       keysStrip,
       duoRail: { x: railX, y: 0, width: Math.max(0, w - railX), height: railBottom },
@@ -191,16 +210,21 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     };
   }
 
+  const iphone = device === "iphone";
   const topBarHeight = android ? 56 : 52;
   const round = android ? 48 : 44;
   const edgeInset = android ? 12 : 16;
   const cornerBand = h < 480 ? 0 : android ? 56 : 52;
   const keyStripHeight = android ? 48 : 44;
-  const topBarY = android ? safe.top : Math.max(safe.top, 24) + 4;
+  const available = w - safe.left - safe.right;
+  // The iPhone bar sits 4 pt under the real safe top in both orientations:
+  // landscape has no Dynamic Island to reserve for. The iPad keeps its 24 pt
+  // pill reservation; Android's bar starts at the safe top.
+  const topBarY = iphone ? safe.top + 4 : android ? safe.top : Math.max(safe.top, 24) + 4;
   const topBar: MirrorRect = {
     x: safe.left,
     y: topBarY,
-    width: Math.max(0, w - safe.left - safe.right),
+    width: Math.max(0, available),
     height: topBarHeight,
   };
   const banner: MirrorRect | null =
@@ -208,7 +232,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       ? {
           x: safe.left + 12,
           y: topBar.y + topBar.height + BANNER_GAP,
-          width: Math.max(0, w - safe.left - safe.right - 24),
+          width: Math.max(0, available - 24),
           height: bannerHeight,
         }
       : null;
@@ -229,37 +253,34 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const bottomBand: MirrorRect = {
     x: safe.left,
     y: bandY,
-    width: Math.max(0, w - safe.left - safe.right),
+    width: Math.max(0, available),
     height: cornerBand,
   };
 
   let bottomCeiling: number;
   let keysStrip: MirrorRect | null = null;
-  let keyboardButton: MirrorRect | null;
+  /** The keyboard button is drawn, and whether the top bar owns it. */
+  let keyboardDrawn = true;
+  let keyboardInTopBar = false;
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
-    // leaves no room below the bar, no strip is invented.
+    // leaves no room below the bar, no strip is invented and the bar owns the
+    // one Keyboard button instead.
     const stripY = Math.max(hingeBottom, keyboardTop - keyStripHeight);
     if (stripY >= topFloor) {
       keysStrip = {
         x: safe.left,
         y: stripY,
-        width: Math.max(0, w - safe.left - safe.right),
+        width: Math.max(0, available),
         height: keyStripHeight,
       };
       bottomCeiling = stripY - CHROME_GAP;
-      // The strip's pinned hide button is the one Hide action: no corner
-      // Keyboard is drawn beside it.
-      keyboardButton = null;
+      // The strip's pinned hide button is the one Hide action.
+      keyboardDrawn = false;
     } else {
       bottomCeiling = Math.max(topFloor, keyboardTop);
-      keyboardButton = {
-        x: w - safe.right - edgeInset - round * 3 - CHROME_GAP * 2,
-        y: topBar.y + (topBarHeight - round) / 2,
-        width: round,
-        height: round,
-      };
+      keyboardInTopBar = true;
     }
   } else if (input.keysOpen === true) {
     // The resting Keys row takes the corner band. An ultra-short landscape
@@ -277,26 +298,53 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     keysStrip = keysBand;
     bottomCeiling = keysBand.y - CHROME_GAP;
     // The strip's pinned close button owns the action.
-    keyboardButton = null;
+    keyboardDrawn = false;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
-    // Ultra-short landscape folds the button into the top bar's right group.
-    keyboardButton =
-      cornerBand === 0
-        ? {
-            // Immediately left of `?`, which sits left of `⋯`.
-            x: w - safe.right - edgeInset - round * 3 - CHROME_GAP * 2,
-            y: topBar.y + (topBarHeight - round) / 2,
-            width: round,
-            height: round,
-          }
-        : {
-            x: w - safe.right - edgeInset - round,
-            y: bottomBand.y + (bottomBand.height - round) / 2,
-            width: round,
-            height: round,
-          };
+    // Short landscape folds the button into the top bar's right group.
+    keyboardInTopBar = cornerBand === 0;
   }
+
+  // The top bar's item slots, counted from the right edge: More owns slot 0,
+  // Help 1, Keyboard next and Input last. Folding removes a slot, so the
+  // remaining items stay on the same 48 pt (44 + 4) grid as the spec's
+  // [W-R-60] More and 16 pt margin.
+  const slot = (index: number): MirrorRect => ({
+    x: w - safe.right - edgeInset - round - (round + CHROME_GAP) * index,
+    y: topBar.y + (topBarHeight - round) / 2,
+    width: round,
+    height: round,
+  });
+  let help = true;
+  let inputMode = true;
+  if (iphone) {
+    // Display runs from L+64 to the first right-hand item: what is left is
+    // the name's room. Below 120 pt it stops being a display title, so Help
+    // folds into More first and Input (into the menu) only after that.
+    const displayWidth = (): number =>
+      available -
+      edgeInset -
+      round -
+      CHROME_GAP -
+      (round + CHROME_GAP) * ((help ? 1 : 0) + (inputMode ? 1 : 0) + (keyboardInTopBar ? 1 : 0)) -
+      (edgeInset + round + CHROME_GAP);
+    if (available < 360) help = false;
+    if (displayWidth() < 120) help = false;
+    if (displayWidth() < 120) inputMode = false;
+  } else {
+    // The iPad and Galaxy keep one 360 pt bar: below it Help lives in More.
+    help = w >= 360;
+  }
+  const keyboardButton: MirrorRect | null = !keyboardDrawn
+    ? null
+    : keyboardInTopBar
+      ? slot(1 + (help ? 1 : 0))
+      : {
+          x: w - safe.right - edgeInset - round,
+          y: bottomBand.y + (bottomBand.height - round) / 2,
+          width: round,
+          height: round,
+        };
 
   const contentBottom = tabletop
     ? Math.min(bottomCeiling, (hinge as MirrorHinge).rect.y - HINGE_CLEARANCE)
@@ -308,7 +356,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     banner,
     bottomBand,
     keyboardButton,
-    keyboardInTopBar: cornerBand === 0,
+    keyboardInTopBar,
+    topBarHelp: help,
+    topBarInput: inputMode,
     clipboardButton: null,
     keysStrip,
     duoRail: null,
@@ -316,7 +366,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     content: {
       x: safe.left,
       y: topFloor,
-      width: Math.max(0, w - safe.left - safe.right),
+      width: Math.max(0, available),
       height: Math.max(0, contentBottom - topFloor),
     },
   };

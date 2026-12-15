@@ -249,6 +249,8 @@ export function MirrorStage(props: {
   const sharedMetrics = useNativeLayoutMetrics();
   const duoPhone =
     Platform.OS === "ios" && !Platform.isPad && (localMetrics ?? sharedMetrics)?.hasHinge === true;
+  /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
+  const iphone = Platform.OS === "ios" && !Platform.isPad;
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
@@ -420,6 +422,7 @@ export function MirrorStage(props: {
     platform: Platform.OS === "android" ? "android" : "ios",
     hinge,
     duo: duoPhone,
+    iphone,
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
@@ -541,7 +544,27 @@ export function MirrorStage(props: {
           help: true,
           keyboard: keyboardControl !== undefined && keyboardControl !== null,
         })
-      : width >= 360;
+      : railChrome.topBarHelp;
+  // The iPhone folds Input into the menu when the bar can no longer hold a
+  // readable Display beside it; every other grammar keeps it in the bar.
+  const inputButtonVisible = railChrome.topBarInput;
+  /**
+   * Drop the IME through the live grant. The session fences the request on the
+   * exact control presentation, so a lost grant sends nothing to the Mac.
+   */
+  const dismissIme = () => {
+    if (!keyboardVisible) return;
+    void session.control.setKeyboard(false).then((message) => {
+      if (message !== null) setNotice(message);
+    });
+  };
+  const closeKeys = () => {
+    // The checked state is the union of the IME and the standalone row:
+    // turning it off must drop both, or the row would read On over an
+    // empty screen.
+    dismissIme();
+    setKeysOpen(false);
+  };
   // The Duo keeps every control on its rail: the Keyboard item stays put
   // while the software keyboard is up, and it also closes the key row, so
   // the strip draws no Hide button of its own there.
@@ -555,10 +578,7 @@ export function MirrorStage(props: {
             checked: true,
             disabled: false,
             keysOnly: !keyboardVisible,
-            onToggle: () => {
-              if (keyboardVisible) keyboardControl.onToggle();
-              setKeysOpen(false);
-            },
+            onToggle: closeKeys,
           }
         : keyboardControl;
   // The upper column scrolls when it is cramped: anchor menus to where each
@@ -587,21 +607,6 @@ export function MirrorStage(props: {
             height: railChrome.topBar.height,
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
-  const helpAnchor: MirrorRect =
-    duoSlots !== null
-      ? (duoSlots.help ?? duoSlots.overflow)
-      : railChrome.topBar !== null
-        ? {
-            x:
-              railChrome.topBar.x +
-              railChrome.topBar.width -
-              (Platform.OS === "android" ? 12 : 16) -
-              96,
-            y: railChrome.topBar.y,
-            width: 44,
-            height: railChrome.topBar.height,
-          }
-        : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const overflowAnchor: MirrorRect =
     duoSlots !== null
       ? duoSlots.overflow
@@ -617,6 +622,24 @@ export function MirrorStage(props: {
             height: railChrome.topBar.height,
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
+  // Help anchors to its own button, or to More when the bar folded it there.
+  const helpAnchor: MirrorRect =
+    duoSlots !== null
+      ? (duoSlots.help ?? duoSlots.overflow)
+      : railChrome.topBar !== null
+        ? !helpButtonVisible
+          ? overflowAnchor
+          : {
+              x:
+                railChrome.topBar.x +
+                railChrome.topBar.width -
+                (Platform.OS === "android" ? 12 : 16) -
+                96,
+              y: railChrome.topBar.y,
+              width: 44,
+              height: railChrome.topBar.height,
+            }
+        : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
   // Anchored menus never extend behind the IME or its accessory strip.
   const chromeBottom = Math.min(
@@ -625,6 +648,11 @@ export function MirrorStage(props: {
       ? railChrome.keysStrip.y - 8
       : height - Math.max(0, keyboardReservedHeight),
   );
+  // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
+  // More, and never taller than the room the IME leaves.
+  const iphoneMenuTop =
+    railChrome.topBar !== null ? railChrome.topBar.y + railChrome.topBar.height + 8 : insets.top + 8;
+  const iphoneMenuHeight = Math.max(0, Math.min(440, chromeBottom - iphoneMenuTop - 8));
   // Below the trigger when it is roomy enough, otherwise above it when that
   // side is roomier: a cramped Duo never gets an 8 pt menu.
   const menuBelow = overflowAnchor.y + overflowAnchor.height + 8;
@@ -633,17 +661,29 @@ export function MirrorStage(props: {
   const menuHeight = Math.max(0, Math.min(440, Math.max(menuRoomBelow, menuRoomAbove)));
   const menuBelowFirst =
     menuRoomBelow >= Math.min(menuHeight, 160) || menuRoomBelow >= menuRoomAbove;
-  const overflowRect: MirrorRect = {
-    x: Math.max(
-      insets.left + 12,
-      Math.min(
-        overflowAnchor.x + overflowAnchor.width - menuWidth,
-        width - insets.right - 12 - menuWidth,
-      ),
+  // Right-aligned to More, clamped to the 12 pt safe margin on both sides.
+  const menuX = Math.max(
+    insets.left + 12,
+    Math.min(
+      overflowAnchor.x + overflowAnchor.width - menuWidth,
+      width - insets.right - 12 - menuWidth,
     ),
-    y: menuBelowFirst ? menuBelow : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
-    width: menuWidth,
-    height: menuHeight,
+  );
+  const overflowRect: MirrorRect =
+    iphone && railChrome.topBar !== null
+      ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
+      : {
+          x: menuX,
+          y: menuBelowFirst ? menuBelow : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
+          width: menuWidth,
+          height: menuHeight,
+        };
+  // One way into the menu: when the IME leaves less than a row under the bar,
+  // drop the IME instead of drawing a sliver of menu.
+  const openOverflow = () => {
+    if (iphone && keyboardVisible && iphoneMenuHeight < 112) dismissIme();
+    setMenuPage("root");
+    setOverflowOpen(true);
   };
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
@@ -1272,10 +1312,7 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => {
-                setMenuPage("root");
-                setOverflowOpen(true);
-              }}
+              onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
               overflowOpen={overflowOpen}
@@ -1295,15 +1332,12 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => {
-                setMenuPage("root");
-                setOverflowOpen(true);
-              }}
+              onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
               overflowOpen={overflowOpen}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
-              inputMode={inputModeControl ?? null}
+              inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
             />
           ) : null
         ) : null}
@@ -1326,10 +1360,7 @@ export function MirrorStage(props: {
             {...(railChrome.vertical
               ? {}
               : {
-                  onHide: () => {
-                    if (keyboardVisible) keyboardControl?.onToggle();
-                    setKeysOpen(false);
-                  },
+                  onHide: closeKeys,
                   hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
                   hideIcon: keyboardVisible
                     ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
@@ -1401,7 +1432,11 @@ export function MirrorStage(props: {
                 open: keysOpen || keyboardVisible,
                 available: keyControl !== null,
                 onToggle: () => {
-                  setKeysOpen((open) => !open);
+                  if (keysOpen || keyboardVisible) {
+                    closeKeys();
+                  } else {
+                    setKeysOpen(true);
+                  }
                   // Spec §5.2: a direct toggle row dismisses the menu.
                   setOverflowOpen(false);
                 },
@@ -1422,7 +1457,11 @@ export function MirrorStage(props: {
                     }
                   : null
               }
-              split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
+              split={
+                showSplitToggle && railChrome.device !== "iphone"
+                  ? { value: splitAtFold, onChange: setSplitAtFold }
+                  : null
+              }
               help={helpButtonVisible ? null : () => setHelpOpen(true)}
             />
           </>
