@@ -8,6 +8,21 @@ import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const sliders = vi.hoisted(() => ({
+  android: undefined as
+    | {
+        onValueChange?: (value: number) => void;
+        onValueChangeFinished?: () => void;
+      }
+    | undefined,
+  ios: undefined as
+    | {
+        onValueChange?: (value: number) => void;
+        onEditingChanged?: (editing: boolean) => void;
+      }
+    | undefined,
+}));
+
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
@@ -40,11 +55,17 @@ vi.mock("@expo/ui/swift-ui", async () => {
   return {
     Host: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
-    Slider: (props: { readonly modifiers?: readonly unknown[] }) =>
-      React.createElement("div", {
+    Slider: (props: {
+      readonly modifiers?: readonly unknown[];
+      readonly onEditingChanged?: (editing: boolean) => void;
+      readonly onValueChange?: (value: number) => void;
+    }) => {
+      sliders.ios = props;
+      return React.createElement("div", {
         "data-testid": "ios-slider",
         "data-modifiers": JSON.stringify(props.modifiers),
-      }),
+      });
+    },
   };
 });
 
@@ -60,11 +81,17 @@ vi.mock("@expo/ui/jetpack-compose", async () => {
   return {
     Host: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
-    Slider: (props: { readonly modifiers?: readonly unknown[] }) =>
-      React.createElement("div", {
+    Slider: (props: {
+      readonly modifiers?: readonly unknown[];
+      readonly onValueChange?: (value: number) => void;
+      readonly onValueChangeFinished?: () => void;
+    }) => {
+      sliders.android = props;
+      return React.createElement("div", {
         "data-testid": "android-slider",
         "data-modifiers": JSON.stringify(props.modifiers),
-      }),
+      });
+    },
   };
 });
 
@@ -83,7 +110,7 @@ const props = {
   onChange: () => {},
   step: 1,
   value: 14,
-  valueLabel: "14 pt",
+  formatValue: (value: number) => `${value} pt`,
 };
 
 function setup(element: ReactElement) {
@@ -105,6 +132,41 @@ it("announces the formatted value on both platforms", () => {
   using ios = setup(<IosSliderRow {...props} />);
   using android = setup(<AndroidSliderRow {...props} />);
 
+  expect(ios.modifiers("ios-slider")).toContainEqual({
+    type: "accessibilityValue",
+    value: "14 pt",
+  });
+  expect(android.modifiers("android-slider")).toContainEqual({
+    type: "semantics",
+    contentDescription: "Text size",
+    stateDescription: "14 pt",
+  });
+});
+
+it("announces the snapped draft during adjustment and commits on finish on both platforms", () => {
+  const onChange = vi.fn();
+  using ios = setup(<IosSliderRow {...props} onChange={onChange} />);
+  using android = setup(<AndroidSliderRow {...props} onChange={onChange} />);
+
+  act(() => sliders.ios?.onEditingChanged?.(true));
+  act(() => sliders.ios?.onValueChange?.(15.4));
+  act(() => sliders.android?.onValueChange?.(15.4));
+
+  expect(ios.modifiers("ios-slider")).toContainEqual({
+    type: "accessibilityValue",
+    value: "15 pt",
+  });
+  expect(android.modifiers("android-slider")).toContainEqual({
+    type: "semantics",
+    contentDescription: "Text size",
+    stateDescription: "15 pt",
+  });
+  expect(onChange).not.toHaveBeenCalled();
+
+  act(() => sliders.ios?.onEditingChanged?.(false));
+  act(() => sliders.android?.onValueChangeFinished?.());
+
+  expect(onChange.mock.calls).toEqual([[15], [15]]);
   expect(ios.modifiers("ios-slider")).toContainEqual({
     type: "accessibilityValue",
     value: "14 pt",

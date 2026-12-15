@@ -1,7 +1,7 @@
 import { Host, Slider } from "@expo/ui/jetpack-compose";
 import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import * as Haptics from "expo-haptics";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText } from "./AppText";
@@ -15,14 +15,19 @@ export function SliderRow(props: SliderRowProps) {
   const { colors, colorScheme } = useControlTheme();
   // Compose finishes both touch drags and accessibility progress changes.
   const draft = useRef<number | null>(null);
-  const commit = () => {
-    const value = draft.current;
-    draft.current = null;
-    if (props.disabled || value === null) return;
-    const next = Math.min(
+  // Mirrors the draft so the announced value follows the drag; the ref keeps the commit exact.
+  const [draftValue, setDraftValue] = useState<number | null>(null);
+  const snap = (value: number) =>
+    Math.min(
       props.max,
       Math.max(props.min, props.min + Math.round((value - props.min) / props.step) * props.step),
     );
+  const commit = () => {
+    const value = draft.current;
+    draft.current = null;
+    setDraftValue(null);
+    if (props.disabled || value === null) return;
+    const next = snap(value);
     if (next === props.value) return;
     void Haptics.selectionAsync().catch(() => undefined);
     props.onChange(next);
@@ -34,7 +39,7 @@ export function SliderRow(props: SliderRowProps) {
         <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
         <AppText className="flex-1 text-lg text-foreground">{props.label}</AppText>
         <AppText className="text-base font-t3-medium text-foreground-muted">
-          {props.valueLabel}
+          {props.formatValue(props.value)}
         </AppText>
       </View>
       <View className="flex-row items-center gap-3">
@@ -55,11 +60,15 @@ export function SliderRow(props: SliderRowProps) {
             modifiers={[
               semantics({
                 contentDescription: props.accessibilityLabel ?? props.label,
-                stateDescription: props.valueLabel,
+                stateDescription: props.formatValue(
+                  draftValue === null ? props.value : snap(draftValue),
+                ),
               }),
             ]}
             onValueChange={(value) => {
-              draft.current = !props.disabled && Number.isFinite(value) ? value : null;
+              const next = !props.disabled && Number.isFinite(value) ? value : null;
+              draft.current = next;
+              setDraftValue(next);
             }}
             onValueChangeFinished={commit}
           />

@@ -107,7 +107,7 @@ export function TextAppearanceSection() {
         onChange={setBaseFontSize}
         step={BASE_FONT_SIZE_STEP}
         value={appearance.baseFontSize}
-        valueLabel={gt`${{ size: appearance.baseFontSize }} pt`}
+        formatValue={(size) => gt`${{ size }} pt`}
       />
       <FontMenuRow
         disabled={!isReady}
