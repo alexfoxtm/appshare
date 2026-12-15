@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     "perfetto_analyze", Path(__file__).with_name("perfetto-analyze.py")
@@ -25,6 +26,18 @@ def run_main(argv):
     with redirect_stdout(buf):
         rc = mod.main(argv)
     return rc, buf.getvalue()
+
+
+APPSHARE_LAYER = "dev.appshare.android.debug/dev.appshare.android.debug.MainActivity#1"
+
+
+def expected_timeline_csv(count=12):
+    """Synthetic expected_frame_timeline_slice export: same schema as actual rows."""
+    rows = ["layer_name,ts,dur,jank_type"]
+    rows += [
+        f"{APPSHARE_LAYER},{1000000000 + i * 8330000},8330000,None" for i in range(count)
+    ]
+    return "\n".join(rows) + "\n"
 
 
 class PerfettoAnalyze(unittest.TestCase):
@@ -103,6 +116,60 @@ class PerfettoAnalyze(unittest.TestCase):
     def test_missing_input_is_an_error(self):
         rc, _ = run_main([str(FIXTURES / "does-not-exist.csv")])
         self.assertEqual(rc, 2)
+
+    def test_expected_timeline_rows_parse_like_actual(self):
+        # The expected timeline export carries ts/dur/jank_type, not a frame count.
+        expected_rows = mod.load_csv_text(expected_timeline_csv())
+        report = mod.analyze(mod.load_csv(APPSHARE), expected_rows)
+        self.assertEqual(report["appshare"]["frames"], 10)
+        self.assertEqual(report["appshare"]["dropped"], 2)
+
+    def test_trace_mode_parses_expected_query(self):
+        actual_text = APPSHARE.read_text()
+        sqls = []
+
+        def fake_query(_tp_bin, _trace, sql):
+            sqls.append(sql)
+            if "expected_frame_timeline_slice" in sql:
+                return expected_timeline_csv()
+            return actual_text
+
+        with tempfile.NamedTemporaryFile("w", suffix=".pftrace", delete=False) as handle:
+            handle.write("x")
+            tmp = handle.name
+        try:
+            with mock.patch.object(mod.shutil, "which", return_value="/bin/tp"), \
+                    mock.patch.object(mod, "run_trace_processor_query", side_effect=fake_query):
+                rc, out = run_main([tmp])
+        finally:
+            Path(tmp).unlink()
+        self.assertEqual(rc, 0)
+        self.assertIn("dropped frames (expected - actual): 2", out)
+        expected_sql = next(sql for sql in sqls if "expected_frame_timeline_slice" in sql)
+        selected = {
+            col.strip()
+            for col in expected_sql.split("FROM")[0].replace("SELECT", "").split(",")
+        }
+        self.assertTrue({"layer_name", "ts", "dur", "jank_type"} <= selected)
+
+    def test_trace_with_zero_frames_is_graceful(self):
+        # Header-only CSV and empty stdout both mean zero rows, never a traceback.
+        for output in ("layer_name,ts,dur,jank_type,present_type\n", ""):
+            with self.subTest(output=output):
+                with tempfile.NamedTemporaryFile("w", suffix=".pftrace", delete=False) as handle:
+                    handle.write("x")
+                    tmp = handle.name
+                try:
+                    with mock.patch.object(mod.shutil, "which", return_value="/bin/tp"), \
+                            mock.patch.object(
+                                mod, "run_trace_processor_query", return_value=output
+                            ):
+                        rc, out = run_main([tmp])
+                finally:
+                    Path(tmp).unlink()
+                self.assertEqual(rc, 1)
+                self.assertIn("no frames matched", out)
+                self.assertIn("no frame rows", out)
 
     @unittest.skipIf(
         shutil.which("trace_processor_shell") is not None,

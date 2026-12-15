@@ -45,11 +45,12 @@ FROM actual_frame_timeline_slice
 ORDER BY layer_name, ts;
 """
 
+# Same columns as ACTUAL_QUERY so load_csv can parse either timeline's export.
 EXPECTED_QUERY = """\
-SELECT layer_name, COUNT(*) AS expected_frames
+SELECT layer_name, ts, dur, jank_type
 FROM expected_frame_timeline_slice
 {where}
-GROUP BY 1;
+ORDER BY layer_name, ts;
 """
 
 
@@ -265,13 +266,19 @@ def main(argv=None):
                     run_trace_processor_query(
                         tp_bin, input_path, EXPECTED_QUERY.format(where=where))
                 )
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
     report = analyze(actual_rows, expected_rows, tuple(args.match))
     if not report:
-        print("no frames matched (check --match filters and layer names)")
+        if not actual_rows:
+            reason = f"{input_path.name} has no frame rows"
+        elif args.match:
+            reason = f"no frame rows matched --match {', '.join(args.match)}"
+        else:
+            reason = "no frame rows matched"
+        print(f"no frames matched: {reason} (check --match filters and layer names)")
         return 1
 
     if args.json:
@@ -285,6 +292,9 @@ def main(argv=None):
 
 def load_csv_text(text):
     """Parse trace_processor_shell CSV stdout with load_csv (via a temp file)."""
+    if not text.strip():
+        # trace_processor_shell prints nothing when a query returns zero rows.
+        return []
     with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as handle:
         handle.write(text)
         tmp = handle.name
