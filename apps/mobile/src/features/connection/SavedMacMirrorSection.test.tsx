@@ -25,6 +25,7 @@ const harness = vi.hoisted(() => ({
   anchor: null as unknown,
   /** The first read never answers: the section is in its missing state. */
   holdRead: false,
+  dimensions: { width: 375, height: 667, fontScale: 1, scale: 2 },
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
   savePreferences: vi.fn(),
@@ -91,6 +92,7 @@ vi.mock("react-native", async () => {
       );
     },
     Platform: { OS: "ios" },
+    useWindowDimensions: () => harness.dimensions,
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -190,7 +192,10 @@ vi.mock("./savedMacsNative", () => ({
   },
 }));
 vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
-vi.mock("./DeviceArtwork", () => ({ DeviceArtwork: () => null }));
+vi.mock("./DeviceArtwork", async () => {
+  const React = await import("react");
+  return { DeviceArtwork: () => React.createElement("div", { "data-artwork": "true" }) };
+});
 vi.mock("./SetupChecklistSection", async () => {
   const React = await import("react");
   return {
@@ -245,6 +250,7 @@ const EMPTY_ACTION = (
 
 async function setup(
   props: {
+    readonly layout?: "grid" | "list";
     readonly query?: string;
     readonly tab?: "favorites" | "devices" | "windows";
     readonly favorites?: ReadonlySet<string>;
@@ -283,6 +289,10 @@ afterEach(() => {
   harness.scan = false;
   harness.anchor = null;
   harness.holdRead = false;
+  harness.dimensions.width = 375;
+  harness.dimensions.height = 667;
+  harness.dimensions.fontScale = 1;
+  harness.dimensions.scale = 2;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
   harness.savePreferences.mockReset();
@@ -605,4 +615,98 @@ it("surfaces a preferences save failure instead of keeping a stale pick silently
   });
   expect(harness.savePreferences).toHaveBeenCalledOnce();
   expect(section.text()).toContain("may linger");
+});
+
+const longName = "Studio editing workstation";
+const longA = {
+  macId: "0123456789ABCDEF",
+  name: longName,
+  source: "wifi",
+  state: "saved",
+  revision: "r1",
+} as const;
+const longB = {
+  macId: "ABCDEFGHJKMNPQRS",
+  name: longName,
+  source: "wifi",
+  state: "saved",
+  revision: "r2",
+} as const;
+
+function spanTexts(container: HTMLElement): Array<string | null> {
+  return [...container.querySelectorAll("span")].map((span) => span.textContent);
+}
+
+it("keeps duplicate Mac ordinals visible and stable across layout, tabs and type sizes", async () => {
+  harness.rows = [longA, longB];
+  for (const width of [375, 507]) {
+    harness.dimensions.width = width;
+    for (const layout of ["list", "grid"] as const) {
+      using section = await setup({ layout });
+      const texts = spanTexts(section.container);
+      // The ordinal is its own visible slot, not the tail of a truncated name.
+      expect(texts).toContain("· 1");
+      expect(texts).toContain("· 2");
+      expect(texts).not.toContain(`${longName} · 1`);
+      // The complete spoken label still carries the ordinal.
+      expect(section.labelled(`Start screen mirror · ${longName} · 1`)).not.toBeNull();
+      expect(section.labelled(`Start screen mirror · ${longName} · 2`)).not.toBeNull();
+      if (layout === "list") {
+        expect(section.container.querySelectorAll("[data-artwork]")).toHaveLength(2);
+      }
+    }
+  }
+
+  // Accessibility type keeps the ordinals and gives their text the artwork's room.
+  harness.dimensions.width = 375;
+  harness.dimensions.fontScale = 3.1;
+  using ax = await setup({ layout: "list" });
+  expect(spanTexts(ax.container)).toContain("· 1");
+  expect(spanTexts(ax.container)).toContain("· 2");
+  expect(ax.container.querySelectorAll("[data-artwork]")).toHaveLength(0);
+
+  // Favorites filters to the second Mac without renumbering it.
+  harness.dimensions.fontScale = 1;
+  using favorites = await setup({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(longB)]),
+  });
+  expect(spanTexts(favorites.container)).toContain("· 2");
+  expect(spanTexts(favorites.container)).not.toContain("· 1");
+
+  // Windows keeps the same ordinals and names the window action.
+  using windows = await setup({ layout: "list", tab: "windows" });
+  expect(spanTexts(windows.container)).toContain("· 1");
+  expect(spanTexts(windows.container)).toContain("· 2");
+  expect(windows.labelled(`Choose a window · ${longName} · 1`)).not.toBeNull();
+
+  // Each action still reaches the Mac behind its ordinal.
+  await act(async () => windows.labelled(`Choose a window · ${longName} · 2`)!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: longB.macId, intent: "window" }),
+  });
+});
+
+it("keeps a filtered duplicate's stale menu fenced and the survivor's ordinal", async () => {
+  harness.rows = [longA, longB];
+  using section = await setup({ layout: "list" });
+  const deliver = menuHandlers.get(`More ways to open · ${longName} · 1`);
+  expect(deliver).toBeDefined();
+  await section.rerender({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(longB)]),
+  });
+  // The surviving row keeps the ordinal it had before filtering.
+  expect(spanTexts(section.container)).toContain("· 2");
+  expect(spanTexts(section.container)).not.toContain("· 1");
+  // A native menu item still on screen from the hidden row cannot open it.
+  await act(async () => deliver!({ nativeEvent: { event: "window" } }));
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  // The visible row still opens its own Mac.
+  await act(async () => section.labelled(`Start screen mirror · ${longName} · 2`)!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: longB.macId }),
+  });
 });

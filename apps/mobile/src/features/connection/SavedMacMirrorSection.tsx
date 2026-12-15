@@ -16,6 +16,7 @@ import {
   Platform,
   Pressable,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
   type PressableProps,
   type ViewStyle,
@@ -158,6 +159,8 @@ function SavedMacMoreMenu(props: {
 function SavedMacRow(props: {
   readonly row: Row;
   readonly label: string;
+  readonly ordinal: string | null;
+  readonly dense: boolean;
   readonly tab: SavedMacsTab;
   readonly variant: SavedMacsLayout;
   readonly cardWidth?: number;
@@ -182,6 +185,9 @@ function SavedMacRow(props: {
   readonly onForget: (accessible: boolean) => void;
 }) {
   const gt = useGT();
+  // The ordinal separates equal names, so it stays in every spoken label as
+  // well as its own untruncated slot.
+  const spokenLabel = props.ordinal ? `${props.label} · ${props.ordinal}` : props.label;
   const translateX = useRef(new Animated.Value(0)).current;
   const offset = useRef(0);
   const startOffset = useRef(0);
@@ -307,7 +313,7 @@ function SavedMacRow(props: {
   const rowEnabled = props.canView || props.anyOpen;
   const primaryAction = props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
   const accessibleName = [
-    props.canView ? primaryAction + " · " + props.label : props.label,
+    props.canView ? primaryAction + " · " + spokenLabel : spokenLabel,
     networkNotice,
     unavailableNotice,
   ]
@@ -339,7 +345,7 @@ function SavedMacRow(props: {
 
   const moreMenu = props.canView ? (
     <SavedMacMoreMenu
-      label={props.label}
+      label={spokenLabel}
       tab={props.tab}
       tint={props.variant === "grid" ? "#ffffff" : props.palette.muted}
       onViewScreen={guarded(props.onViewScreen)}
@@ -352,7 +358,7 @@ function SavedMacRow(props: {
     saved && props.onToggleFavorite ? (
       <Pressable
         accessibilityLabel={
-          (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + props.label
+          (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + spokenLabel
         }
         accessibilityRole="button"
         accessibilityState={{ selected: props.favorite }}
@@ -389,7 +395,7 @@ function SavedMacRow(props: {
     <View style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_ACTION_WIDTH }}>
       <Pressable
         accessibilityElementsHidden={!props.open}
-        accessibilityLabel={gt`Forget` + " · " + props.label}
+        accessibilityLabel={gt`Forget` + " · " + spokenLabel}
         accessibilityRole="button"
         importantForAccessibility={props.open ? "auto" : "no-hide-descendants"}
         onPress={() => props.onForget(false)}
@@ -435,36 +441,71 @@ function SavedMacRow(props: {
                 {...pressableProps}
                 className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
               >
-                <DeviceArtwork
-                  style={{
-                    width: 86,
-                    height: 55,
-                    borderRadius: 8,
-                    overflow: "hidden",
-                    flexShrink: 0,
-                  }}
-                />
-                <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
-                  <Text
-                    numberOfLines={1}
+                {props.dense ? null : (
+                  <DeviceArtwork
                     style={{
-                      fontSize: 16,
-                      fontWeight: "600",
-                      color: props.palette.foreground,
+                      width: 86,
+                      height: 55,
+                      borderRadius: 8,
+                      overflow: "hidden",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
+                  <View
+                    style={{
+                      minWidth: 0,
+                      flexDirection: "row",
+                      alignItems: "baseline",
+                      gap: 4,
                     }}
                   >
-                    {props.label}
-                  </Text>
-                  <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
+                    <Text
+                      numberOfLines={props.dense ? 2 : 1}
+                      ellipsizeMode="middle"
+                      style={{
+                        flexShrink: 1,
+                        fontSize: 16,
+                        fontWeight: "600",
+                        color: props.palette.foreground,
+                      }}
+                    >
+                      {props.label}
+                    </Text>
+                    {props.ordinal ? (
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          flexShrink: 0,
+                          fontSize: 16,
+                          fontWeight: "600",
+                          color: props.palette.foreground,
+                        }}
+                      >
+                        {`· ${props.ordinal}`}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text
+                    numberOfLines={props.dense ? 4 : 2}
+                    style={{ fontSize: 14, color: props.palette.muted }}
+                  >
                     {status}
                   </Text>
                   {networkNotice ? (
-                    <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
+                    <Text
+                      numberOfLines={props.dense ? 4 : 2}
+                      style={{ fontSize: 14, color: props.palette.muted }}
+                    >
                       {networkNotice}
                     </Text>
                   ) : null}
                   {unavailableNotice ? (
-                    <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
+                    <Text
+                      numberOfLines={props.dense ? 4 : 2}
+                      style={{ fontSize: 14, color: props.palette.muted }}
+                    >
                       {unavailableNotice}
                     </Text>
                   ) : null}
@@ -522,10 +563,27 @@ function SavedMacRow(props: {
               importantForAccessibility="no-hide-descendants"
               style={{ minWidth: 0, flex: 1, gap: 3 }}
             >
-              <Text numberOfLines={2} style={{ fontSize: 15, fontWeight: "600", color: "#ffffff" }}>
-                {props.label}
-              </Text>
-              <Text numberOfLines={2} style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}>
+              <View style={{ minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 4 }}>
+                <Text
+                  numberOfLines={props.dense ? 3 : 2}
+                  ellipsizeMode="middle"
+                  style={{ flexShrink: 1, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
+                >
+                  {props.label}
+                </Text>
+                {props.ordinal ? (
+                  <Text
+                    numberOfLines={1}
+                    style={{ flexShrink: 0, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
+                  >
+                    {`· ${props.ordinal}`}
+                  </Text>
+                ) : null}
+              </View>
+              <Text
+                numberOfLines={props.dense ? 4 : 2}
+                style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}
+              >
                 {status}
               </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
@@ -639,6 +697,10 @@ function SavedMacsContent(props: {
 }) {
   const { themeAppearance } = useAppearancePreferences();
   const palette = paletteFor(themeAppearance === "dark");
+  const { fontScale } = useWindowDimensions();
+  // At accessibility sizes the text slot is the scarce space: the artwork is
+  // decorative, so it goes first and the name, status and ordinal keep room.
+  const dense = fontScale >= 1.5;
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const columns =
     props.layout === "list" ? 1 : measuredWidth >= 1090 ? 3 : measuredWidth >= 520 ? 2 : 1;
@@ -649,7 +711,8 @@ function SavedMacsContent(props: {
         : Math.floor((measuredWidth - GRID_GAP * (columns - 1)) / columns)
       : undefined;
 
-  const labels = new Map<string, string>();
+  // Numbered from the complete row set, so filtering never renumbers a row.
+  const labels = new Map<string, { readonly name: string; readonly ordinal: string }>();
   const byName = new Map<string, Row[]>();
   for (const row of props.rows) {
     const group = byName.get(row.name);
@@ -660,17 +723,22 @@ function SavedMacsContent(props: {
     if (group.length < 2) continue;
     [...group]
       .sort((left, right) => left.macId.localeCompare(right.macId))
-      .forEach((row, index) => labels.set(row.macId, `${name} · ${index + 1}`));
+      .forEach((row, index) => labels.set(row.macId, { name, ordinal: String(index + 1) }));
   }
 
   const renderRow = (row: Row, index: number) => {
     const key = rowKey(row);
-    const label = labels.get(row.macId) ?? row.name;
+    const identity = labels.get(row.macId);
+    const label = identity?.name ?? row.name;
+    const ordinal = identity?.ordinal ?? null;
+    const fullLabel = ordinal ? `${label} · ${ordinal}` : label;
     return (
       <SavedMacRow
         key={key}
         row={row}
         label={label}
+        ordinal={ordinal}
+        dense={dense}
         tab={props.tab}
         variant={props.layout}
         cardWidth={cardWidth}
@@ -692,7 +760,7 @@ function SavedMacsContent(props: {
         onDismiss={() => props.onDismiss(row)}
         onViewScreen={() => props.onViewScreen(row)}
         onViewWindow={() => props.onViewWindow(row)}
-        onForget={(accessible) => props.onForget(row, label, accessible)}
+        onForget={(accessible) => props.onForget(row, fullLabel, accessible)}
       />
     );
   };
