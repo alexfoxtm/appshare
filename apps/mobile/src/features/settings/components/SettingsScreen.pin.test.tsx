@@ -51,18 +51,21 @@ vi.mock("react-native", () => ({
     style,
     accessibilityRole,
     accessibilityLabel,
+    accessibilityViewIsModal,
   }: {
     children?: ReactNode;
     testID?: string;
     style?: object;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    accessibilityViewIsModal?: boolean;
   }) => (
     <div
       data-testid={testID}
       style={style}
       role={accessibilityRole}
       aria-label={accessibilityLabel}
+      data-view-is-modal={accessibilityViewIsModal ? "true" : undefined}
     >
       {children}
     </div>
@@ -200,9 +203,10 @@ it("draws exactly one exit and never a modal surface", async () => {
     const exits = ui.container.querySelectorAll('button[aria-label="Back"]');
     expect(exits).toHaveLength(1);
     expect((exits[0] as HTMLButtonElement).disabled).toBe(false);
-    // No centered-modal trap: nothing claims to be a dialog.
+    // No centered-modal trap: nothing claims to be a dialog or a modal view.
     expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
     expect(ui.container.querySelector('[aria-modal="true"]')).toBeNull();
+    expect(ui.container.querySelector('[data-view-is-modal="true"]')).toBeNull();
     act(() => (exits[0] as HTMLButtonElement).click());
     expect(env.back).toHaveBeenCalledTimes(1);
   } finally {
@@ -210,30 +214,13 @@ it("draws exactly one exit and never a modal surface", async () => {
   }
 });
 
-duoOnly("keeps one exit plus exactly the state's actions, disabled ones included", async () => {
+duoOnly("keeps every declared action, disabled ones included, in order", async () => {
   const save = vi.fn();
   const refresh = vi.fn();
   const sync = vi.fn();
 
-  // State A: a plain page has the exit and nothing else.
-  const plain = await render(
-    <SettingsScreen title="Appearance">
-      <p>Body</p>
-    </SettingsScreen>,
-  );
-  try {
-    expect(plain.railButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Back",
-    ]);
-    expect(plain.button("Back")!.disabled).toBe(false);
-    act(() => plain.button("Back")!.click());
-    expect(env.back).toHaveBeenCalledTimes(1);
-  } finally {
-    await plain.dispose();
-  }
-
-  // State B: each declared action draws once, in order; disabled and loading
-  // actions stay drawn, disabled, and do nothing.
+  // Each declared action draws once, in order; disabled and loading actions
+  // stay drawn, disabled, and do nothing.
   const busy = await render(
     <SettingsScreen
       title="Appearance"
