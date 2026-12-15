@@ -80,7 +80,7 @@ export function MirrorSpacesRow(props: {
     <View className="gap-2">
       <AppText
         accessibilityRole="header"
-        className="px-2 text-xs font-t3-bold uppercase text-foreground-muted"
+        className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
       >
         Spaces
       </AppText>
@@ -157,7 +157,7 @@ export function MirrorSpacesRow(props: {
         })}
       </ScrollView>
       {note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-foreground-muted">
+        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#BFC1C7]">
           {note}
         </AppText>
       ) : null}

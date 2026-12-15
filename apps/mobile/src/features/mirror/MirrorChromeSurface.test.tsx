@@ -282,7 +282,15 @@ import {
   MirrorTopBar,
   helpPanelMinimums,
 } from "./MirrorChromeSurface";
-import { MIRROR_CHROME_BODY, MIRROR_CHROME_PANEL, MIRROR_CHROME_TITLE } from "./mirrorChromeTokens";
+import {
+  MIRROR_CHROME_BODY,
+  MIRROR_CHROME_CHOICE,
+  MIRROR_CHROME_MENU,
+  MIRROR_CHROME_PANEL,
+  MIRROR_CHROME_ROUND,
+  MIRROR_CHROME_SELECTED_ROW,
+  MIRROR_CHROME_TITLE,
+} from "./mirrorChromeTokens";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -290,6 +298,23 @@ const activeFill = platform === "ios" ? "bg-[#0A84FF]" : "bg-primary";
 const disabledTint = platform === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
 const barInset = platform === "ios" ? "px-4" : "px-3";
 const menuIconSize = platform === "android" ? 20 : 16;
+
+// The fixed chrome pairs: the same foregrounds in every appearance, because
+// these surfaces stay dark in both.
+const fixedTitleText = `text-[${MIRROR_CHROME_TITLE}]`;
+const fixedBodyText = `text-[${MIRROR_CHROME_BODY}]`;
+const fixedTitleTint = `accent-[${MIRROR_CHROME_TITLE}]`;
+const fixedBodyTint = `accent-[${MIRROR_CHROME_BODY}]`;
+const choiceFill = `bg-[${MIRROR_CHROME_CHOICE}]`;
+
+/** The text node under a class-bearing AppText mock, by its full copy. */
+function textNode(container: ParentNode, text: string): Element {
+  const found = [...container.querySelectorAll("span")].find(
+    (span) => span.textContent === text && span.getAttribute("data-class") !== null,
+  );
+  if (!found) throw new Error(`Missing text "${text}"`);
+  return found;
+}
 
 function setup() {
   native.OS = platform;
@@ -374,14 +399,28 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     const avatar = title.querySelector("[data-class]")!;
     expect(screen.cls(avatar)).toContain("size-7");
     expect(screen.cls(avatar)).toContain("bg-[#282A2E]");
+    // The chip is a fixed dark surface: its avatar glyph, name and chevron use
+    // the fixed pairs, never the light theme's near-black foreground.
+    expect(avatar.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+    expect(textNode(title, "Studio Display (2)").getAttribute("data-class")).toContain(
+      fixedTitleText,
+    );
+    expect(title.querySelector('[data-symbol="chevron.down"]')!.getAttribute("data-tint")).toBe(
+      fixedBodyTint,
+    );
 
-    // Rest overflow: the same tonal circle and the rest icon tone.
+    // Rest overflow: the same tonal circle and the fixed body glyph.
     const overflow = screen.button("More options");
     expect(screen.cls(overflow)).toContain("rounded-full");
     expect(screen.cls(overflow)).toContain("bg-[#222326]");
     const overflowIcon = overflow.querySelector("[data-symbol]")!;
     expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
-    expect(overflowIcon.getAttribute("data-tint")).toBe("accent-secondary-foreground");
+    expect(overflowIcon.getAttribute("data-tint")).toBe(fixedBodyTint);
+
+    // The keyboard control beside it is a fixed dark target too, checked or not.
+    expect(
+      screen.button("Show keyboard").querySelector("[data-symbol]")!.getAttribute("data-tint"),
+    ).toBe(fixedBodyTint);
 
     // Every enabled button morphs and tints on press; the 0.96 shrink is an
     // Animated 120 ms ease-out now (a class-based active: carries no
@@ -648,16 +687,25 @@ test("the overflow panel is the dark M3 surface with a 48 back header", async ()
         rect={{ x: 98, y: 92, width: 280, height: 300 }}
         title="Scaling"
         onBack={() => {}}
+        onClose={() => {}}
       >
         <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
       </MirrorMenuPanel>,
     );
     const panel = screen.container.querySelector('[role="menu"]')!;
     expect(screen.cls(panel)).toContain("rounded-2xl");
-    expect(screen.cls(panel)).toContain("bg-[#1C1C1E]");
+    expect(screen.cls(panel)).toContain(`bg-[${MIRROR_CHROME_MENU}]`);
     expect(screen.cls(panel)).toContain("border-white/[0.08]");
     expect(screen.styleOf(panel).elevation).toBe(6);
-    expect(screen.cls(screen.button("Back"))).toContain("min-h-[48px]");
+    const back = screen.button("Back");
+    expect(screen.cls(back)).toContain("min-h-[48px]");
+    // The menu is a fixed dark platter in both appearances: the header's
+    // title, Back chevron and Close x are fixed pairs, not theme roles.
+    expect(back.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+    expect(textNode(panel, "Scaling").getAttribute("data-class")).toContain(fixedTitleText);
+    expect(screen.button("Close").querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
+      fixedBodyTint,
+    );
   } finally {
     await screen.dispose();
   }
@@ -708,30 +756,58 @@ test("overflow rows paint rest, selected and disabled per the state matrix", asy
         />
         <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
         <MirrorMenuRow icon="keyboard" title="Locked" disabled onPress={() => {}} />
+        <MirrorMenuRow icon="minus" title="Remove" destructive onPress={() => {}} />
       </MirrorMenuPanel>,
     );
     const rest = screen.button("Display");
     expect(screen.cls(rest)).toContain("min-h-[48px]");
-    expect(screen.cls(rest)).not.toContain("bg-[#232B3D]");
+    expect(screen.cls(rest)).not.toContain(`bg-[${MIRROR_CHROME_SELECTED_ROW}]`);
     expect(rest.querySelector("[data-symbol]")!.getAttribute("data-size")).toBe(
       String(menuIconSize),
     );
+    // The fixed platter owns every rest role: icon and chevron body, the
+    // title bright and the trailing value muted but still fixed.
+    expect(rest.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+    expect(textNode(rest, "Display").getAttribute("data-class")).toContain(fixedTitleText);
+    expect(textNode(rest, "Studio").getAttribute("data-class")).toContain(fixedBodyText);
+    expect(rest.querySelector('[data-symbol="chevron.right"]')!.getAttribute("data-tint")).toBe(
+      fixedBodyTint,
+    );
 
-    // Selected: tonal row fill plus the blue checkmark, never a red slab.
+    // Selected: tonal row fill plus the fixed bright checkmark, never a red slab.
     const selected = screen.button("Keys");
     expect(selected.getAttribute("aria-checked")).toBe("true");
-    expect(screen.cls(selected)).toContain("bg-[#232B3D]");
+    expect(screen.cls(selected)).toContain(`bg-[${MIRROR_CHROME_SELECTED_ROW}]`);
     expect(screen.cls(selected)).toContain("rounded-xl");
     const checks = [...selected.querySelectorAll("[data-symbol]")].map((icon) =>
       icon.getAttribute("data-tint"),
     );
-    expect(checks).toContain("accent-primary-text");
+    expect(checks).toContain(fixedTitleTint);
+    expect(textNode(selected, "Keys").getAttribute("data-class")).toContain(fixedTitleText);
 
     // Disabled: the 0.38 wash with no press feedback.
     const locked = screen.button("Locked");
     expect(locked.getAttribute("aria-disabled")).toBe("true");
     expect(screen.cls(locked)).toContain("opacity-[0.38]");
     expect(screen.cls(locked)).not.toContain("active:");
+
+    // Destructive keeps its rose meaning on the fixed platter; it never
+    // collapses into the body tone or the light theme's unreadable red.
+    const destructive = screen.button("Remove");
+    expect(destructive.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
+      destructiveTint,
+    );
+
+    // No enabled control on the fixed platter may fall back to a theme
+    // foreground role: those are the light theme's near-black values.
+    for (const symbol of screen.container.querySelectorAll("[data-symbol]")) {
+      expect(symbol.getAttribute("data-tint")).not.toMatch(
+        /accent-(foreground|secondary-foreground|primary-text)/,
+      );
+    }
+    for (const span of screen.container.querySelectorAll("span[data-class]")) {
+      expect(span.getAttribute("data-class")).not.toMatch(/text-(foreground|secondary-foreground)/);
+    }
   } finally {
     await screen.dispose();
   }
@@ -761,10 +837,18 @@ test("the key strip is one dark row of 36-high keys with the hide pinned", async
       expect(screen.cls(key)).toContain("bg-secondary");
       expect(screen.cls(key)).toContain("min-w-[44px]");
     }
-    // The hide action rides the same row, on the same tonal circle.
+    // The hide action rides the same row, on the same tonal circle, with the
+    // fixed body glyph of every round chrome target.
     const hide = screen.button("Hide keyboard");
     expect(strip.contains(hide)).toBe(true);
     expect(screen.cls(hide)).toContain("bg-[#222326]");
+    expect(hide.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(fixedBodyTint);
+    // The command keys keep their themed fill and themed label pair.
+    for (const key of keys) {
+      expect(key.querySelector("span")!.getAttribute("data-class")).toContain(
+        "text-secondary-foreground",
+      );
+    }
   } finally {
     await screen.dispose();
   }
@@ -933,6 +1017,7 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
             { value: "60", label: "60 fps" },
           ]}
           selected="auto"
+          note="Screen shares only."
           onSelect={() => {}}
         />
       </MirrorMenuPanel>,
@@ -958,6 +1043,19 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     const icon = group.querySelector("[data-symbol]")!;
     expect(icon.parentElement!.getAttribute("data-a11y-hidden")).toBe("true");
     expect(icon.parentElement!.getAttribute("data-important")).toBe("no-hide-descendants");
+    // The choice pill is on the fixed platter: unselected labels use the fixed
+    // body pair, the selected one sits on the darker fill that holds white
+    // 13 pt labels at 5.65:1 (the iOS blue only reached 3.65:1).
+    const segments = [...group.querySelectorAll('button[role="radio"]')];
+    const picked = segments.find((segment) => segment.getAttribute("aria-checked") === "true")!;
+    const unpicked = segments.find((segment) => segment.getAttribute("aria-checked") === "false")!;
+    expect(screen.cls(picked)).toContain(choiceFill);
+    expect(textNode(picked, "Auto").getAttribute("data-class")).toContain("text-white");
+    expect(textNode(unpicked, "60 fps").getAttribute("data-class")).toContain(fixedBodyText);
+    expect(textNode(group, "Frame rate").getAttribute("data-class")).toContain(fixedTitleText);
+    expect(textNode(group, "Screen shares only.").getAttribute("data-class")).toContain(
+      fixedBodyText,
+    );
   } finally {
     await screen.dispose();
   }

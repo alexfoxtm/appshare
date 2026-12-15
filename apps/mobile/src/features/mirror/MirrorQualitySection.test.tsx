@@ -21,12 +21,14 @@ vi.mock("../../components/ui/AppText", () => ({
     children,
     accessibilityRole,
     accessibilityLiveRegion,
+    className,
   }: {
     children: ReactNode;
     accessibilityRole?: string;
     accessibilityLiveRegion?: "off" | "polite" | "assertive";
+    className?: string;
   }) => (
-    <span role={accessibilityRole} aria-live={accessibilityLiveRegion}>
+    <span role={accessibilityRole} aria-live={accessibilityLiveRegion} data-class={className}>
       {children}
     </span>
   ),
@@ -101,6 +103,10 @@ function setup() {
     buttons: () => [...container.querySelectorAll("button")],
     button: (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
+    text: (copy: string) =>
+      [...container.querySelectorAll("span")].find(
+        (span) => span.textContent === copy && span.getAttribute("data-class") !== null,
+      ),
     async dispose() {
       await act(async () => root.unmount());
       container.remove();
@@ -161,6 +167,11 @@ it("sends one preset on a pick and keeps the previous one after a refusal", asyn
       (node) => node.textContent,
     );
     expect(note).toEqual(["The Mac kept Balanced; Extreme is not supported."]);
+    // A refusal on the fixed dark menu keeps a readable rose: the light
+    // theme's red only reaches 2.65:1 there.
+    expect(
+      ui.text("The Mac kept Balanced; Extreme is not supported.")?.getAttribute("data-class"),
+    ).toContain("text-[#FF8A8D]");
   } finally {
     await ui.dispose();
   }
@@ -202,6 +213,19 @@ it("keeps the running stream and the away note as read-only lines", async () => 
     expect(text).toContain("Away from home: this sets the away quality (Low · 4 Mbps).");
     expect(text).toContain("Running: 1512×982 at 60 fps · 15 Mbps");
     expect(text).toContain("Sets the quality on the Mac for every device.");
+    // The bare captions and read-only lines sit on the fixed dark menu, so
+    // they use the fixed body pair; the preset cards keep their themed pair.
+    for (const line of [
+      "Quality",
+      "Away from home: this sets the away quality (Low · 4 Mbps).",
+      "Running: 1512×982 at 60 fps · 15 Mbps",
+      "Sets the quality on the Mac for every device. The stream restarts for a moment.",
+    ]) {
+      expect(ui.text(line)?.getAttribute("data-class"), line).toContain("text-[#BFC1C7]");
+    }
+    expect(ui.text("Balanced, 15 Mbps")?.getAttribute("data-class")).toContain(
+      "text-secondary-foreground",
+    );
   } finally {
     await ui.dispose();
   }

@@ -96,7 +96,9 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: () => null,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <span data-class={className}>{children}</span>
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -151,6 +153,7 @@ async function renderPanel(
   options: {
     canRetry?: boolean;
     onOpenDisplay?: () => void;
+    guidance?: string | null;
     padding?: { top: number; right: number; bottom: number; left: number };
   } = {},
 ) {
@@ -161,7 +164,7 @@ async function renderPanel(
     root.render(
       <InactiveMirrorPanel
         title="Mirror"
-        guidance={null}
+        guidance={options.guidance ?? null}
         loading={false}
         error={null}
         foreignMac={false}
@@ -185,6 +188,7 @@ async function renderPanel(
   };
   return {
     button,
+    container,
     contentStyle,
     async press(label: string) {
       await act(async () => button(label)!.click());
@@ -234,6 +238,19 @@ it("a display diagnosis without a card draws no Display button", async () => {
   const panel = await renderPanel(displayProblem);
   expect(panel.button("Display")).toBeNull();
   expect(panel.button("Open Settings")).toBeNull();
+  panel.unmount();
+});
+
+it("keeps the inactive guidance readable on the black stage in either appearance", async () => {
+  const guidance = "Waiting for the Mac to share its screen.";
+  const panel = await renderPanel(null, { guidance });
+  const line = [...panel.container.querySelectorAll("span[data-class]")].find(
+    (span) => span.textContent === guidance,
+  );
+  // The stage is fixed black in both appearances: the body pair, never the
+  // light theme's muted role (4.23:1 there).
+  expect(line?.getAttribute("data-class")).toContain("text-[#BFC1C7]");
+  expect(line?.getAttribute("data-class")).not.toContain("text-foreground-muted");
   panel.unmount();
 });
 

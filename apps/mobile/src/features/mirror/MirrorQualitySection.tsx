@@ -109,7 +109,7 @@ export function MirrorQualitySection(props: {
       <View className="gap-2">
         <AppText
           accessibilityRole="header"
-          className="px-2 text-xs font-t3-bold uppercase text-foreground-muted"
+          className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
         >
           {title}
         </AppText>
@@ -154,7 +154,7 @@ export function MirrorQualitySection(props: {
       <View className="flex-row items-center justify-between px-2">
         <AppText
           accessibilityRole="header"
-          className="text-xs font-t3-bold uppercase text-foreground-muted"
+          className="text-xs font-t3-bold uppercase text-[#BFC1C7]"
         >
           Quality
         </AppText>
@@ -189,18 +189,16 @@ export function MirrorQualitySection(props: {
       {fieldRows("captureScale")}
 
       {summary?.away ? (
-        <AppText className="px-2 text-xs text-foreground-muted">{summary.away}</AppText>
+        <AppText className="px-2 text-xs text-[#BFC1C7]">{summary.away}</AppText>
       ) : null}
       {summary?.running ? (
-        <AppText className="px-2 text-xs text-foreground-muted">
-          {`Running: ${summary.running}`}
-        </AppText>
+        <AppText className="px-2 text-xs text-[#BFC1C7]">{`Running: ${summary.running}`}</AppText>
       ) : null}
-      <AppText className="px-2 text-xs text-foreground-muted">
+      <AppText className="px-2 text-xs text-[#BFC1C7]">
         Sets the quality on the Mac for every device. The stream restarts for a moment.
       </AppText>
       {props.note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-danger">
+        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#FF8A8D]">
           {props.note}
         </AppText>
       ) : null}

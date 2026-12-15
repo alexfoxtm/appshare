@@ -53,6 +53,7 @@ vi.mock("react-native", () => ({
     accessibilityState,
     accessibilityValue,
     accessibilityHint,
+    className,
     disabled,
     onPress,
   }: {
@@ -62,6 +63,7 @@ vi.mock("react-native", () => ({
     accessibilityState?: { checked?: boolean; disabled?: boolean };
     accessibilityValue?: { text?: string };
     accessibilityHint?: string;
+    className?: string;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
@@ -72,6 +74,7 @@ vi.mock("react-native", () => ({
       aria-disabled={accessibilityState?.disabled ?? disabled}
       aria-valuetext={accessibilityValue?.text}
       aria-description={accessibilityHint}
+      data-class={className}
       disabled={disabled}
       onClick={disabled ? undefined : onPress}
     >
@@ -83,11 +86,19 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <span data-class={className}>{children}</span>
+  ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string | { ios: string; android: string } }) => (
-    <span data-symbol={typeof name === "string" ? name : name.ios} />
+  SymbolView: ({
+    name,
+    tintColorClassName,
+  }: {
+    name: string | { ios: string; android: string };
+    tintColorClassName?: string;
+  }) => (
+    <span data-symbol={typeof name === "string" ? name : name.ios} data-tint={tintColorClassName} />
   ),
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
@@ -198,6 +209,10 @@ function setup() {
     rows: () => [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
     row: (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[role="menuitem"][aria-label="${label}"]`),
+    text: (copy: string) =>
+      [...container.querySelectorAll("span")].find(
+        (span) => span.textContent === copy && span.getAttribute("data-class") !== null,
+      ),
     async press(label: string) {
       const target =
         this.row(label) ??
@@ -276,6 +291,20 @@ it("switches Input and Frame rate in one tap and ignores a tap on the current pi
       input: { mode: "touchpad", enabled: true, onChange: onInput },
       frameRate: { value: 60, disabled: false, onChange: onRate },
     });
+    // The selected segment is the darker small-text fill, never the 3.65:1
+    // iOS blue; its 13 pt label is white and the others use the fixed body pair.
+    const picked = ui.choice("Frame rate")!.segment("60 fps");
+    expect(picked.getAttribute("data-class")).toContain("bg-[#0064CE]");
+    expect(
+      [...picked.querySelectorAll("span")]
+        .find((span) => span.textContent === "60 fps")!
+        .getAttribute("data-class"),
+    ).toContain("text-white");
+    expect(
+      [...ui.choice("Frame rate")!.segment("Auto").querySelectorAll("span")]
+        .find((span) => span.textContent === "Auto")!
+        .getAttribute("data-class"),
+    ).toContain("text-[#BFC1C7]");
     await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
     expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
     await act(async () => ui.choice("Frame rate")!.segment("60 fps").click());
@@ -303,15 +332,22 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     await ui.render();
     await ui.press("Quality");
     expect(ui.container.textContent).toContain("Resolution");
+    // The bare caption rides the fixed menu platter in the body pair, never the
+    // light theme's muted role.
+    expect(ui.text("Resolution")?.getAttribute("data-class")).toContain("text-[#BFC1C7]");
     // Frame rate moved to the root, so the Quality page holds none of it.
     expect(ui.choice("Frame rate")).toBeNull();
     expect(ui.row("120 fps")).toBeNull();
     // The resolution presets arrive with the Mac's current selection.
     const balanced = ui.container.querySelector('button[aria-label="Balanced, 15 Mbps"]');
     expect(balanced).not.toBeNull();
-    // Back pops to the root tree.
+    // Back pops to the root tree; its header title and chevron are fixed pairs.
     const back = ui.container.querySelector('button[aria-label="Back"]');
     expect(back).not.toBeNull();
+    expect(back!.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
+      "accent-[#BFC1C7]",
+    );
+    expect(ui.text("Quality")?.getAttribute("data-class")).toContain("text-[#F5F5F5]");
     await ui.press("Back");
     expect(ui.row("Display")).not.toBeNull();
     expect(ui.choice("Frame rate")).not.toBeNull();

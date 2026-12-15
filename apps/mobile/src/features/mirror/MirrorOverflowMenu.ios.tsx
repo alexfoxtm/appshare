@@ -219,7 +219,7 @@ export function MirrorOverflowMenu(props: {
         <View className="px-1 py-2">
           {props.quality?.settings ? (
             <View className="gap-1">
-              <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
+              <AppText className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]">
                 {gt`Resolution`}
               </AppText>
               <MirrorQualitySection

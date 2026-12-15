@@ -1936,7 +1936,7 @@ export function InactiveMirrorPanel(props: {
       </AppText>
       {problem !== null ? (
         <>
-          <AppText className="text-center text-sm text-foreground-muted">{problem.detail}</AppText>
+          <AppText className="text-center text-sm text-[#BFC1C7]">{problem.detail}</AppText>
           {problem.steps.length > 0 ? (
             <View className="w-full max-w-[360px] gap-2">
               {problem.steps.slice(0, 3).map((step, index) => (
@@ -1951,7 +1951,7 @@ export function InactiveMirrorPanel(props: {
                     accessibilityElementsHidden
                     importantForAccessibility="no-hide-descendants"
                     className={
-                      step.state === "done" ? "text-sm text-foreground-muted" : "text-sm text-white"
+                      step.state === "done" ? "text-sm text-[#BFC1C7]" : "text-sm text-white"
                     }
                   >
                     {step.state === "done" ? "✓" : "→"}
@@ -1959,7 +1959,7 @@ export function InactiveMirrorPanel(props: {
                   <AppText
                     className={
                       step.state === "done"
-                        ? "min-w-0 flex-1 text-sm text-foreground-muted"
+                        ? "min-w-0 flex-1 text-sm text-[#BFC1C7]"
                         : "min-w-0 flex-1 text-sm text-white"
                     }
                   >
@@ -1971,13 +1971,13 @@ export function InactiveMirrorPanel(props: {
           ) : null}
         </>
       ) : props.recovery !== null ? (
-        <AppText className="text-center text-sm text-foreground-muted">
+        <AppText className="text-center text-sm text-[#BFC1C7]">
           {props.recovery === "macLocked"
             ? gt`After unlocking on the Mac, try connecting again.`
             : gt`Sign in to your account on the Mac, then try connecting again.`}
         </AppText>
       ) : props.guidance !== null ? (
-        <AppText className="text-center text-sm text-foreground-muted">{props.guidance}</AppText>
+        <AppText className="text-center text-sm text-[#BFC1C7]">{props.guidance}</AppText>
       ) : null}
       {/* Loading always offers an exit: leaving never waits on hung getters,
           and the removal guard confirms owned sessions while letting foreign,

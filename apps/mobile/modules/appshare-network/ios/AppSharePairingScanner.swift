@@ -132,21 +132,19 @@ struct AppSharePairingScannerScreen: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    viewfinder
-                    statusCard
+            Group {
+                if gate == .live, model.result.phase == "listening" {
+                    liveScanner
+                } else {
+                    standardFlow
                 }
-                .padding(.horizontal, widthClass == .regular ? 32 : 16)
-                .padding(.vertical, 16)
-                .frame(maxWidth: widthClass == .regular ? 640 : .infinity)
-                .frame(maxWidth: .infinity)
             }
             .navigationTitle(copy.screenTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(copy.cancel, action: dismiss)
+                        .frame(minWidth: 44, minHeight: 44)
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -184,53 +182,123 @@ struct AppSharePairingScannerScreen: View {
         }
     }
 
+    // MARK: Layout
+
+    /// Every non-listening state: the viewfinder states and the status card in
+    /// the ordinary scrollable flow. The live camera never lands here.
+    private var standardFlow: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                viewfinder
+                statusCard
+            }
+            .padding(.horizontal, widthClass == .regular ? 32 : 16)
+            .padding(.vertical, 16)
+            .frame(maxWidth: widthClass == .regular ? 640 : .infinity)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// The listening camera as the body of the sheet: live video between the
+    /// navigation bar and one wrapping hint. The safe content viewport is read
+    /// once here, outside any scroll content, so sheet corners, navigation
+    /// chrome, cutouts and the home indicator are subtracted by the system
+    /// exactly once. Only a viewport below the camera's floor scrolls.
+    private var liveScanner: some View {
+        GeometryReader { geo in
+            let width = PairingReticleGeometry.previewWidth(geo.size.width, regular: widthClass == .regular)
+            ScrollView(.vertical) {
+                PairingCameraLayout(width: width, viewportHeight: geo.size.height) {
+                    ScannerRepresentable(presentation: model.presentationID,
+                                         onPayload: handlePayload,
+                                         onStartError: handleStartError,
+                                         targeted: true)
+                        .id("scanner-\(model.presentationID)")
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(copy.viewfinderLabel)
+                    hint
+                }
+                .frame(width: width)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    /// The one hint under the camera. The normal caption is already spoken by
+    /// the camera's label, so it stays out of the accessibility tree; the
+    /// invalid warning is the one thing worth reading twice, and both wrap.
+    @ViewBuilder
+    private var hint: some View {
+        if showInvalid {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityHidden(true)
+                Text(copy.invalidCaption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.footnote)
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(copy.listeningCaption)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+        }
+    }
+
     // MARK: Viewfinder
 
+    /// The non-camera states' viewfinder. The Network pairing camera is the
+    /// body of `liveScanner`, and every target mark retires with listening, so
+    /// once the gate is live there is nothing here to reserve.
     @ViewBuilder
     private var viewfinder: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
-                .frame(height: widthClass == .regular ? 360 : 260)
-            switch gate {
-            case .checking:
-                ProgressView()
-                    .accessibilityLabel(copy.checkingCamera)
-            case .live where model.result.phase == "listening":
-                ScannerRepresentable(presentation: model.presentationID,
-                                      onPayload: handlePayload,
-                                      onStartError: handleStartError)
-                    .id("scanner-\(model.presentationID)")
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                CornerMarks()
-            case .live:
-                CornerMarks()
-            case .placeholder:
-                // No camera exists here (always on the Simulator): drawn
-                // stand-in plus the real explanation, shown and spoken —
-                // never an instruction to point a missing camera.
-                VStack(spacing: 8) {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(.system(size: 44, weight: .light))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(gate.title(copy: copy))
-                        .font(.subheadline.weight(.semibold))
-                    Text(gate.body(copy: copy))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+        if gate != .live {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(.secondarySystemBackground))
+                    .frame(height: widthClass == .regular ? 360 : 260)
+                switch gate {
+                case .checking:
+                    ProgressView()
+                        .accessibilityLabel(copy.checkingCamera)
+                case .placeholder:
+                    // No camera exists here (always on the Simulator): drawn
+                    // stand-in plus the real explanation, shown and spoken —
+                    // never an instruction to point a missing camera.
+                    VStack(spacing: 8) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 44, weight: .light))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text(gate.title(copy: copy))
+                            .font(.subheadline.weight(.semibold))
+                        Text(gate.body(copy: copy))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                case .denied, .restricted, .unsupported, .notDetermined, .unavailableSwitch,
+                     .unconfigured, .unavailableHardware, .startFailed:
+                    gateMessage
+                case .live:
+                    // Retired with listening; the branch above keeps it out.
+                    EmptyView()
                 }
-                .multilineTextAlignment(.center)
-                .padding(16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .fixedSize(horizontal: false, vertical: true)
-            case .denied, .restricted, .unsupported, .notDetermined, .unavailableSwitch,
-                 .unconfigured, .unavailableHardware, .startFailed:
-                gateMessage
             }
+            .accessibilityElement(children: .contain)
         }
-        .accessibilityElement(children: gate == .live && model.result.phase == "listening" ? .ignore : .contain)
-        .accessibilityLabel(gate == .live && model.result.phase == "listening" ? copy.viewfinderLabel : "")
     }
 
     @ViewBuilder
@@ -338,23 +406,10 @@ struct AppSharePairingScannerScreen: View {
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
             default:
-                // The pointing caption only when a camera can actually scan.
-                // Every other gate explains itself in the viewfinder, with
-                // words — never an instruction to point a missing camera.
-                if gate == .live {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if showInvalid {
-                            Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
-                        } else {
-                            Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
-                        }
-                        Text(showInvalid ? copy.invalidCaption : copy.listeningCaption)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(showInvalid ? .primary : .secondary)
-                    .accessibilityHidden(!showInvalid)
-                }
+                // The pointing hint lives under the camera in `liveScanner`;
+                // every other state explains itself in the viewfinder or in
+                // the cases above.
+                EmptyView()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -493,29 +548,231 @@ enum CameraGate: Equatable {
     }
 }
 
-// MARK: - Corner marks
+// MARK: - Reticle geometry
 
-/// The corner marks that say "a code goes here".
-private struct CornerMarks: View {
-    var body: some View {
-        GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height) * 0.62
-            let rect = CGRect(x: (geo.size.width - side) / 2, y: (geo.size.height - side) / 2, width: side, height: side)
-            let arm = side * 0.18
-            Path { p in
-                for (corner, dx, dy) in [(CGPoint(x: rect.minX, y: rect.minY), 1.0, 1.0),
-                                         (CGPoint(x: rect.maxX, y: rect.minY), -1.0, 1.0),
-                                         (CGPoint(x: rect.minX, y: rect.minY), 1.0, -1.0),
-                                         (CGPoint(x: rect.maxX, y: rect.maxY), -1.0, -1.0)] {
-                    p.move(to: CGPoint(x: corner.x + dx * arm, y: corner.y))
-                    p.addLine(to: corner)
-                    p.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
-                }
-            }
-            .stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+// scanner-proof-slice:begin
+/// The one square shared by the drawn reticle and VisionKit's region of
+/// interest, plus the viewport arithmetic around it. Pure (no UIKit):
+/// `ScannerProof` extracts this exact section from this file and drives it,
+/// so the formula has one home and a change here is the only way to change
+/// both the app and the proof.
+enum PairingReticleGeometry {
+    /// 12% breathing room on each short edge: the side is 76% of the shorter
+    /// scanner dimension.
+    static let sideFraction: CGFloat = 0.76
+    /// A corner arm is at most 36 pt, else 16% of the side.
+    static let armFraction: CGFloat = 0.16
+    static let maximumArm: CGFloat = 36
+    /// Around the camera and hint: 16 pt top, 12 pt between, 16 pt bottom.
+    static let inset: CGFloat = 16
+    static let spacing: CGFloat = 12
+    static let chrome: CGFloat = 2 * inset + spacing
+    /// The camera never shrinks below this; only a smaller viewport scrolls.
+    static let minimumPreview: CGFloat = 168
+    static let regularColumn: CGFloat = 640
+
+    /// A finite, positive scanner viewport. Empty and nonfinite bounds get no
+    /// marks and no unrestricted scan; window attachment is a separate gate.
+    static func isUsable(_ bounds: CGRect) -> Bool {
+        bounds.origin.x.isFinite && bounds.origin.y.isFinite
+            && bounds.width.isFinite && bounds.height.isFinite
+            && bounds.width > 0 && bounds.height > 0
+    }
+
+    /// The centered square inside the scanner's own bounds.
+    static func square(in bounds: CGRect) -> CGRect {
+        let side = sideFraction * min(bounds.width, bounds.height)
+        return CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2,
+                      width: side, height: side)
+    }
+
+    /// The preview column: `W − 32` compact, `min(W, 640) − 64` regular.
+    static func previewWidth(_ viewportWidth: CGFloat, regular: Bool) -> CGFloat {
+        let column = regular ? min(max(viewportWidth, 0), regularColumn) : max(viewportWidth, 0)
+        return max(0, column - (regular ? 64 : 32))
+    }
+
+    /// `Q = max(168, H − 44 − C)`: the camera takes what the viewport leaves
+    /// after the chrome and the measured hint.
+    static func previewHeight(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
+        max(minimumPreview, viewportHeight - chrome - captionHeight)
+    }
+
+    /// What the layout reports to the vertical ScrollView: `44 + Q + C`.
+    static func contentHeight(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
+        chrome + previewHeight(viewportHeight: viewportHeight, captionHeight: captionHeight) + captionHeight
+    }
+
+    /// How much of that content scrolls: zero in ordinary sizes, and only the
+    /// floor overflow when the viewport is short.
+    static func overflow(viewportHeight: CGFloat, captionHeight: CGFloat) -> CGFloat {
+        max(0, contentHeight(viewportHeight: viewportHeight, captionHeight: captionHeight) - viewportHeight)
+    }
+
+    /// One corner: a horizontal arm into the vertex, then a vertical arm away
+    /// from it. Both arms point inward; the interior stays clear.
+    struct Segment: Equatable {
+        var arm: CGPoint
+        var vertex: CGPoint
+        var drop: CGPoint
+    }
+
+    /// One path, four distinct subpaths, in reading order: upper left, upper
+    /// right, lower left, lower right.
+    static func segments(in square: CGRect) -> [Segment] {
+        let arm = min(maximumArm, armFraction * min(square.width, square.height))
+        return [
+            Segment(arm: CGPoint(x: square.minX + arm, y: square.minY),
+                    vertex: CGPoint(x: square.minX, y: square.minY),
+                    drop: CGPoint(x: square.minX, y: square.minY + arm)),
+            Segment(arm: CGPoint(x: square.maxX - arm, y: square.minY),
+                    vertex: CGPoint(x: square.maxX, y: square.minY),
+                    drop: CGPoint(x: square.maxX, y: square.minY + arm)),
+            Segment(arm: CGPoint(x: square.minX + arm, y: square.maxY),
+                    vertex: CGPoint(x: square.minX, y: square.maxY),
+                    drop: CGPoint(x: square.minX, y: square.maxY - arm)),
+            Segment(arm: CGPoint(x: square.maxX - arm, y: square.maxY),
+                    vertex: CGPoint(x: square.maxX, y: square.maxY),
+                    drop: CGPoint(x: square.maxX, y: square.maxY - arm)),
+        ]
+    }
+
+    /// The square in overlay-local coordinates: a pure translation by the
+    /// overlay's origin in scanner coordinates
+    /// (`overlay.convert(.zero, to: scanner.view)`), never a re-centering.
+    static func inOverlay(_ square: CGRect, origin: CGPoint) -> CGRect {
+        square.offsetBy(dx: -origin.x, dy: -origin.y)
+    }
+}
+
+/// The opt-in camera's targeting bookkeeping: region of interest and reticle
+/// follow one square; a session starts only after a valid region is set on an
+/// attached view, updates in place, suspends when the viewport collapses or
+/// the view leaves its window, and never revives after teardown. Pure, so the
+/// proof drives a recording fake through it.
+struct PairingScannerTargeting {
+    enum Action: Equatable {
+        /// Set `scanner.regionOfInterest` (nil clears it).
+        case region(CGRect?)
+        /// Start the scanner; always after a valid region.
+        case start
+        /// Stop delivery.
+        case stop
+        /// The reticle to draw, in scanner coordinates (nil hides it).
+        case marks(CGRect?)
+    }
+
+    private(set) var region: CGRect?
+    private(set) var marks: CGRect?
+    private(set) var started = false
+    private(set) var dismantled = false
+    /// The scanner's view is in a window. Detached bounds can stay positive,
+    /// so attachment is tracked separately from geometry.
+    private(set) var attached = false
+
+    /// Delegate payloads are accepted only while the view is attached and a
+    /// targeted session runs on a valid region.
+    var acceptsDelivery: Bool { attached && started && region != nil && !dismantled }
+
+    /// One native layout, window transition or representable update. A
+    /// detached view, invalid bounds (empty, nonfinite) and a refused
+    /// `allowed` suspend instead: no marks, no unrestricted scan, no delivery,
+    /// and no resurrection after teardown.
+    mutating func layout(scannerBounds: CGRect, attached: Bool = true, allowed: Bool = true) -> [Action] {
+        guard !dismantled else { return [] }
+        self.attached = attached
+        guard attached, allowed, PairingReticleGeometry.isUsable(scannerBounds) else { return suspend() }
+        let square = PairingReticleGeometry.square(in: scannerBounds)
+        var actions: [Action] = []
+        if region != square {
+            region = square
+            actions.append(.region(square))
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        if marks != square {
+            marks = square
+            actions.append(.marks(square))
+        }
+        if !started {
+            started = true
+            actions.append(.start)
+        }
+        return actions
+    }
+
+    /// The start threw or the hardware is unavailable: nothing runs, and the
+    /// screen's gate retires the camera, so no retry is scheduled here.
+    mutating func startFailed() {
+        started = false
+    }
+
+    /// The scanner reports itself stopped (backgrounding, interruption): the
+    /// next valid layout starts it again instead of assuming it still runs.
+    mutating func sessionEnded() {
+        guard !dismantled else { return }
+        started = false
+    }
+
+    /// Dismantle: stop, clear, and ignore every later layout callback.
+    mutating func teardown() -> [Action] {
+        guard !dismantled else { return [] }
+        dismantled = true
+        return suspend()
+    }
+
+    private mutating func suspend() -> [Action] {
+        var actions: [Action] = []
+        if started {
+            started = false
+            actions.append(.stop)
+        }
+        if region != nil {
+            region = nil
+            actions.append(.region(nil))
+        }
+        if marks != nil {
+            marks = nil
+            actions.append(.marks(nil))
+        }
+        return actions
+    }
+}
+// scanner-proof-slice:end
+
+// MARK: - Camera layout
+
+/// Two children: the camera viewport and the hint. Measures the hint at the
+/// preview width first, gives the camera exactly `P × Q`, and reports
+/// `44 + Q + C`, so a vertical ScrollView only scrolls below the floor.
+struct PairingCameraLayout: Layout {
+    var width: CGFloat
+    var viewportHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard width > 0, subviews.count == 2 else { return CGSize(width: max(width, 0), height: 0) }
+        let caption = captionSize(subviews)
+        return CGSize(width: width,
+                      height: PairingReticleGeometry.contentHeight(viewportHeight: viewportHeight,
+                                                                   captionHeight: caption.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard width > 0, subviews.count == 2 else { return }
+        let caption = captionSize(subviews)
+        let preview = PairingReticleGeometry.previewHeight(viewportHeight: viewportHeight,
+                                                           captionHeight: caption.height)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + PairingReticleGeometry.inset),
+                          proposal: ProposedViewSize(width: width, height: preview))
+        subviews[1].place(at: CGPoint(x: bounds.minX,
+                                     y: bounds.minY + PairingReticleGeometry.inset
+                                        + preview + PairingReticleGeometry.spacing),
+                          proposal: ProposedViewSize(width: width, height: caption.height))
+    }
+
+    /// The hint at the preview width, with the current locale and Dynamic
+    /// Type: exactly the size it is then placed at. Measured on every pass so
+    /// a type-size change is never served from a stale cache.
+    private func captionSize(_ subviews: Subviews) -> CGSize {
+        subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
     }
 }
 
@@ -537,11 +794,19 @@ enum ScannerStartError: Error, Equatable {
 /// is ignored. Payloads go straight to the model, which parses natively;
 /// nothing is logged and no secret crosses a string boundary out of this
 /// module.
+///
+/// The Network pairing sheet opts into targeting: one centered square is
+/// both VisionKit's `regionOfInterest` and the drawn reticle, reconciled on
+/// native layout, window transitions and representable updates. The Wi-Fi
+/// pairing call passes nothing, keeping its viewport, scan extent, callback
+/// and stop behavior.
 struct ScannerRepresentable: UIViewControllerRepresentable {
     var presentation: Int
     var onPayload: (Int, String) -> Void
     var onStartError: (Int, ScannerStartError) -> Void
     var allowed: (() -> Bool)? = nil
+    /// Opt-in targeting (Network pairing only); off by default.
+    var targeted: Bool = false
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(
@@ -562,6 +827,13 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
         context.coordinator.onStartError = onStartError
         if let allowed, !allowed() { scanner.stopScanning(); return }
         context.coordinator.single = allowed != nil
+        if targeted {
+            // Geometry first: a running session only takes its region and
+            // marks in place, never a restart.
+            context.coordinator.installIfNeeded(on: scanner)
+            context.coordinator.reconcile(scanner)
+            return
+        }
         guard !scanner.isScanning else { return }
         guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
             // Async: `updateUIViewController` must not mutate view state
@@ -577,6 +849,7 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        coordinator.teardown(scanner)
         scanner.stopScanning()
     }
 
@@ -590,6 +863,12 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
         var onPayload: (Int, String) -> Void
         var onStartError: (Int, ScannerStartError) -> Void
 
+        /// Opt-in targeting state; nil on the untargeted Wi-Fi path.
+        private var targeting: PairingScannerTargeting?
+        private weak var overlay: ReticleOverlay?
+        /// Guards against re-entrant layout while an action is being applied.
+        private var applying = false
+
         init(presentation: Int,
              onPayload: @escaping (Int, String) -> Void,
              onStartError: @escaping (Int, ScannerStartError) -> Void) {
@@ -598,9 +877,95 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
             self.onStartError = onStartError
         }
 
+        /// Mounts the reticle over VisionKit's own preview and starts the pure
+        /// targeting machine. The overlay is noninteractive, hidden from
+        /// accessibility, and pinned to the container's edges once.
+        func installIfNeeded(on scanner: DataScannerViewController) {
+            guard overlay == nil else { return }
+            targeting = PairingScannerTargeting()
+            let overlay = ReticleOverlay()
+            overlay.coordinator = self
+            overlay.scanner = scanner
+            overlay.isUserInteractionEnabled = false
+            overlay.isAccessibilityElement = false
+            overlay.accessibilityElementsHidden = true
+            overlay.backgroundColor = .clear
+            overlay.contentMode = .redraw
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+            // Assigned before mounting: `didMoveToWindow` reconciles during
+            // `addSubview` on an attached container and must find its marks.
+            self.overlay = overlay
+            scanner.overlayContainerView.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.topAnchor.constraint(equalTo: scanner.overlayContainerView.topAnchor),
+                overlay.bottomAnchor.constraint(equalTo: scanner.overlayContainerView.bottomAnchor),
+                overlay.leadingAnchor.constraint(equalTo: scanner.overlayContainerView.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: scanner.overlayContainerView.trailingAnchor),
+            ])
+        }
+
+        /// One reconcile from a representable update, native layout or window
+        /// transition. Attachment is read from the scanner's own view, so a
+        /// detached view never targets, starts or delivers even while its
+        /// bounds stay positive. The scanner's own state wins: a session the
+        /// system ended restarts on the next valid layout, a running one is
+        /// never restarted.
+        func reconcile(_ scanner: DataScannerViewController) {
+            guard !applying, var targeting else { return }
+            if targeting.started, !scanner.isScanning { targeting.sessionEnded() }
+            let actions = targeting.layout(scannerBounds: scanner.view.bounds,
+                                           attached: scanner.view.window != nil)
+            self.targeting = targeting
+            apply(actions, to: scanner)
+        }
+
+        func teardown(_ scanner: DataScannerViewController) {
+            guard var targeting else { return }
+            let actions = targeting.teardown()
+            self.targeting = targeting
+            apply(actions, to: scanner)
+            overlay?.removeFromSuperview()
+            overlay = nil
+        }
+
+        private func apply(_ actions: [PairingScannerTargeting.Action], to scanner: DataScannerViewController) {
+            guard !applying else { return }
+            applying = true
+            defer { applying = false }
+            for action in actions {
+                switch action {
+                case .region(let region):
+                    scanner.regionOfInterest = region
+                case .marks(let marks):
+                    overlay?.marks = marks
+                case .stop:
+                    scanner.stopScanning()
+                case .start:
+                    guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
+                        targeting?.startFailed()
+                        DispatchQueue.main.async { [presentation, onStartError] in
+                            onStartError(presentation, .unavailable)
+                        }
+                        continue
+                    }
+                    do {
+                        try scanner.startScanning()
+                    } catch {
+                        targeting?.startFailed()
+                        DispatchQueue.main.async { [presentation, onStartError] in
+                            onStartError(presentation, .failed)
+                        }
+                    }
+                }
+            }
+        }
+
         func dataScanner(_ dataScanner: DataScannerViewController,
                          didAdd addedItems: [RecognizedItem],
                          allItems: [RecognizedItem]) {
+            // A targeted session delivers only while attached and running on
+            // a valid region.
+            if let targeting, !targeting.acceptsDelivery { return }
             for item in addedItems {
                 if case .barcode(let code) = item, let text = code.payloadStringValue {
                     if single { dataScanner.stopScanning() }
@@ -609,6 +974,61 @@ struct ScannerRepresentable: UIViewControllerRepresentable {
                 }
             }
         }
+    }
+}
+
+/// The reticle over VisionKit's own preview. Noninteractive and hidden from
+/// accessibility; the square is the shared geometry converted once from the
+/// scanner's view into overlay-local coordinates. A plain `draw` means no
+/// implicit layer animation, so the marks never resize smoothly.
+final class ReticleOverlay: UIView {
+    weak var coordinator: ScannerRepresentable.Coordinator?
+    weak var scanner: DataScannerViewController?
+    /// The shared square in scanner coordinates; nil hides the marks.
+    var marks: CGRect? {
+        didSet { setNeedsDisplay() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Attach and detach are reconciled here: bounds can stay positive
+        // across a window change, so layout alone cannot see it.
+        guard let scanner else { return }
+        coordinator?.reconcile(scanner)
+        if marks != nil { setNeedsDisplay() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let scanner else { return }
+        coordinator?.reconcile(scanner)
+        if marks != nil { setNeedsDisplay() }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let marks, let scanner, let context = UIGraphicsGetCurrentContext() else { return }
+        // Explicitly converted: the overlay is not assumed to share the
+        // scanner's origin, and the square is never re-centered here.
+        let local = convert(marks, from: scanner.view)
+        let path = CGMutablePath()
+        for segment in PairingReticleGeometry.segments(in: local) {
+            path.move(to: segment.arm)
+            path.addLine(to: segment.vertex)
+            path.addLine(to: segment.drop)
+        }
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        // Contrast stroke first, then the white reticle on the same path.
+        context.addPath(path)
+        context.setLineWidth(5)
+        context.setStrokeColor(UIColor.black.withAlphaComponent(0.5).cgColor)
+        context.strokePath()
+        context.addPath(path)
+        context.setLineWidth(3)
+        context.setStrokeColor(UIColor.white.cgColor)
+        context.strokePath()
+        context.restoreGState()
     }
 }
 
