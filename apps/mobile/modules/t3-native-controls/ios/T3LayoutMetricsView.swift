@@ -70,6 +70,9 @@ final class T3LayoutMetricsView: ExpoView {
     var verticalBarEdge = "none"
     var regions: [[String: Any]] = []
     var bottomBarInset: CGFloat?
+    // The right bar's layout insets for the rail's width. Recomputed on every publish,
+    // which layoutSubviews and safeAreaInsetsDidChange already drive for rotation and resize.
+    var rightBarInsets: [String: Any]?
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
       let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
@@ -80,6 +83,15 @@ final class T3LayoutMetricsView: ExpoView {
       }
       // Where UIKit floats a bar as tall as the app's bottom controls, level with its tab bar.
       bottomBarInset = edgeInsets(for: .bar(onEdge: UIRectEdge.bottom, extent: 48)).bottom
+      // The rail is the design column or the right safe area, whichever is wider, bounded by the
+      // host so the queried extent matches the rendered width. Region frames already include
+      // interactive margins, so consumers must not add them again.
+      let railExtent = min(bounds.width, max(56, safeAreaInsets.right))
+      let barInsets = edgeInsets(for: .bar(onEdge: UIRectEdge.right, extent: railExtent))
+      rightBarInsets = [
+        "top": barInsets.top, "bottom": barInsets.bottom,
+        "left": barInsets.left, "right": barInsets.right,
+      ]
       for kind in [UIView.ReservedRegion.Kind.division, .occlusion] {
         for region in reservedRegions(kind: kind) where region.isActive {
           let frame = region.frame.intersection(bounds)
@@ -105,6 +117,7 @@ final class T3LayoutMetricsView: ExpoView {
       "reservedRegions": regions,
     ]
     metrics["bottomBarInset"] = bottomBarInset
+    metrics["rightBarInsets"] = rightBarInsets
     let next = metrics as NSDictionary
     guard lastMetrics?.isEqual(next) != true else { return }
     lastMetrics = next

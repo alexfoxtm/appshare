@@ -6,21 +6,28 @@ export interface ReservedRegion {
   readonly height: number;
 }
 
+export interface NativeLayoutInsets {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
 export interface NativeLayoutMetrics {
   readonly width: number;
   readonly height: number;
   readonly hasHinge?: boolean;
   readonly horizontalSizeClass: "compact" | "regular";
   readonly verticalBarEdge: "none" | "left" | "right";
-  readonly safeArea: {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  };
+  readonly safeArea: NativeLayoutInsets;
   readonly reservedRegions: ReadonlyArray<ReservedRegion>;
   /** How far above the bottom edge UIKit floats a 48pt bottom bar, level with its tab bar. iOS 27.1+. */
   readonly bottomBarInset?: number;
+  /**
+   * The native right bar's layout insets for the rail's resolved width, in this host's points.
+   * iOS 27.1+ only; absent when the guarded API is unavailable.
+   */
+  readonly rightBarInsets?: NativeLayoutInsets;
 }
 
 function isFullHeightDivision(region: ReservedRegion, metrics: NativeLayoutMetrics) {
