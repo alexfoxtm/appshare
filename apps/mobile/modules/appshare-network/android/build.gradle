@@ -1,0 +1,373 @@
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.DigestInputStream
+import java.security.MessageDigest
+
+import javax.inject.Inject
+
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS
+import static java.nio.file.StandardOpenOption.CREATE
+import static java.nio.file.StandardOpenOption.WRITE
+
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'dev.appshare.appsharenetwork'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.appsharenetwork'
+  compileSdk rootProject.ext.compileSdkVersion
+
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation project(':appshare-mirror')
+  implementation project(':appshare-lan')
+  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.activity:activity:1.8.2'
+  implementation 'androidx.camera:camera-core:1.6.0'
+  implementation 'androidx.camera:camera-camera2:1.6.0'
+  implementation 'androidx.camera:camera-lifecycle:1.6.0'
+  implementation 'androidx.camera:camera-view:1.6.0'
+  implementation 'com.google.zxing:core:3.5.4'
+  testImplementation 'junit:junit:4.13.2'
+}
+
+// A single module build owns its generated sources and the AGP outputs that
+// consume them. Keep the lock outside build/ so clean cannot unlink it.
+abstract class AppShareNetworkBuildLock implements BuildService<BuildServiceParameters.None>, AutoCloseable {
+  private FileChannel channel
+
+  synchronized void acquire(Path lockFile) {
+    if (channel != null) return
+
+    Files.createDirectories(lockFile.parent)
+    if (Files.exists(lockFile, NOFOLLOW_LINKS) && !Files.isRegularFile(lockFile, NOFOLLOW_LINKS)) {
+      throw new GradleException("AppShare Network lock is not a regular file: ${lockFile}")
+    }
+    def candidate = FileChannel.open(lockFile, CREATE, WRITE, NOFOLLOW_LINKS)
+    try {
+      if (candidate.tryLock() == null) {
+        throw new GradleException('Another Gradle build owns the AppShare Network module in this checkout')
+      }
+      channel = candidate
+    } finally {
+      if (channel == null) candidate.close()
+    }
+  }
+
+  @Override
+  void close() {
+    channel?.close()
+  }
+}
+
+final class NetworkStagePaths {
+  // Walk even absent paths: a dangling link or a link in an ancestor must
+  // never be interpreted as a missing directory.
+  static void requireDirectoryPath(Path path) {
+    if (path != path.normalize()) {
+      throw new GradleException("Noncanonical AppShare Network directory: ${path}")
+    }
+    Path current = path.root
+    Path existing = current
+    for (Path component : path) {
+      current = current.resolve(component)
+      if (Files.exists(current, NOFOLLOW_LINKS)) {
+        if (!Files.isDirectory(current, NOFOLLOW_LINKS)) {
+          throw new GradleException("AppShare Network directory contains a symlink or non-directory: ${current}")
+        }
+        existing = current
+      }
+    }
+    if (existing.toRealPath() != existing) {
+      throw new GradleException("Noncanonical AppShare Network directory: ${existing}")
+    }
+  }
+
+  static void rejectOverlap(Path build, Path source) {
+    // Resolve existing ancestors even if the input is currently absent.
+    Path existing = source
+    while (!Files.exists(existing, NOFOLLOW_LINKS)) existing = existing.parent
+    Path physical = existing.toRealPath().resolve(existing.relativize(source)).normalize()
+    if (physical.startsWith(build) || build.startsWith(physical)) {
+      throw new GradleException("AppShare Network build directory overlaps its read-only P0 source: ${source}")
+    }
+  }
+}
+
+// This task owns no outputs. It must run before Gradle can prepare outputs
+// for the stager, up-to-date consumers, or clean.
+abstract class GuardAppShareNetworkBuild extends DefaultTask {
+  @Internal
+  abstract DirectoryProperty getModuleDir()
+
+  @Internal
+  abstract DirectoryProperty getBuildRoot()
+
+  @Internal
+  abstract DirectoryProperty getP0Dir()
+
+  @Internal
+  abstract ListProperty<String> getVariants()
+
+  @Internal
+  abstract Property<AppShareNetworkBuildLock> getBuildLock()
+
+  @TaskAction
+  void guard() {
+    Path module = moduleDir.get().asFile.toPath()
+    Path build = buildRoot.get().asFile.toPath()
+    Path source = p0Dir.get().asFile.toPath()
+    NetworkStagePaths.requireDirectoryPath(module)
+    if (build != module.resolve('build')) {
+      throw new GradleException("AppShare Network requires its module build directory: ${module.resolve('build')}")
+    }
+    NetworkStagePaths.requireDirectoryPath(build)
+    if (Files.isSymbolicLink(source)) {
+      throw new GradleException("AppShare Network P0 source is a symlink: ${source}")
+    }
+    NetworkStagePaths.rejectOverlap(build, source)
+
+    Path lockDir = module.resolve('.gradle')
+    NetworkStagePaths.requireDirectoryPath(lockDir)
+    NetworkStagePaths.rejectOverlap(lockDir, source)
+    buildLock.get().acquire(lockDir.resolve('appshare-network.lock'))
+
+    Path generated = build.resolve('generated/appshareNetwork')
+    for (String variant : variants.get()) {
+      NetworkStagePaths.requireDirectoryPath(generated.resolve(variant).resolve('jniLibs'))
+      NetworkStagePaths.requireDirectoryPath(generated.resolve(variant).resolve('assets'))
+    }
+  }
+}
+
+abstract class StageNetworkLibs extends DefaultTask {
+  @Input
+  abstract Property<String> getMode()
+
+  @Input
+  abstract Property<String> getRequestedAbis()
+
+  @InputFile
+  @PathSensitive(PathSensitivity.NONE)
+  abstract RegularFileProperty getManifest()
+
+  // Validate with NOFOLLOW_LINKS in the task itself. Gradle file snapshots
+  // cannot express the requirement to reject dangling or nested symlinks.
+  @Internal
+  abstract DirectoryProperty getP0Dir()
+
+  @Internal
+  abstract ListProperty<File> getStaticSources()
+
+  @OutputDirectory
+  abstract DirectoryProperty getJniStageDir()
+
+  @OutputDirectory
+  abstract DirectoryProperty getAssetsStageDir()
+
+  @Inject
+  abstract FileSystemOperations getFileSystemOperations()
+
+  @TaskAction
+  void stage() {
+    for (File dir : staticSources.get().unique(false)) {
+      Path root = dir.toPath()
+      NetworkStagePaths.requireDirectoryPath(root)
+      if (Files.isDirectory(root, NOFOLLOW_LINKS)) {
+        visit(root) { Path entry ->
+          if (entry.fileName.toString() in ['libappshare_net.so', 'NetworkNotices.txt']) {
+            throw new GradleException("Remove the legacy AppShare Network staging entry manually: ${entry}")
+          }
+        }
+      }
+    }
+
+    String selectedMode = mode.get()
+    Path source = p0Dir.get().asFile.toPath()
+    boolean present = Files.exists(source, NOFOLLOW_LINKS)
+    if (present && !Files.isDirectory(source, NOFOLLOW_LINKS)) {
+      throw new GradleException("AppShare Network P0 source is not a directory: ${source}")
+    }
+    if (selectedMode == 'required' && !present) {
+      throw new GradleException("No AppShare Network P0 output at ${source} (required)")
+    }
+
+    Map<String, String> entries = [:]
+    Map<String, Path> roots = [
+      jniLibs: jniStageDir.get().asFile.toPath(),
+      assets: assetsStageDir.get().asFile.toPath(),
+    ]
+    if (present) {
+      def sourceFiles = [] as Set
+      visit(source) { Path entry ->
+        String relative = source.relativize(entry).toString().replace(File.separator, '/')
+        if (Files.isRegularFile(entry, NOFOLLOW_LINKS) &&
+            (relative.startsWith('jniLibs/') || relative.startsWith('assets/'))) {
+          sourceFiles.add(relative)
+        }
+      }
+      if (selectedMode != 'none') {
+        entries = readManifest()
+        if (sourceFiles != entries.keySet()) {
+          throw new GradleException("AppShare Network P0 source does not match network-libs.sha256: ${source}")
+        }
+        for (def artifact : entries.entrySet()) {
+          checkHash(source.resolve(artifact.key), artifact.value)
+        }
+        def engineAbis = entries.keySet().findAll { it.startsWith('jniLibs/') }
+          .collect { it.split('/')[1] }
+        def missingAbis = requestedAbis.get().split(',').collect { it.replaceAll(/\s/, '') }
+          .findAll { it && !engineAbis.contains(it) }
+        if (missingAbis) {
+          String message = "Requested ABI(s) have no AppShare Network engine slice: ${missingAbis.join(' ')}"
+          if (selectedMode == 'required') throw new GradleException(message)
+          logger.warn("AppShare Network: ${message} (required mode rejects this)")
+        }
+      }
+    }
+
+    // Checked by the guard before Gradle prepares outputs, and covered by
+    // the same module lock until all downstream packaging tasks finish.
+    roots.values().each { NetworkStagePaths.requireDirectoryPath(it) }
+    fileSystemOperations.delete { delete(roots.values().collect { it.toFile() }) }
+    roots.values().each { Files.createDirectories(it) }
+    for (def artifact : entries.entrySet()) {
+      def (kind, relative) = artifact.key.split('/', 2)
+      Path output = roots[kind].resolve(relative)
+      Files.createDirectories(output.parent)
+      Files.copy(source.resolve(artifact.key), output, NOFOLLOW_LINKS)
+      checkHash(output, artifact.value)
+    }
+    logger.lifecycle("AppShare Network: staged and verified ${entries.size()} engine files (${selectedMode})")
+  }
+
+  private Map<String, String> readManifest() {
+    Map<String, String> entries = [:]
+    manifest.get().asFile.eachLine('UTF-8') { line ->
+      def fields = line.trim().split(/\s+/)
+      if (fields.length != 2 || !(fields[0] ==~ /[a-f0-9]{64}/) ||
+          !(fields[1] ==~ /jniLibs\/[a-zA-Z0-9_-]+\/libappshare_net\.so|assets\/NetworkNotices\.txt/) ||
+          entries.put(fields[1], fields[0]) != null) {
+        throw new GradleException('Invalid AppShare Network network-libs.sha256 entry')
+      }
+    }
+    if (!entries.containsKey('assets/NetworkNotices.txt') ||
+        !entries.keySet().any { it.startsWith('jniLibs/') }) {
+      throw new GradleException('AppShare Network network-libs.sha256 is missing engine entries')
+    }
+    return entries
+  }
+
+  private static void visit(Path root, Closure inspect) {
+    Files.walk(root).withCloseable { paths ->
+      paths.each { Path entry ->
+        if (Files.isSymbolicLink(entry)) {
+          throw new GradleException("AppShare Network does not accept symlinks in source trees: ${entry}")
+        }
+        inspect(entry)
+      }
+    }
+  }
+
+  private static void checkHash(Path file, String hash) {
+    if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
+      throw new GradleException("AppShare Network artifact is not a regular file: ${file}")
+    }
+    def digest = MessageDigest.getInstance('SHA-256')
+    new DigestInputStream(Files.newInputStream(file, NOFOLLOW_LINKS), digest).withCloseable {
+      it.transferTo(OutputStream.nullOutputStream())
+    }
+    if (digest.digest().encodeHex().toString() != hash) {
+      throw new GradleException("AppShare Network artifact does not match network-libs.sha256: ${file}")
+    }
+  }
+}
+
+def networkLibsMode = providers.gradleProperty('appshareNetworkLibs')
+  .orElse(providers.environmentVariable('APPSHARE_NETWORK_LIBS_MODE'))
+  // Off unless asked: a development or preview build must never embed the
+  // release engine just because a scratch artifact happens to exist. Home
+  // builds set this to required themselves (withAppShareHomeAndroid.cjs).
+  .orElse('none')
+  .get().trim().toLowerCase(Locale.ROOT)
+if (!(networkLibsMode in ['auto', 'required', 'none'])) {
+  throw new GradleException(
+    "appshareNetworkLibs must be auto, required or none (got '${networkLibsMode}')")
+}
+
+def moduleDir = layout.projectDirectory
+def networkLibsSource = providers.environmentVariable('APPSHARE_NETWORK_LIBS')
+  .orElse(new File(System.getProperty('user.home'), 'orca/tmp/appshare-mobile-070/network-libs/android').absolutePath)
+  .map { moduleDir.dir(it) }
+def networkManifest = moduleDir.file('network-libs.sha256')
+def networkAbis = providers.gradleProperty('reactNativeArchitectures').orElse('')
+def networkBuildLock = gradle.sharedServices.registerIfAbsent(
+  "appshareNetworkBuildLock:${path}", AppShareNetworkBuildLock) {}
+def guardTask = tasks.register('guardAppShareNetworkBuild', GuardAppShareNetworkBuild) { task ->
+  task.moduleDir.set(moduleDir)
+  task.buildRoot.set(layout.buildDirectory)
+  task.p0Dir.set(networkLibsSource)
+  task.buildLock.set(networkBuildLock)
+  task.usesService(networkBuildLock)
+}
+def guardName = guardTask.name
+tasks.configureEach { task ->
+  if (task.name != guardName) task.dependsOn(guardTask)
+}
+
+androidComponents {
+  onVariants(selector().all()) { variant ->
+    def capitalized = variant.name.capitalize()
+    def stageRoot = layout.buildDirectory.dir("generated/appshareNetwork/${variant.name}")
+    guardTask.configure { it.variants.add(variant.name) }
+
+    def jni = variant.sources.jniLibs
+    def assets = variant.sources.assets
+    def stageTask = tasks.register("stageAppShareNetworkLibs${capitalized}", StageNetworkLibs) { task ->
+      task.group = 'appshare'
+      task.description = 'Verifies legacy sources and stages the pinned AppShare Network engine.'
+      task.jniStageDir.set(stageRoot.map { it.dir('jniLibs') })
+      task.assetsStageDir.set(stageRoot.map { it.dir('assets') })
+      task.staticSources.addAll(jni.getStatic().map { it.flatten().collect { dir -> dir.asFile } })
+      task.staticSources.addAll(assets.getStatic().map { it.flatten().collect { dir -> dir.asFile } })
+      task.p0Dir.set(networkLibsSource)
+      task.mode.set(networkLibsMode)
+      task.requestedAbis.set(networkAbis)
+      task.manifest.set(networkManifest)
+      task.doNotTrackState('Validate actual source paths, including symlinks, before every packaging run')
+    }
+
+    jni.addGeneratedSourceDirectory(stageTask) { it.jniStageDir }
+    assets.addGeneratedSourceDirectory(stageTask) { it.assetsStageDir }
+
+    tasks.register("verifyAppShareNetworkLibs${capitalized}") { task ->
+      task.group = 'appshare'
+      task.description = 'Runs the AppShare Network engine and legacy-source checks for this variant.'
+      task.dependsOn(stageTask)
+    }
+  }
+}
+
+tasks.withType(Test).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}

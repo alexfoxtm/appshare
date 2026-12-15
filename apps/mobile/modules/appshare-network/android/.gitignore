@@ -1,0 +1,7 @@
+# Gradle state and packaging lock. Keep build outputs out of the checkout.
+.gradle/
+build/
+
+# Old local staging files may still exist; builds reject them.
+src/main/jniLibs/**/libappshare_net.so
+src/main/assets/NetworkNotices.txt
