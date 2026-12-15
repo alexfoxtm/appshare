@@ -2107,7 +2107,7 @@ class MirrorSession internal constructor(
       requireControlFocusLocked(focus)
       val lease = publishedLease ?: throw error("notOffered")
       if (!leaseCurrentLocked(lease)) throw error("notOffered")
-      if (!MirrorHid.isCommandUsage(usage)) throw error("notOffered")
+      if (!MirrorHid.admitsKey(usage, modifiers)) throw error("notOffered")
       onControlKey ?: throw error("notOffered")
     }
     send(usage, modifiers)

@@ -112,7 +112,7 @@ class MirrorControlProtocolTest {
   }
 
   @Test
-  fun theCommandPathAdmitsTheRowAndFunctionKeysButNoArbitraryUsage() {
+  fun theCommandPathAdmitsTheRowFunctionKeysAndShortcutsButNoArbitraryUsage() {
     for (usage in listOf(
       MirrorHid.RETURN, MirrorHid.ESCAPE, MirrorHid.TAB,
       MirrorHid.RIGHT, MirrorHid.LEFT, MirrorHid.DOWN, MirrorHid.UP,
@@ -120,10 +120,27 @@ class MirrorControlProtocolTest {
       assertTrue(MirrorHid.isCommandUsage(usage))
     }
     for (usage in MirrorHid.F1..MirrorHid.F12) assertTrue(MirrorHid.isCommandUsage(usage))
+    // C, V, X, Z, A, S, F, T, W, Q, N and space.
+    for (usage in listOf(6, 25, 27, 29, 4, 22, 9, 23, 26, 20, 17, MirrorHid.SPACE)) {
+      assertTrue(MirrorHid.isCommandUsage(usage))
+    }
     // A modifier is a field on the event, never a usage: its HID keys never ride.
-    for (usage in listOf(0, 4, MirrorHid.BACKSPACE, MirrorHid.DELETE_FORWARD, 78, 83, 224, 225, 226, 227, 255)) {
+    for (usage in listOf(0, 5, MirrorHid.BACKSPACE, 45, MirrorHid.DELETE_FORWARD, 78, 83, 224, 225, 226, 227, 255)) {
       assertFalse(MirrorHid.isCommandUsage(usage))
     }
+  }
+
+  @Test
+  fun aShortcutKeyNeedsAModifier() {
+    assertTrue(MirrorHid.admitsKey(6, MirrorHid.COMMAND))
+    assertTrue(MirrorHid.admitsKey(MirrorHid.SPACE, MirrorHid.COMMAND or MirrorHid.SHIFT))
+    // A bare letter or space is typing, which the keyboard owns.
+    assertFalse(MirrorHid.admitsKey(6, 0L))
+    assertFalse(MirrorHid.admitsKey(MirrorHid.SPACE, 0L))
+    assertTrue(MirrorHid.admitsKey(MirrorHid.TAB, 0L))
+    assertTrue(MirrorHid.admitsKey(MirrorHid.F1, 0L))
+    assertFalse(MirrorHid.admitsKey(6, MirrorHid.COMMAND or 1L))
+    assertFalse(MirrorHid.admitsKey(5, MirrorHid.COMMAND))
   }
 
   @Test

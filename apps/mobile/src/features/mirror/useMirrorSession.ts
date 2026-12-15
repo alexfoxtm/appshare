@@ -35,8 +35,7 @@ import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
 import {
-  admitsMirrorModifiers,
-  isMirrorCommandUsage,
+  admitsMirrorCommandKey,
   MIRROR_NO_MODIFIERS,
   type MirrorModifierBits,
 } from "./mirrorCommandKeys.ts";
@@ -2126,8 +2125,7 @@ export function useMirrorSession(
       if (controlAttemptRef.current?.kind === "stop") return null;
       if (presentation.consent !== "active") return null;
       if (!isControlRevision(presentation.revision)) return null;
-      if (!isMirrorCommandUsage(usage)) return null;
-      if (!admitsMirrorModifiers(modifiers)) return null;
+      if (!admitsMirrorCommandKey(usage, modifiers)) return null;
       if (!isControlTargetCurrent(presentation, false)) return null;
       try {
         await getAppShareMirror().sendRouteKey?.(

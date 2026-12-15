@@ -227,9 +227,17 @@ enum MirrorHID {
   /// USB HID 0x3A-0x45: F1 through F12.
   static let functionUsages: Set<UInt32> = Set((58...69).map { UInt32($0) })
 
-  /// The command strip's set: the row plus the function keys. A sticky
-  /// modifier rides the event's modifier field, never a usage of its own.
-  static let commandUsages: Set<UInt32> = rowUsages.union(functionUsages)
+  static let space: UInt32 = 44
+
+  /// The strip's shortcut letters (C, V, X, Z, A, S, F, T, W, Q, N; HID a=4
+  /// through z=29) plus space. They ride only with a modifier: see `admitsKey`.
+  static let shortcutUsages: Set<UInt32> = [6, 25, 27, 29, 4, 22, 9, 23, 26, 20, 17, space]
+
+  /// The command strip's set: the row, the function keys and the shortcut
+  /// letters. A sticky modifier rides the event's modifier field, never a
+  /// usage of its own.
+  static let commandUsages: Set<UInt32> =
+    rowUsages.union(functionUsages).union(shortcutUsages)
 
   static let shift: UInt32 = 1 << 17
   static let control: UInt32 = 1 << 18
@@ -241,6 +249,14 @@ enum MirrorHID {
   /// Whether a modifier field is exactly inside the schema's mask.
   static func admitsModifiers(_ modifiers: UInt32) -> Bool {
     modifiers & ~modifierMask == 0
+  }
+
+  /// One command key's full admission: a command usage, a modifier field
+  /// inside the mask, and at least one modifier on a shortcut key. A bare
+  /// letter or space is typing, which the keyboard owns.
+  static func admitsKey(_ hidUsage: UInt32, modifiers: UInt32) -> Bool {
+    guard commandUsages.contains(hidUsage), admitsModifiers(modifiers) else { return false }
+    return !shortcutUsages.contains(hidUsage) || modifiers != 0
   }
 }
 

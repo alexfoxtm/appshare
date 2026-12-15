@@ -1,5 +1,6 @@
 /**
- * The command strip's fixed keys - sticky modifiers and the function row -
+ * The command strip's fixed keys - sticky modifiers, the function row and the
+ * shortcut letters -
  * their USB HID usages and modifier bits, and the pure latch the next key
  * event carries. Usages and bits match MirrorHID (iOS) and MirrorHid
  * (Android) exactly: a modifier is a field, never a key code of its own.
@@ -100,14 +101,76 @@ export function isMirrorFunctionKeyUsage(usage: number): boolean {
   return MIRROR_FUNCTION_KEYS.some((entry) => entry.usage === usage);
 }
 
-/** Whether one usage may ride the command path: the compact row plus F1-F12. */
+export type MirrorShortcutKeyName =
+  | "c"
+  | "v"
+  | "x"
+  | "z"
+  | "a"
+  | "s"
+  | "f"
+  | "t"
+  | "w"
+  | "q"
+  | "n"
+  | "space";
+
+export type MirrorShortcutKey = {
+  readonly name: MirrorShortcutKeyName;
+  /** USB HID usage: the Mac translates it; this device never sends a key code. */
+  readonly usage: number;
+};
+
+/**
+ * The shortcut row: the letters of the everyday Mac shortcuts plus space, in
+ * the order people reach for them (copy, paste, cut, undo, select all, save,
+ * find, new tab, close, quit, new). USB HID: a is 4 through z at 29, space 44.
+ * The row is drawn only while a modifier is latched, and a shortcut key never
+ * rides the command path without one: a bare letter would be typing, which is
+ * the keyboard's job, not the strip's.
+ */
+export const MIRROR_SHORTCUT_KEYS: readonly MirrorShortcutKey[] = [
+  { name: "c", usage: 6 },
+  { name: "v", usage: 25 },
+  { name: "x", usage: 27 },
+  { name: "z", usage: 29 },
+  { name: "a", usage: 4 },
+  { name: "s", usage: 22 },
+  { name: "f", usage: 9 },
+  { name: "t", usage: 23 },
+  { name: "w", usage: 26 },
+  { name: "q", usage: 20 },
+  { name: "n", usage: 17 },
+  { name: "space", usage: 44 },
+];
+
+/** Whether one usage is in the shortcut row's fixed set. */
+export function isMirrorShortcutUsage(usage: number): boolean {
+  return MIRROR_SHORTCUT_KEYS.some((entry) => entry.usage === usage);
+}
+
+/**
+ * Whether one usage may ride the command path: the compact row, F1-F12 and
+ * the shortcut row. A shortcut key still needs a modifier; see
+ * `admitsMirrorCommandKey`.
+ */
 export function isMirrorCommandUsage(usage: number): boolean {
-  return isMirrorKeyUsage(usage) || isMirrorFunctionKeyUsage(usage);
+  return isMirrorKeyUsage(usage) || isMirrorFunctionKeyUsage(usage) || isMirrorShortcutUsage(usage);
 }
 
 /** Whether a modifier field is exactly inside the schema's mask. */
 export function admitsMirrorModifiers(modifiers: MirrorModifierBits): boolean {
   return Number.isInteger(modifiers) && modifiers >= 0 && (modifiers & ~MIRROR_MODIFIER_MASK) === 0;
+}
+
+/**
+ * One key event's full admission, the same rule native applies: a command
+ * usage, a modifier field inside the mask, and at least one modifier on a
+ * shortcut key.
+ */
+export function admitsMirrorCommandKey(usage: number, modifiers: MirrorModifierBits): boolean {
+  if (!isMirrorCommandUsage(usage) || !admitsMirrorModifiers(modifiers)) return false;
+  return !isMirrorShortcutUsage(usage) || modifiers !== MIRROR_NO_MODIFIERS;
 }
 
 /**

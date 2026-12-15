@@ -2279,7 +2279,7 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
-    guard MirrorHID.commandUsages.contains(hidUsage), MirrorHID.admitsModifiers(modifiers)
+    guard MirrorHID.admitsKey(hidUsage, modifiers: modifiers)
     else { throw MirrorModuleError.notOffered }
     guard controlInputArmed, let host = liveViewHost,
       host.tapHIDKey(hidUsage, modifiers: modifiers)

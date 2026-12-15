@@ -1904,8 +1904,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * outside its mask. It never asks the Mac for control.
    */
   internal fun sendHIDKey(usage: Int, modifiers: Long = 0L): Boolean {
-    if (!MirrorHid.isCommandUsage(usage)) return false
-    if (!MirrorHid.admitsModifiers(modifiers)) return false
+    if (!MirrorHid.admitsKey(usage, modifiers)) return false
     val lease = currentLease() ?: return false
     tapControlKey(usage, lease, modifiers = modifiers)
     return true

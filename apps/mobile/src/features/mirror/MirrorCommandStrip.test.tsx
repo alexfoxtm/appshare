@@ -1,6 +1,7 @@
 /**
  * The command strip's contract: sticky modifiers ride exactly one key and
- * clear, the function row reports its exact HID usages, paste is refused
+ * clear, the function row reports its exact HID usages, the shortcut letters
+ * show only while a modifier is latched, paste is refused
  * without a text sender or a live grant, and a disabled strip refuses every
  * press.
  */
@@ -86,6 +87,9 @@ function setup() {
     },
     buttons,
     button,
+    letterKey(letter: string) {
+      return container.querySelector<HTMLButtonElement>(`button[aria-valuetext="${letter}"]`);
+    },
     functionKey(n: number) {
       const found = container.querySelector<HTMLButtonElement>(`button[aria-valuetext="F${n}"]`);
       if (found === null) throw new Error(`no function key F${n}`);
@@ -119,6 +123,42 @@ test("latches modifiers onto exactly one key and clears them", async () => {
     // The latch is gone: the next key is plain.
     act(() => screen.button("Tab key").click());
     expect(onPress.mock.calls[1]).toEqual([43, 0]);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("shows the shortcut letters only while a modifier is latched", async () => {
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    // No latch: no letters and no space; the strip stays the compact set.
+    expect(screen.letterKey("C")).toBeNull();
+    expect(screen.buttons().some((b) => b.getAttribute("aria-label") === "Space key")).toBe(false);
+    act(() => screen.button("Command key").click());
+    const letters = ["C", "V", "X", "Z", "A", "S", "F", "T", "W", "Q", "N"];
+    for (const letter of letters) expect(screen.letterKey(letter)).not.toBeNull();
+    // Command C: the letter carries the latch and the row folds away again.
+    act(() => screen.letterKey("C")?.click());
+    expect(onPress.mock.calls).toEqual([[6, 1 << 20]]);
+    expect(screen.letterKey("C")).toBeNull();
+    // Command Shift Z, then Command Space: each latch rides exactly one key.
+    act(() => screen.button("Command key").click());
+    act(() => screen.button("Shift key").click());
+    act(() => screen.letterKey("Z")?.click());
+    act(() => screen.button("Command key").click());
+    act(() => screen.button("Space key").click());
+    expect(onPress.mock.calls.slice(1)).toEqual([
+      [29, (1 << 20) | (1 << 17)],
+      [44, 1 << 20],
+    ]);
+    // Releasing the only modifier folds the row without sending anything.
+    act(() => screen.button("Control key").click());
+    expect(screen.letterKey("A")).not.toBeNull();
+    act(() => screen.button("Control key").click());
+    expect(screen.letterKey("A")).toBeNull();
+    expect(onPress).toHaveBeenCalledTimes(3);
   } finally {
     await screen.dispose();
   }

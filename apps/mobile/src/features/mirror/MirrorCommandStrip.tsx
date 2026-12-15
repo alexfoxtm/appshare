@@ -1,6 +1,8 @@
 /**
  * The Mirror command strip: sticky modifiers, the compact key row, the
- * function row and clipboard paste on one horizontally scrolling line. Each
+ * function row and clipboard paste on one horizontally scrolling line. While a
+ * modifier is latched, the shortcut letters (C, V, X, Z ... and space) appear
+ * right after the modifiers, where the thumb already is. Each
  * press is refused while disabled - no key without a live control grant -
  * and paste is drawn disabled when no text sender exists.
  */
@@ -15,6 +17,7 @@ import {
   MIRROR_FUNCTION_KEYS,
   MIRROR_MODIFIER_KEYS,
   MIRROR_NO_MODIFIERS,
+  MIRROR_SHORTCUT_KEYS,
   takeMirrorModifiers,
   toggleMirrorModifier,
   type MirrorModifierBits,
@@ -187,6 +190,31 @@ export function MirrorCommandStrip(props: {
             onPress={() => pressModifier(entry.name)}
           />
         ))}
+        {latched !== MIRROR_NO_MODIFIERS ? (
+          <>
+            <StripDivider />
+            {MIRROR_SHORTCUT_KEYS.map((entry) =>
+              entry.name === "space" ? (
+                <KeyButton
+                  key={entry.name}
+                  label={gt`Space key`}
+                  glyph={gt`space`}
+                  disabled={props.disabled}
+                  onPress={() => pressKey(entry.usage)}
+                />
+              ) : (
+                <KeyButton
+                  key={entry.name}
+                  label={gt`Letter key`}
+                  glyph={entry.name.toUpperCase()}
+                  value={entry.name.toUpperCase()}
+                  disabled={props.disabled}
+                  onPress={() => pressKey(entry.usage)}
+                />
+              ),
+            )}
+          </>
+        ) : null}
         <StripDivider />
         {MIRROR_KEY_ROW.map((entry) => (
           <KeyButton

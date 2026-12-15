@@ -1458,8 +1458,7 @@ final class AppShareMirrorView: ExpoView {
   /// the command set or the modifier field is outside its mask. It changes no
   /// keyboard state and never asks the Mac for control.
   func tapHIDKey(_ hidUsage: UInt32, modifiers: UInt32 = 0) -> Bool {
-    guard MirrorHID.commandUsages.contains(hidUsage) else { return false }
-    guard MirrorHID.admitsModifiers(modifiers) else { return false }
+    guard MirrorHID.admitsKey(hidUsage, modifiers: modifiers) else { return false }
     guard let stroke = session.beginKeyboardStroke(from: self, registration: callbackRegistration)
     else { return false }
     stroke.send(.key(hidUsage: hidUsage, down: true, modifiers: modifiers))

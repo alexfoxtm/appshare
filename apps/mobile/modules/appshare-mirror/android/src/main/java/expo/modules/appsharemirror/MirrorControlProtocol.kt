@@ -196,9 +196,32 @@ internal object MirrorHid {
   fun isKeyRowUsage(usage: Int): Boolean = usage == RETURN || usage == ESCAPE ||
     usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP
 
-  /** The command strip's set: the row plus F1-F12. Modifiers ride the event's bits. */
-  fun isCommandUsage(usage: Int): Boolean = isKeyRowUsage(usage) || usage in F1..F12
+  const val SPACE = 44
+
+  /**
+   * The strip's shortcut letters (C, V, X, Z, A, S, F, T, W, Q, N; HID a=4
+   * through z=29) plus space. They ride only with a modifier: see [admitsKey].
+   */
+  private val SHORTCUT_USAGES = setOf(6, 25, 27, 29, 4, 22, 9, 23, 26, 20, 17, SPACE)
+
+  fun isShortcutUsage(usage: Int): Boolean = usage in SHORTCUT_USAGES
+
+  /**
+   * The command strip's set: the row, F1-F12 and the shortcut letters.
+   * Modifiers ride the event's bits.
+   */
+  fun isCommandUsage(usage: Int): Boolean =
+    isKeyRowUsage(usage) || usage in F1..F12 || isShortcutUsage(usage)
 
   /** Whether a modifier field is exactly inside the schema's mask. */
   fun admitsModifiers(modifiers: Long): Boolean = (modifiers and MODIFIER_MASK.inv()) == 0L
+
+  /**
+   * One command key's full admission: a command usage, a modifier field inside
+   * the mask, and at least one modifier on a shortcut key. A bare letter or
+   * space is typing, which the keyboard owns.
+   */
+  fun admitsKey(usage: Int, modifiers: Long): Boolean =
+    isCommandUsage(usage) && admitsModifiers(modifiers) &&
+      (!isShortcutUsage(usage) || modifiers != 0L)
 }
