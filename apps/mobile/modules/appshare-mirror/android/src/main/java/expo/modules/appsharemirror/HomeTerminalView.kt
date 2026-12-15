@@ -652,44 +652,18 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     return resolveModified(text, pending)
   }
 
-  /** The original terminalInput.ts base sequences for the fixed toolbar keys. */
-  private fun terminalData(key: String): String? = when (key) {
-    "up" -> "\u001b[A"
-    "down" -> "\u001b[B"
-    "left" -> "\u001b[D"
-    "right" -> "\u001b[C"
-    "esc" -> "\u001b"
-    "tab" -> "\t"
-    "tilde" -> "~"
-    "pipe" -> "|"
-    "slash" -> "/"
-    "dash" -> "-"
-    else -> null
-  }
+  /** The original terminalInput.ts base sequences, following the VT's DECCKM. */
+  private fun terminalData(key: String): String? =
+    HomeTerminalKeys.base(key, terminal.nativeApplicationCursorKeys())
 
   /** terminalInput.ts: arrows keep CSI and gain a modifier parameter; ctrl and meta differ. */
-  private fun resolveModified(data: String, modifier: Modifier): String {
-    if (modifier == Modifier.NONE) return data
-    if (data.length == 3 && data.startsWith("\u001b[") && data[2] in "ABCD") {
-      return "\u001b[1;${if (modifier == Modifier.CTRL) 5 else 3}${data[2]}"
+  private fun resolveModified(data: String, modifier: Modifier): String? {
+    val shared = when (modifier) {
+      Modifier.NONE -> HomeTerminalKeys.Modifier.NONE
+      Modifier.CTRL -> HomeTerminalKeys.Modifier.CTRL
+      Modifier.META -> HomeTerminalKeys.Modifier.META
     }
-    return if (modifier == Modifier.CTRL) applyCtrl(data) else "\u001b$data"
-  }
-
-  private fun applyCtrl(input: String): String {
-    val first = input.firstOrNull() ?: return input
-    val lower = first.lowercaseChar()
-    if (lower in 'a'..'z') return (lower.code - 96).toChar().toString()
-    return when (first) {
-      '@', ' ' -> "\u0000"
-      '[' -> "\u001b"
-      '\\' -> "\u001c"
-      ']' -> "\u001d"
-      '^' -> "\u001e"
-      '_' -> "\u001f"
-      '?' -> "\u007f"
-      else -> input
-    }
+    return HomeTerminalKeys.apply(shared, data)
   }
 
   private companion object {
@@ -697,10 +671,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     val MAC_ID = Regex("[0-9A-HJKMNP-TV-Z]{16}")
     val OPAQUE = Regex("[A-Za-z0-9_-]{1,96}")
     val OWNER = Regex("[A-Za-z0-9_-]{1,128}")
-    val KEYS = setOf(
-      "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-      "slash", "dash", "keyboard",
-    )
+    val KEYS = HomeTerminalKeys.KEYS
     const val DEFAULT_FONT_SIZE = 10.5f
     const val MIN_FONT_SIZE = 6f
     const val MAX_FONT_SIZE = 14f

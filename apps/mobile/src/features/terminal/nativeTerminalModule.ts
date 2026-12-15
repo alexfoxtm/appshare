@@ -25,6 +25,11 @@ interface TerminalResizeEvent {
   readonly rows: number;
 }
 
+interface TerminalModesEvent {
+  /** DECCKM of the shown terminal: arrows are SS3 while application. */
+  readonly cursorKeys: "normal" | "application";
+}
+
 export interface NativeTerminalSurfaceProps extends ViewProps {
   readonly ref?: Ref<NativeTerminalSurfaceHandle>;
   readonly appearanceScheme?: "light" | "dark";
@@ -48,6 +53,8 @@ export interface NativeTerminalSurfaceProps extends ViewProps {
   /** iOS only: clipboard text from a system paste (edit menu, ⌘V, shortcut bar). */
   readonly onPaste?: (event: NativeSyntheticEvent<TerminalPasteEvent>) => void;
   readonly onResize?: (event: NativeSyntheticEvent<TerminalResizeEvent>) => void;
+  /** iOS: a DECCKM change (a program entering or leaving full screen keys). */
+  readonly onModes?: (event: NativeSyntheticEvent<TerminalModesEvent>) => void;
 }
 
 export interface NativeTerminalSurfaceHandle {

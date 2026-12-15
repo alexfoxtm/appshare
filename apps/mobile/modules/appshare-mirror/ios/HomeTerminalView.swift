@@ -40,10 +40,7 @@ final class HomeTerminalView: ExpoView {
   @MainActor private static var live: [String: WeakView] = [:]
   @MainActor private static var keyState: [String: KeyState] = [:]
 
-  static let allowedKeys: Set<String> = [
-    "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-    "slash", "dash", "keyboard",
-  ]
+  static let allowedKeys: Set<String> = HomeTerminalKeys.keys
 
   private let terminal: T3TerminalView
   private let cover = UIView()
@@ -142,6 +139,9 @@ final class HomeTerminalView: ExpoView {
     // One native user-input path: keyboard, IME commit, delete, hardware and
     // toolbar keys all pass the shared one-shot modifier exactly once.
     inputResponder.onText = { [weak self] text in self?.sendUserText(text) }
+    inputResponder.cursorKeysApplication = { [weak self] in
+      self?.terminal.applicationCursorKeys ?? false
+    }
     inputResponder.isAccessibilityElement = false
     inputResponder.accessibilityElementsHidden = true
     addSubview(inputResponder)
@@ -460,36 +460,6 @@ final class HomeTerminalView: ExpoView {
     onStatus(["owner": owner, "phase": "ready", "modifier": modifier])
   }
 
-  /// The unmodified sequence for one fixed toolbar key.
-  private static func baseKey(_ key: String) -> String? {
-    switch key {
-    case "up": return "\u{1B}[A"
-    case "down": return "\u{1B}[B"
-    case "right": return "\u{1B}[C"
-    case "left": return "\u{1B}[D"
-    case "esc": return "\u{1B}"
-    case "tab": return "\t"
-    case "tilde": return "~"
-    case "pipe": return "|"
-    case "slash": return "/"
-    case "dash": return "-"
-    default: return nil
-    }
-  }
-
-  /// The one place a one-shot modifier meets user input. `nil` suppresses the
-  /// input: Cmd+V means paste, and this terminal never forwards it.
-  private static func applyModifier(_ modifier: String, to text: String) -> String? {
-    if modifier == "meta", text.lowercased() == "v" { return nil }
-    // terminalInput.ts: arrows become CSI 1;<mod> and everything else keeps
-    // the Ctrl mapping or takes one Meta ESC prefix.
-    if text.count == 3, text.hasPrefix("\u{1B}["), let last = text.last, "ABCD".contains(last) {
-      return "\u{1B}[1;\(modifier == "ctrl" ? 5 : 3)\(last)"
-    }
-    if modifier == "ctrl" { return applyCtrl(text) }
-    return "\u{1B}" + text
-  }
-
   /// Keyboard, IME commit, delete, hardware and toolbar input converge here so
   /// an armed modifier is consumed by exactly the next user input. VT replies
   /// use their own sink and never consume one.
@@ -501,7 +471,8 @@ final class HomeTerminalView: ExpoView {
     {
       state.modifier = nil
       Self.keyState[owner] = state
-      guard let transformed = Self.applyModifier(modifier, to: text) else {
+      let pending = HomeTerminalKeys.Modifier(rawValue: modifier) ?? .none
+      guard let transformed = HomeTerminalKeys.apply(pending, to: text) else {
         publishModifier()
         return
       }
@@ -510,27 +481,6 @@ final class HomeTerminalView: ExpoView {
     }
     terminal.revealNativePrompt()
     session?.sendInput(Data(output.utf8))
-  }
-
-  private static func applyCtrl(_ input: String) -> String {
-    guard let first = input.first else { return input }
-    let rest = String(input.dropFirst())
-    let lower = String(first).lowercased()
-    if lower.count == 1, lower >= "a", lower <= "z", let scalar = lower.unicodeScalars.first,
-      let mapped = UnicodeScalar(scalar.value - 96)
-    {
-      return String(Character(mapped)) + rest
-    }
-    switch first {
-    case "@", " ": return "\u{0}" + rest
-    case "[": return "\u{1B}" + rest
-    case "\\": return "\u{1C}" + rest
-    case "]": return "\u{1D}" + rest
-    case "^": return "\u{1E}" + rest
-    case "_": return "\u{1F}" + rest
-    case "?": return "\u{7F}" + rest
-    default: return input
-    }
   }
 
   @MainActor
@@ -545,8 +495,9 @@ final class HomeTerminalView: ExpoView {
     state.sequence = sequence
     switch key {
     case "cmd", "ctrl":
-      let target = key == "cmd" ? "meta" : "ctrl"
-      state.modifier = state.modifier == target ? nil : target
+      let current = state.modifier.flatMap { HomeTerminalKeys.Modifier(rawValue: $0) } ?? .none
+      let next = HomeTerminalKeys.toggled(current, key: key)
+      state.modifier = next == .none ? nil : next.rawValue
       keyState[owner] = state
       view.publishModifier()
       return true
@@ -560,7 +511,10 @@ final class HomeTerminalView: ExpoView {
       view.terminal.clearNativeOutput()
       return true
     default:
-      guard let base = baseKey(key) else { return false }
+      // The strip draws outside the VT: read the mode it currently shows.
+      guard let base = HomeTerminalKeys.base(
+        key, cursorKeysApplication: view.terminal.applicationCursorKeys)
+      else { return false }
       keyState[owner] = state
       // The shared path consumes and reports the one-shot modifier exactly once.
       view.sendUserText(base)
@@ -638,6 +592,8 @@ final class HomeTerminalView: ExpoView {
 final class HomeTerminalInputResponder: UIView, UITextInput {
   /// Every committed user input, already in its final terminal encoding.
   var onText: ((String) -> Void)?
+  /// The shown terminal's DECCKM at press time; hardware arrows follow it.
+  var cursorKeysApplication: (() -> Bool)?
   /// True only while the native attachment is opened and current.
   var acceptsInput = false {
     didSet {
@@ -949,18 +905,20 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
 
   @objc private func hardwareKey(_ command: UIKeyCommand) {
     guard acceptsInput, markedTextRange == nil, let input = command.input else { return }
-    switch input {
-    case UIKeyCommand.inputEscape: onText?("\u{1B}")
-    case UIKeyCommand.inputUpArrow: onText?("\u{1B}[A")
-    case UIKeyCommand.inputDownArrow: onText?("\u{1B}[B")
-    case UIKeyCommand.inputRightArrow: onText?("\u{1B}[C")
-    case UIKeyCommand.inputLeftArrow: onText?("\u{1B}[D")
-    case "\t": onText?("\t")
-    case "c" where command.modifierFlags.contains(.control): onText?("\u{03}")
+    let cursorKeys = cursorKeysApplication?() ?? false
+    let bytes: String? = switch input {
+    case UIKeyCommand.inputEscape: HomeTerminalKeys.base("esc", cursorKeysApplication: cursorKeys)
+    case UIKeyCommand.inputUpArrow: HomeTerminalKeys.base("up", cursorKeysApplication: cursorKeys)
+    case UIKeyCommand.inputDownArrow: HomeTerminalKeys.base("down", cursorKeysApplication: cursorKeys)
+    case UIKeyCommand.inputRightArrow: HomeTerminalKeys.base("right", cursorKeysApplication: cursorKeys)
+    case UIKeyCommand.inputLeftArrow: HomeTerminalKeys.base("left", cursorKeysApplication: cursorKeys)
+    case "\t": "\t"
+    case "c" where command.modifierFlags.contains(.control): "\u{03}"
     // Paste is never forwarded, with or without an armed modifier.
-    case "v" where command.modifierFlags.contains(.command): return
-    default: break
+    case "v" where command.modifierFlags.contains(.command): nil
+    default: nil
     }
+    if let bytes { onText?(bytes) }
   }
 
   private static func normalized(_ text: String) -> String {

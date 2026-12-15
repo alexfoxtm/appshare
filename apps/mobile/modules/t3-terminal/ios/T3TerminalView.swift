@@ -43,18 +43,20 @@ private enum TerminalHardwareKeyEncoder {
     return command
   }
 
-  static func sequence(input: String, modifiers: UIKeyModifierFlags) -> String? {
+  static func sequence(
+    input: String, modifiers: UIKeyModifierFlags, cursorKeysApplication: Bool
+  ) -> String? {
     switch input {
     case UIKeyCommand.inputEscape:
       return "\u{1B}"
     case UIKeyCommand.inputUpArrow:
-      return "\u{1B}[A"
+      return cursorKeysApplication ? "\u{1B}OA" : "\u{1B}[A"
     case UIKeyCommand.inputDownArrow:
-      return "\u{1B}[B"
+      return cursorKeysApplication ? "\u{1B}OB" : "\u{1B}[B"
     case UIKeyCommand.inputRightArrow:
-      return "\u{1B}[C"
+      return cursorKeysApplication ? "\u{1B}OC" : "\u{1B}[C"
     case UIKeyCommand.inputLeftArrow:
-      return "\u{1B}[D"
+      return cursorKeysApplication ? "\u{1B}OD" : "\u{1B}[D"
     case "\t":
       return modifiers.contains(.shift) ? "\u{1B}[Z" : "\t"
     default:
@@ -109,6 +111,8 @@ private final class TerminalInputField: UITextField {
   var onDeleteBackward: (() -> Void)?
   var onInsert: ((String) -> Void)?
   var onPaste: (() -> Void)?
+  /// The shown terminal's DECCKM at press time; the field never guesses it.
+  var cursorKeysApplication: (() -> Bool)?
 
   private static let hardwareKeyCommands = TerminalHardwareKeyEncoder.makeKeyCommands(
     action: #selector(handleHardwareKeyCommand(_:))
@@ -150,7 +154,8 @@ private final class TerminalInputField: UITextField {
     guard let input = command.input else { return }
     guard let sequence = TerminalHardwareKeyEncoder.sequence(
       input: input,
-      modifiers: command.modifierFlags
+      modifiers: command.modifierFlags,
+      cursorKeysApplication: cursorKeysApplication?() ?? false
     ) else { return }
     onInsert?(sequence)
   }
@@ -223,6 +228,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   private var nativeMode: NativeMode?
   private var nativeSuspended = false
   public var isNativeMode: Bool { nativeMode != nil }
+  /// DECCKM of the shown terminal: arrows are SS3 in application mode.
+  public var applicationCursorKeys: Bool { terminalViewport.applicationCursorKeys }
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"
@@ -235,6 +242,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   let onResize = EventDispatcher()
   let onCapture = EventDispatcher()
   let onPaste = EventDispatcher()
+  let onModes = EventDispatcher()
+  private var lastReportedCursorKeysApplication: Bool?
   var captureRequest: Double = 0 {
     didSet {
       // Capture is a JS payload path; native mode has no capture event.
@@ -399,6 +408,9 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     }
     inputField.onPaste = { [weak self] in
       self?.emitPaste()
+    }
+    inputField.cursorKeysApplication = { [weak self] in
+      self?.terminalViewport.applicationCursorKeys ?? false
     }
 
     focusTapGesture.addTarget(self, action: #selector(handleViewportTap))
@@ -705,6 +717,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     lastViewportSize = .zero
     lastContentScale = 0
     lastReportedGrid = nil
+    lastReportedCursorKeysApplication = nil
     surfaceCreationFailed = false
     setNeedsLayout()
   }
@@ -776,6 +789,17 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
   private func feedData(_ data: Data) {
     terminalViewport.feed(data)
+    reportModesIfChanged()
+  }
+
+  /// The strip draws outside the VT, so a mode change must reach it. Only the
+  /// JS surface hears it; a native host reads the mode directly at press time.
+  private func reportModesIfChanged() {
+    guard nativeMode == nil else { return }
+    let application = terminalViewport.applicationCursorKeys
+    guard lastReportedCursorKeysApplication != application else { return }
+    lastReportedCursorKeysApplication = application
+    onModes(["cursorKeys": application ? "application" : "normal"])
   }
 
   private func resizeSurface() {

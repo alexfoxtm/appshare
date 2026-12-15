@@ -21,7 +21,7 @@ def moduleRoot = file('../..')
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
-      'MirrorFrameCoalescer.kt'
+      'MirrorFrameCoalescer.kt', 'HomeTerminalKeys.kt'
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
     include 'MirrorGeometryTest.kt',
@@ -36,6 +36,7 @@ def sources = files(
       'MirrorFocalPortTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
+      'HomeTerminalKeysTest.kt',
       'FrameTimeHistogram.kt'
   },
   // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.

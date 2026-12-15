@@ -34,6 +34,8 @@ internal object GhosttyBridge {
 
   @JvmStatic external fun nativeScroll(handle: Long, rows: Int)
 
+  @JvmStatic external fun nativeModeEnabled(handle: Long, mode: Int): Boolean
+
   @JvmStatic
   external fun nativeSetTheme(
     handle: Long,

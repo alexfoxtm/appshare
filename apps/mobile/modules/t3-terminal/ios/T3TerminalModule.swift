@@ -7,7 +7,7 @@ public class T3TerminalModule: Module {
     // Bumped when native hardware-keyboard handling changes; surfaced in the JS debug
     // logs so a stale native binary is distinguishable from a broken key pipeline.
     Constants([
-      "hardwareKeyRevision": 4,
+      "hardwareKeyRevision": 5,
       "outputRevision": 1,
     ])
 
@@ -75,7 +75,7 @@ public class T3TerminalModule: Module {
       Prop("sharedGrid") { (view: T3TerminalView, sharedGrid: [Int]) in
         view.sharedGrid = sharedGrid
       }
-      Events("onInput", "onResize", "onCapture", "onPaste")
+      Events("onInput", "onResize", "onCapture", "onPaste", "onModes")
 
       OnViewDidUpdateProps { (view: T3TerminalView) in
         view.applyPendingBuffer()
