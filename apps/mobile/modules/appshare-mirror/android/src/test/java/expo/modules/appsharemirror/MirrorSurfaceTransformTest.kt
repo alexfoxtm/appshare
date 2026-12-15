@@ -85,4 +85,20 @@ class MirrorSurfaceTransformTest {
       )
     }
   }
+
+  @Test
+  fun aDensityChangeRedrawsEvenWhenEveryDpInputIsUnchanged() {
+    val transform = MirrorSurfaceTransform()
+    assertEquals(
+      MirrorSurfaceTransform.Change.CHANGED,
+      transform.compute(pane, picture, 2.0, 10.0, 5.0, density),
+    )
+    // A proportional display switch keeps the pane, the picture, the zoom and
+    // the pan; only the density moves. The pivot and the translation are
+    // pixels, so the matrix differs and must be drawn again.
+    assertEquals(
+      MirrorSurfaceTransform.Change.CHANGED,
+      transform.compute(pane, picture, 2.0, 10.0, 5.0, density * 2),
+    )
+  }
 }

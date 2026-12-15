@@ -1,6 +1,7 @@
 package expo.modules.appsharemirror
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -203,7 +204,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     var committed: Boolean = false,
   )
 
-  private val density = resources.displayMetrics.density
+  // Use one density for the pane, transforms and touch coordinates until layout commits.
+  private var density = resources.displayMetrics.density
+  private val densityChanged get() = density != resources.displayMetrics.density
 
   /**
    * This exact view still shows the session's current presentation: attached,
@@ -322,6 +325,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    refreshDensity()
     val binding = session.pictureBinding
     if (binding != null && MirrorLiveActivation.enabled(context)) {
       val view = WeakReference(this)
@@ -349,6 +353,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     detach()
     surfaceController?.stop()
     surfaceController = null
+    removeOnLayoutChangeListener(densityLayout)
     super.onDetachedFromWindow()
   }
 
@@ -811,15 +816,57 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   // MARK: - Layout (§5.5)
 
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    refreshDensity()
+  }
+
+  private val densityLayout = object : View.OnLayoutChangeListener {
+    override fun onLayoutChange(
+      view: View, left: Int, top: Int, right: Int, bottom: Int,
+      oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+    ) {
+      view.removeOnLayoutChangeListener(this)
+      if (densityChanged) updateDisplayMetrics(width, height)
+    }
+  }
+
+  private fun refreshDensity() {
+    if (!densityChanged) return
+    cancelLiftAsk()
+    cancelScheduledTransform()
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    discardTrackpad()
+    rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
+    rightDown = null
+    if (isLayoutRequested) {
+      removeOnLayoutChangeListener(densityLayout)
+      addOnLayoutChangeListener(densityLayout)
+    } else {
+      updateDisplayMetrics(width, height)
+    }
+  }
+
   override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
     super.onSizeChanged(width, height, oldWidth, oldHeight)
-    val next = MirrorGeometry.Size(width / density.toDouble(), height / density.toDouble())
+    updateDisplayMetrics(width, height)
+  }
+
+  private fun updateDisplayMetrics(width: Int, height: Int) {
+    val redraw = densityChanged
+    if (redraw) {
+      cancelLiftAsk()
+      cancelScheduledTransform()
+    }
+    val current = resources.displayMetrics.density
+    val next = MirrorGeometry.Size(width / current.toDouble(), height / current.toDouble())
     val paneChanged = next != pane
-    if (paneChanged && strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) {
+    if ((paneChanged || redraw) && strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) {
       // A hold or drag caches geometry of the old pane: cancel it first.
       cancelStroke()
     }
-    if (paneChanged) discardTrackpad()
+    if (paneChanged || redraw) discardTrackpad()
+    density = current
     if (paneChanged) {
       updatePane(next)
       if (picture?.let { !MirrorGeometry.isDrawable(next, it) } == true) {
@@ -837,6 +884,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (paneChanged) {
       // A pane change sends the Mac its new size and nothing else (§6).
       session.paneDidChange(next, fps = frameRate, localCursor = true)
+    } else if (redraw) {
+      applyTransform()
     }
   }
 
@@ -965,6 +1014,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
         parent?.requestDisallowInterceptTouchEvent(false)
+    }
+    if (densityChanged) {
+      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        strokeMode = StrokeMode.NONE
+      } else {
+        strokeMode = StrokeMode.CANCELLED
+      }
+      return true
     }
     val trackpadTime = event.eventTime / 1000.0
     if (trackpadActive ||
@@ -1973,6 +2030,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** A mouse's secondary button is the explicit right click; touches stay the pointer. */
   override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    if (densityChanged) return true
     if ((event.source and InputDevice.SOURCE_MOUSE) == 0) return super.onGenericMotionEvent(event)
     val picture = picture
     if (event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE &&

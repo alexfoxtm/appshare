@@ -257,6 +257,24 @@ class MirrorSamplePathSourceTest {
     )
   }
 
+  @Test
+  fun aPendingDensityChangeBlocksOldAndNewInputUntilLayout() {
+    val view = source(androidView)
+    val refresh = body(view, "private fun refreshDensity(")
+    val defer = refresh.indexOf("if (isLayoutRequested)")
+    assertTrue(defer > 0)
+    for (cancel in listOf("cancelStroke()", "discardTrackpad()", "cancelLiftAsk()")) {
+      assertTrue(refresh.indexOf(cancel) in 0 until defer)
+    }
+    val touch = body(view, "override fun onTouchEvent(")
+    assertTrue(touch.indexOf("if (densityChanged)") in 0 until touch.indexOf("handleTrackpad("))
+    assertTrue(body(view, "override fun onGenericMotionEvent(").contains("if (densityChanged) return true"))
+    assertTrue(refresh.contains("updateDisplayMetrics(width, height)"))
+    val metrics = body(view, "private fun updateDisplayMetrics(")
+    assertTrue(metrics.contains("width / current.toDouble()"))
+    assertTrue(metrics.contains("else if (redraw)"))
+  }
+
   /** The braced block starting at the first `{` at or after [from]. */
   private fun blockAt(source: String, from: Int): String {
     val open = source.indexOf('{', from)
