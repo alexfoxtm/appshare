@@ -82,6 +82,35 @@ class TerminalNativeInputViewTest {
   }
 
   @Test
+  fun hardwareForwardDeleteSendsOneForwardDeleteAndKeepsKeyUpBalanced() {
+    val deletes = mutableListOf<Int>()
+    val forwardDeletes = mutableListOf<Int>()
+    val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
+      onDelete = { deletes += it }
+      onForwardDelete = { forwardDeletes += it }
+      enabledForInput = true
+    }
+    val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL)
+    val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL)
+
+    assertTrue(view.onKeyDown(KeyEvent.KEYCODE_FORWARD_DEL, down))
+    assertEquals(listOf(1), forwardDeletes)
+    assertTrue(deletes.isEmpty())
+
+    // The matching key-up is consumed once and never repeats the delete.
+    assertTrue(view.onKeyUp(KeyEvent.KEYCODE_FORWARD_DEL, up))
+    assertEquals(listOf(1), forwardDeletes)
+    // An unmatched key-up keeps its ordinary meaning.
+    assertFalse(view.onKeyUp(KeyEvent.KEYCODE_FORWARD_DEL, up))
+
+    // A second press/release pair stays balanced too.
+    assertTrue(view.onKeyDown(KeyEvent.KEYCODE_FORWARD_DEL, down))
+    assertTrue(view.onKeyUp(KeyEvent.KEYCODE_FORWARD_DEL, up))
+    assertEquals(listOf(1, 1), forwardDeletes)
+    assertFalse(view.onKeyUp(KeyEvent.KEYCODE_FORWARD_DEL, up))
+  }
+
+  @Test
   fun aReplacementConnectionRetiresTheOldOneWithoutALifecycleChange() {
     val text = mutableListOf<String>()
     val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
