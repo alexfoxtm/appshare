@@ -547,19 +547,27 @@ export function MirrorStage(props: {
             // is up, and close the key row either way.
             checked: true,
             disabled: false,
+            keysOnly: !keyboardVisible,
             onToggle: () => {
               if (keyboardVisible) keyboardControl.onToggle();
               setKeysOpen(false);
             },
           }
         : keyboardControl;
+  // The upper column scrolls when it is cramped: anchor menus to where each
+  // control is drawn now, kept inside the visible column.
+  const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
     duoItems !== null
-      ? duoRailSlots(duoItems, {
-          inputMode: inputModeControl !== undefined && inputModeControl !== null,
-          help: helpButtonVisible,
-          keyboard: railKeyboard !== null,
-        })
+      ? duoRailSlots(
+          duoItems,
+          {
+            inputMode: inputModeControl !== undefined && inputModeControl !== null,
+            help: helpButtonVisible,
+            keyboard: railKeyboard !== null,
+          },
+          railScroll,
+        )
       : null;
   const displayAnchor: MirrorRect =
     duoSlots !== null
@@ -1333,6 +1341,7 @@ export function MirrorStage(props: {
               helpVisible={helpButtonVisible}
               keyboard={railKeyboard}
               inputMode={inputModeControl ?? null}
+              onScrollOffset={setRailScroll}
             />
           ) : railChrome.topBar !== null ? (
             <MirrorTopBar

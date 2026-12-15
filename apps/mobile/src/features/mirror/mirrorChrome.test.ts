@@ -418,6 +418,30 @@ describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays
     expect(slots.keyboard).toBeNull();
   });
 
+  test("upper slots follow the rail's scroll and stay inside the visible column", () => {
+    // A cramped column: 200 pt tall, Keyboard pinned at y228, so the scrolled
+    // part ends at 219 (gap, divider, gap above Keyboard).
+    const cramped = { x: 844, y: 72, width: 56, height: 200 };
+    const options = { inputMode: true, help: true, keyboard: true };
+    const unscrolled = duoRailSlots(cramped, options);
+    expect(unscrolled.display.y).toBe(125);
+    expect(unscrolled.inputMode!.y).toBe(173);
+    // Help and More sit below the fold: clamped to the last visible slot.
+    expect(unscrolled.help!.y).toBe(175);
+    expect(unscrolled.overflow.y).toBe(175);
+    const scrolled = duoRailSlots(cramped, options, 100);
+    // Display scrolled past the top: clamped to the column's top.
+    expect(scrolled.display.y).toBe(72);
+    expect(scrolled.inputMode!.y).toBe(73);
+    expect(scrolled.help!.y).toBe(121);
+    expect(scrolled.overflow.y).toBe(169);
+    // Keyboard is pinned and never scrolls.
+    expect(scrolled.keyboard).toEqual(unscrolled.keyboard);
+    expect(scrolled.keyboard!.y).toBe(228);
+    // An overscroll bounce above the top counts as no scroll.
+    expect(duoRailSlots(cramped, options, -30)).toEqual(unscrolled);
+  });
+
   test("the stack height counts every drawn item", () => {
     expect(duoRailStackHeight({ inputMode: true, help: true, keyboard: true })).toBe(
       5 * 44 + 5 * 4 + 1 + 4 + 1 + 4 + 44,

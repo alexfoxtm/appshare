@@ -2350,7 +2350,7 @@ it("repositions the overflow above its trigger when below is cramped", async () 
   }
 });
 
-it("shows Duo Help on a tall rail and folds it when the keyboard is cramped", async () => {
+it("shows Help on a tall bar and folds it when the keyboard is cramped", async () => {
   {
     await using tall = await openPopover({
       openDisplay: false,
@@ -2369,6 +2369,50 @@ it("shows Duo Help on a tall rail and folds it when the keyboard is cramped", as
       window: { width: 320, height: 568 },
     });
     // 568 - 300 = 268 < 280: Help folds into the overflow.
+    expect(cramped.button("Gestures and help")).toBeNull();
+    await cramped.press("More options");
+    expect(cramped.container.textContent).toContain("Gestures & help");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("shows Help on a tall Duo rail and folds it into More when the IME cramps the rail", async () => {
+  const duoPosture = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 336, y: 0, width: 8, height: 841 },
+  };
+  {
+    await using tall = await openPopover({
+      openDisplay: false,
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: duoPosture,
+    });
+    expect(tall.button("Gestures and help")).not.toBeNull();
+    await tall.press("More options");
+    expect(tall.container.textContent).not.toContain("Gestures & help");
+  }
+  keyboard.visible = true;
+  keyboard.height = 600;
+  try {
+    await using cramped = await openPopover({
+      openDisplay: false,
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: duoPosture,
+    });
+    if (isAndroid) {
+      // The Galaxy bar keeps ? at this width; the Duo grammar is iOS-only.
+      expect(cramped.button("Gestures and help")).not.toBeNull();
+      return;
+    }
+    // The rail stops at the IME (241 pt), its button column is 161 pt: too
+    // short for Disconnect, Display, Trackpad, Help, More and Keyboard.
+    const rail = cramped.controls()!;
+    expect(Number.parseFloat(rail.style.height || "0")).toBe(241);
     expect(cramped.button("Gestures and help")).toBeNull();
     await cramped.press("More options");
     expect(cramped.container.textContent).toContain("Gestures & help");

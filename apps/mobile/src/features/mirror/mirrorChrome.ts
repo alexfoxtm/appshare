@@ -319,18 +319,31 @@ export type MirrorDuoRailSlots = {
 };
 
 /**
- * The Duo rail's control rects inside its button column, top to bottom:
- * Disconnect, divider, Display, Direct Touch, Help, More. Keyboard is pinned
- * to the column's bottom so it stays put while the software keyboard is up.
+ * The Duo rail's control rects as drawn: Display, Direct Touch, Help, More
+ * under Disconnect, Keyboard pinned at the foot. Upper rects move with the
+ * column's `scroll` and stay inside it, so menus anchor to visible buttons.
  */
 export function duoRailSlots(
   items: MirrorRect,
   options: { readonly inputMode: boolean; readonly help: boolean; readonly keyboard: boolean },
+  scroll = 0,
 ): MirrorDuoRailSlots {
   const step = DUO_RAIL_BUTTON + DUO_RAIL_GAP;
+  const keyboard = options.keyboard
+    ? {
+        x: items.x + (items.width - DUO_RAIL_BUTTON) / 2,
+        y: items.y + items.height - DUO_RAIL_BUTTON,
+        width: DUO_RAIL_BUTTON,
+        height: DUO_RAIL_BUTTON,
+      }
+    : null;
+  // The upper column ends above the pinned group's gap and divider.
+  const upperBottom =
+    keyboard !== null ? keyboard.y - DUO_RAIL_GAP - 1 - DUO_RAIL_GAP : items.y + items.height;
+  const offset = Math.max(0, Number.isFinite(scroll) ? scroll : 0);
   const slot = (y: number): MirrorRect => ({
     x: items.x + (items.width - DUO_RAIL_BUTTON) / 2,
-    y,
+    y: Math.max(items.y, Math.min(y - offset, upperBottom - DUO_RAIL_BUTTON)),
     width: DUO_RAIL_BUTTON,
     height: DUO_RAIL_BUTTON,
   });
@@ -343,7 +356,6 @@ export function duoRailSlots(
   const help = options.help ? slot(y) : null;
   if (help !== null) y += step;
   const overflow = slot(y);
-  const keyboard = options.keyboard ? slot(items.y + items.height - DUO_RAIL_BUTTON) : null;
   return { display, inputMode, help, overflow, keyboard };
 }
 

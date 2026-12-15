@@ -61,6 +61,8 @@ export type MirrorKeyboardControl = {
   readonly checked: boolean;
   readonly disabled: boolean;
   readonly onToggle: () => void;
+  /** Only the key row is open (no IME): the press closes the row. */
+  readonly keysOnly?: boolean;
 };
 
 /** Direct Touch or Trackpad, one press away instead of two levels into ⋯. */
@@ -229,9 +231,12 @@ export function MirrorDuoRail(
     readonly items: MirrorRect;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
+    /** How far the upper column is scrolled, so menus anchor to what is drawn. */
+    readonly onScrollOffset?: (offset: number) => void;
   },
 ) {
   const gt = useGT();
+  const onScrollOffset = props.onScrollOffset;
   const divider = (
     <View
       accessibilityElementsHidden
@@ -273,6 +278,12 @@ export function MirrorDuoRail(
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}
           contentContainerStyle={{ alignItems: "center", gap: 4 }}
+          scrollEventThrottle={16}
+          onScroll={
+            onScrollOffset
+              ? (event) => onScrollOffset(event.nativeEvent.contentOffset.y)
+              : undefined
+          }
         >
           <RoundButton
             label={gt`Disconnect`}
@@ -302,11 +313,19 @@ export function MirrorDuoRail(
           <View testID="mirror-rail-bottom" className="items-center gap-1 pt-1">
             {divider}
             <RoundButton
-              label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+              label={
+                props.keyboard.keysOnly === true
+                  ? gt`Close keys`
+                  : props.keyboard.checked
+                    ? gt`Hide keyboard`
+                    : gt`Show keyboard`
+              }
               icon={
-                props.keyboard.checked
-                  ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                  : { ios: "keyboard", android: "keyboard" }
+                props.keyboard.keysOnly === true
+                  ? { ios: "xmark", android: "close" }
+                  : props.keyboard.checked
+                    ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                    : { ios: "keyboard", android: "keyboard" }
               }
               onPress={props.keyboard.onToggle}
               disabled={props.keyboard.disabled}

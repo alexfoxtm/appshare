@@ -61,12 +61,17 @@ vi.mock("react-native", () => ({
   ScrollView: ({
     children,
     contentContainerStyle,
+    onScroll,
   }: {
     children?: ReactNode;
     contentContainerStyle?: { alignItems?: string; gap?: number };
+    onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
   }) => (
     <div
       data-scroll="true"
+      onScroll={(event) =>
+        onScroll?.({ nativeEvent: { contentOffset: { y: event.currentTarget.scrollTop } } })
+      }
       data-align={contentContainerStyle?.alignItems}
       data-gap={contentContainerStyle?.gap}
     >
@@ -327,6 +332,39 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     expect(screen.button("Show keyboard")).toBeNull();
     act(() => keyboard.click());
     expect(onToggleKeyboard).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("in keys-only mode Keyboard reads Close keys and closes the key row", async () => {
+  const onToggleKeyboard = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount(duoChrome(), {
+      keyboard: { checked: true, disabled: false, keysOnly: true, onToggle: onToggleKeyboard },
+    });
+    // The IME is down, so the pinned control names what it does: close the keys.
+    expect(screen.bottomItems()).toEqual(["Close keys"]);
+    expect(screen.button("Hide keyboard")).toBeNull();
+    act(() => screen.button("Close keys")!.click());
+    expect(onToggleKeyboard).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("reports how far the upper column is scrolled, so menus anchor to the drawn buttons", async () => {
+  const onScrollOffset = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount(duoChrome({ keyboardReservedHeight: 1150 }), { onScrollOffset });
+    const scroller = screen.surface().querySelector<HTMLElement>('[data-scroll="true"]')!;
+    act(() => {
+      scroller.scrollTop = 40;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(onScrollOffset).toHaveBeenLastCalledWith(40);
   } finally {
     await screen.dispose();
   }
