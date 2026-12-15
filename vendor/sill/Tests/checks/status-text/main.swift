@@ -152,6 +152,22 @@ let terminalOpen = present(snapshot(.advertising("AppShare on Studio Mac"), devi
                            session: SessionSummary(mode: .terminal, recipient: "iPad (iPad14,1)", authority: .terminalAccess))
 check(terminalOpen.session?.detail.contains("Terminal access") == true, "an open Terminal says it has access")
 
+// The generic pick hint belongs to a missing session: Terminal keeps its own row, and a recording
+// warning keeps its line.
+let terminalViewer = snapshot(.advertising("AppShare on Studio Mac"), devices: [device("iPad (iPad14,1)")])
+let terminalPendingConnected = present(terminalViewer, session: SessionSummary(mode: .terminal, authority: .pending))
+check(terminalPendingConnected.subtitle == nil && terminalOpen.subtitle == nil
+      && present(snapshot(.advertising("AppShare on Studio Mac"), devices: [device("iPad (iPad14,1)", recording: true)])).subtitle
+         == "iPad is recording the stream.",
+      "pending and open Terminal do not ask to pick a window, and a recording keeps its line")
+
+// The Mac's own approval says the Mac chooses; the device's picker says the viewer does.
+let macChooser = present(terminalViewer, session: SessionSummary(mode: .choosing, authority: .pending))
+let devicePicker = present(terminalViewer, session: SessionSummary(mode: .choosing))
+check(macChooser.session?.detail == "Choose a window on this Mac to share it with the device."
+      && devicePicker.session?.detail.contains("selecting what to share") == true,
+      "a Mac-requested chooser and a device picker say who chooses")
+
 // A window's grant says whether it carries control; the mode assumes nothing.
 let windowViewing = present(snapshot(.advertising("AppShare on Studio Mac")),
                             session: SessionSummary(mode: .windowShare, recipient: "iPad (iPad14,1)"))

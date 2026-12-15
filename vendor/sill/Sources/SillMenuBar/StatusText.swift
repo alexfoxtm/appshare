@@ -58,6 +58,9 @@ struct SessionSummary: Equatable {
         case (.mirror, _): return "\(who) can view this display."
         case (.terminal, _): return "\(who) has Terminal access on this Mac."
         case (.desktop, _): return "Connected devices can view and control this Mac."
+        // The single-window approval is the Mac's choice, not the device's: the device asked and
+        // has been granted nothing yet.
+        case (.choosing, .pending): return "Choose a window on this Mac to share it with the device."
         case (.choosing, _): return "\(who) is selecting what to share."
         case (.remoteSignIn, _): return "Apple Screen Sharing is connected while your device chooses an app."
         case (.finishing, _): return "The share is ending."
@@ -219,7 +222,7 @@ enum StatusText {
     static func present(snapshot s: HostStatusSnapshot, permissions: PermissionState,
                         startupError: String?, hasCoordinator: Bool,
                         session: SessionSummary? = nil, now: Date = Date()) -> StatusPresentation {
-        let (header, explanation) = headline(s, permissions, startupError, hasCoordinator)
+        let (header, explanation) = headline(s, permissions, startupError, hasCoordinator, session)
         // A device recording the stream (#284) is said first, whatever else the headline says (test
         // pattern mode and Screen Recording off included): the one thing #284 asks the Mac to say.
         let notes = [recordingSubtitle(s), explanation].compactMap { $0 }
@@ -370,7 +373,7 @@ enum StatusText {
 
     /// The header and its explanation; the first match wins.
     private static func headline(_ s: HostStatusSnapshot, _ permissions: PermissionState, _ startupError: String?,
-                                 _ hasCoordinator: Bool) -> (String, String?) {
+                                 _ hasCoordinator: Bool, _ session: SessionSummary?) -> (String, String?) {
         if let startupError { return ("AppShare Couldn’t Start", startupError) }
         if !hasCoordinator { return ("Starting…", nil) }
         // The closed listener admits no devices and has no Bonjour registration.
@@ -401,8 +404,11 @@ enum StatusText {
             // The off-console view (docs/off-console-plan.md): what the devices see is not this Mac's screen.
             if s.stream != nil { return ("Streaming to \(who)", s.offConsoleView ? offConsoleViewSubtitle : nil) }
             let connected = count == 1 ? (s.devices[0].name.map(shortName) ?? "Device") : "\(count) Devices"
-            // A device recording says so instead of "Pick a window…" (`present` puts it first).
-            let pick = recordingSubtitle(s) == nil ? "Pick a window on the device to start streaming." : nil
+            // A device recording says so instead of "Pick a window…" (`present` puts it first), and a
+            // live session (Terminal, mirror, a Mac-side window choice) has its own row to explain
+            // the next step: only a connected viewer with nothing under way is asked to pick.
+            let pick = session == nil && recordingSubtitle(s) == nil
+                ? "Pick a window on the device to start streaming." : nil
             return ("\(connected) Connected", s.offConsoleView ? offConsoleViewSubtitle : pick)
         }
         // Idle: the header here, and `present` adds the card's guidance line while nothing needs

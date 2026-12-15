@@ -629,7 +629,12 @@ final class AppModel {
                                   authority: coordinator.publishedWindowControlActive ? .controlling : .viewing)
         }
         if coordinator.screenSignInHandoffHeld { return SessionSummary(mode: .remoteSignIn) }
-        if coordinator.singleWindowApprovalPending || coordinator.windowChoiceInProgress {
+        if coordinator.singleWindowApprovalPending {
+            // The device asked for one window and the Mac's chooser is what happens next: nothing
+            // is granted yet, so the session says the Mac chooses.
+            return SessionSummary(mode: .choosing, authority: .pending)
+        }
+        if coordinator.windowChoiceInProgress {
             return SessionSummary(mode: .choosing)
         }
         if coordinator.sharingOneWindow { return SessionSummary(mode: .finishing) }

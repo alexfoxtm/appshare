@@ -265,8 +265,7 @@ private struct ConnectionPane: View {
 
 // MARK: Sharing
 
-/// What paired devices can use on this Mac: the clipboard, Terminal, files, a virtual desktop and
-/// sudo approval.
+/// What paired devices can use on this Mac: the clipboard, Terminal, files and a virtual desktop.
 private struct SharingPane: View {
     let model: AppModel
     @Bindable var settings: HostSettings
@@ -313,12 +312,6 @@ private struct SharingPane: View {
                 VirtualDesktopSection(settings: settings,
                                       paired: model.coordinator?.status.snapshot.remote?.paired ?? [],
                                       unavailable: model.localDesktopMode)
-                Section("Sudo") {
-                    Text("A paired phone can approve sudo. AppShare does not type the Mac password.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Button("Approve sudo from this phone") { ApprovalEnroll.begin() }
-                }
             }
         }
     }
