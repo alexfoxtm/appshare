@@ -9,7 +9,7 @@
  * `./MirrorOverflowMenu` untouched. Android keeps `MirrorOverflowMenu.tsx`.
  *
  * The tree (spec §4) in order: Display, Quality (Resolution), Frame rate,
- * Scaling, Input, Keys, Spaces, Split at fold, Help. Frame rate and Input
+ * Input, Scaling, Keys, Spaces, Split at fold, Help. Frame rate and Input
  * switch in place on the root; other rows carry their current value, submenus
  * replace the panel in place with a back header, toggles show the native
  * checkmark, and there
@@ -134,13 +134,6 @@ export function MirrorOverflowMenu(props: {
               onSelect={(value) => props.frameRate?.onChange(value)}
             />
           ) : null}
-          <MirrorMenuRow
-            icon="arrow.up.left.and.arrow.down.right"
-            title={gt`Scaling`}
-            value={props.scaling.mode === "fill" ? gt`Fill` : props.scaling.fitLabel}
-            chevron
-            onPress={() => setPage("scaling")}
-          />
           {props.input ? (
             <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
@@ -154,6 +147,13 @@ export function MirrorOverflowMenu(props: {
               onSelect={(mode) => props.input?.onChange(mode)}
             />
           ) : null}
+          <MirrorMenuRow
+            icon="arrow.up.left.and.arrow.down.right"
+            title={gt`Scaling`}
+            value={props.scaling.mode === "fill" ? gt`Fill` : props.scaling.fitLabel}
+            chevron
+            onPress={() => setPage("scaling")}
+          />
           {props.keys ? (
             <MirrorMenuRow
               icon="keyboard"

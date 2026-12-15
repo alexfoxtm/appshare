@@ -228,7 +228,15 @@ test("the rail keeps its exact item set and order per device grammar", async () 
   const rows = [
     {
       grammar: "duo right rail",
-      node: <MirrorDuoRail {...railActions} rect={duoRect} items={duoItems} keyboard={fullKeyboard} inputMode={fullInputMode} />,
+      node: (
+        <MirrorDuoRail
+          {...railActions}
+          rect={duoRect}
+          items={duoItems}
+          keyboard={fullKeyboard}
+          inputMode={fullInputMode}
+        />
+      ),
       // X, Display, Direct Touch, Help, More, Keyboard (pinned at the foot).
       expected: [
         "Disconnect",
@@ -321,9 +329,9 @@ function menuProps(extra: Record<string, unknown> = {}) {
 
 /** Root rows in draw order: menu rows plus the inline choice groups. */
 function menuOrder(container: HTMLElement): string[] {
-  return [
-    ...container.querySelectorAll('[role="menuitem"],[role="radiogroup"]'),
-  ].map((element) => element.getAttribute("aria-label")!);
+  return [...container.querySelectorAll('[role="menuitem"],[role="radiogroup"]')].map((element) =>
+    element.getAttribute("aria-label")!,
+  );
 }
 
 function picked(container: HTMLElement, title: string): string[] {
@@ -365,24 +373,20 @@ test("the overflow menu keeps its rows, order and current values per platform", 
     {
       variant: "ios",
       node: <MirrorOverflowMenuIos {...menuProps()} />,
-      // iOS root order: Display, Quality, Frame rate, Scaling, Input…
+      // iOS root order: Display, Quality, Frame rate, Input, Scaling…
       expected: [
         "Display",
         "Quality",
         "Frame rate",
-        "Scaling",
         "Input",
+        "Scaling",
         "Keys",
         "Spaces",
         "Split at fold",
         "Help",
       ],
-      // DIVERGENCE (flagged, not fixed: the iOS file's own §4 docstring pins
-      // this order, and `MirrorOverflowMenu.ios.test.tsx` locks it): iOS puts
-      // Scaling before Input, so the core seven read Display, Scaling, Input…
-      // here instead of the task's Display, Input, Scaling…. The pin locks the
-      // per-variant reality; unifying the order needs a spec decision.
-      core: ["Display", "Scaling", "Input", "Keys", "Spaces", "Split", "Help"],
+      // Neon §4: Input before Scaling on both variants.
+      core: ["Display", "Input", "Scaling", "Keys", "Spaces", "Split", "Help"],
     },
   ];
   for (const row of rows) {
@@ -393,16 +397,24 @@ test("the overflow menu keeps its rows, order and current values per platform", 
       // The task's core seven in their relative order on this variant.
       const core = menuOrder(view.container)
         .map((label) =>
-          label === "Split at fold" ? "Split" : label === "Gestures & help" || label === "Help" ? "Help" : label,
+          label === "Split at fold"
+            ? "Split"
+            : label === "Gestures & help" || label === "Help"
+              ? "Help"
+              : label,
         )
         .filter((label) =>
           ["Display", "Input", "Scaling", "Keys", "Spaces", "Split", "Help"].includes(label),
         );
       expect(core, `${row.variant} core order`).toEqual(row.core);
       // Every row carries its current value; choices show their pick.
-      expect(rowValue(view.container, "Display"), `${row.variant} display`).toBe("Studio Display 2");
+      expect(rowValue(view.container, "Display"), `${row.variant} display`).toBe(
+        "Studio Display 2",
+      );
       expect(rowValue(view.container, "Scaling"), `${row.variant} scaling`).toBe("Fit screen");
-      expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe("Balanced · 15 Mbps");
+      expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe(
+        "Balanced · 15 Mbps",
+      );
       expect(rowValue(view.container, "Keys"), `${row.variant} keys`).toBe("Off");
       expect(rowValue(view.container, "Spaces"), `${row.variant} spaces`).toBe("2 / 4");
       expect(rowValue(view.container, "Split at fold"), `${row.variant} split`).toBe("On");
@@ -453,7 +465,9 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     expect(railToggle.disabled).toBe(true);
     // …present but disabled in the menu…
     const segments = [
-      ...locked.container.querySelectorAll('[role="radiogroup"][aria-label="Input"] button[role="radio"]'),
+      ...locked.container.querySelectorAll(
+        '[role="radiogroup"][aria-label="Input"] button[role="radio"]',
+      ),
     ] as HTMLButtonElement[];
     expect(segments.length).toBeGreaterThan(0);
     for (const segment of segments) expect(segment.disabled).toBe(true);
@@ -497,7 +511,11 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
           keys: { open: false, available: true, onToggle: onKeys },
         })}
       />
-      <MirrorKeyStrip rect={{ x: 0, y: 748, width: 390, height: 48 }} disabled={false} onPress={onKey} />
+      <MirrorKeyStrip
+        rect={{ x: 0, y: 748, width: 390, height: 48 }}
+        disabled={false}
+        onPress={onKey}
+      />
     </>,
   );
   try {
@@ -509,7 +527,9 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     expect(keysRow).not.toBeNull();
     expect(keysRow!.disabled).toBe(false);
     const segments = [
-      ...granted.container.querySelectorAll('[role="radiogroup"][aria-label="Input"] button[role="radio"]'),
+      ...granted.container.querySelectorAll(
+        '[role="radiogroup"][aria-label="Input"] button[role="radio"]',
+      ),
     ] as HTMLButtonElement[];
     expect(segments.length).toBeGreaterThan(0);
     for (const segment of segments) expect(segment.disabled).toBe(false);
@@ -519,7 +539,9 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     });
     expect(onKeyboard).toHaveBeenCalledTimes(1);
     expect(onKeys).toHaveBeenCalledTimes(1);
-    await act(async () => segments.find((s) => s.getAttribute("aria-label") === "Trackpad")!.click());
+    await act(async () =>
+      segments.find((s) => s.getAttribute("aria-label") === "Trackpad")!.click(),
+    );
     expect(onInput).toHaveBeenCalledWith("touchpad");
   } finally {
     await granted.dispose();
