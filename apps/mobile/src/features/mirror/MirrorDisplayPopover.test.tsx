@@ -131,6 +131,15 @@ const captured = vi.hoisted(() => ({
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
   viewport: null as ((viewport: Viewport) => void) | null,
+  /** The mounted picture's ref lifecycle: one attach per native view mount. */
+  viewAttaches: 0,
+  viewDetaches: 0,
+  /** Commands that reached a specific mounted picture, in order. */
+  viewCommands: [] as Array<{ view: number; command: string }>,
+  /** The newest mounted picture's accessibility action: `zoom.run` behind it. */
+  viewAccessibilityAction: null as ((actionName: string) => void) | null,
+  /** Route-focus starts, so a duplicate session shows as a second one. */
+  focusStarts: 0,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
 }));
@@ -176,12 +185,17 @@ vi.mock("expo", () => {
         accessibilityElementsHidden?: boolean;
         importantForAccessibility?: string;
         accessibilityActions?: readonly { name: string; label?: string }[];
+        accessibilityValue?: { text?: string };
         pointerEvents?: string;
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
+        onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
         captured.viewport = props.onViewportChange
           ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
+          : null;
+        captured.viewAccessibilityAction = props.onAccessibilityAction
+          ? (actionName) => props.onAccessibilityAction!({ nativeEvent: { actionName } })
           : null;
         const ref = props.ref;
         let setRef: ((node: unknown) => void) | undefined;
@@ -189,11 +203,29 @@ vi.mock("expo", () => {
           setRef = attached.get(ref);
           if (!setRef) {
             setRef = (node) => {
-              // The command handle is what the module's imperative ref calls.
-              const handle = node && {
-                fit: native.fit,
-                fill: native.fill,
-                zoomBy: native.zoomBy,
+              if (node === null) {
+                captured.viewDetaches += 1;
+                if (typeof ref === "function") ref(null);
+                else (ref as RefObject<unknown>).current = null;
+                return;
+              }
+              captured.viewAttaches += 1;
+              const view = captured.viewAttaches;
+              // The command handle is what the module's imperative ref calls;
+              // the id tells which mount a command actually reached.
+              const handle = {
+                fit: (...args: unknown[]) => {
+                  captured.viewCommands.push({ view, command: "fit" });
+                  return native.fit(...args);
+                },
+                fill: (...args: unknown[]) => {
+                  captured.viewCommands.push({ view, command: "fill" });
+                  return native.fill(...args);
+                },
+                zoomBy: (...args: unknown[]) => {
+                  captured.viewCommands.push({ view, command: "zoomBy" });
+                  return native.zoomBy(...args);
+                },
               };
               if (typeof ref === "function") ref(handle);
               else (ref as RefObject<unknown>).current = handle;
@@ -205,6 +237,7 @@ vi.mock("expo", () => {
           <div
             role="img"
             aria-label={props.accessibilityLabel}
+            aria-valuetext={props.accessibilityValue?.text}
             aria-hidden={
               props.accessible === false ||
               props.accessibilityElementsHidden === true ||
@@ -224,7 +257,10 @@ vi.mock("expo", () => {
       ...native,
       prepareHomeRoute: async () => owner,
       releaseRoute: async () => {},
-      beginRouteFocus: () => "fixture-focus",
+      beginRouteFocus: () => {
+        captured.focusStarts += 1;
+        return "fixture-focus";
+      },
     }),
   };
 });
@@ -566,6 +602,11 @@ async function openPopover(options: PopoverEnvironment = {}) {
   connectCalls = 0;
   owner = "fixture-owner";
   captured.viewport = null;
+  captured.viewAttaches = 0;
+  captured.viewDetaches = 0;
+  captured.viewCommands.length = 0;
+  captured.viewAccessibilityAction = null;
+  captured.focusStarts = 0;
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
@@ -1317,6 +1358,152 @@ it("keeps the native picture mounted through a foreground interruption", async (
     environment.active = true;
     environment.foreground = true;
   }
+});
+
+/**
+ * Fold cover -> inner -> cover during a live share: the picture resizes in
+ * place (a rehost withdraws control), geometry follows each display, and the
+ * session stays one. A route blur then rehosts once, dropping stale answers.
+ */
+it("holds one session and one picture across a Fold cover -> inner -> cover switch", async () => {
+  const cover = { width: 360, height: 840 };
+  const inner = { width: 712, height: 844 };
+  const crease = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  } as const;
+
+  await using ui = await openPopover({ window: cover });
+  await startSharedControl(ui);
+
+  const picture = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  const nativeView = () => ui.container.querySelector<HTMLElement>('[role="img"]')!;
+  const pictureRect = (): MirrorRect => {
+    const style = picture().style;
+    return {
+      x: Number.parseFloat(style.left || "0"),
+      y: Number.parseFloat(style.top || "0"),
+      width: Number.parseFloat(style.width || "0"),
+      height: Number.parseFloat(style.height || "0"),
+    };
+  };
+  /** Every planned rectangle is real and clear of the chrome for this window. */
+  const expectGeometry = (window: { width: number; height: number }) => {
+    const rect = pictureRect();
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.y).toBeGreaterThanOrEqual(0);
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(window.width);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(window.height);
+    expect(overlaps(rect, chromeRect(ui.controls()!))).toBe(false);
+    return rect;
+  };
+  /** Exactly one native picture is live: one attach more than detach, one img. */
+  const expectOneLiveView = () => {
+    expect(captured.viewAttaches - captured.viewDetaches).toBe(1);
+    expect(ui.container.querySelectorAll('[role="img"]')).toHaveLength(1);
+  };
+
+  const listeners = native.addListener.mock.calls.length;
+  const subscriptions = ui.routeInactive.mounted;
+  // Cover display, share live: one view, one attempt, one route focus.
+  expect(expectGeometry(cover).width).toBe(cover.width);
+  expectOneLiveView();
+  expect(captured.viewAttaches).toBe(1);
+  expect(connectCalls).toBe(1);
+  expect(captured.focusStarts).toBe(1);
+  expect(native.endRouteFocus).not.toHaveBeenCalled();
+
+  // A press captured on the cover render, held past the unfold.
+  const coverAction = captured.viewAccessibilityAction!;
+
+  // Unfold: the picture resizes in place - never rehosted - and every band
+  // follows the inner display.
+  environment.window = inner;
+  environment.posture = crease;
+  await ui.rerender();
+  const innerRect = expectGeometry(inner);
+  // Galaxy keeps the full-width picture; the iOS Duo rail takes its edge.
+  expect(innerRect.width).toBe(isAndroid ? inner.width : chromeRect(ui.controls()!).x);
+  expectOneLiveView();
+  expect(captured.viewAttaches).toBe(1);
+  expect(connectCalls).toBe(1);
+  expect(native.addListener).toHaveBeenCalledTimes(listeners);
+  expect(ui.routeInactive.mounted).toBe(subscriptions);
+  expect(native.endRouteFocus).not.toHaveBeenCalled();
+
+  // The hinge is real geometry: the Display card stays on its side of the
+  // crease instead of keeping the cover's full-window bounds.
+  await ui.press("Open display options");
+  const card = ui.card()!;
+  const cardX = Number.parseFloat(card.style.left || "0");
+  const cardWidth = Number.parseFloat(card.style.width || "0");
+  expect(cardWidth).toBeGreaterThan(0);
+  expect(cardX + cardWidth).toBeLessThanOrEqual(crease.rect.x);
+  await ui.dismissPicker();
+
+  // Native answers the resize with the new pane. The zoom press captured on
+  // the cover render is stale now and must not reach the resized picture.
+  const innerViewport: Viewport = {
+    ...viewport,
+    zoom: 3,
+    pane: { width: inner.width, height: 784 },
+  };
+  await act(async () => captured.viewport!(innerViewport));
+  expect(nativeView().getAttribute("aria-valuetext")).toBe("300%");
+  await act(async () => coverAction("zoomIn"));
+  expect(native.zoomBy).not.toHaveBeenCalled();
+
+  // The same press from the current render runs, on the same first view.
+  native.zoomBy.mockResolvedValue({ ...innerViewport, zoom: 6 });
+  await act(async () => captured.viewAccessibilityAction!("zoomIn"));
+  expect(native.zoomBy).toHaveBeenCalledTimes(1);
+  expect(captured.viewCommands).toEqual([{ view: 1, command: "zoomBy" }]);
+
+  // Fold back to the cover: the picture follows the smaller window again,
+  // still the one view and the one session.
+  environment.window = cover;
+  environment.posture = null;
+  await ui.rerender();
+  expect(expectGeometry(cover).width).toBe(cover.width);
+  expectOneLiveView();
+  expect(captured.viewAttaches).toBe(1);
+  expect(connectCalls).toBe(1);
+
+  // The route loses focus: exactly one rehost - the old picture detaches and
+  // one successor attaches - with no second attempt or route focus.
+  const retiredViewport = captured.viewport!;
+  const retiredAction = captured.viewAccessibilityAction!;
+  await ui.blur();
+  expect(captured.viewAttaches).toBe(2);
+  expect(captured.viewDetaches).toBe(1);
+  expectOneLiveView();
+  expect(connectCalls).toBe(1);
+  expect(captured.focusStarts).toBe(1);
+  expect(native.addListener).toHaveBeenCalledTimes(listeners);
+  expect(ui.routeInactive.mounted).toBe(subscriptions);
+  expect(native.endRouteFocus).not.toHaveBeenCalled();
+
+  // The retired view's late answers are dropped, not applied to its successor.
+  await act(async () => retiredViewport({ ...viewport, zoom: 7 }));
+  await act(async () => retiredAction("zoomIn"));
+  expect(native.zoomBy).toHaveBeenCalledTimes(1);
+  const rehosted: Viewport = {
+    ...viewport,
+    zoom: 4,
+    pane: { width: cover.width, height: 784 },
+  };
+  await act(async () => captured.viewport!(rehosted));
+  expect(nativeView().getAttribute("aria-valuetext")).toBe("400%");
+  // The successor takes its own command; the retired handle took none.
+  native.zoomBy.mockResolvedValue({ ...rehosted, zoom: 8 });
+  await act(async () => captured.viewAccessibilityAction!("zoomIn"));
+  expect(captured.viewCommands).toEqual([
+    { view: 1, command: "zoomBy" },
+    { view: 2, command: "zoomBy" },
+  ]);
 });
 
 it("keeps the prior picture on rejection and admits a fresh selection", async () => {
