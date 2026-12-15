@@ -24,6 +24,7 @@ import {
 } from "./lib/orientationPolicy";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
+import { RootNavigationHost } from "./features/navigation/RootNavigationHost";
 import { RootStack, type RootStackParamList } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
 import "../global.css";
@@ -86,7 +87,9 @@ function AppContent() {
               }}
               onStateChange={() => reconcileOrientation()}
             >
-              <RootStack reconcileOrientation={reconcileOrientation} />
+              <RootNavigationHost>
+                <RootStack reconcileOrientation={reconcileOrientation} />
+              </RootNavigationHost>
             </NavigationContainer>
           </NativeLayoutMetricsProvider>
           <Dialog.Host />

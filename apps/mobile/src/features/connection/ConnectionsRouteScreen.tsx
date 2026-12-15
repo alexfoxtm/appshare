@@ -1,18 +1,20 @@
 import { useGT } from "gt-react-native";
 
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type RouteProp } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
+import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { home } from "../../connection/homePairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
@@ -49,9 +51,13 @@ function PersonGlyph() {
   );
 }
 
-export function ConnectionsRouteScreen() {
+export function ConnectionsRouteScreen({
+  route,
+}: {
+  readonly route: RouteProp<RootStackParamList, "Connections">;
+}) {
   const [draftUrls, setDraftUrls] = useState<DraftUrls>({});
-  const [tab, setTab] = useState<ConnectionsTab>("devices");
+  const [tab, setTab] = useHomeTab();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const gt = useGT();
@@ -124,6 +130,14 @@ export function ConnectionsRouteScreen() {
   const openPairing = () => {
     if (navigation.isFocused() && offerPairing) setPairingOpen(true);
   };
+  // The root compose button asks this route to open pairing. Consume the
+  // request once focused so returning to the tab never reopens the sheet.
+  useEffect(() => {
+    if (route.params?.compose === undefined || !focused) return;
+    navigation.setParams({ compose: undefined });
+    if (offerPairing) setPairingOpen(true);
+  }, [route.params?.compose, focused, offerPairing, navigation]);
+  const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
   // Invalidate pending saves at the event, even if React batches a collapse and reopen.
   const editorRevision = useRef(0);
   const getEditorRevision = () => editorRevision.current;
@@ -433,14 +447,16 @@ export function ConnectionsRouteScreen() {
             : null}
         </View>
       </ConnectionScrollView>
-      <ConnectionsTabBar
-        bottomInset={insets.bottom}
-        dark={dark}
-        leftInset={insets.left}
-        onChange={selectTab}
-        rightInset={insets.right}
-        tab={tab}
-      />
+      {hostedRootNavigation ? null : (
+        <ConnectionsTabBar
+          bottomInset={insets.bottom}
+          dark={dark}
+          leftInset={insets.left}
+          onChange={selectTab}
+          rightInset={insets.right}
+          tab={tab}
+        />
+      )}
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
           onSaved={refreshSavedMacs}
