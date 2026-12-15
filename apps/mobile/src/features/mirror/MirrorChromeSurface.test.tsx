@@ -165,7 +165,7 @@ import {
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
-const activeFill = platform === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+const activeFill = platform === "ios" ? "bg-[#0066FF]" : "bg-primary";
 const disabledTint = platform === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
 const barInset = platform === "ios" ? "px-4" : "px-3";
 const menuIconSize = platform === "android" ? 20 : 16;
@@ -256,7 +256,7 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     expect(screen.cls(overflow)).toContain("bg-[#222326]");
     const overflowIcon = overflow.querySelector("[data-symbol]")!;
     expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
-    expect(overflowIcon.getAttribute("data-tint")).toBe("accent-secondary-foreground");
+    expect(overflowIcon.getAttribute("data-tint")).toBe("accent-[#F5F5F5]");
 
     // Every enabled button morphs and lifts on press (still under Reduce Motion).
     for (const label of ["Disconnect", "More options"]) {
@@ -500,7 +500,7 @@ test("overflow rows paint rest, selected and disabled per the state matrix", asy
     const checks = [...selected.querySelectorAll("[data-symbol]")].map((icon) =>
       icon.getAttribute("data-tint"),
     );
-    expect(checks).toContain("accent-primary-text");
+    expect(checks).toContain("accent-[#4B7CF3]");
 
     // Disabled: the 0.38 wash with no press feedback.
     const locked = screen.button("Locked");

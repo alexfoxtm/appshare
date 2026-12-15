@@ -43,12 +43,34 @@ function HiddenIcon(props: { readonly children: ReactNode }) {
   );
 }
 
-/** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
-const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+/**
+ * Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue.
+ * The iOS blue is deepened from `#0A84FF` to `#0066FF` so white selected
+ * text holds 4.5:1 on it (3.65:1 before); Android's theme primary already
+ * passes in both themes.
+ */
+const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0066FF]" : "bg-primary";
 const ACTIVE_TEXT = Platform.OS === "ios" ? "text-white" : "text-primary-foreground";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
+
+/**
+ * Chrome text and icons sit on fixed dark surfaces — the `#222326` round
+ * buttons, the `#282A2E` display avatar, the `#1C1D20` menu and help panels
+ * and the `#232B3D` selected rows — so the foreground is likewise fixed. The
+ * theme's light values (near-black) would vanish on them, while the fixed
+ * values below hold ≥4.5:1 for text and ≥3:1 for icons against every fixed
+ * surface in both themes; `mirrorChromeContrast.test.ts` pins each pair.
+ * `#F5F5F5` and `#4B7CF3` are the dark theme's own values, so dark is
+ * unchanged — only the light theme is lifted onto the dark chrome.
+ */
+const CHROME_FG = "text-[#F5F5F5]";
+const CHROME_FG_MUTED = "text-[#9BA0A6]";
+const CHROME_ICON = "accent-[#F5F5F5]";
+const CHROME_ICON_MUTED = "accent-[#9BA0A6]";
+/** The dark theme's primary text, fixed: it clears 3:1 on both panel tones. */
+const CHROME_CHECK_ICON = "accent-[#4B7CF3]";
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
@@ -162,7 +184,7 @@ function RoundButton(props: {
                 ? DESTRUCTIVE_ICON_TINT
                 : props.active
                   ? "accent-primary-foreground"
-                  : "accent-secondary-foreground"
+                  : CHROME_ICON
           }
         />
       </HiddenIcon>
@@ -220,7 +242,7 @@ export function MirrorTopBar(
             <SymbolView
               name="desktopcomputer"
               size={16}
-              tintColorClassName="accent-secondary-foreground"
+              tintColorClassName={CHROME_ICON}
             />
           </View>
         </HiddenIcon>
@@ -518,9 +540,9 @@ export function MirrorMenuPanel(props: {
           className="min-h-[48px] flex-row items-center gap-2 px-4 active:bg-white/10"
         >
           <HiddenIcon>
-            <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
+            <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_ICON} />
           </HiddenIcon>
-          <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
+          <AppText className={`text-sm font-t3-bold ${CHROME_FG}`}>{props.title}</AppText>
         </Pressable>
       ) : null}
       {/* The panel is bounded, so its rows scroll: every action stays
@@ -571,27 +593,29 @@ export function MirrorMenuRow(props: {
         <SymbolView
           name={props.icon}
           size={MENU_ICON_SIZE}
-          tintColorClassName={props.destructive ? "accent-danger" : "accent-foreground-muted"}
+          tintColorClassName={
+            props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_ICON_MUTED
+          }
         />
       </HiddenIcon>
-      <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
+      <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_FG}`}>
         {props.title}
       </AppText>
       {props.value ? (
         // No line cap: at accessibility type sizes the value wraps and the row
         // grows instead of clipping it.
-        <AppText className="max-w-[40%] shrink text-sm text-foreground-muted">
+        <AppText className={`max-w-[40%] shrink text-sm ${CHROME_FG_MUTED}`}>
           {props.value}
         </AppText>
       ) : null}
       {props.checked === true ? (
         <HiddenIcon>
-          <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary-text" />
+          <SymbolView name="checkmark" size={16} tintColorClassName={CHROME_CHECK_ICON} />
         </HiddenIcon>
       ) : null}
       {props.chevron === true ? (
         <HiddenIcon>
-          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
+          <SymbolView name="chevron.right" size={14} tintColorClassName={CHROME_ICON_MUTED} />
         </HiddenIcon>
       ) : null}
     </Pressable>
@@ -628,10 +652,10 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
           <SymbolView
             name={props.icon}
             size={MENU_ICON_SIZE}
-            tintColorClassName="accent-foreground-muted"
+            tintColorClassName={CHROME_ICON_MUTED}
           />
         </HiddenIcon>
-        <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
+        <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_FG}`}>
           {props.title}
         </AppText>
       </View>
@@ -656,7 +680,7 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
               <AppText
                 className={[
                   "text-center text-[13px] font-t3-medium",
-                  on ? ACTIVE_TEXT : "text-secondary-foreground",
+                  on ? ACTIVE_TEXT : CHROME_FG,
                 ].join(" ")}
               >
                 {choice.label}
@@ -666,7 +690,7 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
         })}
       </View>
       {props.note ? (
-        <AppText className="text-xs text-foreground-muted">{props.note}</AppText>
+        <AppText className={`text-xs ${CHROME_FG_MUTED}`}>{props.note}</AppText>
       ) : null}
     </View>
   );
@@ -737,12 +761,12 @@ export function MirrorHelpPopover(props: {
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
         className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
       >
-        <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">
+        <AppText accessibilityRole="header" className={`text-sm font-t3-bold ${CHROME_FG}`}>
           {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
         </AppText>
         <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} className="py-0.5 text-sm text-foreground-muted">
+            <AppText key={row} className={`py-0.5 text-sm ${CHROME_FG_MUTED}`}>
               {row}
             </AppText>
           ))}

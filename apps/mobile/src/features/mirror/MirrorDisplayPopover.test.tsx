@@ -2841,7 +2841,7 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
   keyboard.visible = true;
   keyboard.height = 300;
   const activeFill =
-    process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "bg-primary" : "bg-[#0A84FF]";
+    process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "bg-primary" : "bg-[#0066FF]";
   try {
     await using ui = await openPopover({ openDisplay: false });
     // X is the secondary-destructive tonal rose, never a solid red slab.

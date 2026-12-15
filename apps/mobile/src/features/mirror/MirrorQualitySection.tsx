@@ -200,7 +200,10 @@ export function MirrorQualitySection(props: {
         Sets the quality on the Mac for every device. The stream restarts for a moment.
       </AppText>
       {props.note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-danger">
+        // The section renders inside the fixed dark menu panel, so the note
+        // is a fixed rose: the theme danger surface would vanish on it in
+        // dark and the danger foreground fails 4.5:1 on it in light.
+        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#FF8A8D]">
           {props.note}
         </AppText>
       ) : null}
