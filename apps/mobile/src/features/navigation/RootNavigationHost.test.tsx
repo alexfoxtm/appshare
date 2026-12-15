@@ -17,6 +17,7 @@ import type { MobileThemeVariables } from "../../lib/mobileTheme";
 const native = vi.hoisted(() => ({ OS: "android" as "android" | "ios" }));
 const device = vi.hoisted(() => ({ width: 400 }));
 const appearance = vi.hoisted(() => ({ floating: true }));
+const pairing = vi.hoisted(() => ({ available: true }));
 
 const navigation = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -111,6 +112,10 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 
+vi.mock("../../connection/homePairing", () => ({
+  home: { isHomePairingAvailable: () => pairing.available },
+}));
+
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, fabSize: 56, iconSize: 24 }),
 }));
@@ -131,6 +136,7 @@ beforeEach(() => {
   native.OS = "android";
   device.width = 400;
   appearance.floating = true;
+  pairing.available = true;
 });
 
 async function mount(element: ReactNode) {
@@ -180,6 +186,14 @@ it("shows the shared surface on Connections", async () => {
   const screen = await mount(host());
   expect(query(screen.container, "one-ui-pill")).not.toBeNull();
   expect(query(screen.container, "route-content")).not.toBeNull();
+  await screen.unmount();
+});
+
+it("keeps the switcher but drops compose when pairing is unavailable", async () => {
+  pairing.available = false;
+  const screen = await mount(host());
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
+  expect(query(screen.container, "navigation-compose")).toBeNull();
   await screen.unmount();
 });
 
