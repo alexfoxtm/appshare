@@ -1,5 +1,5 @@
 /**
- * The iOS overflow menu: the Neon §5.2 tree with current values, one nested
+ * The iOS overflow menu: the Neon §4 tree with current values, one nested
  * submenu, native checkmarks, and the anchored (never centered-modal)
  * iOS presentation of the shared RN menu component.
  */
@@ -170,7 +170,7 @@ function setup() {
   };
 }
 
-it("renders the Neon §5.2 tree with the current value as each row's trailing subtitle", async () => {
+it("renders the Neon §4 tree with the current value as each row's trailing subtitle", async () => {
   const ui = setup();
   try {
     await ui.render();
@@ -183,9 +183,9 @@ it("renders the Neon §5.2 tree with the current value as each row's trailing su
     expect(ui.row("Split at fold")?.getAttribute("aria-valuetext")).toBe("On");
     expect(ui.rows().map((row) => row.getAttribute("aria-label"))).toEqual([
       "Display",
-      "Quality",
-      "Scaling",
       "Input",
+      "Scaling",
+      "Quality",
       "Keys",
       "Spaces",
       "Split at fold",
