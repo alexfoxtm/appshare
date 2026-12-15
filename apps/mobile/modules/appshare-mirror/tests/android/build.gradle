@@ -25,7 +25,7 @@ def sources = files(
     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
       'MirrorFrameCoalescer.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeymap.kt',
       'HomeTerminalProtocol.kt', 'TerminalJson.kt', 'HomeTerminalResizeCoalescer.kt',
-      'HomeTerminalInputBudget.kt'
+      'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt'
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
     include 'HomeTerminalKeymapTest.kt', 'MirrorGeometryTest.kt',
@@ -42,7 +42,8 @@ def sources = files(
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
-      'HomeTerminalInputBudgetTest.kt', 'MirrorImeCompositionTest.kt', 'MirrorImeDeletionTest.kt',
+      'HomeTerminalInputBudgetTest.kt', 'HomeTerminalInputFenceTest.kt',
+      'HomeTerminalViewerInputTest.kt', 'MirrorImeCompositionTest.kt', 'MirrorImeDeletionTest.kt',
       'FrameTimeHistogram.kt'
   },
   // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.

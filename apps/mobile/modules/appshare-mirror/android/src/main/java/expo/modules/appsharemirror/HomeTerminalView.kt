@@ -105,12 +105,25 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       terminal.descendantFocusability =
         if (readyNow) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
       terminal.setNativeInputEnabled(readyNow)
+      if (readyNow) {
+        // A covering route retired the input episode; only this validated
+        // return republishes it, with a fresh generation for the toolbar.
+        resumeInput()
+        publishModifier()
+      }
     } else {
+      // The editor is disabled below, but user bytes queued before the blur
+      // still carry the old generation: retire it so they can never reach the
+      // host through a later return. The attachment and its output stay.
+      active?.suspendInput()
       terminal.setNativeInputEnabled(false)
       terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
       terminal.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
   }
+
+  /** Republishes user input only for the exact current presentation. */
+  private fun resumeInput(): Boolean = active?.resumeInput() == true
 
   init {
     addView(terminal, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -289,7 +302,13 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
    * suspension still inside its bound. Nothing is re-dialed or re-requested.
    */
   private fun gainForeground() {
-    if (!suspension.isSuspended) return maybeStart()
+    if (!suspension.isSuspended) {
+      maybeStart()
+      // A viewer loss retires input without suspending the owner; a real
+      // focus regain republishes it only while the viewer is showing.
+      if (viewerActive) resumeInputAfterFocusGain()
+      return
+    }
     if (deviceLocked()) return terminate("closed")
     val now = SystemClock.elapsedRealtime()
     // Wait, still suspended and still bounded, until every condition is back.
@@ -299,10 +318,15 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       HomeTerminalSuspension.Resume.RESUMED -> {
         removeCallbacks(suspendExpiry)
         val session = active ?: return terminate("closed")
-        if (!bound || phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim) ||
-          !session.resumeInput()
-        ) {
+        if (!bound || phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim)) {
           return terminate("closed")
+        }
+        if (viewerActive) {
+          if (!session.resumeInput()) return terminate("closed")
+        } else {
+          // Covered again while away: keep the episode retired until a
+          // validated viewer return.
+          session.suspendInput()
         }
         cover.visibility = View.GONE
         terminal.descendantFocusability =
@@ -311,6 +335,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         publishModifier()
       }
     }
+  }
+
+  /** Publishes the fresh generation after a focus regain retired it. */
+  private fun resumeInputAfterFocusGain() {
+    if (phase != "ready" || active?.inputState()?.active != false) return
+    if (resumeInput()) publishModifier()
   }
 
   private fun expireSuspension() {
@@ -424,7 +454,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       revision = next.revision,
       owner = next.owner,
       current = { isCurrent(claim) },
-      interactive = { isInteractive(claim) },
+      interactive = { viewerActive && isInteractive(claim) },
       columns = size.first,
       rows = size.second,
       onStatus = { status ->
@@ -435,6 +465,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
             else ViewGroup.FOCUS_BLOCK_DESCENDANTS
           terminal.setNativeInputEnabled(status == "ready" && viewerActive)
           if (status == "ready") {
+            // The fence starts active: a covered viewer retires it, and a
+            // viewer that returns during the handshake gets a fresh episode.
+            if (viewerActive) resumeInput() else active?.suspendInput()
             publishModifier()
           } else {
             this@HomeTerminalView.onStatus(mapOf("owner" to next.owner, "phase" to status))
