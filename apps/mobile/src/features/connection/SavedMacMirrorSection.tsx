@@ -26,6 +26,7 @@ import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/inde
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { confirm } from "../../components/ui/Dialog";
+import { EmptyState } from "../../components/ui/EmptyState";
 import { Menu } from "../../components/ui/Menu";
 import {
   home,
@@ -1008,17 +1009,25 @@ export function SavedMacMirrorSection({
             onForget={forget}
           />
         )
+      ) : snapshot.status === "locked" ? (
+        <EmptyState
+          title={gt`Saved Macs are locked`}
+          detail={gt`Unlock this device to see saved Macs.`}
+        />
+      ) : snapshot.status === "unreadable" ? (
+        <EmptyState
+          title={gt`Saved Macs couldn’t be read`}
+          detail={gt`Try again in a moment.`}
+          actionLabel={gt`Retry`}
+          onAction={refresh}
+        />
       ) : (
         <View
           style={{ borderRadius: 14, borderWidth: 1, paddingHorizontal: 16, paddingVertical: 14 }}
           className="border-border-subtle bg-grouped-card"
         >
           <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-            {snapshot.status === "locked"
-              ? gt`Unlock this device to see saved Macs.`
-              : snapshot.status === "unreadable"
-                ? gt`Saved Macs couldn’t be read. Try again later.`
-                : gt`No Macs saved on this device.`}
+            {gt`No Macs saved on this device.`}
           </Text>
         </View>
       )}

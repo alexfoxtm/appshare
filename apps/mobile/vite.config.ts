@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/components/ui/EmptyState.test.tsx",
   "src/features/mirror/MirrorChromeSurface.test.tsx",
   "src/features/mirror/MirrorCommandStrip.test.tsx",
   "src/features/mirror/MirrorDisplayPopover.test.tsx",
@@ -12,6 +13,7 @@ const reactTests = [
   "src/features/mirror/useMirrorKeyboard.mounted.test.tsx",
   "src/features/mirror/useMirrorKeyboard.test.tsx",
   "src/features/connection/HomeDiscoverySection.test.tsx",
+  "src/features/connection/EnvironmentConnectionNotice.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/connection/SavedMacMirrorSection.test.tsx",
   "src/features/connection/SetupChecklistSection.test.tsx",

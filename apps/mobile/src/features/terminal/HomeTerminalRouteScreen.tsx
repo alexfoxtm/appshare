@@ -766,7 +766,7 @@ function HomeTerminalSession({
       case "unavailable":
         return {
           title: gt`Terminal isn’t available on this version.`,
-          detail: gt`Update AppShare on both devices and try again.`,
+          detail: gt`Update AppShare on this device and try again.`,
         };
       case "closed":
         return { title: gt`The terminal closed.` };

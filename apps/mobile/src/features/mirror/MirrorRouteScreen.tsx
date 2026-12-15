@@ -103,12 +103,25 @@ export function MirrorRouteScreen(props: {
     return (
       <View className="flex-1 items-center justify-center gap-4 bg-black px-8">
         {admitted === undefined ? (
-          <ActivityIndicator
-            accessibilityLabel={gt`Checking Mirror availability`}
-            color="#ffffff"
-          />
+          <View className="items-center gap-2">
+            <ActivityIndicator color="#ffffff" />
+            <AppText accessibilityLiveRegion="polite" className="text-center text-sm text-white/70">
+              {gt`Checking Mirror availability`}
+            </AppText>
+          </View>
         ) : (
-          <AppText className="text-center text-sm text-white/70">{gt`Mirror isn’t available`}</AppText>
+          <>
+            <AppText
+              accessibilityLiveRegion="polite"
+              accessibilityRole="header"
+              className="text-center text-lg font-t3-bold text-white"
+            >
+              {gt`Mirror isn’t available`}
+            </AppText>
+            <AppText className="text-center text-sm text-white/70">
+              {gt`Open a saved Mac to start mirroring.`}
+            </AppText>
+          </>
         )}
         <Button label={gt`Back`} icon="chevron.left" tone="secondary" onPress={onClose} />
       </View>

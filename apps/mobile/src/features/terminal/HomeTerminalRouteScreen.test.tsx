@@ -14,7 +14,13 @@ const mocks = vi.hoisted(() => {
     revision: "rev_1",
     owner: "terminal-owner-1",
   });
-  const flags = { appState: "active", focused: true, scopedInput: false, focusRead: false };
+  const flags = {
+    appState: "active",
+    focused: true,
+    scopedInput: false,
+    focusRead: false,
+    bridge: true,
+  };
   const focusListeners = new Set<() => void>();
   const goBack = vi.fn();
   const navigate = vi.fn();
@@ -237,18 +243,23 @@ vi.mock("expo", () => ({
 
 vi.mock("./homeTerminalView", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./homeTerminalView")>()),
-  resolveHomeTerminal: () => ({
-    module: {
-      reserveHomeTerminal: mocks.reserve,
-      cancelHomeTerminal: mocks.cancel,
-      sendHomeTerminalKey: mocks.sendKey,
-      ...(mocks.flags.scopedInput
-        ? { sendHomeTerminalKeyForPresentation: mocks.sendScopedKey }
-        : {}),
-      ...(mocks.flags.focusRead ? { currentHomeTerminalInputPresentation: mocks.readInput } : {}),
-    },
-    View: () => null,
-  }),
+  resolveHomeTerminal: () =>
+    mocks.flags.bridge
+      ? {
+          module: {
+            reserveHomeTerminal: mocks.reserve,
+            cancelHomeTerminal: mocks.cancel,
+            sendHomeTerminalKey: mocks.sendKey,
+            ...(mocks.flags.scopedInput
+              ? { sendHomeTerminalKeyForPresentation: mocks.sendScopedKey }
+              : {}),
+            ...(mocks.flags.focusRead
+              ? { currentHomeTerminalInputPresentation: mocks.readInput }
+              : {}),
+          },
+          View: () => null,
+        }
+      : null,
 }));
 
 vi.mock("../connection/terminalSelection", () => ({
@@ -359,6 +370,7 @@ function setup() {
 function reset() {
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
+  mocks.flags.bridge = true;
   mocks.top.selection = mocks.selection;
   mocks.flags.scopedInput = false;
   mocks.flags.focusRead = false;
@@ -802,6 +814,21 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
     await screen.focus();
     expect(mocks.surfaceProps?.viewerActive).toBe(true);
     expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("names this device as the cause when the terminal module is unavailable", async () => {
+  reset();
+  mocks.flags.bridge = false;
+  const screen = setup();
+  try {
+    await screen.start();
+    expect(screen.container.textContent).toContain("Terminal isn’t available on this version.");
+    // The missing native module is a fact about this device, not the Mac.
+    expect(screen.container.textContent).toContain("Update AppShare on this device and try again.");
+    expect(screen.container.textContent).not.toContain("both devices");
   } finally {
     await screen.dispose();
   }
