@@ -7,7 +7,13 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-const env = vi.hoisted(() => ({ duo: true, right: 0, pairingOpened: 0 }));
+const env = vi.hoisted(() => ({
+  duo: true,
+  right: 0,
+  pairingOpened: 0,
+  homePairing: true,
+  scanPairing: true,
+}));
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", isPad: false },
@@ -65,7 +71,9 @@ vi.mock("../../components/ui/DuoEdgeRail", () => ({
   useDuoEdgeRail: () => env.duo,
   useDuoEdgeRailInset: () => (env.duo ? 56 + env.right : 0),
 }));
-vi.mock("../../connection/homePairing", () => ({ home: { isHomePairingAvailable: () => true } }));
+vi.mock("../../connection/homePairing", () => ({
+  home: { isHomePairingAvailable: () => env.homePairing },
+}));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnections: () => ({
     connectedEnvironments: [],
@@ -101,7 +109,7 @@ vi.mock("./LocalEnvironmentList", () => ({ LocalEnvironmentList: () => null }));
 vi.mock("./LinkedEnvironmentsSection", () => ({ LinkedEnvironmentsSection: () => null }));
 vi.mock("./LinkSeveralEnvironments", () => ({ LinkSeveralEnvironmentsAction: () => null }));
 vi.mock("./PairEnvironmentSheet", () => ({
-  canScanPairingCode: () => true,
+  canScanPairingCode: () => env.scanPairing,
   PairEnvironmentSheet: () => {
     env.pairingOpened++;
     return <aside data-sheet="pairing" />;
@@ -132,6 +140,8 @@ afterEach(() => {
   env.duo = true;
   env.right = 0;
   env.pairingOpened = 0;
+  env.homePairing = true;
+  env.scanPairing = true;
   vi.unstubAllGlobals();
 });
 
@@ -176,9 +186,29 @@ test("off the Duo the empty list keeps its own Add Mac beside the header's", asy
   try {
     const empty = ui.container.querySelector('[data-testid="saved-macs"]')!;
     expect(empty.querySelector('button[aria-label="Add Mac"]')).not.toBeNull();
+    expect(
+      empty.textContent!.split("On your Mac, open AppShare → Pair Device… No account needed."),
+    ).toHaveLength(2);
     expect(ui.container.querySelector('[data-testid="connections-duo-rail"]')).toBeNull();
     expect(ui.container.querySelector("[data-tabbar]")).not.toBeNull();
   } finally {
     await ui.dispose();
+  }
+});
+
+test("with no pairing route the empty list offers no Add Mac or instruction", async () => {
+  env.homePairing = false;
+  env.scanPairing = false;
+  for (const duo of [true, false]) {
+    env.duo = duo;
+    const ui = await render();
+    try {
+      expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(0);
+      const empty = ui.container.querySelector('[data-testid="saved-macs"]')!;
+      expect(empty.textContent).not.toContain("Pair Device");
+      expect(empty.textContent).not.toContain("Wi-Fi pairing");
+    } finally {
+      await ui.dispose();
+    }
   }
 });

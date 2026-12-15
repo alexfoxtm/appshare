@@ -230,21 +230,15 @@ const mini = {
 } as const;
 
 const INSTRUCTION = "On your Mac, open AppShare → Pair Device… No account needed.";
-const SCANNER_ONLY_INSTRUCTION = "Wi-Fi pairing is unavailable in this build.";
 
-// ConnectionsRouteScreen decides the empty action: one instruction followed by
-// Add Mac when either pairing route is available, and nothing at all when
-// neither is. Mirror that here so the tests see what production renders.
-function emptyAction() {
-  const local = harness.pairing;
-  if (!local && !(harness.scan && harness.anchor !== null)) return undefined;
-  return (
-    <div>
-      <button>Add Mac</button>
-      <span>{local ? INSTRUCTION : SCANNER_ONLY_INSTRUCTION}</span>
-    </div>
-  );
-}
+// The section renders whatever empty action its parent supplies; the pairing
+// decision that shapes it lives in ConnectionsRouteScreen and is tested there.
+const EMPTY_ACTION = (
+  <div>
+    <button>Add Mac</button>
+    <span>{INSTRUCTION}</span>
+  </div>
+);
 
 async function setup(
   props: {
@@ -258,13 +252,13 @@ async function setup(
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => {
-    root.render(<SavedMacMirrorSection emptyAction={emptyAction()} {...props} />);
+    root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...props} />);
   });
   return {
     container,
     rerender: (next: typeof props) =>
       act(async () => {
-        root.render(<SavedMacMirrorSection emptyAction={emptyAction()} {...next} />);
+        root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...next} />);
       }),
     text: () => container.textContent ?? "",
     button: (label: string) =>
@@ -326,9 +320,6 @@ it("shows the recovery checklist when pairing is unavailable on every route", as
   harness.pairing = false;
   using section = await setup();
   expect(section.text()).toContain("Setup checklist (ready, pairing:false)");
-  // Production suppresses the empty action when no pairing route exists.
-  expect(section.button("Add Mac")).toBeNull();
-  expect(section.text()).not.toContain(INSTRUCTION);
 });
 
 (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? it.skip : it)(
@@ -339,7 +330,6 @@ it("shows the recovery checklist when pairing is unavailable on every route", as
     harness.anchor = {};
     using section = await setup();
     expect(section.text()).not.toContain("Setup checklist");
-    expect(section.button("Add Mac")).not.toBeNull();
   },
 );
 
