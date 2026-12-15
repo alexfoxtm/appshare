@@ -48,6 +48,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
+import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
@@ -244,6 +245,11 @@ export function MirrorStage(props: {
   /** Stage-space Android crease; null after a clear event, never stale. */
   const [androidHinge, setAndroidHinge] = useState<Hinge | null>(null);
   const hinge = useMirrorPosture(localMetrics, androidHinge);
+  // An iPhone Duo keeps its right rail in every posture: the native layout
+  // reports its hinge even when the crease is horizontal or folded away.
+  const sharedMetrics = useNativeLayoutMetrics();
+  const duoPhone =
+    Platform.OS === "ios" && !Platform.isPad && (localMetrics ?? sharedMetrics)?.hasHinge === true;
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
@@ -424,6 +430,7 @@ export function MirrorStage(props: {
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
     hinge,
+    duo: duoPhone,
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
@@ -887,8 +894,9 @@ export function MirrorStage(props: {
     keyboardHeight,
   });
   // One reachability gate for every real Display action, not only the docked dock.
-  const panelReachable =
-    layout.capsule.mode === "docked" ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
+  // The Duo rail owns its card: it never docks into the tabletop deck.
+  const deckDocked = !controlsColumn && layout.capsule.mode === "docked";
+  const panelReachable = deckDocked ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
 
   const openPopover = (): boolean => {
     if (waitingForWindow) return false;
@@ -1089,7 +1097,7 @@ export function MirrorStage(props: {
   };
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
-    if (layout.capsule.mode === "docked" && layout.deck !== null) {
+    if (deckDocked && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the capsule when
       // the deck holds it, beside the capsule on a wide short deck, or in
       // the upper pane when the keyboard covers the deck.
@@ -1149,7 +1157,7 @@ export function MirrorStage(props: {
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, height, insets, popoverSlot, trackpadDeck]);
+  }, [layout, deckDocked, height, insets, popoverSlot, trackpadDeck]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the

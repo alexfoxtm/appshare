@@ -337,7 +337,7 @@ test("draws no trailing divider when the Keyboard item is absent", async () => {
   }
 });
 
-test("the rail stays on the right screen and the picture stays left of it", async () => {
+test("the rail stays on the right edge and the picture fills the rest", async () => {
   const cases = [
     {
       window: { width: 900, height: 1350 },
@@ -361,10 +361,10 @@ test("the rail stays on the right screen and the picture stays left of it", asyn
   for (const entry of cases) {
     const chrome = duoChrome(entry);
     expect(chrome.duoRail).toEqual(entry.rail);
-    // The picture owns the left screen only: it ends at the crease clearance
-    // and never reaches the rail's column.
+    // The picture fills everything left of the rail, across the crease, and
+    // never reaches the rail's column.
     expect(chrome.content.x).toBe(entry.safeArea.left);
-    expect(chrome.content.x + chrome.content.width).toBe(entry.hingeX - 8);
+    expect(chrome.content.x + chrome.content.width).toBe(entry.rail.x - 4);
     expect(chrome.content.x + chrome.content.width).toBeLessThanOrEqual(chrome.duoRail!.x);
     expect(overlaps(chrome.content, chrome.duoRail!)).toBe(false);
     const screen = setup();

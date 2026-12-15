@@ -45,10 +45,16 @@ describe("device class resolution", () => {
     );
   });
 
-  test("iOS is the Duo only with a vertical division, the iPad otherwise", () => {
+  test("iOS is the Duo with a vertical division or a reported Duo, the iPad otherwise", () => {
     expect(mirrorChromeDevice({ platform: "ios", hinge: null })).toBe("ipad");
     expect(mirrorChromeDevice({ platform: "ios", hinge: horizontalHinge(420, 820) })).toBe("ipad");
     expect(mirrorChromeDevice({ platform: "ios", hinge: verticalHinge(410, 1180) })).toBe("duo");
+    // A Duo keeps its rail whatever the crease does: horizontal or folded away.
+    expect(
+      mirrorChromeDevice({ platform: "ios", hinge: horizontalHinge(420, 820), duo: true }),
+    ).toBe("duo");
+    expect(mirrorChromeDevice({ platform: "ios", hinge: null, duo: true })).toBe("duo");
+    expect(mirrorChromeDevice({ platform: "android", hinge: null, duo: true })).toBe("galaxy");
   });
 });
 
@@ -125,7 +131,7 @@ describe("reserved bands and picture slot", () => {
     }
   });
 
-  test("Duo portrait: 56 pt right rail under the pill, picture on the left screen", () => {
+  test("Duo portrait: 56 pt right rail under the pill, picture full up to the rail", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -138,11 +144,12 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.vertical).toBe(true);
     expect(chrome.topBar).toBeNull();
     expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
+    // Across the crease, up to the rail: the Mac screen is not held to one half.
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
 
-  test("Duo landscape: the same rail anchor, picture on the left screen", () => {
+  test("Duo landscape: the same rail anchor, picture full up to the rail", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -152,11 +159,11 @@ describe("reserved bands and picture slot", () => {
       }),
     );
     expect(chrome.duoRail).toEqual({ x: 1286, y: 72, width: 56, height: 274 });
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 663, height: 848 });
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 1282, height: 848 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
 
-  test("Duo notice banner stays on the left screen above the picture", () => {
+  test("Duo notice banner stays left of the rail above the picture", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -166,10 +173,45 @@ describe("reserved bands and picture slot", () => {
         bannerHeight: 48,
       }),
     );
-    expect(chrome.banner).toEqual({ x: 12, y: 40, width: 414, height: 48 });
+    expect(chrome.banner).toEqual({ x: 12, y: 40, width: 808, height: 48 });
     expect(chrome.content.y).toBe(40 + 48 + 8);
     expect(overlap(chrome.banner!, chrome.duoRail!)).toBe(false);
     expect(overlap(chrome.banner!, chrome.content)).toBe(false);
+  });
+
+  test("Duo with a horizontal crease or none: still the rail, no top bar, picture full", () => {
+    for (const hinge of [horizontalHinge(667, 900), null]) {
+      const chrome = deriveMirrorChrome(
+        base({
+          platform: "ios",
+          duo: true,
+          window: { width: 900, height: 1350 },
+          safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+          hinge,
+        }),
+      );
+      expect(chrome.device).toBe("duo");
+      expect(chrome.topBar).toBeNull();
+      expect(chrome.keyboardButton).toBeNull();
+      expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+      // No tabletop split: the picture runs from the safe top to the safe bottom.
+      expect(chrome.content).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
+    }
+  });
+
+  test("Duo key strip stops at the rail so the rail stays one column", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window: { width: 900, height: 1350 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: null,
+        keyboardReservedHeight: 400,
+      }),
+    );
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 950 - 44, width: 832, height: 44 });
+    expect(overlap(chrome.keysStrip!, chrome.duoRail!)).toBe(false);
   });
 
   test("keyboard open: the accessory strip is reserved above the IME", () => {

@@ -1454,7 +1454,7 @@ it("keeps the bar docked while typing, past the idle timeout and a blur", async 
   }
 });
 
-it("keeps the Duo picture on the far screen from the right rail", async () => {
+it("fills the Duo screen up to the right rail", async () => {
   await using ui = await openPopover({
     window: { width: 900, height: 1350 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
@@ -1493,8 +1493,8 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
     // 274 nominal plus the 48 pt input-mode switch under Display.
     expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 322 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(454);
-    // The picture keeps the far screen, edge-to-edge, never under the rail.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
+    // The picture fills the screen up to the rail, never under it.
+    expect(pictureRect).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);

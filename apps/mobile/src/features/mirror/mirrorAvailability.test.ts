@@ -45,6 +45,7 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/Menu", () => ({ Menu: () => null }));
 vi.mock("../../connection/homePairing", () => ({
   home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => true },
   readLocalNetworkAccess: () => "unknown",

@@ -1,8 +1,9 @@
 /**
  * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands
  * first, the mirror picture strictly inside what remains. Galaxy (Android)
- * and iPad (iOS without a vertical division) get the top bar plus corner
- * buttons; only the iPhone Duo gets the right rail. No device names are read.
+ * and iPad get the top bar plus corner buttons; the iPhone Duo gets the right
+ * rail in every posture, with every control in it, and the picture takes all
+ * the rest of the screen. No device names are read.
  */
 
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -21,6 +22,12 @@ export type MirrorChromeInput = {
   /** The runtime platform: Android is always the Galaxy chrome. */
   readonly platform: "ios" | "android";
   readonly hinge: MirrorHinge | null;
+  /**
+   * The native layout reports this iPhone as a Duo (it has a hinge). The Duo
+   * keeps its rail chrome whether the crease is vertical, horizontal or not
+   * reported, so its controls never fall back to the top bar and corners.
+   */
+  readonly duo?: boolean;
   /**
    * The height the lift still occupies: raised on willShow, held through a
    * shrink or hide, lowered only on didShow/didHide (useMirrorKeyboard).
@@ -75,16 +82,18 @@ function clampNonNegative(value: number): number {
 export function mirrorChromeDevice(input: {
   readonly platform: "ios" | "android";
   readonly hinge: MirrorHinge | null;
+  readonly duo?: boolean;
 }): MirrorChromeDevice {
   if (input.platform === "android") return "galaxy";
-  return input.hinge?.orientation === "vertical" ? "duo" : "ipad";
+  return input.duo === true || input.hinge?.orientation === "vertical" ? "duo" : "ipad";
 }
 
 /**
  * The reserved bands and the picture slot: top bar, banner under it, bottom
  * reservation (IME accessory row, keys strip or corner band), tabletop hinge,
- * then what is left. The Duo reserves the right rail and gives the picture the
- * left screen.
+ * then what is left. The Duo reserves only the right rail and the key strip:
+ * the picture fills everything else, across the crease, so the Mac screen
+ * runs full height and full width up to the rail.
  */
 export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const { window: size, safeArea: safe, hinge } = input;
@@ -97,25 +106,27 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const bannerHeight = clampNonNegative(input.bannerHeight ?? 0);
 
   if (device === "duo") {
-    const crease = hinge as MirrorHinge;
-    const creaseLeft = crease.rect.x - HINGE_CLEARANCE;
     const railX = Math.max(safe.left, w - safe.right - 8 - DUO_RAIL_WIDTH);
     const railTop = safe.top + DUO_STATUS_PILL_ROW + 8;
     const railLimit = Math.min(h - safe.bottom, h - keyboard) - 8 - railTop;
     const stack = clampNonNegative(input.railStackHeight ?? 274);
     const railHeight = Math.max(0, Math.min(stack, railLimit));
+    // Everything left of the rail is the picture's: no top bar, no corner
+    // buttons and no half-screen fit around the crease.
+    const contentRight = Math.max(safe.left, railX - CHROME_GAP);
     const banner: MirrorRect | null =
       bannerHeight > 0
         ? {
             x: safe.left + 12,
             y: safe.top + 8,
-            width: Math.max(0, creaseLeft - safe.left - 24),
+            width: Math.max(0, contentRight - safe.left - 24),
             height: bannerHeight,
           }
         : null;
     const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
     // The Duo gets the same single-row key strip; it reserves its height
-    // from the picture exactly like the horizontal grammar.
+    // from the picture exactly like the horizontal grammar, and stops at the
+    // rail so the rail stays one clear column.
     const keyStripHeight = android ? 48 : 44;
     let keysStrip: MirrorRect | null = null;
     let contentBottom = Math.min(h - safe.bottom, h - keyboard);
@@ -125,7 +136,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
         keysStrip = {
           x: safe.left,
           y: stripY,
-          width: Math.max(0, w - safe.left - safe.right),
+          width: Math.max(0, contentRight - safe.left),
           height: keyStripHeight,
         };
         contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
@@ -135,7 +146,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keysStrip = {
         x: safe.left,
         y: stripY,
-        width: Math.max(0, w - safe.left - safe.right),
+        width: Math.max(0, contentRight - safe.left),
         height: keyStripHeight,
       };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
@@ -154,7 +165,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       content: {
         x: safe.left,
         y: contentTop,
-        width: Math.max(0, creaseLeft - safe.left),
+        width: Math.max(0, contentRight - safe.left),
         height: Math.max(0, contentBottom - contentTop),
       },
     };
