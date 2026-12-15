@@ -1,12 +1,11 @@
 /**
  * The Mirror stage: full-window letterbox, picture slot, deck slot, control
- * capsule, display popover and posture observers — the tree from the design
+ * rail, display popover and posture observers — the tree from the design
  * receipt, drawn with AppShare's own tokens.
  *
  * Gesture ownership: the stage is `pointerEvents="box-none"` so only drawn
  * chrome takes touches; everything else goes to the native view, which owns
- * pinch and input (contract §1 rule 7). The capsule never sits within 16pt
- * of the bottom system gesture area (`bottom >= max(safe.bottom, 12) + 12`).
+ * pinch and input (contract §1 rule 7).
  *
  * Round 2: the route owns Back lifecycle while its session is live — the
  * iOS edge swipe is disabled on this screen (it would steal one-finger Mac
