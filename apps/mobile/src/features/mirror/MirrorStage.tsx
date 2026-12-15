@@ -679,7 +679,7 @@ export function MirrorStage(props: {
   // One way into the menu: when the IME leaves less than a row under the bar,
   // drop the IME instead of drawing a sliver of menu.
   const openOverflow = () => {
-    if (iphone && keyboardVisible && iphoneMenuHeight < 112) dismissIme();
+    if (railChrome.topBar !== null && keyboardVisible && overflowRect.height < 112) dismissIme();
     setMenuPage("root");
     setOverflowOpen(true);
   };

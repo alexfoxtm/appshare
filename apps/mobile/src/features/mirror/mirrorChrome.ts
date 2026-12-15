@@ -267,8 +267,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // resting corner button moves into it (never duplicates). When the IME
     // leaves no room below the bar, no strip is invented and the bar owns the
     // one Keyboard button instead.
-    const stripY = Math.max(hingeBottom, keyboardTop - keyStripHeight);
-    if (stripY >= topFloor) {
+    const stripY = keyboardTop - keyStripHeight;
+    if (stripY >= Math.max(topFloor, hingeBottom)) {
       keysStrip = {
         x: safe.left,
         y: stripY,

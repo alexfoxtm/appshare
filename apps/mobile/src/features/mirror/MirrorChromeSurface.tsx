@@ -247,6 +247,7 @@ export function MirrorTopBar(
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
         className={[
+          HIT_TARGET,
           "h-11 shrink flex-row items-center gap-1.5 rounded-full px-2 android:h-12",
           props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
         ].join(" ")}
