@@ -11,6 +11,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import java.util.ArrayDeque
 
+/** Caps IME-provided lengths and the text kept for their accounting. */
+private const val MAX_IME_EDIT_LENGTH = 1024
+
 /**
  * A native-only owner of a [T3TerminalView]. Input, resize and renderer replies
  * go here instead of JavaScript; no event, buffer, capture or editor path of
@@ -51,6 +54,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
 
   var onText: ((String) -> Unit)? = null
   var onDelete: ((Int) -> Unit)? = null
+  var onForwardDelete: ((Int) -> Unit)? = null
   var enabledForInput = false
     set(value) {
       field = value
@@ -193,6 +197,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
         val count = sentLengths.removeUnits(beforeLength)
         if (count > 0) onDelete?.invoke(count)
       }
+      forwardDeletes(afterLength)
       return true
     }
 
@@ -203,7 +208,17 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
         val count = sentLengths.removeCodePoints(beforeLength)
         if (count > 0) onDelete?.invoke(count)
       }
+      forwardDeletes(afterLength)
       return true
+    }
+
+    /**
+     * The terminal owns everything after its cursor, so a forward delete is
+     * its ESC[3~ key: one per requested unit, bounded like tracked text.
+     */
+    private fun forwardDeletes(afterLength: Int) {
+      if (afterLength <= 0) return
+      onForwardDelete?.invoke(afterLength.coerceAtMost(MAX_IME_EDIT_LENGTH))
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean = isCurrent() && keyEvent(event)
@@ -266,7 +281,7 @@ internal class TerminalSentLengths {
       units += count
       index += count
     }
-    while (units > MAX_UNITS && codePointUnits.isNotEmpty()) {
+    while (units > MAX_IME_EDIT_LENGTH && codePointUnits.isNotEmpty()) {
       units -= codePointUnits.removeFirst()
     }
   }
@@ -296,7 +311,7 @@ internal class TerminalSentLengths {
     }
     deletedHighSurrogate = split
     removed += remaining
-    return (if (hadLoneHigh) removed - 1 else removed).coerceIn(0, MAX_UNITS)
+    return (if (hadLoneHigh) removed - 1 else removed).coerceIn(0, MAX_IME_EDIT_LENGTH)
   }
 
   /** Removes code points and returns the requested count like [TerminalSentText]. */
@@ -307,7 +322,7 @@ internal class TerminalSentLengths {
       units -= codePointUnits.removeLast()
       remaining -= 1
     }
-    return count.coerceIn(0, MAX_UNITS)
+    return count.coerceIn(0, MAX_IME_EDIT_LENGTH)
   }
 
   fun clear() {
@@ -320,9 +335,5 @@ internal class TerminalSentLengths {
     if (!deletedHighSurrogate) return
     if (codePointUnits.isNotEmpty()) units -= codePointUnits.removeLast()
     deletedHighSurrogate = false
-  }
-
-  private companion object {
-    const val MAX_UNITS = 1024
   }
 }

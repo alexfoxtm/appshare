@@ -50,6 +50,38 @@ class TerminalNativeInputViewTest {
   }
 
   @Test
+  fun imeDeletesApplyBackwardForwardAndMixedRequests() {
+    val deletes = mutableListOf<Int>()
+    val forwardDeletes = mutableListOf<Int>()
+    val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
+      onDelete = { deletes += it }
+      onForwardDelete = { forwardDeletes += it }
+      enabledForInput = true
+    }
+    val connection = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+    connection.commitText("abc", 1)
+
+    // Backward deletes consume the text this editor sent.
+    assertTrue(connection.deleteSurroundingText(1, 0))
+    assertEquals(listOf(1), deletes)
+    assertTrue(forwardDeletes.isEmpty())
+
+    // A forward-only request leaves that history alone and deletes ahead.
+    assertTrue(connection.deleteSurroundingText(0, 2))
+    assertEquals(listOf(1), deletes)
+    assertEquals(listOf(2), forwardDeletes)
+
+    // Mixed requests do both, and code-point lengths keep their own unit.
+    assertTrue(connection.deleteSurroundingTextInCodePoints(1, 3))
+    assertEquals(listOf(1, 1), deletes)
+    assertEquals(listOf(2, 3), forwardDeletes)
+
+    // Forward deletes are bounded like tracked text.
+    assertTrue(connection.deleteSurroundingText(0, Int.MAX_VALUE))
+    assertEquals(listOf(2, 3, 1024), forwardDeletes)
+  }
+
+  @Test
   fun aReplacementConnectionRetiresTheOldOneWithoutALifecycleChange() {
     val text = mutableListOf<String>()
     val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
