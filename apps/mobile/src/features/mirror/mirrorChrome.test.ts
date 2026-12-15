@@ -7,7 +7,13 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { deriveMirrorChrome, mirrorChromeDevice, type MirrorChromeInput } from "./mirrorChrome.ts";
+import {
+  deriveMirrorChrome,
+  duoRailSlots,
+  duoRailStackHeight,
+  mirrorChromeDevice,
+  type MirrorChromeInput,
+} from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
 
 const overlap = (a: MirrorRect, b: MirrorRect): boolean =>
@@ -131,7 +137,7 @@ describe("reserved bands and picture slot", () => {
     }
   });
 
-  test("Duo portrait: 56 pt right rail under the pill, picture full up to the rail", () => {
+  test("Duo portrait: flush full-height edge rail, picture full up to the rail", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -143,13 +149,16 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.device).toBe("duo");
     expect(chrome.vertical).toBe(true);
     expect(chrome.topBar).toBeNull();
-    expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+    // Flush with the right edge, top to bottom: no inset and no gap beside it.
+    expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
+    // The buttons start under the status pill row and stop at the safe bottom.
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 1258 });
     // Across the crease, up to the rail: the Mac screen is not held to one half.
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 844, height: 1298 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
 
-  test("Duo landscape: the same rail anchor, picture full up to the rail", () => {
+  test("Duo landscape: the same flush edge rail, picture full up to the rail", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
@@ -158,8 +167,9 @@ describe("reserved bands and picture slot", () => {
         hinge: verticalHinge(671, 900),
       }),
     );
-    expect(chrome.duoRail).toEqual({ x: 1286, y: 72, width: 56, height: 274 });
-    expect(chrome.content).toEqual({ x: 0, y: 32, width: 1282, height: 848 });
+    expect(chrome.duoRail).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(chrome.duoRailItems).toEqual({ x: 1294, y: 72, width: 56, height: 808 });
+    expect(chrome.content).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
 
@@ -173,7 +183,7 @@ describe("reserved bands and picture slot", () => {
         bannerHeight: 48,
       }),
     );
-    expect(chrome.banner).toEqual({ x: 12, y: 40, width: 808, height: 48 });
+    expect(chrome.banner).toEqual({ x: 12, y: 40, width: 820, height: 48 });
     expect(chrome.content.y).toBe(40 + 48 + 8);
     expect(overlap(chrome.banner!, chrome.duoRail!)).toBe(false);
     expect(overlap(chrome.banner!, chrome.content)).toBe(false);
@@ -193,9 +203,9 @@ describe("reserved bands and picture slot", () => {
       expect(chrome.device).toBe("duo");
       expect(chrome.topBar).toBeNull();
       expect(chrome.keyboardButton).toBeNull();
-      expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+      expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
       // No tabletop split: the picture runs from the safe top to the safe bottom.
-      expect(chrome.content).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
+      expect(chrome.content).toEqual({ x: 0, y: 32, width: 844, height: 1298 });
     }
   });
 
@@ -210,8 +220,26 @@ describe("reserved bands and picture slot", () => {
         keyboardReservedHeight: 400,
       }),
     );
-    expect(chrome.keysStrip).toEqual({ x: 0, y: 950 - 44, width: 832, height: 44 });
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 950 - 44, width: 844, height: 44 });
     expect(overlap(chrome.keysStrip!, chrome.duoRail!)).toBe(false);
+    // The rail stops at the IME and keeps its Keyboard item just above it.
+    expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 950 });
+    expect(chrome.duoRailItems).toEqual({ x: 844, y: 72, width: 56, height: 870 });
+  });
+
+  test("Duo rail covers the right safe inset so no gap shows at the edge", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        duo: true,
+        window: { width: 1350, height: 900 },
+        safeArea: { top: 32, bottom: 20, left: 44, right: 44 },
+        hinge: null,
+      }),
+    );
+    expect(chrome.duoRail).toEqual({ x: 1250, y: 0, width: 100, height: 900 });
+    expect(chrome.duoRailItems).toEqual({ x: 1250, y: 72, width: 56, height: 808 });
+    expect(chrome.content.x + chrome.content.width).toBe(1250);
   });
 
   test("keyboard open: the accessory strip is reserved above the IME", () => {
@@ -367,5 +395,35 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
     );
     expect(chrome.content).toEqual({ x: 0, y: 84, width: 700, height: 338 });
     expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+});
+
+describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
+  const items = { x: 844, y: 72, width: 56, height: 1258 };
+
+  test("orders Display, Direct Touch, Help, More and pins Keyboard to the bottom", () => {
+    const slots = duoRailSlots(items, { inputMode: true, help: true, keyboard: true });
+    // Disconnect at 72, a divider at 120 with a gap each side, then 48 pt steps.
+    expect(slots.display).toEqual({ x: 850, y: 125, width: 44, height: 44 });
+    expect(slots.inputMode).toEqual({ x: 850, y: 173, width: 44, height: 44 });
+    expect(slots.help).toEqual({ x: 850, y: 221, width: 44, height: 44 });
+    expect(slots.overflow).toEqual({ x: 850, y: 269, width: 44, height: 44 });
+    expect(slots.keyboard).toEqual({ x: 850, y: 72 + 1258 - 44, width: 44, height: 44 });
+  });
+
+  test("More moves up when Help folds into it", () => {
+    const slots = duoRailSlots(items, { inputMode: true, help: false, keyboard: false });
+    expect(slots.help).toBeNull();
+    expect(slots.overflow.y).toBe(221);
+    expect(slots.keyboard).toBeNull();
+  });
+
+  test("the stack height counts every drawn item", () => {
+    expect(duoRailStackHeight({ inputMode: true, help: true, keyboard: true })).toBe(
+      5 * 44 + 5 * 4 + 1 + 4 + 1 + 4 + 44,
+    );
+    expect(duoRailStackHeight({ inputMode: false, help: false, keyboard: false })).toBe(
+      3 * 44 + 3 * 4 + 1,
+    );
   });
 });

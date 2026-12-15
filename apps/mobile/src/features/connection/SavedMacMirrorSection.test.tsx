@@ -91,16 +91,22 @@ vi.mock("../../components/ui/AppText", async () => {
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+const menuHandlers = vi.hoisted(
+  () => new Map<string, (event: { nativeEvent: { event: string } }) => void>(),
+);
 vi.mock("../../components/ui/Menu", async () => {
   const React = await import("react");
-  // The native menu, drawn as its trigger plus one button per item.
+  // The native menu, drawn as its trigger plus one button per item. The
+  // latest handler is kept per menu so a test can deliver an item the
+  // native menu still showed after the row under it changed.
   return {
     Menu: (props: {
       readonly accessibilityLabel?: string;
       readonly actions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
       readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
-    }) =>
-      React.createElement(
+    }) => {
+      menuHandlers.set(props.accessibilityLabel ?? "", props.onPressAction);
+      return React.createElement(
         "div",
         { role: "menu", "aria-label": props.accessibilityLabel },
         props.actions.map((action) =>
@@ -114,7 +120,8 @@ vi.mock("../../components/ui/Menu", async () => {
             action.title,
           ),
         ),
-      ),
+      );
+    },
   };
 });
 vi.mock("../../components/ui/Button", async () => {
@@ -194,6 +201,10 @@ async function setup(
   });
   return {
     container,
+    rerender: (next: typeof props) =>
+      act(async () => {
+        root.render(<SavedMacMirrorSection emptyAction={<button>Add Mac</button>} {...next} />);
+      }),
     text: () => container.textContent ?? "",
     button: (label: string) =>
       [...container.querySelectorAll("button")].find(
@@ -316,6 +327,24 @@ it("swaps the More menu's first item for whole-screen Mirror on the Windows tab"
   await act(async () => screen.labelled("menu: Mirror whole screen")!.click());
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ intent: "screen" }),
+  });
+});
+
+it("ignores a menu item that went away when the card under the menu changed", async () => {
+  harness.rows = [studio];
+  using section = await setup({ tab: "devices" });
+  expect(section.labelled("menu: Choose a window")).not.toBeNull();
+  // The card changes under a still-open native menu: on the Windows tab its
+  // first item is whole-screen Mirror, so Choose a window is gone.
+  await section.rerender({ tab: "windows" });
+  expect(section.labelled("menu: Choose a window")).toBeNull();
+  const deliver = menuHandlers.get("More ways to open · Mac Studio")!;
+  await act(async () => deliver({ nativeEvent: { event: "window" } }));
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  // An item the card still offers acts on the card as it is now.
+  await act(async () => deliver({ nativeEvent: { event: "screen" } }));
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
   });
 });
 

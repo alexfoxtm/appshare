@@ -1489,12 +1489,11 @@ it("fills the Duo screen up to the right rail", async () => {
     expect(controlsRect).toEqual({ x: 0, y: 32, width: 900, height: 56 });
     expect(pictureRect).toEqual({ x: 0, y: 92, width: 900, height: 1178 });
   } else {
-    // The 56 pt rail on the right screen under the 32 pt pill row plus 8.
-    // 274 nominal plus the 48 pt input-mode switch under Display.
-    expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 322 });
+    // The flush edge rail: right edge, top to bottom, no gap beside it.
+    expect(controlsRect).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(454);
     // The picture fills the screen up to the rail, never under it.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 832, height: 1298 });
+    expect(pictureRect).toEqual({ x: 0, y: 32, width: 844, height: 1298 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
@@ -1528,9 +1527,8 @@ it("keeps the book rail on the right screen and the Display card on its side", a
     // top bar instead of the iOS Duo rail.
     expect(controlsRect).toEqual({ x: 0, y: 32, width: 673, height: 56 });
   } else {
-    // The 56 pt right rail under the pill row (32 + 8), never a wide card.
-    // 274 nominal plus the 48 pt input-mode switch under Display.
-    expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 322 });
+    // The flush 56 pt edge rail on the right, full height, never a wide card.
+    expect(controlsRect).toEqual({ x: 617, y: 0, width: 56, height: 841 });
   }
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
@@ -1915,8 +1913,8 @@ it("keeps one item set on the Duo rail in book posture", async () => {
           "Disconnect",
           "Open display options",
           "Switch to Trackpad",
-          "More options",
           "Gestures and help",
+          "More options",
           "Show keyboard",
         ],
   );
@@ -1951,20 +1949,74 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
     await startSharedControl(duo);
     await duo.rerender();
     expect(keyboardButtons(duo)).toHaveLength(1);
-    // The key strip's Hide keyboard is that one control; the bar adds none.
     expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
     if (!isAndroid) {
-      // The Duo rail keeps Display, the input-mode switch and ⋯, and draws no
-      // keyboard button of its own while the strip's Hide keyboard is up.
+      // Every control stays on the Duo rail: its own Hide keyboard is the one
+      // control, and the key strip draws none while the IME is up.
       const rail = duo.controls()!;
       const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
       expect(labels).toContain("Switch to Trackpad");
-      expect(labels).not.toContain("Show keyboard");
-      expect(labels).not.toContain("Hide keyboard");
+      expect(labels).toContain("Hide keyboard");
+      const strip = duo.container.querySelector('[aria-label="Key row"]')!;
+      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
     }
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
+  }
+});
+
+it("moves every control between the Duo rail and the bar as the posture changes", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+  });
+  const book = {
+    orientation: "vertical" as const,
+    bent: true,
+    rect: { x: 336, y: 0, width: 8, height: 841 },
+  };
+  const surfaces = () => ui.container.querySelectorAll('[data-testid="mirror-chrome"]');
+  const rectOf = (element: HTMLElement) => ({
+    x: Number.parseFloat(element.style.left || "0"),
+    y: Number.parseFloat(element.style.top || "0"),
+    width: Number.parseFloat(element.style.width || "0"),
+    height: Number.parseFloat(element.style.height || "0"),
+  });
+  try {
+    for (const posture of [book, null, book]) {
+      environment.posture = posture;
+      await ui.rerender();
+      // One chrome surface in every posture: never a rail and a bar together.
+      expect(surfaces()).toHaveLength(1);
+      const controls = ui.controls()!;
+      const rect = rectOf(controls);
+      if (!isAndroid && posture !== null) {
+        // The flush edge rail on the right, top to bottom.
+        expect(rect).toEqual({ x: 617, y: 0, width: 56, height: 841 });
+      } else {
+        // The bar across the top on a flat iPhone or any Galaxy.
+        expect(rect).toEqual({ x: 0, y: rect.y, width: 673, height: rect.height });
+        expect(rect.y).toBeGreaterThanOrEqual(32);
+      }
+      // The overflow menu opens from wherever More options now sits, inside
+      // the window and clear of the chrome.
+      await ui.press("More options");
+      const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+      const menuRect = rectOf(menu);
+      expect(menuRect.x).toBeGreaterThanOrEqual(0);
+      expect(menuRect.x + menuRect.width).toBeLessThanOrEqual(673);
+      if (!isAndroid && posture !== null) {
+        expect(menuRect.x + menuRect.width).toBeLessThanOrEqual(rect.x + rect.width);
+      }
+      await act(async () =>
+        ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+      );
+      expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+    }
+  } finally {
+    environment.posture = null;
   }
 });
 

@@ -35,8 +35,6 @@ export type MirrorChromeInput = {
   readonly keyboardReservedHeight: number;
   /** The measured notice/error banner height; 0 when none is drawn. */
   readonly bannerHeight?: number;
-  /** The measured Duo rail stack height (nominal 274 for 5 buttons + 2 dividers). */
-  readonly railStackHeight?: number;
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
 };
@@ -62,14 +60,26 @@ export type MirrorChrome = {
   readonly clipboardButton: MirrorRect | null;
   /** The single-row key accessory strip, or null when it is not drawn. */
   readonly keysStrip: MirrorRect | null;
-  /** The Duo's 56 pt right rail under the status pill, or null elsewhere. */
+  /**
+   * The Duo's edge rail: a flush, full-height panel on the right edge (top
+   * of the window down to the bottom, or to the top of the IME), or null
+   * elsewhere. It covers the right safe inset so no gap shows beside it.
+   */
   readonly duoRail: MirrorRect | null;
+  /**
+   * The rail's 56 pt button column inside the panel: under the status pill
+   * row, down to the bottom safe edge or the IME. Null off the Duo.
+   */
+  readonly duoRailItems: MirrorRect | null;
   /** The mirror picture slot: the remainder after every reserved band. */
   readonly content: MirrorRect;
 };
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
+/** A rail button's square target and the column's gap between items. */
+const DUO_RAIL_BUTTON = 44;
+const DUO_RAIL_GAP = 4;
 const BANNER_GAP = 8;
 const DUO_STATUS_PILL_ROW = 32;
 const DUO_RAIL_WIDTH = 56;
@@ -106,14 +116,17 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const bannerHeight = clampNonNegative(input.bannerHeight ?? 0);
 
   if (device === "duo") {
-    const railX = Math.max(safe.left, w - safe.right - 8 - DUO_RAIL_WIDTH);
-    const railTop = safe.top + DUO_STATUS_PILL_ROW + 8;
-    const railLimit = Math.min(h - safe.bottom, h - keyboard) - 8 - railTop;
-    const stack = clampNonNegative(input.railStackHeight ?? 274);
-    const railHeight = Math.max(0, Math.min(stack, railLimit));
+    // The rail is a flush edge panel: no inset from the right edge, no
+    // floating pill. Its buttons sit in the 56 pt column left of the right
+    // safe inset; the panel itself runs under that inset to the edge.
+    const railX = Math.max(safe.left, w - safe.right - DUO_RAIL_WIDTH);
+    const railBottom = keyboard > 0 ? Math.max(0, h - keyboard) : h;
+    const itemsTop = safe.top + DUO_STATUS_PILL_ROW + 8;
+    const itemsBottom = keyboard > 0 ? railBottom - 8 : h - Math.max(safe.bottom, 8);
     // Everything left of the rail is the picture's: no top bar, no corner
-    // buttons and no half-screen fit around the crease.
-    const contentRight = Math.max(safe.left, railX - CHROME_GAP);
+    // buttons and no half-screen fit around the crease. The panel draws its
+    // own hairline, so the picture runs right up to it.
+    const contentRight = railX;
     const banner: MirrorRect | null =
       bannerHeight > 0
         ? {
@@ -161,7 +174,13 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       keyboardInTopBar: false,
       clipboardButton: null,
       keysStrip,
-      duoRail: { x: railX, y: railTop, width: DUO_RAIL_WIDTH, height: railHeight },
+      duoRail: { x: railX, y: 0, width: Math.max(0, w - railX), height: railBottom },
+      duoRailItems: {
+        x: railX,
+        y: itemsTop,
+        width: DUO_RAIL_WIDTH,
+        height: Math.max(0, itemsBottom - itemsTop),
+      },
       content: {
         x: safe.left,
         y: contentTop,
@@ -280,6 +299,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     clipboardButton: null,
     keysStrip,
     duoRail: null,
+    duoRailItems: null,
     content: {
       x: safe.left,
       y: topFloor,
@@ -287,4 +307,53 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       height: Math.max(0, contentBottom - topFloor),
     },
   };
+}
+
+/** Where each Duo rail control sits, for anchoring its menu or card. */
+export type MirrorDuoRailSlots = {
+  readonly display: MirrorRect;
+  readonly inputMode: MirrorRect | null;
+  readonly help: MirrorRect | null;
+  readonly overflow: MirrorRect;
+  readonly keyboard: MirrorRect | null;
+};
+
+/**
+ * The Duo rail's control rects inside its button column, top to bottom:
+ * Disconnect, divider, Display, Direct Touch, Help, More. Keyboard is pinned
+ * to the column's bottom so it stays put while the software keyboard is up.
+ */
+export function duoRailSlots(
+  items: MirrorRect,
+  options: { readonly inputMode: boolean; readonly help: boolean; readonly keyboard: boolean },
+): MirrorDuoRailSlots {
+  const step = DUO_RAIL_BUTTON + DUO_RAIL_GAP;
+  const slot = (y: number): MirrorRect => ({
+    x: items.x + (items.width - DUO_RAIL_BUTTON) / 2,
+    y,
+    width: DUO_RAIL_BUTTON,
+    height: DUO_RAIL_BUTTON,
+  });
+  // Disconnect, then the 1 pt divider with a gap on each side.
+  let y = items.y + step + 1 + DUO_RAIL_GAP;
+  const display = slot(y);
+  y += step;
+  const inputMode = options.inputMode ? slot(y) : null;
+  if (inputMode !== null) y += step;
+  const help = options.help ? slot(y) : null;
+  if (help !== null) y += step;
+  const overflow = slot(y);
+  const keyboard = options.keyboard ? slot(items.y + items.height - DUO_RAIL_BUTTON) : null;
+  return { display, inputMode, help, overflow, keyboard };
+}
+
+/** The column height the Duo rail needs to show every item without scrolling. */
+export function duoRailStackHeight(options: {
+  readonly inputMode: boolean;
+  readonly help: boolean;
+  readonly keyboard: boolean;
+}): number {
+  const buttons = 3 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
+  const top = buttons * DUO_RAIL_BUTTON + buttons * DUO_RAIL_GAP + 1;
+  return options.keyboard ? top + DUO_RAIL_GAP + 1 + DUO_RAIL_GAP + DUO_RAIL_BUTTON : top;
 }

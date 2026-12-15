@@ -145,9 +145,13 @@ function setup() {
   const noop = () => {};
   return {
     container,
-    async mount(rect: MirrorRect, extra: Partial<RailProps> = {}) {
+    async mount(
+      chrome: { duoRail: MirrorRect | null; duoRailItems: MirrorRect | null },
+      extra: Partial<RailProps> = {},
+    ) {
       const props: RailProps = {
-        rect,
+        rect: chrome.duoRail!,
+        items: chrome.duoRailItems!,
         displayName: "Studio Display",
         displayDisabled: false,
         onOpenDisplay: noop,
@@ -171,7 +175,16 @@ function setup() {
         x: Number.parseFloat(surface.style.left || "0"),
         y: Number.parseFloat(surface.style.top || "0"),
         width: Number.parseFloat(surface.style.width || "0"),
-        height: Number.parseFloat(surface.style.maxHeight || surface.style.height || "0"),
+        height: Number.parseFloat(surface.style.height || "0"),
+      };
+    },
+    padding() {
+      const style = this.surface().style;
+      return {
+        top: Number.parseFloat(style.paddingTop || "0"),
+        bottom: Number.parseFloat(style.paddingBottom || "0"),
+        left: Number.parseFloat(style.paddingLeft || "0"),
+        right: Number.parseFloat(style.paddingRight || "0"),
       };
     },
     buttons() {
@@ -182,15 +195,26 @@ function setup() {
     },
     /** The rail's children in draw order: a button label or `divider`. */
     items() {
-      const scope =
-        this.surface().querySelector<HTMLElement>('[data-scroll="true"]') ?? this.surface();
-      return [...scope.querySelectorAll<HTMLElement>("button, div")].map((element) =>
-        element.tagName === "BUTTON"
-          ? element.getAttribute("aria-label")
-          : element.getAttribute("data-class")?.includes("h-px")
-            ? "divider"
-            : element.tagName,
+      return [...this.surface().querySelectorAll<HTMLElement>("button, div")]
+        .map((element) =>
+          element.tagName === "BUTTON"
+            ? element.getAttribute("aria-label")
+            : element.getAttribute("data-class")?.includes("h-px")
+              ? "divider"
+              : null,
+        )
+        .filter((item) => item !== null);
+    },
+    /** What sits in the pinned bottom group, outside the scrolling column. */
+    bottomItems() {
+      const bottom = this.surface().querySelector<HTMLElement>(
+        '[data-testid="mirror-rail-bottom"]',
       );
+      return bottom === null
+        ? []
+        : [...bottom.querySelectorAll<HTMLElement>("button")].map((b) =>
+            b.getAttribute("aria-label"),
+          );
     },
     async dispose() {
       await act(async () => root.unmount());
@@ -199,20 +223,20 @@ function setup() {
   };
 }
 
-test("draws the 56 pt pill at the exact Duo rail rect under the status pill", async () => {
+test("draws a flush, full-height edge panel with the buttons under the status pill", async () => {
   const chrome = duoChrome();
-  expect(chrome.duoRail).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+  expect(chrome.duoRail).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
   const screen = setup();
   try {
-    await screen.mount(chrome.duoRail!);
-    expect(screen.rect()).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+    await screen.mount(chrome);
+    expect(screen.rect()).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
     const surface = screen.surface();
     expect(surface.style.position).toBe("absolute");
-    expect(surface.style.borderRadius).toBe("28px");
-    // 6 pt padding each side: 56 - 12 leaves the exact 44 pt button column.
-    expect(surface.getAttribute("data-class")).toContain("px-1.5");
-    expect(surface.getAttribute("data-class")).toContain("py-1.5");
-    // The scrolling column carries the centering on its content container.
+    // An edge panel, not a floating pill: square corners and a left hairline.
+    expect(surface.style.borderRadius).toBe("0px");
+    expect(surface.getAttribute("data-class")).toContain("border-l");
+    // The button column starts under the pill row and ends at the safe bottom.
+    expect(screen.padding()).toEqual({ top: 72, bottom: 20, left: 0, right: 0 });
     const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
     expect(scroll?.getAttribute("data-align")).toBe("center");
   } finally {
@@ -220,19 +244,23 @@ test("draws the 56 pt pill at the exact Duo rail rect under the status pill", as
   }
 });
 
-test("orders X, divider, Display, overflow, help, divider, Keyboard", async () => {
+test("orders X, divider, Display, Direct Touch, help, overflow, then Keyboard at the bottom", async () => {
   const screen = setup();
   try {
-    await screen.mount(duoChrome().duoRail!);
-    expect(screen.items()).toEqual([
-      "Disconnect",
-      "divider",
-      "Open display options",
-      "More options",
+    await screen.mount(duoChrome(), {
+      inputMode: { mode: "directTouch", disabled: false, onSelect: () => {} },
+    });
+    const items = screen.items();
+    expect(items.slice(0, 3)).toEqual(["Disconnect", "divider", "Open display options"]);
+    expect(items.slice(-4)).toEqual([
       "Gestures and help",
+      "More options",
       "divider",
       "Show keyboard",
     ]);
+    // The input-mode switch sits between Display and Help.
+    expect(items.length).toBe(8);
+    expect(screen.bottomItems()).toEqual(["Show keyboard"]);
     // Icon-only 44 pt targets drawn by RoundButton's inline size or the
     // display chip's h-11 class; the display chip keeps its text face.
     for (const button of screen.buttons()) {
@@ -244,9 +272,6 @@ test("orders X, divider, Display, overflow, help, divider, Keyboard", async () =
         (Number.parseFloat(button.style.height || "0") >= 44 &&
           Number.parseFloat(button.style.width || "0") >= 44);
       expect(sized, label).toBe(true);
-      if (label !== "Open display options") {
-        expect(button.textContent).toBe("");
-      }
     }
   } finally {
     await screen.dispose();
@@ -259,7 +284,7 @@ test("disables Display and Keyboard from their gates and lets the rest act", asy
   const onOverflow = vi.fn();
   const screen = setup();
   try {
-    await screen.mount(duoChrome().duoRail!, {
+    await screen.mount(duoChrome(), {
       displayDisabled: true,
       onOpenDisplay,
       onOverflow,
@@ -285,15 +310,19 @@ test("disables Display and Keyboard from their gates and lets the rest act", asy
   }
 });
 
-test("an open keyboard reads Hide keyboard and reports its selected state", async () => {
+test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard", async () => {
   const onToggleKeyboard = vi.fn();
+  const chrome = duoChrome({ keyboardReservedHeight: 400 });
   const screen = setup();
   try {
-    await screen.mount(duoChrome().duoRail!, {
+    await screen.mount(chrome, {
       keyboard: { checked: true, disabled: false, onToggle: onToggleKeyboard },
     });
+    // The panel stops at the IME; Keyboard is the column's last item above it.
+    expect(screen.rect()).toEqual({ x: 844, y: 0, width: 56, height: 950 });
+    expect(screen.padding().bottom).toBe(8);
+    expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
     const keyboard = screen.button("Hide keyboard")!;
-    expect(keyboard).not.toBeNull();
     expect(keyboard.getAttribute("aria-selected")).toBe("true");
     expect(screen.button("Show keyboard")).toBeNull();
     act(() => keyboard.click());
@@ -303,10 +332,10 @@ test("an open keyboard reads Hide keyboard and reports its selected state", asyn
   }
 });
 
-test("folds help into overflow when the stack is tight", async () => {
+test("folds help into overflow when the column is tight", async () => {
   const screen = setup();
   try {
-    await screen.mount(duoChrome().duoRail!, { helpVisible: false });
+    await screen.mount(duoChrome(), { helpVisible: false });
     expect(screen.items()).toEqual([
       "Disconnect",
       "divider",
@@ -321,75 +350,60 @@ test("folds help into overflow when the stack is tight", async () => {
   }
 });
 
-test("draws no trailing divider when the Keyboard item is absent", async () => {
+test("draws no bottom group when the Keyboard item is absent", async () => {
   const screen = setup();
   try {
-    await screen.mount(duoChrome().duoRail!, { keyboard: null });
+    await screen.mount(duoChrome(), { keyboard: null });
     expect(screen.items()).toEqual([
       "Disconnect",
       "divider",
       "Open display options",
-      "More options",
       "Gestures and help",
+      "More options",
     ]);
+    expect(screen.bottomItems()).toEqual([]);
   } finally {
     await screen.dispose();
   }
 });
 
-test("the rail stays on the right edge and the picture fills the rest", async () => {
+test("the rail stays flush on the right edge and the picture fills the rest", async () => {
   const cases = [
     {
       window: { width: 900, height: 1350 },
       hingeX: 446,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 836, y: 72, width: 56, height: 274 },
+      rail: { x: 844, y: 0, width: 56, height: 1350 },
     },
     {
       window: { width: 1350, height: 900 },
       hingeX: 671,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 1286, y: 72, width: 56, height: 274 },
+      rail: { x: 1294, y: 0, width: 56, height: 900 },
     },
     {
       window: { width: 673, height: 841 },
       hingeX: 336,
       safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-      rail: { x: 609, y: 72, width: 56, height: 274 },
+      rail: { x: 617, y: 0, width: 56, height: 841 },
     },
   ];
   for (const entry of cases) {
     const chrome = duoChrome(entry);
     expect(chrome.duoRail).toEqual(entry.rail);
+    // Flush: the panel's right side is the window's right edge.
+    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(entry.window.width);
     // The picture fills everything left of the rail, across the crease, and
-    // never reaches the rail's column.
+    // runs right up to the panel's hairline.
     expect(chrome.content.x).toBe(entry.safeArea.left);
-    expect(chrome.content.x + chrome.content.width).toBe(entry.rail.x - 4);
-    expect(chrome.content.x + chrome.content.width).toBeLessThanOrEqual(chrome.duoRail!.x);
+    expect(chrome.content.x + chrome.content.width).toBe(entry.rail.x);
     expect(overlaps(chrome.content, chrome.duoRail!)).toBe(false);
     const screen = setup();
     try {
-      await screen.mount(chrome.duoRail!);
+      await screen.mount(chrome);
       expect(screen.rect()).toEqual(entry.rail);
     } finally {
       await screen.dispose();
     }
-  }
-});
-
-test("clamps the pill above an open keyboard without moving its anchor", async () => {
-  const chrome = duoChrome({
-    window: { width: 673, height: 400 },
-    hingeX: 336,
-    keyboardReservedHeight: 200,
-  });
-  // y is still safeTop + 32 + 8; the height is what the IME clamps.
-  expect(chrome.duoRail).toEqual({ x: 609, y: 72, width: 56, height: 120 });
-  const screen = setup();
-  try {
-    await screen.mount(chrome.duoRail!);
-    expect(screen.rect()).toEqual({ x: 609, y: 72, width: 56, height: 120 });
-  } finally {
-    await screen.dispose();
   }
 });

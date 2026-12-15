@@ -216,10 +216,17 @@ export function MirrorTopBar(
   );
 }
 
-/** The Duo's right rail, top to bottom per spec §4.4. */
+/**
+ * The Duo's edge rail: a flush, full-height panel on the right edge. Top to
+ * bottom: Disconnect, Display, Direct Touch, Help, More; Keyboard is pinned
+ * to the bottom and stays on the rail while the software keyboard is up.
+ */
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
+    /** The flush panel: right edge, full height (or down to the IME). */
     readonly rect: MirrorRect;
+    /** The 56 pt button column inside the panel. */
+    readonly items: MirrorRect;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
   },
@@ -232,6 +239,16 @@ export function MirrorDuoRail(
       className="h-px w-6 self-center bg-border"
     />
   );
+  const padTop = Math.max(0, props.items.y - props.rect.y);
+  const padBottom = Math.max(
+    0,
+    props.rect.y + props.rect.height - (props.items.y + props.items.height),
+  );
+  const padLeft = Math.max(0, props.items.x - props.rect.x);
+  const padRight = Math.max(
+    0,
+    props.rect.x + props.rect.width - (props.items.x + props.items.width),
+  );
   return (
     <GlassSurface
       testID="mirror-chrome"
@@ -241,41 +258,48 @@ export function MirrorDuoRail(
         left: props.rect.x,
         top: props.rect.y,
         width: props.rect.width,
-        maxHeight: props.rect.height,
-        borderRadius: 28,
+        height: props.rect.height,
+        borderRadius: 0,
+        paddingTop: padTop,
+        paddingBottom: padBottom,
+        paddingLeft: padLeft,
+        paddingRight: padRight,
       }}
-      className="px-1.5 py-1.5"
+      className="border-l border-border"
     >
-      <ScrollView
-        bounces={false}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ alignItems: "center", gap: 4 }}
-      >
-        <RoundButton
-          label={gt`Disconnect`}
-          icon={{ ios: "xmark", android: "close" }}
-          onPress={props.onDisconnect}
-          destructive
-        />
-        {divider}
-        <RoundButton
-          buttonRef={props.displayButtonRef}
-          label={gt`Open display options`}
-          icon="desktopcomputer"
-          onPress={props.onOpenDisplay}
-          disabled={props.displayDisabled}
-        />
-        {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
-        <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
-        {props.helpVisible ? (
+      <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
+        <ScrollView
+          bounces={false}
+          showsVerticalScrollIndicator={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={{ alignItems: "center", gap: 4 }}
+        >
           <RoundButton
-            label={gt`Gestures and help`}
-            icon={"questionmark.bubble"}
-            onPress={props.onHelp}
+            label={gt`Disconnect`}
+            icon={{ ios: "xmark", android: "close" }}
+            onPress={props.onDisconnect}
+            destructive
           />
-        ) : null}
+          {divider}
+          <RoundButton
+            buttonRef={props.displayButtonRef}
+            label={gt`Open display options`}
+            icon="desktopcomputer"
+            onPress={props.onOpenDisplay}
+            disabled={props.displayDisabled}
+          />
+          {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
+          {props.helpVisible ? (
+            <RoundButton
+              label={gt`Gestures and help`}
+              icon={"questionmark.bubble"}
+              onPress={props.onHelp}
+            />
+          ) : null}
+          <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+        </ScrollView>
         {props.keyboard !== null ? (
-          <>
+          <View testID="mirror-rail-bottom" className="items-center gap-1 pt-1">
             {divider}
             <RoundButton
               label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
@@ -288,9 +312,9 @@ export function MirrorDuoRail(
               disabled={props.keyboard.disabled}
               active={props.keyboard.checked}
             />
-          </>
+          </View>
         ) : null}
-      </ScrollView>
+      </View>
     </GlassSurface>
   );
 }
@@ -644,9 +668,10 @@ export function MirrorKeyStrip(props: {
   readonly disabled: boolean;
   /** One HID key with the latched modifier bits the key event schema carries. */
   readonly onPress: (usage: number, modifiers: MirrorModifierBits) => void;
-  readonly onHide: () => void;
-  readonly hideLabel: string;
-  readonly hideIcon: AppSymbolName;
+  /** Absent on the Duo, where the rail's own Keyboard closes the row. */
+  readonly onHide?: (() => void) | undefined;
+  readonly hideLabel?: string;
+  readonly hideIcon?: AppSymbolName;
   /** Only when a text sender exists; absent leaves paste disabled. */
   readonly onPasteText?: ((text: string) => void) | undefined;
 }) {
@@ -674,9 +699,13 @@ export function MirrorKeyStrip(props: {
           onPasteText={props.onPasteText}
         />
       </View>
-      <View className="shrink-0">
-        <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
-      </View>
+      {props.onHide !== undefined &&
+      props.hideLabel !== undefined &&
+      props.hideIcon !== undefined ? (
+        <View className="shrink-0">
+          <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
+        </View>
+      ) : null}
     </View>
   );
 }

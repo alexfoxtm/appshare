@@ -326,34 +326,37 @@ test("a disabled chrome button washes out with no press feedback", async () => {
   }
 });
 
-test("the Duo rail is the slim capsule under the status pill, in rail order", async () => {
+test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
   const screen = setup();
   try {
     await screen.mount(
       <MirrorDuoRail
         {...actions}
-        rect={{ x: 836, y: 72, width: 56, height: 274 }}
+        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
+        items={{ x: 844, y: 72, width: 56, height: 1258 }}
         keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
       />,
     );
     const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(rail.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(rail)).toMatchObject({
+      left: 844,
+      top: 0,
       width: 56,
-      borderRadius: 28,
-      maxHeight: 274,
+      height: 1350,
+      borderRadius: 0,
+      paddingTop: 72,
+      paddingBottom: 20,
     });
-    // 6 pt padding around the 44 pt targets inside the 56 pt capsule.
-    expect(screen.cls(rail)).toContain("px-1.5");
-    expect(screen.cls(rail)).toContain("py-1.5");
+    expect(screen.cls(rail)).toContain("border-l");
     const labels = [...rail.querySelectorAll("button")].map((button) =>
       button.getAttribute("aria-label"),
     );
     expect(labels).toEqual([
       "Disconnect",
       "Open display options",
-      "More options",
       "Gestures and help",
+      "More options",
       "Show keyboard",
     ]);
     const exit = rail.querySelector('button[aria-label="Disconnect"]')!;

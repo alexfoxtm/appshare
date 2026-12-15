@@ -86,7 +86,7 @@ import {
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
-import { deriveMirrorChrome } from "./mirrorChrome.ts";
+import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
 import {
   MirrorCornerButtons,
   MirrorDismissLayer,
@@ -170,10 +170,6 @@ function useLocalNetworkAccess() {
   }, []);
   return access;
 }
-
-/** The Duo rail's nominal stack (5 buttons, 2 dividers) and one more button. */
-const DUO_RAIL_STACK = 274;
-const DUO_RAIL_ITEM = 48;
 
 export function MirrorStage(props: {
   readonly macId: string;
@@ -434,8 +430,6 @@ export function MirrorStage(props: {
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
-    // The Duo rail adds the input-mode switch under Display whenever chrome shows.
-    railStackHeight: DUO_RAIL_STACK + (showChrome ? DUO_RAIL_ITEM : 0),
   });
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
@@ -529,24 +523,47 @@ export function MirrorStage(props: {
           },
         };
   // `?` folds into the overflow only when the bar is too narrow, or on the
-  // Duo when the keyboard leaves under 280 pt above it (spec §4.4): the 274 pt
-  // nominal rail is not the threshold, the free height is. The overflow Help
-  // row exists exactly in the folded case.
-  const helpButtonVisible = railChrome.vertical
-    ? height - Math.max(keyboardReservedHeight, insets.bottom) >= 280
-    : width >= 360;
-  // With the IME up the key strip's own Hide keyboard is the one control, so
-  // the rail drops its Keyboard rather than drawing a second one.
+  // Duo when the rail's column can't hold every item with Help (spec §4.4).
+  // The overflow Help row exists exactly in the folded case.
+  const duoItems = railChrome.vertical ? railChrome.duoRailItems : null;
+  const helpButtonVisible =
+    duoItems !== null
+      ? duoItems.height >=
+        duoRailStackHeight({
+          inputMode: inputModeControl !== undefined && inputModeControl !== null,
+          help: true,
+          keyboard: keyboardControl !== undefined && keyboardControl !== null,
+        })
+      : width >= 360;
+  // The Duo keeps every control on its rail: the Keyboard item stays put
+  // while the software keyboard is up, and it also closes the key row, so
+  // the strip draws no Hide button of its own there.
   const railKeyboard =
-    railChrome.keysStrip !== null && keyboardVisible ? null : (keyboardControl ?? null);
+    keyboardControl === undefined || keyboardControl === null
+      ? null
+      : keyboardVisible || keysOpen
+        ? {
+            // The same act the strip's Hide button had: drop the IME if it
+            // is up, and close the key row either way.
+            checked: true,
+            disabled: false,
+            onToggle: () => {
+              if (keyboardVisible) keyboardControl.onToggle();
+              setKeysOpen(false);
+            },
+          }
+        : keyboardControl;
+  const duoSlots =
+    duoItems !== null
+      ? duoRailSlots(duoItems, {
+          inputMode: inputModeControl !== undefined && inputModeControl !== null,
+          help: helpButtonVisible,
+          keyboard: railKeyboard !== null,
+        })
+      : null;
   const displayAnchor: MirrorRect =
-    railChrome.vertical && railChrome.duoRail !== null
-      ? {
-          x: railChrome.duoRail.x,
-          y: railChrome.duoRail.y + 58,
-          width: railChrome.duoRail.width,
-          height: 44,
-        }
+    duoSlots !== null
+      ? duoSlots.display
       : railChrome.topBar !== null
         ? {
             x: railChrome.topBar.x + (Platform.OS === "android" ? 12 : 16) + 48,
@@ -556,13 +573,8 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const helpAnchor: MirrorRect =
-    railChrome.vertical && railChrome.duoRail !== null
-      ? {
-          x: railChrome.duoRail.x,
-          y: railChrome.duoRail.y + 44 * 3 + 16,
-          width: railChrome.duoRail.width,
-          height: 44,
-        }
+    duoSlots !== null
+      ? (duoSlots.help ?? duoSlots.overflow)
       : railChrome.topBar !== null
         ? {
             x:
@@ -576,13 +588,8 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const overflowAnchor: MirrorRect =
-    railChrome.vertical && railChrome.duoRail !== null
-      ? {
-          x: railChrome.duoRail.x,
-          y: railChrome.duoRail.y + 44 * 2 + 12,
-          width: railChrome.duoRail.width,
-          height: 44,
-        }
+    duoSlots !== null
+      ? duoSlots.overflow
       : railChrome.topBar !== null
         ? {
             x:
@@ -1309,9 +1316,10 @@ export function MirrorStage(props: {
         className="absolute inset-0"
       >
         {showChrome ? (
-          railChrome.vertical && railChrome.duoRail !== null ? (
+          railChrome.vertical && railChrome.duoRail !== null && duoItems !== null ? (
             <MirrorDuoRail
               rect={railChrome.duoRail}
+              items={duoItems}
               displayButtonRef={displayRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
@@ -1361,16 +1369,18 @@ export function MirrorStage(props: {
             rect={railChrome.keysStrip}
             disabled={keyRow?.disabled ?? true}
             onPress={keyRow?.onPress ?? (() => {})}
-            onHide={() => {
-              if (keyboardVisible) keyboardControl?.onToggle();
-              setKeysOpen(false);
-            }}
-            hideLabel={keyboardVisible ? gt`Hide keyboard` : gt`Close keys`}
-            hideIcon={
-              keyboardVisible
-                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                : { ios: "xmark", android: "close" }
-            }
+            {...(railChrome.vertical
+              ? {}
+              : {
+                  onHide: () => {
+                    if (keyboardVisible) keyboardControl?.onToggle();
+                    setKeysOpen(false);
+                  },
+                  hideLabel: keyboardVisible ? gt`Hide keyboard` : gt`Close keys`,
+                  hideIcon: keyboardVisible
+                    ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                    : { ios: "xmark", android: "close" },
+                })}
           />
         ) : null}
 
