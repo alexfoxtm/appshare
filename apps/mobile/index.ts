@@ -22,18 +22,19 @@ function loadApp(): ComponentType {
   return (require("./src/App") as typeof import("./src/App")).default;
 }
 
-// Startup mounts registries while it evaluates, so it loads inside the guarded loader: a
-// synchronous throw must reach LaunchRoot, which owns presenting a failure, not escape first.
+// Startup mounts registries while it evaluates, so the guarded loader imports it lazily: a
+// failure must reach LaunchRoot, which owns presenting it, instead of escaping before it mounts.
 function loadStartup(): Promise<void> {
-  return (require("./src/startup") as typeof import("./src/startup")).waitForEarlyStartup();
+  return import("./src/startup").then(({ waitForEarlyStartup }) => waitForEarlyStartup());
 }
 
 function resetStartup(): void {
-  try {
-    (require("./src/startup") as typeof import("./src/startup")).resetEarlyStartup();
-  } catch {
-    // Startup failed to evaluate; reloading the runtime is the only recovery left.
-  }
+  void import("./src/startup").then(
+    ({ resetEarlyStartup }) => resetEarlyStartup(),
+    () => {
+      // Startup failed to evaluate; reloading the runtime is the only recovery left.
+    },
+  );
 }
 
 const appLoader = createAppLoader(() => loadStartup().then(loadApp));
