@@ -13,6 +13,8 @@ const harness = vi.hoisted(() => ({
     state: "saved" | "re-pair-required";
     revision: string;
   }>,
+  snapshot: null as null | { status: "locked" | "unreadable" },
+  reads: 0,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
 }));
@@ -139,10 +141,13 @@ vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
   isHomeMirrorAvailable: async () => true,
 }));
 vi.mock("./savedMacsNative", () => ({
-  readSavedMacs: async () =>
-    harness.rows.length === 0
+  readSavedMacs: async () => {
+    harness.reads += 1;
+    if (harness.snapshot) return harness.snapshot;
+    return harness.rows.length === 0
       ? { status: "ready", rows: [] }
-      : { status: "ready", rows: harness.rows },
+      : { status: "ready", rows: harness.rows };
+  },
 }));
 vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
 vi.mock("./DeviceArtwork", () => ({ DeviceArtwork: () => null }));
@@ -218,6 +223,8 @@ async function setup(
 
 afterEach(() => {
   harness.rows = [];
+  harness.snapshot = null;
+  harness.reads = 0;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
 });
@@ -361,4 +368,25 @@ it("shows what is wrong on a card that cannot open, with no actions", async () =
   expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
   expect(legacy.labelled("menu: Choose a window")).not.toBeNull();
   expect(legacy.labelled("menu: Open Terminal")).toBeNull();
+});
+
+it("titles a locked read and keeps the unlock step without inventing an action", async () => {
+  harness.snapshot = { status: "locked" };
+  using section = await setup();
+  expect(section.text()).toContain("Saved Macs are locked");
+  expect(section.text()).toContain("Unlock this device to see saved Macs.");
+  expect(section.button("Retry")).toBeNull();
+  expect(section.button("Add Mac")).toBeNull();
+});
+
+it("titles an unreadable read and retries the existing read on demand", async () => {
+  harness.snapshot = { status: "unreadable" };
+  using section = await setup();
+  expect(section.text()).toContain("Saved Macs couldn’t be read");
+  const before = harness.reads;
+  harness.snapshot = null;
+  harness.rows = [studio];
+  await act(async () => section.button("Retry")?.click());
+  expect(harness.reads).toBeGreaterThan(before);
+  expect(section.text()).toContain("Mac Studio");
 });
