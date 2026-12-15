@@ -7,9 +7,11 @@ before and after every quality preset change: the Mac's target, the running
 stream line, this device's pin, and the value still waiting.
 
 It proves the readback model, not the picture. **The visible sharpness proof
-needs the Galaxy**: a real encoder, a real display and the HEVC decoder that
-this checkout does not have. A passing harness says the two ends agree on
-what kind 16 reports; it cannot say a High stream looks sharper.
+needs the Galaxy**: this is a pure JS harness with no device, encoder, decoder
+or display in the loop, so it cannot say a High stream looks sharper. It also
+does not prove the shipped Kotlin and Swift agree; it proves the model of
+their rules written here is consistent, and the native suites and the Galaxy
+hold the real ends.
 
 ## What it models
 
@@ -23,10 +25,10 @@ what kind 16 reports; it cannot say a High stream looks sharper.
   retired by any host update that moves its field or the domain.
 - **Mac: `StreamProtocol/HostSettings.swift`, `SillHost/DeviceSettings.swift`,
   `SillHost/StreamCoordinator.swift`** (the AppShare host export). A change is
-  checked against the Mac's choices, laid over the target, and answered with
-  one kind 16 carrying the token. The answer reports the target as it now
-  stands but the pipeline as it last started; the restart publishes the new
-  running line after it.
+  checked for exact membership in the Mac's choices, laid over the target, and
+  answered with one kind 16 carrying the token. The answer reports the target
+  as it now stands but the pipeline as it last started; the restart publishes
+  the new running line after it.
 
 The fixtures are synthetic vectors, not a capture, and the model is a
 hand-written port of the rules above - the production code is the Kotlin and
@@ -44,8 +46,10 @@ display:
 | `120fps-retina`   | 120 fps | 2 (Retina)    | 1512 x 980     |
 | `120fps-standard` | 120 fps | 1 (Standard)  | 756 x 490      |
 
-The preset bitrate is per 60 fps, so the running line is `bitrate × fps / 60`:
-Low reads 4 Mbps at 60 fps and 8 at 120, High 25 and 50.
+Kind 16's running line carries the per-60 preset, not the encoder's scaled
+target: Low reads 4 Mbps and High 25 at either rate. The encoder itself gets
+`bitrate × fps / 60` (8 and 50 at 120 fps), which the harness asserts
+separately.
 
 Each vector runs the same story: Low -> High raises the target at once and the
 running line on the restart; a refusal keeps the target, the line and the kept

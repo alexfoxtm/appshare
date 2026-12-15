@@ -38,7 +38,9 @@ export function evenPixels(value) {
 
 /**
  * The running line for one target: pixels at the allowed capture scale, the
- * panel-and-ceiling rate, and `RunningStream.mbps` = per-60 bitrate x fps / 60.
+ * panel-and-ceiling rate, and the published `mbps` - the per-60 preset, not
+ * the encoder's fps-scaled target (StreamCoordinator:4520; 4191 feeds the
+ * encoder `bitrate * fps / 60`).
  */
 export function streamAt(vector, { bitrate, maxFPS, captureScale }) {
   const fps = Math.min(maxFPS, vector.fps);
@@ -47,9 +49,14 @@ export function streamAt(vector, { bitrate, maxFPS, captureScale }) {
     width: evenPixels(WINDOW_POINTS.width * scale),
     height: evenPixels(WINDOW_POINTS.height * scale),
     fps,
-    mbps: Math.floor((bitrate * fps) / 60 / 1_000_000),
+    mbps: Math.floor(bitrate / 1_000_000),
     onVirtualDisplay: false,
   };
+}
+
+/** The encoder's target in whole Mbps: the per-60 preset scaled by the running rate. */
+export function encoderTargetMbps(bitrate, fps) {
+  return Math.floor((bitrate * fps) / 60 / 1_000_000);
 }
 
 /**
