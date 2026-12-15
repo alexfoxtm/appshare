@@ -513,6 +513,14 @@ export function PairEnvironmentSheet(props: {
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
+  // One guarded exit for the Android header and the Duo header: claim the mount
+  // synchronously so Find, Scan and a second press see it before the next render.
+  const requestClose = () => {
+    if (!mountedRef.current || busyRef.current) return;
+    busyRef.current = true;
+    setClosing(true);
+  };
+
   return (
     <Sheet
       title={gt`Add Mac`}
@@ -524,11 +532,8 @@ export function PairEnvironmentSheet(props: {
         queue.drop(() => true);
         props.onClose();
       }}
-      onAndroidCloseRequest={() => {
-        if (!mountedRef.current || busyRef.current) return;
-        busyRef.current = true;
-        setClosing(true);
-      }}
+      onAndroidCloseRequest={requestClose}
+      onDuoHeaderCloseRequest={requestClose}
       closing={closing}
       dismissDisabled={scanning}
     >

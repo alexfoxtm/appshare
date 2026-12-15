@@ -10,31 +10,49 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 const env = vi.hoisted(() => ({
   duo: true,
   right: 0,
-  pairingOpened: 0,
+  pairingMounted: 0,
+  pairingMounts: 0,
+  pairingClose: null as null | (() => void),
+  searchInput: null as null | { value?: string; onChangeText?: (text: string) => void },
   homePairing: true,
   scanPairing: true,
 }));
 
-vi.mock("react-native", () => ({
-  Platform: { OS: "ios", isPad: false },
-  View: ({ children, style }: { children?: ReactNode; style?: object }) => (
-    <div style={style}>{children}</div>
-  ),
-  TextInput: () => <input />,
-  Pressable: ({
-    children,
-    accessibilityLabel,
-    onPress,
-  }: {
-    children?: ReactNode;
-    accessibilityLabel?: string;
-    onPress?: () => void;
-  }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
-      {children}
-    </button>
-  ),
-}));
+vi.mock("react-native", async () => {
+  const React = await import("react");
+  return {
+    Platform: { OS: "ios", isPad: false },
+    View: ({ children, style }: { children?: ReactNode; style?: object }) => (
+      <div style={style}>{children}</div>
+    ),
+    TextInput: React.forwardRef(function FakeTextInput(
+      props: { value?: string; onChangeText?: (text: string) => void },
+      ref: React.Ref<HTMLInputElement>,
+    ) {
+      env.searchInput = props;
+      return (
+        <input
+          ref={ref}
+          value={props.value}
+          onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+        />
+      );
+    }),
+    Pressable: ({
+      children,
+      accessibilityLabel,
+      onPress,
+    }: {
+      children?: ReactNode;
+      accessibilityLabel?: string;
+      onPress?: () => void;
+    }) => (
+      <button aria-label={accessibilityLabel} onClick={onPress}>
+        {children}
+      </button>
+    ),
+  };
+});
 vi.mock("react-native-svg", () => ({
   default: () => <svg />,
   Circle: () => null,
@@ -98,9 +116,17 @@ vi.mock("./ConnectionScrollView", () => ({
   ConnectionScrollView: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
 }));
 vi.mock("./ConnectionsDuoRail", () => ({
-  ConnectionsDuoRail: ({ onAddMac }: { onAddMac: (() => void) | null }) => (
-    <nav data-testid="connections-duo-rail">
-      {onAddMac ? <button aria-label="Add Mac" onClick={onAddMac} /> : null}
+  ConnectionsDuoRail: (props: {
+    onAddMac: (() => void) | null;
+    searchOpen: boolean;
+    onToggleSearch: () => void;
+  }) => (
+    <nav data-testid="connections-duo-rail" data-search-open={String(props.searchOpen)}>
+      {props.onAddMac ? <button aria-label="Add Mac" onClick={props.onAddMac} /> : null}
+      <button
+        aria-label={props.searchOpen ? "Clear search" : "Search"}
+        onClick={props.onToggleSearch}
+      />
     </nav>
   ),
 }));
@@ -108,14 +134,24 @@ vi.mock("./DeviceNavigation", () => ({ ConnectionsTabBar: () => <nav data-tabbar
 vi.mock("./LocalEnvironmentList", () => ({ LocalEnvironmentList: () => null }));
 vi.mock("./LinkedEnvironmentsSection", () => ({ LinkedEnvironmentsSection: () => null }));
 vi.mock("./LinkSeveralEnvironments", () => ({ LinkSeveralEnvironmentsAction: () => null }));
-vi.mock("./PairEnvironmentSheet", () => ({
-  canScanPairingCode: () => env.scanPairing,
-  PairEnvironmentSheet: () => {
-    env.pairingOpened++;
-    return <aside data-sheet="pairing" />;
-  },
-  PairingUnavailable: () => null,
-}));
+vi.mock("./PairEnvironmentSheet", async () => {
+  const React = await import("react");
+  return {
+    canScanPairingCode: () => env.scanPairing,
+    PairEnvironmentSheet: ({ onClose }: { onClose: () => void }) => {
+      env.pairingClose = onClose;
+      React.useEffect(() => {
+        env.pairingMounted += 1;
+        env.pairingMounts += 1;
+        return () => {
+          env.pairingMounted -= 1;
+        };
+      }, []);
+      return <aside data-sheet="pairing" />;
+    },
+    PairingUnavailable: () => null,
+  };
+});
 vi.mock("./SavedMacMirrorSection", () => ({
   // An empty saved-Mac list shows its empty action.
   SavedMacMirrorSection: ({ emptyAction }: { emptyAction?: ReactNode }) => (
@@ -139,7 +175,10 @@ const route = { key: "Connections", name: "Connections", params: undefined } as 
 afterEach(() => {
   env.duo = true;
   env.right = 0;
-  env.pairingOpened = 0;
+  env.pairingMounted = 0;
+  env.pairingMounts = 0;
+  env.pairingClose = null;
+  env.searchInput = null;
   env.homePairing = true;
   env.scanPairing = true;
   vi.unstubAllGlobals();
@@ -148,9 +187,17 @@ afterEach(() => {
 async function render() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
+  document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => root.render(<ConnectionsRouteScreen route={route} />));
-  return { container, dispose: () => act(async () => root.unmount()) };
+  return {
+    container,
+    dispose: () =>
+      act(async () => {
+        root.unmount();
+        container.remove();
+      }),
+  };
 }
 
 test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Mac to the rail", async () => {
@@ -161,8 +208,53 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     expect(addMac[0]!.closest('[data-testid="connections-duo-rail"]')).not.toBeNull();
     const empty = ui.container.querySelector('[data-testid="saved-macs"]')!;
     expect(empty.textContent).toContain("Pair Device");
+    const rail = ui.container.querySelector<HTMLElement>('[data-testid="connections-duo-rail"]')!;
+
+    // Repeated plus while the sheet is up keeps one host, not one per render.
     await act(async () => (addMac[0] as HTMLButtonElement).click());
     expect(ui.container.querySelector('[data-sheet="pairing"]')).not.toBeNull();
+    expect(env.pairingMounted).toBe(1);
+    await act(async () =>
+      (ui.container.querySelector('button[aria-label="Add Mac"]') as HTMLButtonElement).click(),
+    );
+    expect(env.pairingMounted).toBe(1);
+    expect(env.pairingMounts).toBe(1);
+
+    // Dismissal retires the host before anything can reopen it.
+    await act(async () => env.pairingClose!());
+    expect(env.pairingMounted).toBe(0);
+    expect(ui.container.querySelector('[data-sheet="pairing"]')).toBeNull();
+
+    // Search keeps its field and query under the sheet, while the dimmed rail
+    // shows its idle magnifier instead of Clear search.
+    await act(async () =>
+      rail.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.click(),
+    );
+    expect(rail.dataset.searchOpen).toBe("true");
+    await act(async () => env.searchInput!.onChangeText!("Mac Studio"));
+    const input = ui.container.querySelector("input")!;
+    expect(input.value).toBe("Mac Studio");
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await act(async () =>
+      (ui.container.querySelector('button[aria-label="Add Mac"]') as HTMLButtonElement).click(),
+    );
+    expect(rail.dataset.searchOpen).toBe("false");
+    expect(document.activeElement).not.toBe(input);
+    // Still mounted with its query: no autofocus when the sheet goes away.
+    expect(ui.container.querySelector("input")).toBe(input);
+    expect(input.value).toBe("Mac Studio");
+
+    // Dismissal restores the search control; the next open is a fresh mount.
+    await act(async () => env.pairingClose!());
+    expect(env.pairingMounted).toBe(0);
+    expect(rail.dataset.searchOpen).toBe("true");
+    expect(ui.container.querySelector("input")).toBe(input);
+    await act(async () =>
+      (ui.container.querySelector('button[aria-label="Add Mac"]') as HTMLButtonElement).click(),
+    );
+    expect(env.pairingMounted).toBe(1);
+    expect(env.pairingMounts).toBe(3);
   } finally {
     await ui.dispose();
   }

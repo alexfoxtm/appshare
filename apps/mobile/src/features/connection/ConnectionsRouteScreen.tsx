@@ -4,7 +4,7 @@ import { useIsFocused, useNavigation, type RouteProp } from "@react-navigation/n
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { Platform, Pressable, TextInput, View } from "react-native";
+import { Platform, Pressable, TextInput, type TextInputInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
@@ -97,6 +97,7 @@ export function ConnectionsRouteScreen({
   const railInset = useDuoEdgeRailInset();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const searchInput = useRef<TextInputInstance>(null);
   const pinIntent = useRef<PinIntent | null>(null);
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
@@ -138,15 +139,20 @@ export function ConnectionsRouteScreen({
   const local = home.isHomePairingAvailable();
   const offerPairing = local || canScanPairingCode();
   const openPairing = () => {
-    if (navigation.isFocused() && offerPairing) setPairingOpen(true);
+    if (!navigation.isFocused() || !offerPairing) return;
+    // The sheet owns the foreground: keep the query, give up the keyboard.
+    if (duoRail && searchOpen) searchInput.current?.blur();
+    setPairingOpen(true);
   };
   // The root compose button asks this route to open pairing. Consume the
   // request once focused so returning to the tab never reopens the sheet.
   useEffect(() => {
     if (route.params?.compose === undefined || !focused) return;
     navigation.setParams({ compose: undefined });
-    if (offerPairing) setPairingOpen(true);
-  }, [route.params?.compose, focused, offerPairing, navigation]);
+    if (!offerPairing) return;
+    if (duoRail && searchOpen) searchInput.current?.blur();
+    setPairingOpen(true);
+  }, [route.params?.compose, focused, offerPairing, navigation, duoRail, searchOpen]);
   const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
   // Invalidate pending saves at the event, even if React batches a collapse and reopen.
   const editorRevision = useRef(0);
@@ -307,6 +313,7 @@ export function ConnectionsRouteScreen({
         {searchOpen ? (
           <View style={{ marginTop: 2, marginBottom: 6 }}>
             <TextInput
+              ref={searchInput}
               accessibilityLabel={gt`Search by name`}
               autoFocus
               keyboardAppearance={dark ? "dark" : "light"}
@@ -482,7 +489,7 @@ export function ConnectionsRouteScreen({
           onBack={canGoBack ? () => navigation.goBack() : null}
           tab={tab}
           onChangeTab={selectTab}
-          searchOpen={searchOpen}
+          searchOpen={searchOpen && !pairingOpen}
           onToggleSearch={toggleSearch}
           layout={layout}
           onToggleLayout={() => toggleLayout()}

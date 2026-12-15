@@ -36,9 +36,10 @@ export function Sheet(props: SheetProps) {
     if (!props.dismissDisabled) setIsOpen(false);
   };
 
-  // On the Duo, Close moves from the header to the sheet's own edge rail.
+  // On the Duo, Close moves to the sheet's edge rail unless the caller opts into the header action.
   const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
   const railInset = useDuoEdgeRailInset();
+  const showSheetRail = duoRail && !props.onDuoHeaderCloseRequest;
   const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
   return (
@@ -47,7 +48,8 @@ export function Sheet(props: SheetProps) {
       detents={formSheetDetents(initialDetent, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
-      // The header keeps the title on top; on the Duo, Close is on the sheet's edge rail.
+      // The header keeps the title on top; on the Duo, Close is on the sheet's edge rail
+      // unless the caller opts into the header action.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
       onDismiss={props.onClose}
@@ -82,7 +84,7 @@ export function Sheet(props: SheetProps) {
               scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
               className="flex-1 bg-sheet"
             >
-              {duoRail ? (
+              {showSheetRail ? (
                 <View collapsable={false} style={{ flex: 1, marginRight: railInset }}>
                   {content}
                 </View>
@@ -100,7 +102,7 @@ export function Sheet(props: SheetProps) {
                 titleFontWeight="800"
                 translucent
                 headerRightBarButtonItems={
-                  duoRail
+                  showSheetRail
                     ? []
                     : [
                         {
@@ -108,8 +110,8 @@ export function Sheet(props: SheetProps) {
                           icon: { name: "xmark", type: "sfSymbol" },
                           accessibilityLabel: gt`Close ${{ title: props.title }}`,
                           identifier: `app-sheet-close-${screenId}`,
-                          disabled: props.dismissDisabled,
-                          onPress: close,
+                          disabled: props.dismissDisabled || (duoRail && !open),
+                          onPress: duoRail ? (props.onDuoHeaderCloseRequest ?? close) : close,
                         },
                       ]
                 }
@@ -118,7 +120,7 @@ export function Sheet(props: SheetProps) {
           </ScreenStack>
         )}
         {/* Outside the ScreenStack, which holds screens only. */}
-        {duoRail ? (
+        {showSheetRail ? (
           <DuoEdgeRail testID="sheet-duo-rail" topPadding={DUO_RAIL_SHEET_TOP_CLEARANCE}>
             <DuoEdgeRailButton
               label={gt`Close ${{ title: props.title }}`}

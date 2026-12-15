@@ -39,6 +39,10 @@ const harness = vi.hoisted(() => ({
   pending: undefined as Promise<unknown> | undefined,
   respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
   sheetDismissDisabled: [] as Array<boolean | undefined>,
+  right: 0,
+  formSheet: null as null | { onDismiss?: () => void; onNativeDismiss?: () => void },
+  focused: true,
+  blurListeners: [] as Array<() => void>,
 }));
 
 vi.hoisted(() => {
@@ -98,7 +102,16 @@ vi.mock("expo", async () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { isFocused: () => true, addListener: () => () => {} };
+  const navigation = {
+    isFocused: () => harness.focused,
+    addListener: (event: string, listener: () => void) => {
+      if (event === "blur") harness.blurListeners.push(listener);
+      return () => {
+        const index = harness.blurListeners.indexOf(listener);
+        if (index >= 0) harness.blurListeners.splice(index, 1);
+      };
+    },
+  };
   return { useNavigation: () => navigation };
 });
 
@@ -144,8 +157,16 @@ vi.mock("react-native", async () => {
         {children}
       </button>
     ),
-    View: (props: { readonly children?: ReactNode; readonly accessibilityLabel?: string }) =>
-      React.createElement("div", { "aria-label": props.accessibilityLabel }, props.children),
+    View: (props: {
+      readonly children?: ReactNode;
+      readonly accessibilityLabel?: string;
+      readonly style?: object;
+    }) =>
+      React.createElement(
+        "div",
+        { "aria-label": props.accessibilityLabel, style: props.style },
+        props.children,
+      ),
     ScrollView: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
@@ -179,13 +200,15 @@ vi.mock("../../components/ui/Button", async () => {
 });
 
 vi.mock("./ConnectionScrollView", () => ({
-  ConnectionScrollView: ({ children }: { readonly children: ReactNode }) => <div>{children}</div>,
+  ConnectionScrollView: ({ children }: { readonly children: ReactNode }) => (
+    <div data-scroll>{children}</div>
+  ),
 }));
 
 vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: "div",
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: harness.right }),
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
@@ -210,12 +233,41 @@ vi.mock("../../components/ui/GlassSurface", async () => {
 });
 vi.mock("../../native/ThemedScreenStack", () => ({
   NativeScreen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  NativeHeader: () => <div data-native-header />,
+  NativeHeader: (props: {
+    title?: string;
+    headerRightBarButtonItems?: ReadonlyArray<{
+      accessibilityLabel?: string;
+      identifier?: string;
+      disabled?: boolean;
+      onPress?: () => void;
+    }>;
+  }) => (
+    <div data-native-header data-title={props.title}>
+      {(props.headerRightBarButtonItems ?? []).map((item) => (
+        <button
+          key={item.identifier ?? item.accessibilityLabel}
+          aria-label={item.accessibilityLabel}
+          data-identifier={item.identifier}
+          disabled={item.disabled}
+          onClick={item.onPress}
+        >
+          {item.accessibilityLabel}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 
 vi.mock("react-native-screens", () => ({
-  FormSheet: (props: { children: ReactNode; isOpen: boolean; preventNativeDismiss?: boolean }) => {
+  FormSheet: (props: {
+    children: ReactNode;
+    isOpen: boolean;
+    preventNativeDismiss?: boolean;
+    onDismiss?: () => void;
+    onNativeDismiss?: () => void;
+  }) => {
     harness.sheetDismissDisabled.push(props.preventNativeDismiss);
+    harness.formSheet = { onDismiss: props.onDismiss, onNativeDismiss: props.onNativeDismiss };
     return <div data-open={props.isOpen}>{props.children}</div>;
   },
   ScreenStack: ({ children }: { children: ReactNode }) => <div data-stack>{children}</div>,
@@ -309,6 +361,10 @@ afterEach(() => {
   harness.pending = undefined;
   harness.respond = undefined;
   harness.sheetDismissDisabled.length = 0;
+  harness.right = 0;
+  harness.formSheet = null;
+  harness.focused = true;
+  harness.blurListeners.length = 0;
 });
 
 it("has no text ingress and shows neutral unavailable copy when the capability is absent", async () => {
@@ -317,7 +373,7 @@ it("has no text ingress and shows neutral unavailable copy when the capability i
   expect(sheet.container.querySelector("input, textarea")).toBeNull();
   expect(
     Array.from(sheet.container.querySelectorAll("button"), (button) => button.textContent),
-  ).toEqual(harness.platform === "android" ? ["Close"] : []);
+  ).toEqual(harness.platform === "android" ? ["Close"] : ["Close Add Mac"]);
   expect(sheet.text()).toContain("Pairing isn't available in this build.");
   expect(sheet.text()).not.toContain("Scan");
   if (harness.platform === "android") {
@@ -328,25 +384,57 @@ it("has no text ingress and shows neutral unavailable copy when the capability i
   }
 });
 
-it("on the Duo the pairing sheet's one Close sits on the flush edge rail", async () => {
+it("on the Duo the pairing sheet has one native header Close and no sheet rail", async () => {
   if (harness.platform === "android") return;
   harness.hinge = true;
-  using sheet = setup();
-  const rail = sheet.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]');
-  expect(rail).not.toBeNull();
-  // The rail is the flush right column: no margin, square, 8 pt from the top
-  // (less the 1 pt border GlassSurface draws inside it).
-  expect(rail!.style.top).toBe("0px");
-  expect(rail!.style.right).toBe("0px");
-  expect(rail!.style.bottom).toBe("0px");
-  expect(rail!.style.width).toBe("56px");
-  expect(rail!.style.borderRadius).toBe("0px");
-  expect(rail!.style.paddingTop).toBe("7px");
-  // One Close: the header no longer draws a second one.
+  harness.right = 47;
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  let closed = 0;
+  using sheet = setup(() => {
+    closed += 1;
+  });
+  // One native host, one Close, and no second full-height glass column.
+  expect(sheet.container.querySelectorAll("[data-open]")).toHaveLength(1);
+  expect(sheet.container.querySelector('[data-testid="sheet-duo-rail"]')).toBeNull();
+  const closes = [
+    ...sheet.container.querySelectorAll<HTMLButtonElement>(
+      '[data-native-header] button[aria-label="Close Add Mac"]',
+    ),
+  ];
+  expect(closes).toHaveLength(1);
+  expect(closes[0]!.dataset.identifier).toMatch(/^app-sheet-close-/);
+  // A 47 pt window inset reserves nothing in the floating sheet's body.
+  const scroll = sheet.container.querySelector("[data-scroll]")!;
+  expect((scroll.parentElement as HTMLElement).style.marginRight).toBe("");
+
+  await act(async () => closes[0]!.click());
+  // The request owns the dismissal synchronously: the action is spent and the
+  // sheet is already closing while the native completion is held.
   expect(
-    [...rail!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
-  ).toEqual(["Close Add Mac"]);
-  expect(sheet.container.querySelectorAll('[aria-label="Close Add Mac"]')).toHaveLength(1);
+    sheet.container.querySelector<HTMLButtonElement>(
+      '[data-native-header] button[aria-label="Close Add Mac"]',
+    )!.disabled,
+  ).toBe(true);
+  expect(sheet.container.querySelector('[data-open="false"]')).not.toBeNull();
+  expect(sheet.container.querySelector('[data-open="true"]')).toBeNull();
+
+  // Find and Scan cannot start behind the held dismissal, even through their
+  // raw handlers rather than the disabled buttons.
+  const rawClick = (target: HTMLElement) => {
+    const key = Object.keys(target).find((candidate) => candidate.startsWith("__reactProps$"));
+    return (target as unknown as Record<string, { onClick?: () => void }>)[key!]?.onClick;
+  };
+  await act(async () => rawClick(sheet.button("Find nearby Macs")!)!());
+  await act(async () => rawClick(sheet.button("Scan AppShare Network QR")!)!());
+  expect(harness.present).not.toHaveBeenCalled();
+  expect(harness.scanCalls).toHaveLength(0);
+
+  // Deliver the native completion through both callbacks: the parent hears once.
+  await act(async () => harness.formSheet?.onNativeDismiss?.());
+  await act(async () => harness.formSheet?.onDismiss?.());
+  expect(closed).toBe(1);
 });
 
 it("starts only the native local chooser on Find and retires its exact request on dismissal", async () => {
@@ -424,7 +512,10 @@ networkTest("keeps nearby discovery inside the Add Mac flow as unverified inform
   expect(sheet.text()).toContain("Nearby names are unverified");
   // Discovery adds no second pairing route: the existing controls still own pairing.
   expect(
-    Array.from(sheet.container.querySelectorAll("button"), (button) => button.textContent),
+    Array.from(
+      sheet.container.querySelectorAll("[data-scroll] button"),
+      (button) => button.textContent,
+    ),
   ).toEqual(["Find nearby Macs"]);
 });
 
@@ -559,6 +650,33 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
   });
   expect(closedB).toBe(1);
   b[Symbol.dispose]();
+});
+
+it("blur and refocus cannot revive a held presentation", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  let settle!: (value: unknown) => void;
+  harness.present.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  let closed = 0;
+  using sheet = setup(() => {
+    closed += 1;
+  });
+  await sheet.press("Find nearby Macs");
+  expect(harness.present).toHaveBeenCalledOnce();
+  // The route leaves and comes back while the native chooser is still held.
+  await act(async () => {
+    for (const listener of harness.blurListeners.slice()) listener();
+  });
+  harness.focused = true;
+  expect(harness.cancel).toHaveBeenCalledOnce();
+  // The held reply lands on the retired presentation, not on the refocused one.
+  await act(async () => settle({ status: "saved", macId: "0123456789ABCDEF" }));
+  expect(sheet.onSaved).not.toHaveBeenCalled();
+  expect(closed).toBe(0);
 });
 
 networkTest("stays silent on an interrupt and generic on a defect", async () => {
