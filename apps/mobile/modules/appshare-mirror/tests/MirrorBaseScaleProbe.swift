@@ -48,9 +48,10 @@ private struct MirrorBaseScaleProbe {
     theViewFloorsCommandsAndResizesAtTheBase()
     theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares()
     theViewReportsTheModeNotAnEqualityOfNumbers()
+    theViewDrawsFillThroughTheCoverRule()
     print(
       "PASS mirror base scale: Fill floors at cover, Fit crossing keeps Fit, "
-        + "factor settle, re-derive, degenerate")
+        + "factor settle, re-derive, degenerate, cover rect")
   }
 
   // MARK: - Expectations
@@ -298,5 +299,23 @@ private struct MirrorBaseScaleProbe {
     expect(
       viewport.contains("\"isCover\": base == MirrorBaseScale.fill"),
       "isCover must read the base: a Fit pinch past the cover still reads Fit")
+  }
+
+  /// Fill draws through the cover rule and the surface follows the pane: a
+  /// Fill rect is never applied to a stale, differently sized drawing area.
+  private static func theViewDrawsFillThroughTheCoverRule() {
+    let view = source("ios/AppShareMirrorView.swift")
+    expect(
+      memberBody(view, "private func pictureDrawing(")
+        .contains("cover: base == MirrorBaseScale.fill"),
+      "pictureDrawing must hold a Fill rect to the pane (aspect-fill)")
+    expect(
+      memberBody(view, "func syncLivePictureGeometry()").contains("liveSurface.frame = bounds"),
+      "the surface must follow the pane exactly, or the rect lands in a stale surface")
+    let surface = source("ios/MirrorPictureSurface.swift")
+    expect(
+      memberBody(surface, "override func layoutSubviews()")
+        .contains("intendedHost?.syncLivePictureGeometry()"),
+      "the surface must re-derive the picture rect after its own bounds change")
   }
 }

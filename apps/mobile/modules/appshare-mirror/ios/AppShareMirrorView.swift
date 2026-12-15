@@ -368,21 +368,24 @@ final class AppShareMirrorView: ExpoView {
       ? MirrorGeometry.Point.zero
       : MirrorGeometry.clampPan(
         pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: clamped))
-    let width = fitted.width * clamped
-    let height = fitted.height * clamped
-    let rect = MirrorGeometry.Rect(
-      x: (pane.width - width) / 2 + settledPan.x,
-      y: (pane.height - height) / 2 + settledPan.y,
-      width: width, height: height)
+    // Fill is aspect-fill by construction: the rectangle is held to the pane
+    // on both axes even if a stale pane was carried in. Fit keeps its bars.
+    let rect = MirrorGeometry.pictureRect(
+      pane: pane, fitted: fitted, zoom: clamped, pan: settledPan,
+      cover: base == MirrorBaseScale.fill)
     return (cover, ceiling, clamped, fitted, settledPan, rect)
   }
 
   func syncLivePictureGeometry() {
     guard let liveSurface, liveSurface.isIntendedHost(self) else { return }
+    // The surface is this view's drawing area: it follows the pane exactly,
+    // so a picture rect is never applied to a surface of another size (which
+    // would leave the uncovered bands at the right and bottom).
+    if liveSurface.frame != bounds { liveSurface.frame = bounds }
     let rect = picture.flatMap {
       MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
     }
-    liveSurface.applyPictureRect(rect ?? .zero)
+    liveSurface.applyPictureRect(rect ?? .zero, covering: base == MirrorBaseScale.fill)
   }
 
   /// The native matrix alone: the picture follows the fingers with no JS roundtrip.

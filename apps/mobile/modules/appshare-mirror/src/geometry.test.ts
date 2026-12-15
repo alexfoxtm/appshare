@@ -13,6 +13,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   buildViewport,
   clampToFrame,
+  coveringRect,
   coverZoomFor,
   emptyViewport,
   fittedSize,
@@ -24,6 +25,7 @@ import {
   panePointToFrameFraction,
   panePointToPicturePixel,
   panLimits,
+  pictureRect,
   settleZoom,
   visibleFraction,
 } from "./geometry.ts";
@@ -560,5 +562,69 @@ describe("behaviour checks (pure)", () => {
     const doubled = viewportOf(applyZoomBy(state, 2));
     expect(doubled.zoom).toBe(2);
     expect(doubled.pan.y).toBe(0);
+  });
+
+  test("Fill covers the viewport on both axes and is centred", () => {
+    // Pane shapes on both sides of each picture's, so each axis is the cover
+    // axis once: a portrait phone pane with a wide Mac screen, the same pane
+    // with a tall window, a landscape pane, and the Duo's wide picture slot.
+    const cases: Array<{ pane: Size; picture: Size }> = [
+      { pane: { width: 393, height: 852 }, picture: { width: 1512, height: 982 } },
+      { pane: { width: 393, height: 852 }, picture: { width: 600, height: 1300 } },
+      { pane: { width: 852, height: 393 }, picture: { width: 1512, height: 982 } },
+      { pane: { width: 832, height: 1250 }, picture: { width: 1440, height: 900 } },
+    ];
+    for (const { pane: slot, picture: frame } of cases) {
+      const filled = applyFill(applyFirstFrame(initialMirrorViewState(slot), frame, "screen"));
+      const view = viewportOf(filled);
+      const rect = pictureRect({
+        pane: slot,
+        fitted: view.fitted,
+        zoom: view.zoom,
+        pan: view.pan,
+      });
+      // Aspect-fill: no band on either axis.
+      expect(rect.width).toBeGreaterThanOrEqual(slot.width - 1e-9);
+      expect(rect.height).toBeGreaterThanOrEqual(slot.height - 1e-9);
+      // Centred: the overflow is equal on both sides of each axis.
+      expect(rect.x).toBeCloseTo(-(rect.x + rect.width - slot.width), 9);
+      expect(rect.y).toBeCloseTo(-(rect.y + rect.height - slot.height), 9);
+      // One scale for both axes: the picture keeps its shape, never stretches.
+      expect(rect.width / rect.height).toBeCloseTo(frame.width / frame.height, 9);
+    }
+  });
+
+  test("a Fill rect computed for a stale pane is grown to cover the real one", () => {
+    // The native side can apply a rect computed for an earlier pane (a fold,
+    // a rotation or a keyboard change between the event and the layout).
+    // Fill must never show that stale letterbox: coveringRect grows it about
+    // its centre, keeping its shape.
+    const stalePane: Size = { width: 393, height: 400 };
+    const frame: Size = { width: 1512, height: 982 };
+    const stale = pictureRect({
+      pane: stalePane,
+      fitted: fittedSize(stalePane, frame),
+      zoom: coverZoomFor(stalePane, frame),
+      pan: { x: 0, y: 0 },
+    });
+    const real: Size = { width: 393, height: 852 };
+    const covered = coveringRect(stale, real);
+    expect(covered.width).toBeGreaterThanOrEqual(real.width - 1e-9);
+    expect(covered.height).toBeGreaterThanOrEqual(real.height - 1e-9);
+    expect(covered.x).toBeCloseTo(-(covered.x + covered.width - real.width), 9);
+    expect(covered.y).toBeCloseTo(-(covered.y + covered.height - real.height), 9);
+    expect(covered.width / covered.height).toBeCloseTo(stale.width / stale.height, 9);
+    // Already covering: returned exactly, pan included.
+    const panned = { x: 10, y: -20, width: real.width + 40, height: real.height + 40 };
+    expect(coveringRect(panned, real)).toEqual(panned);
+    // A Fit rect is centred, not covering, and is never grown.
+    expect(
+      pictureRect({
+        pane: real,
+        fitted: { width: 393, height: 255 },
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+      }),
+    ).toEqual({ x: 0, y: (852 - 255) / 2, width: 393, height: 255 });
   });
 });

@@ -89,6 +89,12 @@ export function MirrorOverflowMenu(props: {
     ? qualitySummary(props.quality.settings)?.current
     : undefined;
   const spacesRow = props.spaces?.row ?? null;
+  // A Scaling pick is the menu's whole errand: apply it and close, so a
+  // submenu never outlives the picture or the error it was opened over.
+  const pickScaling = (mode: "fit" | "fill") => {
+    props.scaling.onSelect(mode);
+    props.onClose();
+  };
 
   return (
     <MirrorMenuPanel
@@ -201,17 +207,24 @@ export function MirrorOverflowMenu(props: {
             title={props.scaling.fitLabel}
             checked={props.scaling.mode === "fit"}
             disabled={!props.scaling.enabled}
-            onPress={() => props.scaling.onSelect("fit")}
+            onPress={() => pickScaling("fit")}
           />
           <MirrorMenuRow
             icon="arrow.up.left.and.arrow.down.right"
             title={gt`Fill screen`}
             checked={props.scaling.mode === "fill"}
             disabled={!props.scaling.enabled || props.scaling.fillDisabled}
-            onPress={() => props.scaling.onSelect("fill")}
+            onPress={() => pickScaling("fill")}
           />
           {props.scaling.onReset ? (
-            <MirrorMenuRow icon="minus" title={gt`Reset zoom`} onPress={props.scaling.onReset} />
+            <MirrorMenuRow
+              icon="minus"
+              title={gt`Reset zoom`}
+              onPress={() => {
+                props.scaling.onReset?.();
+                props.onClose();
+              }}
+            />
           ) : null}
         </>
       ) : null}

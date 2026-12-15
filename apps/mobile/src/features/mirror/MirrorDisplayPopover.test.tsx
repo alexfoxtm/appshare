@@ -2093,9 +2093,15 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   );
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("false");
-  // The switch is the way to change it.
+  // The switch is the way to change it. A pick is the menu's whole errand:
+  // it applies and the menu closes.
   native.fill.mockResolvedValue({ ...wide, zoom: 1.169, isCover: true });
   await ui.press("Fill screen");
+  expect(native.fill).toHaveBeenCalledOnce();
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  // Reopened, the same menu paints the one selected mode.
+  await ui.press("More options");
+  await ui.press("Scaling");
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
@@ -2243,18 +2249,40 @@ it("runs Fit and Fill from the Scaling menu on the mounted picture", async () =>
   native.fit.mockResolvedValue(fitted);
   await ui.press("More options");
   await ui.press("Scaling");
-  // Already whole: Fit is selected and repeats no native command.
+  // Already whole: Fit is selected and repeats no native command; the pick
+  // still closes the menu.
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   await ui.press("Fit screen");
   expect(native.fit).not.toHaveBeenCalled();
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  // Fill from the reopened menu: one native command, then it closes again.
   native.fill.mockResolvedValue({ ...viewport, zoom: 2, isFit: false, isCover: true });
+  await ui.press("More options");
+  await ui.press("Scaling");
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  // The switch reads the new base when the menu is opened again.
+  await ui.press("More options");
+  await ui.press("Scaling");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
   native.fit.mockResolvedValue(fitted);
   await ui.press("Fit screen");
   expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
-  expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("closes an open menu when the connection retires the picture", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await showPicture(ui, viewport);
+  await ui.press("More options");
+  await ui.press("Scaling");
+  expect(ui.menu()).not.toBeNull();
+  // The link drops while the Scaling submenu is open: the picture is gone,
+  // so the menu goes with it instead of sitting over the error panel.
+  await ui.closeConnection("networkLost");
+  expect(ui.menu()).toBeNull();
+  expect(ui.container.textContent).not.toContain("Fill screen");
 });
 
 it("bounds the overflow menu above the IME and its key strip", async () => {

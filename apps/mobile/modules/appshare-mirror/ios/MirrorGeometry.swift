@@ -99,6 +99,40 @@ enum MirrorGeometry {
     return min(max(zoom, minZoom), maxZoom)
   }
 
+  /// The drawn picture rectangle in pane coordinates (§5.1): the fitted
+  /// picture at `zoom`, centred, moved by `pan`.
+  static func pictureRect(pane: Size, fitted: Size, zoom: Double, pan: Point) -> Rect {
+    let width = fitted.width * zoom
+    let height = fitted.height * zoom
+    return Rect(
+      x: (pane.width - width) / 2 + pan.x,
+      y: (pane.height - height) / 2 + pan.y,
+      width: width, height: height)
+  }
+
+  /// The same rectangle grown about its centre, keeping its shape, until it
+  /// covers `pane` on both axes. Fill draws through this: a pane that changed
+  /// under a stored zoom can never leave a band on one side. A rectangle that
+  /// already covers the pane (a pan included) is returned exactly.
+  static func coveringRect(_ rect: Rect, in pane: Size) -> Rect {
+    guard rect.width > 0, rect.height > 0, pane.width > 0, pane.height > 0 else { return rect }
+    let grow = max(1, pane.width / rect.width, pane.height / rect.height)
+    guard grow.isFinite, grow > 1 else { return rect }
+    let width = rect.width * grow
+    let height = rect.height * grow
+    return Rect(
+      x: (pane.width - width) / 2, y: (pane.height - height) / 2,
+      width: width, height: height)
+  }
+
+  /// The drawn rectangle for a base: Fill is held to the pane, Fit is not.
+  static func pictureRect(
+    pane: Size, fitted: Size, zoom: Double, pan: Point, cover: Bool
+  ) -> Rect {
+    let rect = pictureRect(pane: pane, fitted: fitted, zoom: zoom, pan: pan)
+    return cover ? coveringRect(rect, in: pane) : rect
+  }
+
   /// One pinch step (§5.4): `from` → `to` with the spacing changing by
   /// `factor`. The point under the fingers stays under them; the result is
   /// held to `1...maxZoom` and to the pan limits.
