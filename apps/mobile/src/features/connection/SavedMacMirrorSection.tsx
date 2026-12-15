@@ -13,6 +13,7 @@ import {
   AccessibilityInfo,
   Animated,
   AppState,
+  Platform,
   Pressable,
   View,
   type LayoutChangeEvent,
@@ -25,6 +26,7 @@ import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/inde
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { confirm } from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
 import {
   home,
   readLocalNetworkAccess,
@@ -52,6 +54,7 @@ const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
 const GRID_GAP = 20;
 const NO_FAVORITES: ReadonlySet<string> = new Set();
+const GRID_CARD_BACKGROUND = "#0A0206";
 
 type SavedMacsPalette = {
   readonly background: string;
@@ -99,59 +102,53 @@ function useReduceMotion() {
   return reduceMotion;
 }
 
-/** One button per way into a Mac, so no tab hides an action. */
-function SavedMacActions(props: {
+/**
+ * The card's quiet second way in. Tapping the card opens what its tab says
+ * (Mirror, or a window on the Windows tab); this one small button holds the
+ * other way plus Terminal, so the card carries no row of buttons.
+ */
+function SavedMacMoreMenu(props: {
   readonly label: string;
-  readonly onCard: boolean;
-  readonly palette: SavedMacsPalette;
+  readonly tab: SavedMacsTab;
+  readonly tint: string;
   readonly onViewScreen: () => void;
   readonly onViewWindow: () => void;
   readonly onOpenTerminal: (() => void) | null;
 }) {
   const gt = useGT();
   const actions = [
-    {
-      icon: "desktopcomputer" as const,
-      title: gt`Mirror`,
-      name: gt`Start screen mirror`,
-      run: props.onViewScreen,
-    },
-    {
-      icon: "macwindow" as const,
-      title: gt`Window`,
-      name: gt`Choose a window`,
-      run: props.onViewWindow,
-    },
-    props.onOpenTerminal
+    props.tab === "windows"
       ? {
-          icon: "terminal" as const,
-          title: gt`Terminal`,
-          name: gt`Open Terminal`,
-          run: props.onOpenTerminal,
+          id: "screen",
+          title: gt`Mirror whole screen`,
+          image: "desktopcomputer",
+          run: props.onViewScreen,
         }
+      : { id: "window", title: gt`Choose a window`, image: "macwindow", run: props.onViewWindow },
+    props.onOpenTerminal
+      ? { id: "terminal", title: gt`Open Terminal`, image: "terminal", run: props.onOpenTerminal }
       : null,
   ].filter((action) => action !== null);
-  const tint = props.onCard ? "#ffffff" : props.palette.foreground;
   return (
-    <View style={{ flexDirection: "row", gap: 6 }}>
-      {actions.map((action) => (
-        <Pressable
-          key={action.icon}
-          accessibilityLabel={action.name + " · " + props.label}
-          accessibilityRole="button"
-          onPress={action.run}
-          className={[
-            "min-h-[40px] flex-1 flex-row items-center justify-center gap-1.5 rounded-full px-2 active:opacity-70 android:min-h-[48px]",
-            props.onCard ? "bg-white/15" : "bg-subtle",
-          ].join(" ")}
-        >
-          <SymbolView name={action.icon} size={16} tintColor={tint} />
-          <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: "600", color: tint }}>
-            {action.title}
-          </Text>
-        </Pressable>
-      ))}
-    </View>
+    <Menu
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={gt`More ways to open` + " · " + props.label}
+      // SF Symbols name the iOS menu icons; Android's menu takes no symbol names.
+      actions={actions.map(({ id, title, image }) =>
+        Platform.OS === "ios" ? { id, title, image } : { id, title },
+      )}
+      onPressAction={({ nativeEvent }) => {
+        actions.find((action) => action.id === nativeEvent.event)?.run();
+      }}
+    >
+      <View
+        pointerEvents="none"
+        style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+      >
+        <SymbolView name="ellipsis.circle" size={20} tintColor={props.tint} />
+      </View>
+    </Menu>
   );
 }
 
@@ -337,11 +334,11 @@ function SavedMacRow(props: {
         ? props.palette.foreground
         : props.palette.muted;
 
-  const actions = props.canView ? (
-    <SavedMacActions
+  const moreMenu = props.canView ? (
+    <SavedMacMoreMenu
       label={props.label}
-      onCard={props.variant === "grid"}
-      palette={props.palette}
+      tab={props.tab}
+      tint={props.variant === "grid" ? "#ffffff" : props.palette.muted}
       onViewScreen={guarded(props.onViewScreen)}
       onViewWindow={guarded(props.onViewWindow)}
       onOpenTerminal={canTerminal ? guarded(() => props.onOpenTerminal(props.row)) : null}
@@ -401,10 +398,17 @@ function SavedMacRow(props: {
     </View>
   ) : null;
 
+  // Opaque, so the Forget panel under the card shows only when swiped open,
+  // never as a stray red block through a see-through part of the card.
   const animatedStyle: ViewStyle =
     props.variant === "grid"
-      ? { flexGrow: 1, paddingTop: 52, transform: [{ translateX }] }
-      : { transform: [{ translateX }] };
+      ? {
+          flexGrow: 1,
+          paddingTop: 52,
+          backgroundColor: GRID_CARD_BACKGROUND,
+          transform: [{ translateX }],
+        }
+      : { backgroundColor: props.palette.background, transform: [{ translateX }] };
 
   if (props.variant === "list") {
     return (
@@ -464,12 +468,8 @@ function SavedMacRow(props: {
                 </View>
               </Pressable>
               {favoriteButton}
+              {moreMenu}
             </View>
-            {actions ? (
-              <View style={{ paddingLeft: 114, paddingRight: 16, paddingBottom: 12 }}>
-                {actions}
-              </View>
-            ) : null}
           </Animated.View>
         </GestureDetector>
       </View>
@@ -489,7 +489,7 @@ function SavedMacRow(props: {
         overflow: "hidden",
         borderWidth: 1,
         borderColor: props.palette.hairline,
-        backgroundColor: "#0A0206",
+        backgroundColor: GRID_CARD_BACKGROUND,
       }}
     >
       {trash}
@@ -503,8 +503,11 @@ function SavedMacRow(props: {
             style={{
               marginTop: "auto",
               minHeight: captionMinHeight,
-              gap: 8,
-              paddingHorizontal: 10,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingLeft: 10,
+              paddingRight: moreMenu ? 0 : 10,
               paddingTop: 6,
               paddingBottom: 8,
               backgroundColor: "rgba(0, 0, 0, 0.62)",
@@ -524,7 +527,7 @@ function SavedMacRow(props: {
               </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
             </View>
-            {actions}
+            {moreMenu}
           </View>
           {favoriteButton}
         </Animated.View>
@@ -839,7 +842,7 @@ export function SavedMacMirrorSection({
     row.state === "saved" &&
     presentation.viewable === true;
 
-  // Every card offers all three ways in, so none of them depends on the tab.
+  // Every card reaches all three ways in: the tap and its More menu.
   function viewScreen(row: Row) {
     if (!available(row)) return;
     invalidate();

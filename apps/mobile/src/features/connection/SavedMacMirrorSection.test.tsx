@@ -56,6 +56,7 @@ vi.mock("react-native", async () => {
             props.children,
           )
         : React.createElement("div", null, props.children),
+    Platform: { OS: "ios" },
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -90,6 +91,32 @@ vi.mock("../../components/ui/AppText", async () => {
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/Menu", async () => {
+  const React = await import("react");
+  // The native menu, drawn as its trigger plus one button per item.
+  return {
+    Menu: (props: {
+      readonly accessibilityLabel?: string;
+      readonly actions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+      readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    }) =>
+      React.createElement(
+        "div",
+        { role: "menu", "aria-label": props.accessibilityLabel },
+        props.actions.map((action) =>
+          React.createElement(
+            "button",
+            {
+              key: action.id,
+              "aria-label": "menu: " + action.title,
+              onClick: () => props.onPressAction({ nativeEvent: { event: action.id } }),
+            },
+            action.title,
+          ),
+        ),
+      ),
+  };
+});
 vi.mock("../../components/ui/Button", async () => {
   const React = await import("react");
   return {
@@ -243,31 +270,53 @@ it("keeps a saved Mac visible by its own name and keeps search and favorites unc
   expect(favorites.text()).not.toContain("Mac mini");
 });
 
-it("gives every saved Mac card Mirror, Window and Terminal in any tab", async () => {
-  for (const tab of ["devices", "windows"] as const) {
-    harness.rows = [studio];
-    using section = await setup({ tab });
-    expect(section.labelled("Start screen mirror · Mac Studio")).not.toBeNull();
-    expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
-    expect(section.labelled("Open Terminal · Mac Studio")).not.toBeNull();
-
-    await act(async () => section.labelled("Choose a window · Mac Studio")!.click());
-    expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-      selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
-    });
-  }
-
+it("opens Mirror on a card tap and keeps Window and Terminal in its More menu", async () => {
   harness.rows = [studio];
-  using screen = await setup({ tab: "windows" });
-  await act(async () => screen.labelled("Start screen mirror · Mac Studio")!.click());
+  using section = await setup();
+  // No row of buttons: the card itself is the Mirror button.
+  expect(section.labelled("Open Terminal · Mac Studio")).toBeNull();
+  expect(section.labelled("Choose a window · Mac Studio")).toBeNull();
+  const more = section.container.querySelector(
+    '[role="menu"][aria-label="More ways to open · Mac Studio"]',
+  );
+  expect(more).not.toBeNull();
+  expect([...more!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    "Choose a window",
+    "Open Terminal",
+  ]);
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
   });
 
   harness.rows = [studio];
-  using terminal = await setup({ tab: "windows" });
-  await act(async () => terminal.labelled("Open Terminal · Mac Studio")!.click());
+  using window = await setup();
+  await act(async () => window.labelled("menu: Choose a window")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+  });
+
+  harness.rows = [studio];
+  using terminal = await setup();
+  await act(async () => terminal.labelled("menu: Open Terminal")!.click());
   expect(harness.launchTerminal).toHaveBeenCalledOnce();
+});
+
+it("swaps the More menu's first item for whole-screen Mirror on the Windows tab", async () => {
+  harness.rows = [studio];
+  using section = await setup({ tab: "windows" });
+  await act(async () => section.labelled("Choose a window · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ intent: "window" }),
+  });
+
+  harness.rows = [studio];
+  using screen = await setup({ tab: "windows" });
+  await act(async () => screen.labelled("menu: Mirror whole screen")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ intent: "screen" }),
+  });
 });
 
 it("shows what is wrong on a card that cannot open, with no actions", async () => {
@@ -276,10 +325,11 @@ it("shows what is wrong on a card that cannot open, with no actions", async () =
   expect(network.text()).toContain("Pair again to view.");
   expect(network.text()).toContain("Manage this Mac in AppShare Network.");
   expect(network.labelled("Start screen mirror · Mac Studio")).toBeNull();
-  expect(network.labelled("Open Terminal · Mac Studio")).toBeNull();
+  expect(network.labelled("menu: Open Terminal")).toBeNull();
 
   harness.rows = [{ ...mini, source: "legacy" }];
   using legacy = await setup();
   expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
-  expect(legacy.labelled("Open Terminal · Mac mini")).toBeNull();
+  expect(legacy.labelled("menu: Choose a window")).not.toBeNull();
+  expect(legacy.labelled("menu: Open Terminal")).toBeNull();
 });
