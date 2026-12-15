@@ -630,11 +630,19 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const root = createRoot(container);
   // Stable prop identities: a rerender must not resubscribe the native session.
   const isRouteActive = () => true;
-  const routeInactive: { retire: (() => void) | null } = { retire: null };
+  // The stage, the session and the zoom handle subscribe independently: track
+  // each registration, so one unsubscribe cannot hide two leaked ones.
+  const routeInactive = {
+    retires: new Set<() => void>(),
+    mounted: 0,
+    unmounted: 0,
+  };
   const subscribeToRouteInactive = (retire: () => void) => {
-    routeInactive.retire = retire;
+    routeInactive.retires.add(retire);
+    routeInactive.mounted += 1;
     return () => {
-      routeInactive.retire = null;
+      routeInactive.retires.delete(retire);
+      routeInactive.unmounted += 1;
     };
   };
   const onClose = options.onClose ?? (() => {});
@@ -683,9 +691,12 @@ async function openPopover(options: PopoverEnvironment = {}) {
     async rerender() {
       await act(async () => root.render(stage()));
     },
-    /** The route loses focus: the same blur a navigation or backgrounding fires. */
+    /**
+     * The route loses focus. Retires the newest registration, as the old
+     * single-slot harness did: the docking policy under test is the stage's.
+     */
     async blur() {
-      await act(async () => routeInactive.retire?.());
+      await act(async () => [...routeInactive.retires].at(-1)?.());
     },
     controls: () => container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]'),
     card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
@@ -2960,7 +2971,7 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
  * focus restore cancelled. Twenty lifetimes, so a per-mount leak accumulates
  * instead of hiding in one mount's noise.
  */
-it("releases listeners and cancels the focus frame across twenty stage lifetimes", async () => {
+it("releases listeners, subscriptions and timers across twenty stage lifetimes", async () => {
   const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
   const stubFrames = () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -2972,20 +2983,39 @@ it("releases listeners and cancels the focus frame across twenty stage lifetimes
       frames.pending.delete(id);
     });
   };
-  for (let cycle = 0; cycle < 20; cycle++) {
-    frames.next = 1;
-    frames.pending.clear();
-    const ui = await openPopover();
-    stubFrames();
-    // Closing the card arms one delayed focus restore.
-    await ui.press("Close display options");
-    expect(frames.pending.size).toBe(1);
-    await ui[Symbol.asyncDispose]();
-    // The unmount cancels it and detaches everything the stage subscribed.
-    expect(frames.pending.size).toBe(0);
-    expect(captured.back).toHaveLength(0);
-    expect(activeNativeListeners.size).toBe(0);
-    expect(ui.routeInactive.retire).toBeNull();
+  // A screen reader holds the chrome up; this loop wants the auto-tuck wait.
+  environment.screenReader = false;
+  try {
+    for (let cycle = 0; cycle < 20; cycle++) {
+      vi.useFakeTimers();
+      try {
+        frames.next = 1;
+        frames.pending.clear();
+        const ui = await openPopover();
+        stubFrames();
+        // Closing the card arms one delayed focus restore and, with the
+        // popover hold released, one auto-tuck deadline.
+        await ui.press("Close display options");
+        expect(frames.pending.size).toBe(1);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await ui[Symbol.asyncDispose]();
+        // The unmount cancels the frame, clears the tuck timer and detaches
+        // everything the stage subscribed.
+        expect(frames.pending.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(captured.back).toHaveLength(0);
+        expect(activeNativeListeners.size).toBe(0);
+        // Three independent subscribers (stage opening, session, zoom) each
+        // released their own registration.
+        expect(ui.routeInactive.mounted).toBeGreaterThanOrEqual(3);
+        expect(ui.routeInactive.unmounted).toBe(ui.routeInactive.mounted);
+        expect(ui.routeInactive.retires.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  } finally {
+    environment.screenReader = true;
   }
 });
 
@@ -3002,6 +3032,30 @@ it("cancels the chooser focus frame when the card unmounts before it runs", asyn
   // The sheet's ordinary dismissal queues one delayed focus restore.
   await act(async () => captured.dismiss.mock.lastCall![0]());
   expect(frames.pending.size).toBe(1);
+  await ui[Symbol.asyncDispose]();
+  expect(frames.pending.size).toBe(0);
+});
+
+it("cancels a superseded chooser focus frame instead of overwriting its id", async () => {
+  const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
+  const ui = await openPopover();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    const id = frames.next++;
+    frames.pending.set(id, callback);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.pending.delete(id));
+  await ui.press("Share a window");
+  await act(async () => captured.dismiss.mock.lastCall![0]());
+  const first = [...frames.pending.keys()];
+  expect(first).toHaveLength(1);
+  // Dismiss, reopen and dismiss again before the first frame ran: the newer
+  // restore replaces it, never stacks a second frame the first callback could
+  // survive and clear.
+  await ui.press("Share a window");
+  await act(async () => captured.dismiss.mock.lastCall![0]());
+  expect(frames.pending.size).toBe(1);
+  expect(frames.pending.has(first[0]!)).toBe(false);
   await ui[Symbol.asyncDispose]();
   expect(frames.pending.size).toBe(0);
 });

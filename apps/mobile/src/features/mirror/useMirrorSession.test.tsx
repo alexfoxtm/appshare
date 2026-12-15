@@ -1382,7 +1382,13 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
         await act(async () => {
           void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
         });
-        await act(async () => harness.api.gates.shareScreen.resolve());
+        // The Mac establishes the presentation before the request resolves:
+        // teardown below retires a live share, not just a pending focus.
+        await act(async () => {
+          harness.api.emit("onShareStateChanged", sharingD1);
+          harness.api.gates.shareScreen.resolve();
+        });
+        expect(harness.latest().share).toEqual(sharingD1);
         expect(harness.api.focus.starts).toBe(1);
         // Every fourth lifetime also sees the native close before the route
         // goes: the close retires the share and consent, the unmount releases
