@@ -3265,7 +3265,7 @@ class MirrorSession internal constructor(
         // resize keeps the live one. Without it, two equal-sized displays
         // share one Share value and a display switch never publishes.
         share = if (window == null) Share.SharingScreen(
-          pendingShare?.request.display ?: (share as? Share.SharingScreen)?.displayId, size,
+          pendingShare?.request?.display ?: (share as? Share.SharingScreen)?.displayId, size,
         )
         else Share.SharingWindow(window.appName, window.title, size)
         settleShareLocked(null)
