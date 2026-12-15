@@ -28,6 +28,7 @@ def sources = files(
       'MirrorLiftAskTest.kt',
       'MirrorPinchTransformTest.kt',
       'MirrorSurfaceTransformTest.kt',
+      'MirrorTransformDriverTest.kt',
       'MirrorPinchSmoothnessTest.kt',
       'MirrorSamplePathSourceTest.kt',
       'MirrorFrameStatsTest.kt',

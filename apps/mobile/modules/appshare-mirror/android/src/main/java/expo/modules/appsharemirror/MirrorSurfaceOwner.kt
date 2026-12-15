@@ -188,7 +188,22 @@ internal class MirrorSurfaceController(
   private var stopped = false
   /** Reused per sample; TextureView copies it into its own matrix on set. */
   private val matrix = Matrix()
-  private val transform = MirrorSurfaceTransform()
+  private val transformTarget = object : MirrorTransformTarget {
+    override fun draw(transform: MirrorSurfaceTransform) {
+      if (transform.valid) {
+        matrix.setScale(transform.scaleX, transform.scaleY, transform.centerX, transform.centerY)
+        matrix.postTranslate(transform.translateX, transform.translateY)
+      } else {
+        matrix.reset()
+      }
+      texture.setTransform(matrix)
+    }
+
+    override fun invalidate() {
+      texture.invalidate()
+    }
+  }
+  private val transformDriver = MirrorTransformDriver(transformTarget)
   private var highRefresh = false
 
   private val lifecycle = MirrorSurfaceLifecycle(
@@ -240,8 +255,8 @@ internal class MirrorSurfaceController(
 
   /**
    * Applies the view's zoom and pan to the picture, reusing the same geometry
-   * the touch model uses. No-op without a bound picture, and no second
-   * invalidate when the sample repeats the transform already shown.
+   * the touch model uses. No-op without a bound picture, and no second draw
+   * or invalidate when the sample repeats the transform already shown.
    */
   fun applyTransform(
     pane: MirrorGeometry.Size,
@@ -250,20 +265,7 @@ internal class MirrorSurfaceController(
     pan: MirrorGeometry.Point,
     density: Float,
   ) {
-    when (transform.compute(pane, picture, zoom, pan.x, pan.y, density)) {
-      MirrorSurfaceTransform.Change.UNCHANGED -> return
-      MirrorSurfaceTransform.Change.INVALID -> {
-        matrix.reset()
-        texture.setTransform(matrix)
-      }
-      MirrorSurfaceTransform.Change.CHANGED -> {
-        matrix.setScale(
-          transform.scaleX, transform.scaleY, transform.centerX, transform.centerY,
-        )
-        matrix.postTranslate(transform.translateX, transform.translateY)
-        texture.setTransform(matrix)
-      }
-    }
+    transformDriver.apply(pane, picture, zoom, pan.x, pan.y, density)
   }
 
   /**

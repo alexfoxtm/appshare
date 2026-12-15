@@ -25,7 +25,10 @@ internal class MirrorSurfaceTransform {
     private set
   var translateY = 0f
     private set
-  private var valid = false
+
+  /** False while there is no picture: the matrix to draw is the identity. */
+  var valid = false
+    private set
 
   fun compute(
     pane: MirrorGeometry.Size,
@@ -62,5 +65,47 @@ internal class MirrorSurfaceTransform {
     translateY = nextTranslateY
     valid = true
     return if (changed) Change.CHANGED else Change.UNCHANGED
+  }
+}
+
+/**
+ * Where a changed transform goes: the TextureView in production, a counter in
+ * tests. A duplicate never reaches it - [MirrorTransformDriver] decides first.
+ */
+internal interface MirrorTransformTarget {
+  /** Draws [transform], already known to differ from the last drawn one. */
+  fun draw(transform: MirrorSurfaceTransform)
+
+  /** Marks the surface dirty so the drawn transform reaches the next frame. */
+  fun invalidate()
+}
+
+/**
+ * The per-sample draw decision: compute, then draw and invalidate only when
+ * the transform changed. A sample repeating the shown transform is a no-op,
+ * and losing the picture draws identity exactly once.
+ */
+internal class MirrorTransformDriver(private val target: MirrorTransformTarget) {
+  private val transform = MirrorSurfaceTransform()
+
+  fun apply(
+    pane: MirrorGeometry.Size,
+    picture: MirrorGeometry.Size?,
+    zoom: Double,
+    panX: Double,
+    panY: Double,
+    density: Float,
+  ) {
+    when (transform.compute(pane, picture, zoom, panX, panY, density)) {
+      MirrorSurfaceTransform.Change.UNCHANGED -> Unit
+      MirrorSurfaceTransform.Change.CHANGED,
+      MirrorSurfaceTransform.Change.INVALID,
+      -> {
+        target.draw(transform)
+        // setTransform only invalidates the parent; the surface itself is
+        // marked dirty here so the new matrix is never left waiting.
+        target.invalidate()
+      }
+    }
   }
 }
