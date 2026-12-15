@@ -289,6 +289,19 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     super.onDetachedFromWindow()
   }
 
+  /**
+   * Accessibility entry point for keyboard activation. Touch taps reach the
+   * keyboard via the gesture detector's onDown, which accessibility services
+   * never dispatch; routing the request through performClick keeps a labelled
+   * ("Terminal keyboard") click working while selection gestures stay on the
+   * touch path.
+   */
+  override fun performClick(): Boolean {
+    if (selectionActive) clearSelection()
+    onRequestKeyboard?.invoke()
+    return super.performClick()
+  }
+
   private fun updateCellMetrics() {
     paint.textSize = fontSizeSp * scaledDensity
     paint.typeface = typefaces.regular
@@ -593,11 +606,10 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
 
     override fun onSingleTapUp(event: MotionEvent): Boolean {
-      if (selectionActive) {
-        clearSelection()
-      } else {
-        performClick()
-      }
+      // Touch already requested the keyboard in onDown; performClick repeats
+      // the request idempotently and clears an active selection, so touch and
+      // accessibility clicks share one path.
+      performClick()
       return true
     }
 
