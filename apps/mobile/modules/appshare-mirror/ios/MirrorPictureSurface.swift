@@ -25,10 +25,18 @@ final class MirrorPictureSurface: UIView {
 
   override class var layerClass: AnyClass { CALayer.self }
 
-  func applyPictureRect(_ rect: MirrorGeometry.Rect) {
+  /// Places the picture. Fill rects (`covering`) are held to this surface's
+  /// own bounds: whatever pane the host computed them for, the drawing area
+  /// never shows a band at the right or bottom. Fit rects stay as given.
+  func applyPictureRect(_ rect: MirrorGeometry.Rect, covering: Bool = false) {
+    let placed = covering
+      ? MirrorGeometry.coveringRect(
+        rect, in: MirrorGeometry.Size(width: Double(bounds.width), height: Double(bounds.height)))
+      : rect
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    pictureLayer.frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    pictureLayer.frame = CGRect(
+      x: placed.x, y: placed.y, width: placed.width, height: placed.height)
     CATransaction.commit()
   }
 
@@ -60,10 +68,13 @@ final class MirrorPictureSurface: UIView {
     // owns the gesture, including multiple contacts.
     isUserInteractionEnabled = false
     if superview !== view {
-      frame = view.bounds
       autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.insertSubview(self, at: 0)
     }
+    // Frame it explicitly, every host: a surface left at an old size would
+    // centre the picture in that old size and leave bands at the right and
+    // bottom however far Fill zooms.
+    frame = view.bounds
     view.syncLivePictureGeometry()
     reevaluateReady()
   }
@@ -117,6 +128,9 @@ final class MirrorPictureSurface: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // Autoresizing just changed this surface's bounds: re-derive the picture
+    // rect from the host's pane now, so the layer is never one layout behind.
+    intendedHost?.syncLivePictureGeometry()
     reevaluateReady()
   }
 

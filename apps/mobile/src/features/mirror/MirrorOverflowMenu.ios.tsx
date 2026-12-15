@@ -21,7 +21,7 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
@@ -35,6 +35,9 @@ export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
+  /** The open submenu page; the stage owns it so a dismissal and hardware Back agree. */
+  readonly page: MirrorMenuPage;
+  readonly onPage: (page: MirrorMenuPage) => void;
   readonly onClose: () => void;
   readonly display: { readonly name: string; readonly onOpen: () => void };
   readonly input?: {
@@ -72,7 +75,8 @@ export function MirrorOverflowMenu(props: {
   readonly help?: (() => void) | null;
 }) {
   const gt = useGT();
-  const [page, setPage] = useState<MirrorMenuPage>("root");
+  const page = props.page;
+  const setPage = props.onPage;
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
     scaling: gt`Scaling`,
@@ -85,6 +89,12 @@ export function MirrorOverflowMenu(props: {
   const qualitySettings = props.quality?.settings ?? null;
   const qualityValue = qualitySettings !== null ? qualitySummary(qualitySettings)?.current : null;
   const showQuality = qualitySettings !== null;
+  // A Scaling pick is the menu's whole errand: apply it and close, so a
+  // submenu never outlives the picture or the error it was opened over.
+  const pickScaling = (mode: "fit" | "fill") => {
+    props.scaling.onSelect(mode);
+    props.onClose();
+  };
 
   return (
     <MirrorMenuPanel
@@ -212,14 +222,14 @@ export function MirrorOverflowMenu(props: {
             title={props.scaling.fitLabel}
             checked={props.scaling.mode === "fit"}
             disabled={!props.scaling.enabled}
-            onPress={() => props.scaling.onSelect("fit")}
+            onPress={() => pickScaling("fit")}
           />
           <MirrorMenuRow
             icon="arrow.up.left.and.arrow.down.right"
             title={gt`Fill screen`}
             checked={props.scaling.mode === "fill"}
             disabled={!props.scaling.enabled || props.scaling.fillDisabled}
-            onPress={() => props.scaling.onSelect("fill")}
+            onPress={() => pickScaling("fill")}
           />
         </>
       ) : null}
