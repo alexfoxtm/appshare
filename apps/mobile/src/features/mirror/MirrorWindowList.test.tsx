@@ -4,7 +4,7 @@
  * display without sharing, and names its honest states.
  */
 
-import { act, type ReactNode, type RefObject } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -314,6 +314,9 @@ it("speaks the detail so same-named window choices stay distinct", async () => {
   // The detailed choice carries its visible detail in the spoken name, while
   // empty or blank details fall back to the plain app + title name.
   expect(ui.button("Share Fixture, Draft, Minimized")).not.toBeNull();
+  // Both the plain and the whitespace-only detail keep the exact fallback
+  // name: a blank detail is never spoken as a comma followed by spaces.
+  expect(ui.container.querySelectorAll('[aria-label="Share Fixture, Draft"]')).toHaveLength(2);
   expect(ui.container.textContent).toContain("Fixture · Minimized");
   await ui.press("Share Fixture, Draft, Minimized");
   expect(onShareWindowChoice).toHaveBeenCalledExactlyOnceWith({
@@ -338,4 +341,25 @@ it("speaks the detail in the window chooser rows too", async () => {
   await ui.press("Share a window");
   expect(ui.button("Share Fixture, Draft, Minimized")).not.toBeNull();
   expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+});
+
+it("marks a pending chooser row as not ready in its spoken name", async () => {
+  const pending: WindowOffer = {
+    offerId: "offer-pending",
+    phase: "pending",
+    catalog: "running",
+    choices: [
+      { id: "choice-min", app: "Fixture", title: "Draft", detail: "Minimized", kind: "window" },
+      { id: "choice-blank", app: "Fixture", title: "Draft", detail: "  ", kind: "window" },
+    ],
+    page: 0,
+    pageCount: 1,
+  };
+  await using ui = await renderCard({ requestWindowChoices: async () => pending });
+  await ui.press("Share a window");
+  // A row the Mac has not made ready says so, keeps a nonempty detail, and
+  // drops a whitespace-only one.
+  expect(ui.button("Fixture, Draft, Minimized (not ready)")).not.toBeNull();
+  expect(ui.button("Fixture, Draft (not ready)")).not.toBeNull();
+  expect(ui.button("Share Fixture, Draft, Minimized")).toBeNull();
 });
