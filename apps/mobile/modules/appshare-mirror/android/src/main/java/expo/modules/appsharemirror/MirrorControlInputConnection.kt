@@ -23,6 +23,12 @@ internal class MirrorControlInputConnection(
     current = { current() },
     deliver = { host.commitControlText(it, lease, generation) },
   )
+  private val deleting = MirrorImeDeletion(
+    current = { current() },
+    delete = { backspace, forward ->
+      host.tapControlDeleteKeys(backspace, forward, lease) { stillCurrent() }
+    },
+  )
   @Volatile private var closed = false
 
   // Also runs on the socket writer. Never inspect or mutate Android UI here.
@@ -54,17 +60,14 @@ internal class MirrorControlInputConnection(
 
   override fun finishComposingText(): Boolean = composing.finishComposingText()
 
-  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-    if (!current()) return true
-    // One bounded action per call: both directions share one reservation and
-    // every tap is still admitted as a complete pair.
-    host.tapControlDeleteKeys(
-      beforeLength.coerceIn(0, MAX_DELETES),
-      afterLength.coerceIn(0, MAX_DELETES),
-      lease,
-    ) { stillCurrent() }
-    return true
-  }
+  // One bounded action per call: both directions share one reservation and
+  // every tap is still admitted as a complete pair. The code-point variant is
+  // the same request - the remote editor owns the text and its units.
+  override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+    deleting.deleteSurroundingText(beforeLength, afterLength)
+
+  override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+    deleting.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
 
   override fun sendKeyEvent(event: KeyEvent): Boolean {
     if (!current()) return true
@@ -78,9 +81,5 @@ internal class MirrorControlInputConnection(
     if (!closed && host.ownsEditor(this)) host.keyboardClosed(this)
     invalidate()
     super.closeConnection()
-  }
-
-  private companion object {
-    const val MAX_DELETES = 64
   }
 }
