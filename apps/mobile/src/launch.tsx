@@ -1,0 +1,194 @@
+import * as SplashScreen from "expo-splash-screen";
+import { createElement, useEffect, useState, type ComponentType } from "react";
+import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
+
+/** The app module, loaded once; a failed attempt is forgotten so the next call retries. */
+export interface AppLoader {
+  /** The app component once a load has succeeded. */
+  readonly loaded: ComponentType | null;
+  /** Joins the load in flight, or starts a new one after a failure. */
+  load(): Promise<ComponentType>;
+}
+
+export function createAppLoader(load: () => ComponentType | Promise<ComponentType>): AppLoader {
+  let loaded: ComponentType | null = null;
+  let pending: Promise<ComponentType> | null = null;
+
+  function start(): Promise<ComponentType> {
+    if (loaded !== null) return Promise.resolve(loaded);
+    pending ??= Promise.resolve()
+      .then(load)
+      .then(
+        (app) => {
+          loaded = app;
+          return app;
+        },
+        (error: unknown) => {
+          // Drop the rejected promise: keeping it would make every retry fail with the same error.
+          pending = null;
+          throw error;
+        },
+      );
+    return pending;
+  }
+
+  return {
+    get loaded() {
+      return loaded;
+    },
+    load: start,
+  };
+}
+
+type LaunchState =
+  | { readonly status: "loading" }
+  | { readonly status: "failed"; readonly error: unknown; readonly retrying: boolean }
+  | { readonly status: "loaded"; readonly app: ComponentType };
+
+const LOADING_STATE: LaunchState = { status: "loading" };
+
+function loadedState(app: ComponentType): LaunchState {
+  return { status: "loaded", app };
+}
+
+function failedState(error: unknown): LaunchState {
+  return { status: "failed", error, retrying: false };
+}
+
+function reportLaunchFailure(error: unknown) {
+  console.error("[launch] the app failed to load", error);
+  // The splash is dismissed inside the loaded app, so a failure must dismiss it here.
+  void SplashScreen.hideAsync().catch(() => {});
+}
+
+/** Renders the app once its module loads, or a recoverable error screen when loading fails. */
+export function LaunchRoot(props: { readonly loader: AppLoader }) {
+  const { loader } = props;
+  const [state, setState] = useState<LaunchState>(() =>
+    loader.loaded === null ? LOADING_STATE : loadedState(loader.loaded),
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app module loads outside React; this settles its result into the launch UI while mounted
+  useEffect(() => {
+    let active = true;
+    loader.load().then(
+      (app) => {
+        if (active) setState(loadedState(app));
+      },
+      (error: unknown) => {
+        if (!active) return;
+        reportLaunchFailure(error);
+        setState(failedState(error));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [loader]);
+
+  switch (state.status) {
+    case "loaded":
+      return createElement(state.app);
+    case "failed":
+      return createElement(LaunchFailure, {
+        error: state.error,
+        retrying: state.retrying,
+        onRetry: () => {
+          setState((current) =>
+            current.status === "failed" ? { ...current, retrying: true } : current,
+          );
+          loader.load().then(
+            (app) => setState(loadedState(app)),
+            (error: unknown) => {
+              reportLaunchFailure(error);
+              setState(failedState(error));
+            },
+          );
+        },
+      });
+    default:
+      return null;
+  }
+}
+
+const LIGHT_COLORS = {
+  background: "#ffffff",
+  title: "#0a0a0a",
+  detail: "#52525b",
+  button: "#18181b",
+  buttonLabel: "#fafafa",
+} as const;
+
+const DARK_COLORS = {
+  background: "#0a0a0a",
+  title: "#fafafa",
+  detail: "#a1a1aa",
+  button: "#fafafa",
+  buttonLabel: "#0a0a0a",
+} as const;
+
+/** Deliberately plain: the app's providers and design system live in the module that failed. */
+function LaunchFailure(props: {
+  readonly error: unknown;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}) {
+  const colors = useColorScheme() === "dark" ? DARK_COLORS : LIGHT_COLORS;
+  const detail = props.error instanceof Error ? props.error.message : String(props.error);
+  return (
+    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.title }]}>
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
+        The app couldn't start
+      </Text>
+      <Text style={[styles.detail, { color: colors.detail }]}>{detail}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: props.retrying, busy: props.retrying }}
+        disabled={props.retrying}
+        onPress={props.onRetry}
+        style={({ pressed }) => [
+          styles.button,
+          { backgroundColor: colors.button, opacity: pressed || props.retrying ? 0.6 : 1 },
+        ]}
+      >
+        <Text style={[styles.buttonLabel, { color: colors.buttonLabel }]}>
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
+          {props.retrying ? "Retrying…" : "Try again"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    padding: 32,
+  },
+  title: {
+    fontSize: 20,
+    lineHeight: 26,
+    fontWeight: "600",
+    textAlign: "center",
+  },
+  detail: {
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: "center",
+  },
+  button: {
+    marginTop: 12,
+    borderRadius: 999,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+  },
+  buttonLabel: {
+    fontSize: 16,
+    lineHeight: 20,
+    fontWeight: "600",
+  },
+});

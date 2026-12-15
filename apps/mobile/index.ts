@@ -7,47 +7,30 @@ import "./src/features/files/text-decoder-polyfill";
 import "./src/features/observability/observe";
 // Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
 import { waitForEarlyStartup } from "./src/startup";
+import { createAppLoader, LaunchRoot } from "./src/launch";
 import { registerRootComponent } from "expo";
-import { createElement, useEffect, useState, type ComponentType } from "react";
+import { createElement, type ComponentType } from "react";
 import { LogBox } from "react-native";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   LogBox.ignoreAllLogs();
 }
 
-let loadedApp: ComponentType | null = null;
-let loadAppPromise: Promise<ComponentType> | null = null;
-
 function loadApp(): ComponentType {
-  if (loadedApp !== null) return loadedApp;
   require("react-native-gesture-handler");
   const { featureFlags } = require("react-native-screens") as typeof import("react-native-screens");
   // Enables iOS FormSheet sizing for nested native stacks in non-fitToContents sheets.
   featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
-  loadedApp = (require("./src/App") as typeof import("./src/App")).default;
-  return loadedApp;
+  return (require("./src/App") as typeof import("./src/App")).default;
 }
 
-function startAppLoad(): Promise<ComponentType> {
-  loadAppPromise ??= waitForEarlyStartup().then(loadApp);
-  return loadAppPromise;
+const appLoader = createAppLoader(() => waitForEarlyStartup().then(loadApp));
+
+// Warm the app module while the splash is up; LaunchRoot owns presenting a failure.
+void appLoader.load().catch(() => {});
+
+function AppLaunchRoot() {
+  return createElement(LaunchRoot, { loader: appLoader });
 }
 
-void startAppLoad();
-
-function LaunchRoot() {
-  const [App, setApp] = useState<ComponentType | null>(() => loadedApp);
-  useEffect(() => {
-    if (App !== null) return;
-    let active = true;
-    void startAppLoad().then((resolved) => {
-      if (active) setApp(() => resolved);
-    });
-    return () => {
-      active = false;
-    };
-  }, [App]);
-  return App === null ? null : createElement(App);
-}
-
-registerRootComponent(LaunchRoot);
+registerRootComponent(AppLaunchRoot);
