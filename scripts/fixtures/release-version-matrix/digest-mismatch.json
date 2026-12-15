@@ -1,0 +1,28 @@
+{
+  "platforms": ["ios", "android"],
+  "publicVersion": "3.2.0",
+  "targets": [
+    {
+      "platform": "ios",
+      "target": "ios-appstore",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 412,
+      "commit": "297182d0e6497a31fe78dfa52fa07b6822d949f0",
+      "artifactDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "expectedArtifactDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "signingIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)",
+      "expectedSigningIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)"
+    },
+    {
+      "platform": "android",
+      "target": "android-play",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 87,
+      "commit": "297182d0e6497a31fe78dfa52fa07b6822d949f0",
+      "artifactDigest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "expectedArtifactDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "signingIdentity": "CN=AppShare, O=AppShare Inc., C=US",
+      "expectedSigningIdentity": "CN=AppShare, O=AppShare Inc., C=US"
+    }
+  ]
+}
