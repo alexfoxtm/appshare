@@ -295,11 +295,16 @@ internal class TerminalCanvasView(context: Context) : View(context) {
    * never dispatch; routing the request through performClick keeps a labelled
    * ("Terminal keyboard") click working while selection gestures stay on the
    * touch path.
+   *
+   * Returns true when the canvas handled activation, so accessibility services
+   * see ACTION_CLICK succeed instead of falling back to
+   * View.performClick's false (there is no OnClickListener to report it).
    */
   override fun performClick(): Boolean {
     if (selectionActive) clearSelection()
+    val keyboardRequested = onRequestKeyboard != null
     onRequestKeyboard?.invoke()
-    return super.performClick()
+    return super.performClick() || keyboardRequested
   }
 
   private fun updateCellMetrics() {

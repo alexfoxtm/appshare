@@ -18,10 +18,10 @@ class TerminalCanvasViewTest {
     view.onRequestKeyboard = { requests++ }
 
     // Accessibility services dispatch ACTION_CLICK as performClick without
-    // ever passing through the gesture detector's onDown. View.performClick
-    // returns false with no click listener; what matters is the keyboard
-    // request reaching the host.
-    view.performClick()
+    // ever passing through the gesture detector's onDown, and treat a false
+    // result as an unhandled action. The keyboard request must reach the host
+    // and the canvas must report that it consumed the activation.
+    assertTrue(view.performClick())
     assertEquals(1, requests)
   }
 
