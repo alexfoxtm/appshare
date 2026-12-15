@@ -213,11 +213,13 @@ class MirrorHevcDecoderTest {
 
   @Test
   fun codecInputSizingHoldsEveryFramedAccessUnit() {
-    // A keyframe may be as large as the framing cap whatever the picture size,
-    // and the input size is still capped for huge pictures.
-    assertTrue(MirrorHevcDecoder.maxInputBytes(64, 64) >= MirrorHevc.MAX_FRAME_PAYLOAD)
-    assertTrue(MirrorHevcDecoder.maxInputBytes(7680, 4320) >= MirrorHevc.MAX_FRAME_PAYLOAD)
-    assertEquals(64 shl 20, MirrorHevcDecoder.maxInputBytes(16384, 16384))
+    // A keyframe may be as large as the framing cap whatever the picture size.
+    // The SPS validator caps a picture at the same 32 MiB, so every resolution
+    // gets exactly that input size and no admitted unit can use more.
+    assertEquals(MirrorHevc.MAX_FRAME_PAYLOAD.toLong(), MirrorHevc.MAX_CODED_PIXELS)
+    assertEquals(MirrorHevc.MAX_FRAME_PAYLOAD, MirrorHevcDecoder.maxInputBytes(64, 64))
+    assertEquals(MirrorHevc.MAX_FRAME_PAYLOAD, MirrorHevcDecoder.maxInputBytes(7680, 4320))
+    assertEquals(MirrorHevc.MAX_FRAME_PAYLOAD, MirrorHevcDecoder.maxInputBytes(16384, 16384))
   }
 
   @Test

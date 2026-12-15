@@ -1019,13 +1019,16 @@ internal class MirrorHevcDecoder(
     private const val MAX_IN_FLIGHT = 64
     private const val DEFAULT_WIDTH = 1920
     private const val DEFAULT_HEIGHT = 1080
-    private const val MAX_INPUT_BYTES = 64 shl 20
+    private const val MAX_INPUT_BYTES = MirrorHevc.MAX_FRAME_PAYLOAD
 
     /**
      * Input buffers must be able to hold any access unit the framing layer
      * admits: a recovery keyframe can be up to [MirrorHevc.MAX_FRAME_PAYLOAD]
      * even for a small picture, and a buffer that refuses it can never restore
-     * synchronization.
+     * synchronization. The SPS validator caps a picture at
+     * [MirrorHevc.MAX_CODED_PIXELS], the same 32 MiB, so the pixel term can
+     * never raise this above the framing cap; asking the codec to reserve more
+     * would only allocate memory no admitted unit can use.
      */
     internal fun maxInputBytes(width: Int, height: Int): Int =
       (width.toLong() * height.toLong())
