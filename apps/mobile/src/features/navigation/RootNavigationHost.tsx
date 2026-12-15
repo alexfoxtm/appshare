@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 
 import type { RootStackParamList } from "../../Stack";
+import { home } from "../../connection/homePairing";
 import type { ConnectionsTab } from "../connection/DeviceNavigation";
 import { AndroidNavigationSurface } from "./AndroidNavigationSurface";
 import { HomeTabsProvider } from "./HomeTabsContext";
@@ -45,6 +46,7 @@ export function RootNavigationHost(props: { readonly children: ReactNode }) {
       <AndroidNavigationSurface
         visible={visible}
         activeId={activeId}
+        canCompose={home.isHomePairingAvailable()}
         onCompose={compose}
         onSelect={select}
       >
