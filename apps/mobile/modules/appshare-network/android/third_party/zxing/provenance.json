@@ -1,0 +1,22 @@
+{
+  "sourceRepository": "https://github.com/zxing/zxing",
+  "sourceTag": "zxing-3.5.4",
+  "fetched": "2026-12-11",
+  "note": "Unaltered copies of the repository-root LICENSE and NOTICE at tag zxing-3.5.4, fetched with a public read-only HTTPS GET. core/LICENSE and core/NOTICE do not exist at this tag (HTTP 404); the root files are the authoritative attribution source. These files are distribution resources, not a compliance statement.",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sourceUrl": "https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/LICENSE",
+      "sha256": "3f62881f0566227a24b12e5a754cc79f39aaa94883038e95c94812e1f50af42f",
+      "bytes": 13320,
+      "characters": 13317
+    },
+    {
+      "path": "NOTICE",
+      "sourceUrl": "https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/NOTICE",
+      "sha256": "4db4b60aace29ec6c5c4f13ca9cac1930d3c0c54bcc67dceead0c10771120e66",
+      "bytes": 664,
+      "characters": 662
+    }
+  ]
+}

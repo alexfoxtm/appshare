@@ -1,0 +1,330 @@
+package expo.modules.appsharemirror
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import java.util.IdentityHashMap
+
+/**
+ * The native off switch for live Mirror. A build that wants the real decoder
+ * and the Surface view sets the `AppShareMirrorLiveEnabled` manifest
+ * meta-data; this slice does not, so [enabled] is false, no TextureView is
+ * created and the session keeps its default `UnavailableFrameDecoder`.
+ * No JavaScript and no network state can turn it on.
+ */
+internal object MirrorLiveActivation {
+  const val META_DATA = "AppShareMirrorLiveEnabled"
+
+  fun enabled(context: Context): Boolean = try {
+    val info = context.packageManager.getApplicationInfo(
+      context.packageName,
+      PackageManager.GET_META_DATA,
+    )
+    info.metaData?.getBoolean(META_DATA, false) == true
+  } catch (_: Exception) {
+    false
+  }
+}
+
+/**
+ * The decoder calls a Surface owner drives. Kept apart from
+ * [MirrorFrameDecoder] so the frame seam stays about pictures, not views.
+ * [S] is the Surface handle: `android.view.Surface` in production and a fake
+ * in the offline fixture.
+ */
+internal interface MirrorSurfaceSink<S> {
+  /** Binds [surface] to the stable [attachment] token. */
+  fun attachSurface(attachment: Any, surface: S): Boolean
+
+  /** The decoder schedules the exact attachment outcome on its ledger. */
+  fun detachSurface(attachment: Any): Boolean
+}
+
+/** One decoder's exact attachment outcomes and handles it still borrows. */
+internal class MirrorAttachmentLedger {
+  private val waiters = IdentityHashMap<Any, (Boolean) -> Unit>()
+  private val retained = IdentityHashMap<Any, Any>()
+
+  fun register(token: Any, onOutcome: (Boolean) -> Unit) {
+    check(waiters.put(token, onOutcome) == null)
+  }
+
+  fun released(token: Any, success: Boolean) {
+    waiters.remove(token)?.invoke(success)
+  }
+
+  fun retire(token: Any) {
+    waiters.remove(token)
+  }
+
+  fun retain(token: Any, handles: Any) {
+    retained[token] = handles
+  }
+
+  fun pending(token: Any): Boolean = waiters.containsKey(token)
+  fun retained(token: Any): Any? = retained[token]
+}
+
+/**
+ * Decoder release and framework destruction are separate facts. Release the
+ * wrapper only after the borrow ends, and release the texture here only if
+ * the framework already handed it over. Calls and completions run on main.
+ */
+internal class MirrorSurfaceLifecycle<S : Any>(
+  private val sink: MirrorSurfaceSink<S>,
+  private val ledger: MirrorAttachmentLedger,
+  private val releaseSurface: (S) -> Unit,
+  private val releaseTexture: (S) -> Unit,
+  private val onRetained: (Any, S) -> Unit,
+  private val onBorrowChanged: (Any, Boolean) -> Unit = { _, _ -> },
+  private val canBorrow: () -> Boolean = { true },
+) {
+  enum class Destroyed { RELEASE_TEXTURE, KEPT_PENDING, KEPT_UNRESOLVED }
+
+  private class Asset<S>(val token: Any, val surface: S) {
+    var destroyed = false
+    var detaching = false
+  }
+
+  private var current: Asset<S>? = null
+  private var waiting: S? = null
+
+  fun onSurfaceAvailable(surface: S): Boolean {
+    val live = current
+    if (live?.surface === surface || waiting === surface) return false
+    if (!canBorrow()) {
+      releaseSurface(surface)
+      return false
+    }
+    if (live != null) {
+      waiting?.let(releaseSurface)
+      waiting = surface
+      startDetach(live)
+      return false
+    }
+    val asset = Asset(Any(), surface)
+    current = asset
+    ledger.register(asset.token) { released -> finish(asset, released) }
+    if (!sink.attachSurface(asset.token, surface)) {
+      ledger.retire(asset.token)
+      current = null
+      releaseSurface(surface)
+      return false
+    }
+    onBorrowChanged(asset.token, true)
+    return true
+  }
+
+  fun onSurfaceDestroyed(surface: S): Destroyed {
+    if (waiting === surface) {
+      waiting = null
+      releaseSurface(surface)
+      return Destroyed.RELEASE_TEXTURE
+    }
+    val asset = current?.takeIf { it.surface === surface } ?: return Destroyed.RELEASE_TEXTURE
+    asset.destroyed = true
+    startDetach(asset)
+    return if (asset.detaching) Destroyed.KEPT_PENDING else Destroyed.KEPT_UNRESOLVED
+  }
+
+  private fun startDetach(asset: Asset<S>) {
+    if (asset.detaching) return
+    onBorrowChanged(asset.token, false)
+    asset.detaching = sink.detachSurface(asset.token)
+  }
+
+  private fun finish(asset: Asset<S>, released: Boolean) {
+    if (current !== asset) return
+    current = null
+    onBorrowChanged(asset.token, false)
+    if (released) {
+      releaseSurface(asset.surface)
+      if (asset.destroyed) releaseTexture(asset.surface)
+    } else {
+      onRetained(asset.token, asset.surface)
+    }
+    val next = waiting ?: return
+    waiting = null
+    onSurfaceAvailable(next)
+  }
+}
+
+/**
+ * The view side of the Surface owner: one match-parent [TextureView] behind the
+ * existing Mirror content, driven only when [MirrorLiveActivation] is on.
+ *
+ * One record per exact [SurfaceTexture], so a duplicate availability reuses the
+ * same Surface instead of creating a second wrapper. `onSurfaceTextureDestroyed`
+ * returns false while the decoder may still hold the handle; the texture is
+ * released only after both the framework destruction and the decoder release
+ * are known. Detach never blocks the UI thread. The decoder's own shutdown
+ * belongs to the session owner, not this view.
+ */
+internal class MirrorSurfaceController(
+  private val host: ViewGroup,
+  sink: MirrorSurfaceSink<Surface>,
+  ledger: MirrorAttachmentLedger,
+  onBorrowChanged: (Any, Boolean) -> Unit,
+  canBorrow: () -> Boolean,
+) : TextureView.SurfaceTextureListener {
+  private class Record(
+    val surface: Surface,
+    val texture: SurfaceTexture,
+    var surfaceReleased: Boolean = false,
+    var retained: Boolean = false,
+  )
+
+  private val texture = TextureView(host.context).apply {
+    // Fit exposes the stage background outside the transformed picture.
+    isOpaque = false
+  }
+  private val records = IdentityHashMap<SurfaceTexture, Record>()
+  private var stopped = false
+  /** Reused per sample; TextureView copies it into its own matrix on set. */
+  private val matrix = Matrix()
+  private val transformTarget = object : MirrorTransformTarget {
+    override fun draw(transform: MirrorSurfaceTransform) {
+      if (transform.valid) {
+        matrix.setScale(transform.scaleX, transform.scaleY, transform.centerX, transform.centerY)
+        matrix.postTranslate(transform.translateX, transform.translateY)
+      } else {
+        matrix.reset()
+      }
+      texture.setTransform(matrix)
+    }
+
+    override fun invalidate() {
+      texture.invalidate()
+    }
+  }
+  private val transformDriver = MirrorTransformDriver(transformTarget)
+  private var highRefresh = false
+
+  private val lifecycle = MirrorSurfaceLifecycle(
+    sink = sink,
+    ledger = ledger,
+    releaseSurface = { surface ->
+      recordFor(surface)?.surfaceReleased = true
+      surface.release()
+    },
+    releaseTexture = { surface -> releaseTextureFor(surface) },
+    onRetained = { token, surface ->
+      recordFor(surface)?.let { record ->
+        record.retained = true
+        ledger.retain(token, record)
+      }
+    },
+    onBorrowChanged = onBorrowChanged,
+    canBorrow = { !stopped && canBorrow() },
+  )
+
+  fun start() {
+    texture.alpha = 0f
+    texture.surfaceTextureListener = this
+    // A rendering surface, not a control: touches stay with the Mirror view,
+    // and it adds nothing for a screen reader.
+    texture.isClickable = false
+    texture.isFocusable = false
+    texture.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    if (texture.parent == null) {
+      host.addView(texture, 0, ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      ))
+    }
+  }
+
+  // No share methods here: the grant bridge owns decoder shares. A second
+  // share owner in the view would compete with it on the same decoder.
+
+  fun stop() {
+    stopped = true
+    showPicture(false)
+    host.removeView(texture)
+  }
+
+  fun showPicture(show: Boolean) {
+    texture.alpha = if (show && !stopped) 1f else 0f
+  }
+
+  /**
+   * Applies the view's zoom and pan to the picture, reusing the same geometry
+   * the touch model uses. No-op without a bound picture, and no second draw
+   * or invalidate when the sample repeats the transform already shown.
+   */
+  fun applyTransform(
+    pane: MirrorGeometry.Size,
+    picture: MirrorGeometry.Size?,
+    zoom: Double,
+    pan: MirrorGeometry.Point,
+    density: Float,
+  ) {
+    transformDriver.apply(pane, picture, zoom, pan.x, pan.y, density)
+  }
+
+  /**
+   * While a zoom or pan is being drawn, ask the compositor for the panel's
+   * highest refresh rate; drop the request when the stroke ends. This is a
+   * local display hint only: the Mac's stream rate and the kind 9 viewport
+   * are untouched. View.setRequestedFrameRate is API 35, so older systems
+   * keep their default vote.
+   */
+  fun requestHighRefresh(active: Boolean) {
+    if (active == highRefresh) return
+    highRefresh = active
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+    texture.setRequestedFrameRate(
+      if (active) {
+        View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+      } else {
+        View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+      },
+    )
+  }
+
+  private fun recordFor(surface: Surface): Record? = records.values.firstOrNull { it.surface === surface }
+
+  private fun releaseTextureFor(surface: Surface) {
+    val record = recordFor(surface) ?: return
+    records.remove(record.texture)
+    record.texture.release()
+  }
+
+  override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+    // Duplicate availability for the same handle reuses the one wrapper.
+    if (stopped || records.containsKey(surfaceTexture)) return
+    if (Build.VERSION.SDK_INT >= 26 && surfaceTexture.isReleased) return
+    val surface = Surface(surfaceTexture)
+    records[surfaceTexture] = Record(surface, surfaceTexture)
+    lifecycle.onSurfaceAvailable(surface)
+  }
+
+  override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) = Unit
+
+  override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+    val record = records[surfaceTexture] ?: return true
+    if (record.retained) return false
+    return when (lifecycle.onSurfaceDestroyed(record.surface)) {
+      MirrorSurfaceLifecycle.Destroyed.RELEASE_TEXTURE -> {
+        if (!record.surfaceReleased) {
+          record.surfaceReleased = true
+          record.surface.release()
+        }
+        records.remove(surfaceTexture)
+        true
+      }
+      // The decoder may still own the texture; release needs its fence.
+      MirrorSurfaceLifecycle.Destroyed.KEPT_PENDING,
+      MirrorSurfaceLifecycle.Destroyed.KEPT_UNRESOLVED,
+      -> false
+    }
+  }
+
+  override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+}
