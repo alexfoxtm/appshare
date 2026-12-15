@@ -13474,14 +13474,14 @@
   "95b825b55890b296": "Pipe key",
   "faa93ab6e65d611e": "Slash key",
   "26a98cca8291b32b": "Dash key",
-  "4d4b96606a81a42c": "Connection details unavailable.",
-  "9bf1e66cc33b39e8": "Your Mac is connected through AppShare Network.",
-  "12e927c10900928f": "No current route to a Mac was reported.",
+  "4d4b96606a81a42c": "연결 세부 정보를 사용할 수 없습니다.",
+  "9bf1e66cc33b39e8": "Mac이 AppShare Network를 통해 연결되었습니다.",
+  "12e927c10900928f": "Mac에 대한 현재 경로가 보고되지 않았습니다.",
   "5c290c835d36cba6": ["Tailnet · ", ["tailnet"]],
-  "a4492675697e3a08": ["This device · ", ["device"]],
-  "f19743e7ac3ff5c7": "Sign-in required.",
-  "7ab3adbed753b695": "Connected to AppShare Network.",
-  "961d9b0d4d142bea": "Network status unavailable.",
-  "1f5413d1cbf89939": "Local network · Direct",
-  "a9371a20ad94da14": "Mac path unavailable"
+  "a4492675697e3a08": ["이 기기 · ", ["device"]],
+  "f19743e7ac3ff5c7": "로그인이 필요합니다.",
+  "7ab3adbed753b695": "AppShare Network에 연결되었습니다.",
+  "961d9b0d4d142bea": "네트워크 상태를 사용할 수 없습니다.",
+  "1f5413d1cbf89939": "로컬 네트워크 · 직접",
+  "a9371a20ad94da14": "Mac 경로를 사용할 수 없음"
 }

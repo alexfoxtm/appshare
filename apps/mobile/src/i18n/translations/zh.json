@@ -13170,14 +13170,14 @@
   "95b825b55890b296": "Pipe key",
   "faa93ab6e65d611e": "Slash key",
   "26a98cca8291b32b": "Dash key",
-  "4d4b96606a81a42c": "Connection details unavailable.",
-  "9bf1e66cc33b39e8": "Your Mac is connected through AppShare Network.",
-  "12e927c10900928f": "No current route to a Mac was reported.",
+  "4d4b96606a81a42c": "连接详情不可用。",
+  "9bf1e66cc33b39e8": "你的 Mac 已通过 AppShare Network 连接。",
+  "12e927c10900928f": "未报告通往 Mac 的当前线路。",
   "5c290c835d36cba6": ["Tailnet · ", ["tailnet"]],
-  "a4492675697e3a08": ["This device · ", ["device"]],
-  "f19743e7ac3ff5c7": "Sign-in required.",
-  "7ab3adbed753b695": "Connected to AppShare Network.",
-  "961d9b0d4d142bea": "Network status unavailable.",
-  "1f5413d1cbf89939": "Local network · Direct",
-  "a9371a20ad94da14": "Mac path unavailable"
+  "a4492675697e3a08": ["此设备 · ", ["device"]],
+  "f19743e7ac3ff5c7": "需要登录。",
+  "7ab3adbed753b695": "已连接到 AppShare Network。",
+  "961d9b0d4d142bea": "网络状态不可用。",
+  "1f5413d1cbf89939": "本地网络 · 直连",
+  "a9371a20ad94da14": "Mac 路径不可用"
 }

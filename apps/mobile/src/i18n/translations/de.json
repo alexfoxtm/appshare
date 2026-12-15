@@ -14370,14 +14370,14 @@
   "95b825b55890b296": "Pipe key",
   "faa93ab6e65d611e": "Slash key",
   "26a98cca8291b32b": "Dash key",
-  "4d4b96606a81a42c": "Connection details unavailable.",
-  "9bf1e66cc33b39e8": "Your Mac is connected through AppShare Network.",
-  "12e927c10900928f": "No current route to a Mac was reported.",
+  "4d4b96606a81a42c": "Verbindungsdetails sind nicht verfügbar.",
+  "9bf1e66cc33b39e8": "Dein Mac ist über AppShare Network verbunden.",
+  "12e927c10900928f": "Es wurde keine aktuelle Route zu einem Mac gemeldet.",
   "5c290c835d36cba6": ["Tailnet · ", ["tailnet"]],
-  "a4492675697e3a08": ["This device · ", ["device"]],
-  "f19743e7ac3ff5c7": "Sign-in required.",
-  "7ab3adbed753b695": "Connected to AppShare Network.",
-  "961d9b0d4d142bea": "Network status unavailable.",
-  "1f5413d1cbf89939": "Local network · Direct",
-  "a9371a20ad94da14": "Mac path unavailable"
+  "a4492675697e3a08": ["Dieses Gerät · ", ["device"]],
+  "f19743e7ac3ff5c7": "Anmeldung erforderlich.",
+  "7ab3adbed753b695": "Mit AppShare Network verbunden.",
+  "961d9b0d4d142bea": "Netzwerkstatus ist nicht verfügbar.",
+  "1f5413d1cbf89939": "Lokales Netzwerk · Direkt",
+  "a9371a20ad94da14": "Mac-Pfad nicht verfügbar"
 }
