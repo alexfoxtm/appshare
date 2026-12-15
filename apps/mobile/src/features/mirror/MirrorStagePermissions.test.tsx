@@ -1,0 +1,254 @@
+/**
+ * The inactive panel's recovery actions: a permission diagnosis offers Open
+ * Settings (which opens the system Settings), while retry and display
+ * diagnoses keep exactly their old buttons.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
+
+import { InactiveMirrorPanel } from "./MirrorStage";
+import type { MirrorProblem } from "./mirrorDiagnosis";
+
+const openSettings = vi.hoisted(() => vi.fn<() => Promise<void>>());
+
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    appearance: { baseFontSize: 16 },
+    mirrorFrameRate: "auto" as const,
+    setMirrorFrameRate: () => {},
+  }),
+}));
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+vi.mock("expo", () => ({
+  Platform: { OS: "ios" },
+  requireNativeView: () => () => null,
+  requireOptionalNativeModule: () => null,
+}));
+
+vi.mock("react-native", () => {
+  const View = ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  );
+  const ScrollView = ({
+    children,
+    contentContainerStyle,
+  }: {
+    children?: ReactNode;
+    contentContainerStyle?: Record<string, unknown>;
+  }) => (
+    <div data-scroll="true" data-content-style={JSON.stringify(contentContainerStyle)}>
+      {children}
+    </div>
+  );
+  return {
+    View,
+    ScrollView,
+    ActivityIndicator: () => null,
+    Platform: { OS: "ios" },
+    findNodeHandle: () => 42,
+    AccessibilityInfo: {
+      isScreenReaderEnabled: async () => false,
+      isReduceMotionEnabled: async () => false,
+      addEventListener: () => ({ remove() {} }),
+      setAccessibilityFocus: () => {},
+      announceForAccessibility: () => {},
+    },
+    AppState: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+    Linking: { openSettings },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    Animated: { createAnimatedComponent: <T,>(component: T) => component },
+    Pressable: ({
+      children,
+      onPress,
+    }: {
+      children?: ReactNode | (() => ReactNode);
+      onPress?: () => void;
+    }) => (
+      <button onClick={onPress}>{typeof children === "function" ? children() : children}</button>
+    ),
+  };
+});
+
+vi.mock("@react-navigation/native", () => {
+  const navigation = { addListener: () => () => {} };
+  return { useNavigation: () => navigation };
+});
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) =>
+    select({ isVisible: false, height: 0 }),
+}));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../lib/useHoverGesture", () => ({
+  useHoverGesture: () => ({ hovered: false, hoverGesture: {} }),
+}));
+vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
+vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: () => null,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button aria-label={label} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
+vi.mock("../../components/ui/OverlayPortal", () => ({
+  OverlayPortal: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ children }: { children: ReactNode }) => <section>{children}</section>,
+}));
+vi.mock("./useMirrorKeyboard", () => ({
+  useMirrorKeyboard: () => ({ height: 0, lift: 0, reservedHeight: 0 }),
+}));
+vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+
+const permissionProblem: MirrorProblem = {
+  kind: "permissionDenied",
+  title: "Allow access to continue",
+  detail: "Turn on the missing permission for AppShare, then try again.",
+  steps: [{ label: "Allow Local Network", state: "blocked" }],
+  action: "openPermissions",
+};
+
+const retryProblem: MirrorProblem = {
+  kind: "macUnreachable",
+  title: "Can’t reach this Mac",
+  detail: "Check that both devices are on the same network.",
+  steps: [{ label: "The Mac is awake and unlocked", state: "blocked" }],
+  action: "retry",
+};
+
+const displayProblem: MirrorProblem = {
+  kind: "windowNotOffered",
+  title: "No window to share",
+  detail: "The Mac isn’t offering a window right now.",
+  steps: [{ label: "The Mac offers a window", state: "blocked" }],
+  action: "openDisplay",
+};
+
+async function renderPanel(
+  problem: MirrorProblem | null,
+  options: {
+    canRetry?: boolean;
+    onOpenDisplay?: () => void;
+    padding?: { top: number; right: number; bottom: number; left: number };
+  } = {},
+) {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await act(async () =>
+    root.render(
+      <InactiveMirrorPanel
+        title="Mirror"
+        guidance={null}
+        loading={false}
+        error={null}
+        foreignMac={false}
+        closedReason={null}
+        recovery={null}
+        padding={options.padding ?? { top: 0, right: 0, bottom: 0, left: 0 }}
+        problem={problem}
+        retrying={false}
+        canRetry={options.canRetry ?? true}
+        onOpenDisplay={options.onOpenDisplay}
+        onRetry={() => {}}
+        onExit={() => {}}
+      />,
+    ),
+  );
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const contentStyle = () => {
+    const scroll = container.querySelector<HTMLElement>('[data-scroll="true"]');
+    return JSON.parse(scroll?.dataset.contentStyle ?? "{}") as Record<string, unknown>;
+  };
+  return {
+    button,
+    contentStyle,
+    async press(label: string) {
+      await act(async () => button(label)!.click());
+    },
+    unmount() {
+      root.unmount();
+    },
+  };
+}
+
+beforeEach(() => {
+  openSettings.mockClear();
+  openSettings.mockResolvedValue(undefined);
+});
+
+it("a permission diagnosis offers Open Settings, which opens Settings", async () => {
+  const panel = await renderPanel(permissionProblem);
+  expect(panel.button("Open Settings")).not.toBeNull();
+  expect(panel.button("Back")).not.toBeNull();
+  await panel.press("Open Settings");
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  panel.unmount();
+});
+
+it("a permission diagnosis offers neither Retry nor Display", async () => {
+  const panel = await renderPanel(permissionProblem, { onOpenDisplay: () => {} });
+  expect(panel.button("Retry")).toBeNull();
+  expect(panel.button("Display")).toBeNull();
+  panel.unmount();
+});
+
+it("a retry diagnosis still offers Retry and no Open Settings", async () => {
+  const panel = await renderPanel(retryProblem);
+  expect(panel.button("Retry")).not.toBeNull();
+  expect(panel.button("Open Settings")).toBeNull();
+  panel.unmount();
+});
+
+it("a display diagnosis still offers Display and no Open Settings", async () => {
+  const panel = await renderPanel(displayProblem, { onOpenDisplay: () => {} });
+  expect(panel.button("Display")).not.toBeNull();
+  expect(panel.button("Open Settings")).toBeNull();
+  panel.unmount();
+});
+
+it("a display diagnosis without a card draws no Display button", async () => {
+  const panel = await renderPanel(displayProblem);
+  expect(panel.button("Display")).toBeNull();
+  expect(panel.button("Open Settings")).toBeNull();
+  panel.unmount();
+});
+
+it("centres inside the slot and keeps the padding of every edge", async () => {
+  const panel = await renderPanel(permissionProblem, {
+    padding: { top: 8, right: 10, bottom: 60, left: 12 },
+  });
+  const style = panel.contentStyle();
+  // flexGrow + center is the "center when it fits, scroll when it overflows"
+  // contract of a ScrollView's content container.
+  expect(style.flexGrow).toBe(1);
+  expect(style.justifyContent).toBe("center");
+  expect(style.paddingTop).toBe(8);
+  expect(style.paddingBottom).toBe(60);
+  expect(style.paddingLeft).toBe(12 + 32);
+  expect(style.paddingRight).toBe(10 + 32);
+  panel.unmount();
+});
