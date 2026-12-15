@@ -5,8 +5,6 @@ import "./src/i18n/intl-polyfills";
 import "./src/features/files/text-decoder-polyfill";
 // Record errors thrown while the rest of the app loads.
 import "./src/features/observability/observe";
-// Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
-import { waitForEarlyStartup } from "./src/startup";
 import { createAppLoader, LaunchRoot } from "./src/launch";
 import { registerRootComponent } from "expo";
 import { createElement, type ComponentType } from "react";
@@ -24,13 +22,27 @@ function loadApp(): ComponentType {
   return (require("./src/App") as typeof import("./src/App")).default;
 }
 
-const appLoader = createAppLoader(() => waitForEarlyStartup().then(loadApp));
+// Startup mounts registries while it evaluates, so it loads inside the guarded loader: a
+// synchronous throw must reach LaunchRoot, which owns presenting a failure, not escape first.
+function loadStartup(): Promise<void> {
+  return (require("./src/startup") as typeof import("./src/startup")).waitForEarlyStartup();
+}
+
+function resetStartup(): void {
+  try {
+    (require("./src/startup") as typeof import("./src/startup")).resetEarlyStartup();
+  } catch {
+    // Startup failed to evaluate; reloading the runtime is the only recovery left.
+  }
+}
+
+const appLoader = createAppLoader(() => loadStartup().then(loadApp));
 
 // Warm the app module while the splash is up; LaunchRoot owns presenting a failure.
 void appLoader.load().catch(() => {});
 
 function AppLaunchRoot() {
-  return createElement(LaunchRoot, { loader: appLoader });
+  return createElement(LaunchRoot, { loader: appLoader, onRetry: resetStartup });
 }
 
 registerRootComponent(AppLaunchRoot);

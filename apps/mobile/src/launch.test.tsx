@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("expo-splash-screen", () => ({ hideAsync: mocks.hideSplash }));
 vi.mock("expo-updates", () => ({ reloadAsync: mocks.updateReload }));
-vi.mock("./startup", () => ({ resetEarlyStartup: mocks.resetEarlyStartup }));
 
 vi.mock("react-native-safe-area-context", async () => {
   const React = await import("react");
@@ -56,12 +55,12 @@ function RecoveredApp() {
   return <div>recovered app</div>;
 }
 
-async function renderLaunch(loader: AppLoader) {
+async function renderLaunch(loader: AppLoader, onRetry?: () => void) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => {
-    root.render(<LaunchRoot loader={loader} />);
+    root.render(<LaunchRoot loader={loader} onRetry={onRetry} />);
   });
   return {
     container,
@@ -116,7 +115,7 @@ it("reloads the runtime on retry instead of requiring the failed module again", 
     throw new Error("bundle failed");
   });
 
-  await using screen = await renderLaunch(loader);
+  await using screen = await renderLaunch(loader, mocks.resetEarlyStartup);
   await screen.press("Try again");
   expect(mocks.resetEarlyStartup).toHaveBeenCalledOnce();
   expect(mocks.updateReload).toHaveBeenCalledOnce();
