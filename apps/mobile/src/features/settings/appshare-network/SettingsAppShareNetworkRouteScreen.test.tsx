@@ -25,12 +25,15 @@ import {
 
 const mocks = vi.hoisted(() => ({
   focus: null as (() => void) | null,
+  blur: null as (() => void) | null,
   management: null as unknown,
 }));
 
 vi.mock("@react-navigation/native", () => ({
-  useFocusEffect: (callback: () => void) => {
-    mocks.focus = callback;
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    mocks.focus = () => {
+      mocks.blur = callback() ?? null;
+    };
   },
 }));
 
@@ -183,7 +186,9 @@ function setup() {
   const logout = deferred<AppShareSignOutResult>();
   let readIndex = 0;
   let logoutCalls = 0;
+  let disposed = false;
   mocks.focus = null;
+  mocks.blur = null;
   mocks.management = {
     isAvailable: () => true,
     readStatus: () => {
@@ -238,6 +243,12 @@ function setup() {
         mocks.focus?.();
       });
     },
+    async blur() {
+      await act(async () => {
+        mocks.blur?.();
+        mocks.blur = null;
+      });
+    },
     async click(label: string) {
       const target = button(label);
       if (!target) throw new Error(`missing button ${label}`);
@@ -252,6 +263,8 @@ function setup() {
       });
     },
     async dispose() {
+      if (disposed) return;
+      disposed = true;
       await act(async () => root.unmount());
     },
   };
@@ -635,7 +648,7 @@ it("shows only native-measured latency and clears it when the engine generation 
   }
 });
 
-it("expires a shown sample after the freshness window and shows a refreshed one again", async () => {
+it("expires a shown sample at the freshness window, re-arms on refresh and cancels on blur", async () => {
   vi.useFakeTimers();
   const page = setup();
   try {
@@ -683,7 +696,8 @@ it("expires a shown sample after the freshness window and shows a refreshed one 
     expect(page.hasText("Path: Not confirmed")).toBe(true);
     expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
 
-    // A refresh is a new observation: the display is fresh again.
+    // A refresh is a new observation: the display is fresh again and the
+    // expired one's timer is gone.
     await page.focus();
     await page.deliver(page.reads[1]!, {
       kind: "status",
@@ -710,6 +724,57 @@ it("expires a shown sample after the freshness window and shows a refreshed one 
     expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Not confirmed")).toBe(false);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+
+    // Past the first deadline again: only the refreshed observation's own
+    // deadline may expire it, so nothing flips here.
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
+
+    // Its own deadline still does.
+    await act(async () => {
+      vi.advanceTimersByTime(APP_SHARE_SAMPLE_FRESH_MS - 300 - 1_000);
+    });
+    expect(page.hasText("300 ms")).toBe(false);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+
+    // A blur cancels the pending expiry: time passing off screen never flips
+    // the display, and no timer is left behind.
+    await page.focus();
+    await page.deliver(page.reads[2]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
+          stale: false,
+          rttMs: 18,
+          sampleAgeMs: 200,
+          transport: "tcp",
+        },
+      },
+    });
+    expect(page.hasText("Sample age: 200 ms ago")).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    await page.blur();
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => {
+      vi.advanceTimersByTime(APP_SHARE_SAMPLE_FRESH_MS);
+    });
+    expect(page.hasText("Sample age: 200 ms ago")).toBe(true);
+
+    // Unmounting leaves nothing scheduled either.
+    await page.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     await page.dispose();
     vi.useRealTimers();
