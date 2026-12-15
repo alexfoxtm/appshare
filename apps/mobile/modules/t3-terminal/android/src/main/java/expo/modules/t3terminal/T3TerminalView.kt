@@ -73,13 +73,14 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   // Every output chunk is fed at once, but the snapshot decode that draws it is
   // coalesced to one per display frame: a streaming log decodes once per frame,
   // not once per chunk.
-  private val snapshotFrames = TerminalSnapshotCoalescer()
-  private var snapshotFrameToken = 0L
-  private val applySnapshotFrame = Choreographer.FrameCallback {
-    val token = snapshotFrameToken
-    snapshotFrameToken = 0L
-    if (snapshotFrames.frame(token)) renderSnapshot()
-  }
+  private val snapshotFrames = TerminalSnapshotScheduler(
+    postFrame = { onFrame ->
+      val callback = Choreographer.FrameCallback { onFrame() }
+      Choreographer.getInstance().postFrameCallback(callback)
+      SnapshotFrameHandle { Choreographer.getInstance().removeFrameCallback(callback) }
+    },
+    render = ::renderSnapshot,
+  )
   private var cols = 0
   private var rows = 0
   private var cellSize = 0 to 0
@@ -386,7 +387,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!nativeMode || bytes.isEmpty()) return
     // The bytes are applied now; the frame they produce is drawn once.
     feedOutput(bytes)
-    scheduleSnapshot()
+    snapshotFrames.schedule()
   }
 
   fun nativeSendText(text: String): Boolean {
@@ -425,7 +426,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   fun nativeWipe() {
     if (!nativeMode) return
     // The last chunk still draws once: teardown flushes before the frame is dropped.
-    flushScheduledSnapshot()
+    snapshotFrames.flush()
     setNativeInputEnabled(false)
     destroyTerminal()
     terminalCanvas.clearFrame()
@@ -444,7 +445,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   fun cleanup() {
     if (isCleanedUp) return
     isCleanedUp = true
-    flushScheduledSnapshot()
+    snapshotFrames.flush()
     if (nativeMode) exitNativeMode()
     inputView.setOnEditorActionListener(null)
     terminalCanvas.onScrollRows = null
@@ -614,7 +615,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun destroyTerminal() {
     // A pending visual frame belongs to the renderer being destroyed; a later
     // terminal renders its own state.
-    cancelScheduledSnapshot()
+    snapshotFrames.cancel()
     if (terminalHandle == 0L) return
     GhosttyBridge.nativeDestroy(terminalHandle)
     terminalHandle = 0L
@@ -673,32 +674,11 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun renderSnapshot() {
     // This render already shows the newest state: a queued frame is redundant.
-    cancelScheduledSnapshot()
+    snapshotFrames.cancel()
     if (terminalHandle == 0L) return
     val frame = TerminalFrame.decode(GhosttyBridge.nativeSnapshot(terminalHandle))
     if (frame != null) terminalCanvas.setFrame(frame)
     else if (nativeMode) failNativeRenderer()
-  }
-
-  private fun scheduleSnapshot() {
-    val token = snapshotFrames.request() ?: return
-    snapshotFrameToken = token
-    Choreographer.getInstance().postFrameCallback(applySnapshotFrame)
-  }
-
-  /** Applies the newest output once before teardown; no frame callback outlives it. */
-  private fun flushScheduledSnapshot() {
-    if (!snapshotFrames.flush()) return
-    snapshotFrameToken = 0L
-    Choreographer.getInstance().removeFrameCallback(applySnapshotFrame)
-    renderSnapshot()
-  }
-
-  private fun cancelScheduledSnapshot() {
-    if (!snapshotFrames.isPending) return
-    snapshotFrames.cancel()
-    snapshotFrameToken = 0L
-    Choreographer.getInstance().removeFrameCallback(applySnapshotFrame)
   }
 
   private fun failNativeRenderer() {
