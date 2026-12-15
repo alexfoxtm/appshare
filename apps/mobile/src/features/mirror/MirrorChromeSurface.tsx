@@ -369,6 +369,8 @@ export function MirrorHelpPopover(props: {
     readonly left: number;
     readonly right: number;
   };
+  /** The IME-safe bottom: the sheet never extends behind the keyboard. */
+  readonly bottomBound?: number;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -385,10 +387,13 @@ export function MirrorHelpPopover(props: {
     ),
   );
   const below = props.anchor.y + props.anchor.height + 6;
-  const top = Math.max(
-    props.safeArea.top + 8,
-    Math.min(below, props.window.height - props.safeArea.bottom - 8 - height),
+  const bottom = Math.min(
+    props.window.height - props.safeArea.bottom,
+    props.bottomBound ?? Number.POSITIVE_INFINITY,
   );
+  const top = Math.max(props.safeArea.top + 8, Math.min(below, bottom - 8 - height));
+  // Never taller than the bound leaves it, even on a cramped Duo.
+  const panelHeight = Math.max(0, Math.min(height, bottom - 8 - top));
   const rows =
     props.mode === "touchpad"
       ? [
@@ -416,7 +421,8 @@ export function MirrorHelpPopover(props: {
         style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
       />
       <View
-        style={{ position: "absolute", left, top, width, maxHeight: height }}
+        testID="mirror-help"
+        style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
         className="gap-1 rounded-2xl border border-white/10 bg-[#1C1D20] p-3"
       >
         <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">

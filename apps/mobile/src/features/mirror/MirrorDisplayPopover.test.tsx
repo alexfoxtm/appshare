@@ -1888,6 +1888,72 @@ it("runs Fit and Fill from the Scaling menu on the mounted picture", async () =>
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
 });
 
+it("bounds the overflow menu above the IME and its key strip", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await ui.press("More options");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
+    const menuBottom =
+      Number.parseFloat(menu.style.top || "0") + Number.parseFloat(menu.style.maxHeight || "0");
+    const stripTop = Number.parseFloat(strip.style.top || "0");
+    expect(menuBottom).toBeLessThanOrEqual(stripTop - 8);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("bounds the help sheet above the IME in a cramped pane", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 390, height: 568 },
+    });
+    await ui.press("Gestures and help");
+    const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+    const strip = ui.container.querySelector<HTMLElement>('[aria-label="Key row"]')!;
+    const helpBottom =
+      Number.parseFloat(help.style.top || "0") + Number.parseFloat(help.style.maxHeight || "0");
+    expect(helpBottom).toBeLessThanOrEqual(Number.parseFloat(strip.style.top || "0") - 8);
+    expect(Number.parseFloat(help.style.maxHeight || "0")).toBeGreaterThan(0);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("dismisses the overflow when Keys toggles the strip", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await ui.press("More options");
+  expect(ui.container.querySelector('[role="menu"]')).not.toBeNull();
+  await ui.press("Keys");
+  // Spec §5.2: the direct toggle row dismisses the menu and opens the strip.
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  expect(ui.container.querySelector('[aria-label="Key row"]')).not.toBeNull();
+});
+
+it("shows the overflow Help row only when ? is folded", async () => {
+  {
+    await using wide = await openPopover({ openDisplay: false });
+    await wide.press("More options");
+    expect(wide.container.textContent).not.toContain("Gestures & help");
+  }
+  {
+    await using narrow = await openPopover({
+      openDisplay: false,
+      window: { width: 320, height: 568 },
+    });
+    await narrow.press("More options");
+    expect(narrow.container.textContent).toContain("Gestures & help");
+  }
+});
+
 it("pops the overflow with Android Back before closing it", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await ui.press("More options");

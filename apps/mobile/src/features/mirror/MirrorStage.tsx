@@ -500,6 +500,11 @@ export function MirrorStage(props: {
             });
           },
         };
+  // `?` folds into the overflow only when the bar is too narrow (or the Duo
+  // rail too short); the overflow Help row exists exactly in that case.
+  const helpButtonVisible = railChrome.vertical
+    ? railChrome.duoRail !== null && railChrome.duoRail.height >= 280
+    : width >= 360;
   const displayAnchor: MirrorRect =
     railChrome.vertical && railChrome.duoRail !== null
       ? {
@@ -557,6 +562,13 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
+  // Anchored menus never extend behind the IME or its accessory strip.
+  const chromeBottom = Math.min(
+    height - insets.bottom,
+    railChrome.keysStrip !== null
+      ? railChrome.keysStrip.y - 8
+      : height - Math.max(0, keyboardReservedHeight),
+  );
   const overflowRect: MirrorRect = {
     x: Math.max(
       insets.left + 12,
@@ -569,7 +581,7 @@ export function MirrorStage(props: {
     width: menuWidth,
     height: Math.max(
       0,
-      Math.min(440, height - overflowAnchor.y - overflowAnchor.height - 8 - insets.bottom - 16),
+      Math.min(440, chromeBottom - overflowAnchor.y - overflowAnchor.height - 8 - 16),
     ),
   };
   // The picture slot: the chrome reserved its bands first, the picture is the
@@ -1259,7 +1271,7 @@ export function MirrorStage(props: {
                 setMenuPage("root");
                 setOverflowOpen(true);
               }}
-              helpVisible={railChrome.duoRail.height >= 280}
+              helpVisible={helpButtonVisible}
               keyboard={keyboardControl ?? null}
             />
           ) : railChrome.topBar !== null ? (
@@ -1275,7 +1287,7 @@ export function MirrorStage(props: {
                 setMenuPage("root");
                 setOverflowOpen(true);
               }}
-              helpVisible={width >= 360}
+              helpVisible={helpButtonVisible}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
             />
           ) : null
@@ -1315,6 +1327,7 @@ export function MirrorStage(props: {
             mode={inputModeControl?.mode ?? "directTouch"}
             window={{ width, height }}
             safeArea={insets}
+            bottomBound={chromeBottom}
             onClose={() => setHelpOpen(false)}
           />
         ) : null}
@@ -1368,7 +1381,11 @@ export function MirrorStage(props: {
               keys={{
                 open: keysOpen || keyboardVisible,
                 available: keyControl !== null,
-                onToggle: () => setKeysOpen((open) => !open),
+                onToggle: () => {
+                  setKeysOpen((open) => !open);
+                  // Spec §5.2: a direct toggle row dismisses the menu.
+                  setOverflowOpen(false);
+                },
               }}
               spaces={
                 capsuleSpacesControl
@@ -1387,7 +1404,7 @@ export function MirrorStage(props: {
                   : null
               }
               split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
-              help={() => setHelpOpen(true)}
+              help={helpButtonVisible ? null : () => setHelpOpen(true)}
             />
           </>
         ) : null}
