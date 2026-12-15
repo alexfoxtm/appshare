@@ -226,6 +226,21 @@ internal object HomeTerminalProtocol {
     return header(3, id, bytes.size).put(bytes).array()
   }
 
+  /**
+   * One renderer reply is the aggregate of a whole feed and may exceed one
+   * input frame. Splits it in order into complete frames of at most
+   * [MAX_DATA_BYTES]; the caller authorizes and writes each frame separately,
+   * exactly as it would a frame of user input.
+   */
+  fun inputChunks(id: String, bytes: ByteArray): Sequence<ByteArray> = sequence {
+    var offset = 0
+    while (offset < bytes.size) {
+      val end = minOf(offset + MAX_DATA_BYTES, bytes.size)
+      yield(input(id, bytes.copyOfRange(offset, end)))
+      offset = end
+    }
+  }
+
   fun close(id: String): ByteArray = header(6, id, 0).array()
 
   /** Decodes only opened, output and ended, and only for a canonical id. */

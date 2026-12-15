@@ -53,6 +53,9 @@ internal class HomeTerminalSession(
   private val started = AtomicBoolean()
   private val ended = AtomicBoolean()
   private val outbound = Channel<Outbound>(capacity = 32)
+  // The channel bounds entries, not bytes; this bounds the aggregate retained
+  // input until the writer consumes it. See HomeTerminalInputBudget.
+  private val pendingInput = HomeTerminalInputBudget(MAX_PENDING_INPUT_BYTES)
   private val requested = CompletableDeferred<Unit>()
   private val granted = CompletableDeferred<String>()
   private val opened = CompletableDeferred<Unit>()
@@ -106,9 +109,13 @@ internal class HomeTerminalSession(
   fun input(bytes: ByteArray) {
     val input = inputFence.snapshot()
     if (bytes.isEmpty() || ended.get() || !ready || !input.active || !interactive()) return
-    if (outbound.trySend(Outbound.Input(bytes, input.generation)).isFailure &&
-      inputFence.allows(input.generation)
-    ) finish("failed")
+    // The budget is checked before the entry is admitted: a queued IME commit
+    // is only chunked after dequeue, so an unbounded one would be retained whole.
+    if (!pendingInput.tryReserve(bytes.size)) return finish("failed")
+    if (outbound.trySend(Outbound.Input(bytes, input.generation)).isFailure) {
+      pendingInput.release(bytes.size)
+      if (inputFence.allows(input.generation)) finish("failed")
+    }
   }
 
   /** A VT reply: terminal-generated state, kept while user input is suspended. */
@@ -480,26 +487,37 @@ internal class HomeTerminalSession(
 
   private suspend fun writeLoop(owned: MirrorLink, token: String) {
     for (item in outbound) {
-      if (ended.get() || link !== owned) return
-      when (item) {
-        is Outbound.Input ->
-          inputFence.sendChunks(item.bytes, item.generation, HomeTerminalProtocol.MAX_DATA_BYTES) { bytes, current ->
-            writeFenced(owned, token, HomeTerminalProtocol.input(token, bytes), current)
+      try {
+        if (ended.get() || link !== owned) return
+        when (item) {
+          is Outbound.Input ->
+            inputFence.sendChunks(item.bytes, item.generation, HomeTerminalProtocol.MAX_DATA_BYTES) { bytes, current ->
+              writeFenced(owned, token, HomeTerminalProtocol.input(token, bytes), current)
+            }
+          // A renderer reply aggregates a whole feed, so one frame could exceed
+          // the protocol limit and its encoder would throw, ending the session.
+          // Write consecutive protocol-sized frames instead; each keeps its own
+          // authorization check in writeFenced.
+          is Outbound.Reply -> for (frame in HomeTerminalProtocol.inputChunks(token, item.bytes)) {
+            if (ended.get() || link !== owned) return
+            writeFenced(owned, token, frame)
           }
-        is Outbound.Reply ->
-          writeFenced(owned, token, HomeTerminalProtocol.input(token, item.bytes))
-        is Outbound.Resize -> {
-          // Latest wins in a single frame: a newer staging folds into this
-          // write and frees the queue slot, so the burst after a slow write
-          // needs at most one more frame for the final grid.
-          val target = resizes.consume(HomeTerminalProtocol.Size(item.columns, item.rows))
-          writeFenced(
-            owned, token,
-            HomeTerminalProtocol.resize(token, target),
-          )
+          is Outbound.Resize -> {
+            // Latest wins in a single frame: a newer staging folds into this
+            // write and frees the queue slot, so the burst after a slow write
+            // needs at most one more frame for the final grid.
+            val target = resizes.consume(HomeTerminalProtocol.Size(item.columns, item.rows))
+            writeFenced(
+              owned, token,
+              HomeTerminalProtocol.resize(token, target),
+            )
+          }
         }
+        flushPendingResize()
+      } finally {
+        // The entry leaves the queue whether or not every chunk was written.
+        if (item is Outbound.Input) pendingInput.release(item.bytes.size)
       }
-      flushPendingResize()
     }
   }
 
@@ -622,6 +640,7 @@ internal class HomeTerminalSession(
     requestWriteStarted = false
     openWriteStarted = false
     outbound.close()
+    pendingInput.retire()
     resizes.clear()
     val owned = link
     link = null
@@ -653,6 +672,8 @@ internal class HomeTerminalSession(
     const val OFFER_NANOS = 15_000L
     const val APPROVAL_NANOS = 65_000_000_000L
     const val MAX_HELD_REPLIES = 4
+    // The same aggregate cap on queued input bytes the iOS session enforces.
+    const val MAX_PENDING_INPUT_BYTES = 64 * 1024
     val OWNER_SEQUENCE = AtomicInteger()
     const val TERMINAL_RANK = 4
     val PHASES = mapOf(
