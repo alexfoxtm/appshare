@@ -55,6 +55,10 @@ export type MirrorChromeActions = {
   readonly onHelp: () => void;
   readonly onOverflow: () => void;
   readonly helpVisible: boolean;
+  /** The anchored surfaces those items open, so each one reports expanded. */
+  readonly displayOpen?: boolean;
+  readonly helpOpen?: boolean;
+  readonly overflowOpen?: boolean;
 };
 
 export type MirrorKeyboardControl = {
@@ -93,10 +97,14 @@ function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
 function RoundButton(props: {
   readonly buttonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly label: string;
+  /** The current choice the button opens, read after its name. */
+  readonly value?: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
   readonly disabled?: boolean;
   readonly active?: boolean;
+  /** Whether the surface it opens is showing; omitted when it opens none. */
+  readonly expanded?: boolean;
   readonly destructive?: boolean;
 }) {
   return (
@@ -104,7 +112,12 @@ function RoundButton(props: {
       ref={props.buttonRef}
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true, selected: props.active === true }}
+      accessibilityValue={props.value === undefined ? undefined : { text: props.value }}
+      accessibilityState={{
+        disabled: props.disabled === true,
+        selected: props.active === true,
+        expanded: props.expanded,
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
       className={[
@@ -167,7 +180,11 @@ export function MirrorTopBar(
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`Open display options`}
-        accessibilityState={{ disabled: props.displayDisabled }}
+        accessibilityValue={{ text: props.displayName }}
+        accessibilityState={{
+          disabled: props.displayDisabled,
+          expanded: props.displayOpen === true,
+        }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
         className={[
@@ -211,9 +228,15 @@ export function MirrorTopBar(
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
+          expanded={props.helpOpen === true}
         />
       ) : null}
-      <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+      <RoundButton
+        label={gt`More options`}
+        icon={"ellipsis"}
+        onPress={props.onOverflow}
+        expanded={props.overflowOpen === true}
+      />
     </View>
   );
 }
@@ -295,9 +318,11 @@ export function MirrorDuoRail(
           <RoundButton
             buttonRef={props.displayButtonRef}
             label={gt`Open display options`}
+            value={props.displayName}
             icon="desktopcomputer"
             onPress={props.onOpenDisplay}
             disabled={props.displayDisabled}
+            expanded={props.displayOpen === true}
           />
           {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
           {props.helpVisible ? (
@@ -305,9 +330,15 @@ export function MirrorDuoRail(
               label={gt`Gestures and help`}
               icon={"questionmark.bubble"}
               onPress={props.onHelp}
+              expanded={props.helpOpen === true}
             />
           ) : null}
-          <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+          <RoundButton
+            label={gt`More options`}
+            icon={"ellipsis"}
+            onPress={props.onOverflow}
+            expanded={props.overflowOpen === true}
+          />
         </ScrollView>
         {props.keyboard !== null ? (
           <View testID="mirror-rail-bottom" className="items-center gap-1 pt-1">
@@ -440,6 +471,7 @@ export function MirrorMenuPanel(props: {
   return (
     <View
       accessibilityRole="menu"
+      accessibilityLabel={props.title || gt`More options`}
       accessibilityViewIsModal
       style={{
         position: "absolute",
@@ -487,11 +519,13 @@ export function MirrorMenuRow(props: {
   readonly destructive?: boolean;
   readonly onPress: () => void;
 }) {
+  const gt = useGT();
   return (
     <Pressable
       accessibilityRole="menuitem"
       accessibilityLabel={props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
+      accessibilityHint={props.chevron === true ? gt`Opens submenu` : undefined}
       accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -511,7 +545,9 @@ export function MirrorMenuRow(props: {
         {props.title}
       </AppText>
       {props.value ? (
-        <AppText numberOfLines={1} className="max-w-[40%] text-sm text-foreground-muted">
+        // No line cap: at accessibility type sizes the value wraps and the row
+        // grows instead of clipping it.
+        <AppText className="max-w-[40%] shrink text-sm text-foreground-muted">
           {props.value}
         </AppText>
       ) : null}
@@ -551,11 +587,18 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
       className={["gap-2 px-4 py-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}
     >
       <View className="flex-row items-center gap-3">
-        <SymbolView
-          name={props.icon}
-          size={MENU_ICON_SIZE}
-          tintColorClassName="accent-foreground-muted"
-        />
+        {/* The icon repeats the title: decorative to VoiceOver. */}
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className="items-center justify-center"
+        >
+          <SymbolView
+            name={props.icon}
+            size={MENU_ICON_SIZE}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </View>
         <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
           {props.title}
         </AppText>
@@ -579,9 +622,8 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
               ].join(" ")}
             >
               <AppText
-                numberOfLines={1}
                 className={[
-                  "text-[13px] font-t3-medium",
+                  "text-center text-[13px] font-t3-medium",
                   on ? ACTIVE_TEXT : "text-secondary-foreground",
                 ].join(" ")}
               >

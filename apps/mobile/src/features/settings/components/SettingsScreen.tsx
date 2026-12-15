@@ -122,8 +122,9 @@ function SettingsDuoPage(props: {
         <Text
           accessibilityRole="header"
           className="font-t3-bold text-foreground"
-          numberOfLines={1}
-          style={{ minHeight: 48, fontSize: 24, lineHeight: 48 }}
+          // No line cap or fixed line height: at accessibility type sizes the
+          // heading wraps and the bar grows instead of clipping it.
+          style={{ minHeight: 48, fontSize: 24 }}
         >
           {props.title}
         </Text>

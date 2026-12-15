@@ -1355,6 +1355,9 @@ export function MirrorStage(props: {
                 setOverflowOpen(true);
               }}
               helpVisible={helpButtonVisible}
+              displayOpen={popoverOpen}
+              helpOpen={helpOpen}
+              overflowOpen={overflowOpen}
               keyboard={railKeyboard}
               inputMode={inputModeControl ?? null}
               onScrollOffset={setRailScroll}
@@ -1373,6 +1376,9 @@ export function MirrorStage(props: {
                 setOverflowOpen(true);
               }}
               helpVisible={helpButtonVisible}
+              displayOpen={popoverOpen}
+              helpOpen={helpOpen}
+              overflowOpen={overflowOpen}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
               inputMode={inputModeControl ?? null}
             />

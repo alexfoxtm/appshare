@@ -83,7 +83,19 @@ vi.mock("../../../components/ui/ScreenScrollView", async () => {
   };
 });
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <h1>{children}</h1>,
+  AppText: ({
+    children,
+    numberOfLines,
+    style,
+  }: {
+    children?: ReactNode;
+    numberOfLines?: number;
+    style?: object;
+  }) => (
+    <h1 data-number-of-lines={numberOfLines} data-style={JSON.stringify(style ?? null)}>
+      {children}
+    </h1>
+  ),
 }));
 vi.mock("../../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
@@ -134,7 +146,14 @@ test("on the Duo the page has a heading and the rail, never the system header", 
       return;
     }
     expect(ui.container.querySelector("[data-appbar]")).toBeNull();
-    expect(ui.container.querySelector("h1")!.textContent).toBe("Appearance");
+    const heading = ui.container.querySelector("h1")!;
+    expect(heading.textContent).toBe("Appearance");
+    // Dynamic Type: the heading has no one-line cap and no fixed line height,
+    // so it wraps and the bar grows instead of clipping at AX sizes.
+    expect(heading.getAttribute("data-number-of-lines")).toBeNull();
+    const headingStyle = JSON.parse(heading.getAttribute("data-style") ?? "null");
+    expect(headingStyle.lineHeight).toBeUndefined();
+    expect(headingStyle.minHeight).toBe(48);
     const labels = [...ui.rail()!.querySelectorAll("button")].map((b) =>
       b.getAttribute("aria-label"),
     );

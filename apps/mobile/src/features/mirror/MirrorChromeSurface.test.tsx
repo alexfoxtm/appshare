@@ -23,13 +23,23 @@ vi.mock("react-native", () => {
   const a11y = (props: {
     accessibilityRole?: string;
     accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
+    accessibilityValue?: { text?: string };
+    accessibilityHint?: string;
+    accessibilityState?: {
+      selected?: boolean;
+      checked?: boolean;
+      disabled?: boolean;
+      expanded?: boolean;
+    };
     disabled?: boolean;
   }) => ({
     role: props.accessibilityRole,
     "aria-label": props.accessibilityLabel,
+    "aria-valuetext": props.accessibilityValue?.text,
+    "aria-description": props.accessibilityHint,
     "aria-selected": props.accessibilityState?.selected,
     "aria-checked": props.accessibilityState?.checked,
+    "aria-expanded": props.accessibilityState?.expanded,
     "aria-disabled": props.accessibilityState?.disabled ?? props.disabled,
   });
   return {
@@ -39,6 +49,8 @@ vi.mock("react-native", () => {
       style,
       className,
       testID,
+      accessibilityElementsHidden,
+      importantForAccessibility,
       ...rest
     }: {
       children?: ReactNode;
@@ -47,11 +59,15 @@ vi.mock("react-native", () => {
       testID?: string;
       accessibilityRole?: string;
       accessibilityLabel?: string;
+      accessibilityElementsHidden?: boolean;
+      importantForAccessibility?: string;
     }) => (
       <div
         data-testid={testID}
         data-class={className}
         data-style={JSON.stringify(style ?? null)}
+        data-a11y-hidden={accessibilityElementsHidden ? "true" : undefined}
+        data-important={importantForAccessibility}
         {...a11y(rest)}
       >
         {children}
@@ -109,7 +125,9 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines?: number }) => (
+    <span data-number-of-lines={numberOfLines}>{children}</span>
+  ),
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({
@@ -139,6 +157,7 @@ import {
   MirrorDuoRail,
   MirrorHelpPopover,
   MirrorKeyStrip,
+  MirrorMenuChoiceRow,
   MirrorMenuPanel,
   MirrorMenuRow,
   MirrorTopBar,
@@ -569,6 +588,97 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     expect(screen.cls(popover)).toContain("bg-[#1C1D20]");
     expect(screen.container.textContent).toContain("Direct Touch gestures");
     expect(screen.container.textContent).toContain("Pinch = local zoom (double-tap resets)");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the display item reads the current display as its value; open surfaces report expanded", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorDuoRail
+        {...actions}
+        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
+        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        keyboard={null}
+        displayOpen
+        overflowOpen
+      />,
+    );
+    expect(screen.button("Open display options").getAttribute("aria-valuetext")).toBe(
+      "Studio Display (2)",
+    );
+    expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.button("More options").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("false");
+    // Every rail item is a 44 pt target.
+    for (const item of screen.container.querySelectorAll("button")) {
+      expect(item.getAttribute("data-class")).toContain("min-h-[44px]");
+    }
+
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={null}
+        helpOpen
+      />,
+    );
+    expect(screen.button("Open display options").getAttribute("aria-valuetext")).toBe(
+      "Studio Display (2)",
+    );
+    expect(screen.button("Open display options").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.button("Gestures and help").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.button("More options").getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("menu rows read title and value, hint at submenus, and keep text uncapped", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
+        <MirrorMenuRow
+          icon="desktopcomputer"
+          title="Display"
+          value="Studio"
+          chevron
+          onPress={() => {}}
+        />
+        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
+        <MirrorMenuChoiceRow
+          icon="timer"
+          title="Frame rate"
+          choices={[
+            { value: "auto", label: "Auto" },
+            { value: "60", label: "60 fps" },
+          ]}
+          selected="auto"
+          onSelect={() => {}}
+        />
+      </MirrorMenuPanel>,
+    );
+    // The panel owns the reading order under a name.
+    expect(screen.container.querySelector('[role="menu"]')!.getAttribute("aria-label")).toBe(
+      "More options",
+    );
+    const display = screen.button("Display");
+    expect(display.getAttribute("role")).toBe("menuitem");
+    expect(display.getAttribute("aria-valuetext")).toBe("Studio");
+    expect(display.getAttribute("aria-description")).toBe("Opens submenu");
+    expect(screen.button("Keys").getAttribute("aria-checked")).toBe("true");
+    // Dynamic Type: no text is capped to one line; rows wrap and grow instead.
+    for (const text of screen.container.querySelectorAll("span")) {
+      expect(text.getAttribute("data-number-of-lines")).toBeNull();
+    }
+    // The choice row's leading icon repeats the title: decorative, hidden.
+    const group = screen.container.querySelector('[role="radiogroup"]')!;
+    const icon = group.querySelector("[data-symbol]")!;
+    expect(icon.parentElement!.getAttribute("data-a11y-hidden")).toBe("true");
+    expect(icon.parentElement!.getAttribute("data-important")).toBe("no-hide-descendants");
   } finally {
     await screen.dispose();
   }
