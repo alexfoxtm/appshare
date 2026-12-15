@@ -77,6 +77,12 @@ const PRESS_SCALE = 0.96;
  */
 const PRESS_DURATION_MS = 120;
 
+/**
+ * A Pressable that accepts Animated styles. A plain Pressable hands its style
+ * to View, whose transform validation rejects an Animated.Value.
+ */
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
 export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   /** The `?` trigger, so closing the help sheet can return focus to it. */
@@ -161,7 +167,7 @@ function RoundButton(props: {
     }).start();
   };
   return (
-    <Pressable
+    <AnimatedPressable
       ref={props.buttonRef}
       accessibilityRole="button"
       accessibilityLabel={props.label}
@@ -203,7 +209,7 @@ function RoundButton(props: {
           }
         />
       </HiddenIcon>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 

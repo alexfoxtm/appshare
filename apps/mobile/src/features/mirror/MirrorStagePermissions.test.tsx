@@ -59,6 +59,7 @@ vi.mock("react-native", () => {
     BackHandler: { addEventListener: () => ({ remove: () => {} }) },
     Linking: { openSettings },
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    Animated: { createAnimatedComponent: <T,>(component: T) => component },
     Pressable: ({
       children,
       onPress,

@@ -29,6 +29,7 @@ vi.mock("react-native", () => {
       setAccessibilityFocus: vi.fn(),
       announceForAccessibility: vi.fn(),
     },
+    Animated: { createAnimatedComponent: <T,>(component: T) => component },
     Pressable: ({
       accessibilityLabel,
       accessibilityHint,
@@ -46,7 +47,7 @@ vi.mock("react-native", () => {
         disabled?: boolean;
         selected?: boolean;
       };
-      children?: ReactNode | (() => ReactNode);
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       disabled?: boolean;
       onPress?: () => void;
     }) => (
@@ -62,7 +63,7 @@ vi.mock("react-native", () => {
         disabled={disabled}
         onClick={onPress}
       >
-        {typeof children === "function" ? children() : children}
+        {typeof children === "function" ? children({ pressed: false }) : children}
       </button>
     ),
   };

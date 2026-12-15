@@ -50,6 +50,8 @@ const press = vi.hoisted(() => {
       this.current = value;
     };
     stopAnimation = () => {};
+    /** The AnimatedValue surface processTransform checks before rejecting. */
+    getValue = () => this.current;
   }
   return {
     configs,
@@ -85,6 +87,38 @@ vi.mock("react-native", () => {
     "aria-expanded": props.accessibilityState?.expanded,
     "aria-disabled": props.accessibilityState?.disabled ?? props.disabled,
   });
+  /** RN resolves Animated styles in the animated wrapper, never in View. */
+  const resolveAnimatedStyle = (style: unknown): unknown => {
+    if (style instanceof press.Value) return style.current;
+    if (Array.isArray(style)) return style.map(resolveAnimatedStyle);
+    if (style !== null && typeof style === "object") {
+      return Object.fromEntries(
+        Object.entries(style).map(([key, value]) => [key, resolveAnimatedStyle(value)]),
+      );
+    }
+    return style;
+  };
+  /** processTransform's invariant: a normal View rejects an Animated.Value. */
+  const rejectAnimatedTransform = (style: unknown): void => {
+    if (Array.isArray(style)) {
+      style.forEach(rejectAnimatedTransform);
+      return;
+    }
+    if (style === null || typeof style !== "object") return;
+    const transform = (style as { transform?: unknown }).transform;
+    if (!Array.isArray(transform)) return;
+    for (const entry of transform) {
+      for (const value of Object.values(entry ?? {})) {
+        if (typeof (value as { getValue?: unknown } | null)?.getValue === "function") {
+          throw new Error(
+            "You passed an Animated.Value to a normal component. " +
+              "You need to wrap that component in an Animated. For example, " +
+              "replace <View /> by <Animated.View />.",
+          );
+        }
+      }
+    }
+  };
   return {
     Platform: native,
     View: ({
@@ -137,6 +171,7 @@ vi.mock("react-native", () => {
       onPress,
       onPressIn,
       onPressOut,
+      animated,
       ...rest
     }: {
       children?: ReactNode;
@@ -146,23 +181,37 @@ vi.mock("react-native", () => {
       onPress?: () => void;
       onPressIn?: () => void;
       onPressOut?: () => void;
+      animated?: boolean;
       accessibilityRole?: string;
       accessibilityLabel?: string;
       accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
-    }) => (
-      <button
-        data-class={className}
-        data-style={JSON.stringify(style ?? null)}
-        disabled={disabled}
-        onClick={disabled ? undefined : onPress}
-        onMouseDown={disabled ? undefined : onPressIn}
-        onMouseUp={disabled ? undefined : onPressOut}
-        {...a11y({ ...rest, disabled })}
-      >
-        {children}
-      </button>
-    ),
-    Animated: { Value: press.Value, timing: press.timing },
+    }) => {
+      rejectAnimatedTransform(style);
+      return (
+        <button
+          data-animated={animated ? "true" : undefined}
+          data-class={className}
+          data-style={JSON.stringify(style ?? null)}
+          disabled={disabled}
+          onClick={disabled ? undefined : onPress}
+          onMouseDown={disabled ? undefined : onPressIn}
+          onMouseUp={disabled ? undefined : onPressOut}
+          {...a11y({ ...rest, disabled })}
+        >
+          {children}
+        </button>
+      );
+    },
+    Animated: {
+      Value: press.Value,
+      timing: press.timing,
+      createAnimatedComponent: (Component: (props: Record<string, unknown>) => ReactNode) => {
+        const AnimatedComponent = ({ style, ...props }: Record<string, unknown>) => (
+          <Component {...props} animated style={resolveAnimatedStyle(style)} />
+        );
+        return AnimatedComponent;
+      },
+    },
     Easing: { out: (easing: unknown) => easing, quad: "quad" },
     AccessibilityInfo: motion.accessibility,
   };
@@ -387,6 +436,27 @@ test("a round chrome press shrinks to 0.96 over 120 ms, and holds still under Re
     expect(press.timing).not.toHaveBeenCalled();
     expect(screen.cls(overflow)).toContain("active:opacity-70");
     expect(screen.cls(overflow)).not.toContain("scale-");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a round chrome press rides an Animated pressable, never a plain one", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    // RN 0.88.1: a plain Pressable hands its style to View, and processTransform
+    // rejects the scale's Animated.Value. The animated wrapper resolves it
+    // before the host sees it.
+    const overflow = screen.button("More options");
+    expect(overflow.getAttribute("data-animated")).toBe("true");
+    expect(overflow.getAttribute("data-style")).toBe(JSON.stringify({ transform: [{ scale: 1 }] }));
   } finally {
     await screen.dispose();
   }

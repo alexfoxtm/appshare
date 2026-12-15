@@ -296,6 +296,7 @@ vi.mock("react-native", () => {
   return {
     View,
     Animated: {
+      createAnimatedComponent: <T,>(component: T) => component,
       View: AnimatedView,
       Value: AnimatedValue,
       timing: (value: AnimatedValue, config: { toValue: number }) => ({
@@ -387,7 +388,7 @@ vi.mock("react-native", () => {
         selected?: boolean;
       };
       ref?: RefObject<unknown>;
-      children?: ReactNode | (() => ReactNode);
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       className?: string;
       disabled?: boolean;
       onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
@@ -426,7 +427,7 @@ vi.mock("react-native", () => {
         disabled={disabled}
         onClick={onPress}
       >
-        {typeof children === "function" ? children() : children}
+        {typeof children === "function" ? children({ pressed: false }) : children}
       </button>
     ),
   };

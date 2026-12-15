@@ -44,6 +44,7 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: () => null,
+  Animated: { createAnimatedComponent: <T,>(component: T) => component },
   Pressable: ({
     children,
     accessibilityLabel,

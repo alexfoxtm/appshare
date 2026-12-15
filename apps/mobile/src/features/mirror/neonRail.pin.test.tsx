@@ -68,7 +68,11 @@ const dismissCapture = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
-  Animated: { Value: press.Value, timing: press.timing },
+  Animated: {
+    createAnimatedComponent: <T,>(component: T) => component,
+    Value: press.Value,
+    timing: press.timing,
+  },
   Easing: { out: (easing: unknown) => easing, quad: "quad" },
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => false,

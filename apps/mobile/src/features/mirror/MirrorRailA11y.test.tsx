@@ -105,7 +105,11 @@ vi.mock("react-native", () => {
     BackHandler: {
       addEventListener: () => ({ remove: () => {} }),
     },
-    Animated: { Value: press.Value, timing: press.timing },
+    Animated: {
+      createAnimatedComponent: <T,>(component: T) => component,
+      Value: press.Value,
+      timing: press.timing,
+    },
     Easing: { out: (easing: unknown) => easing, quad: "quad" },
     AccessibilityInfo: {
       isReduceMotionEnabled: async () => false,
