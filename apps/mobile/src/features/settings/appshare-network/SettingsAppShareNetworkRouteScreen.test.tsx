@@ -127,6 +127,9 @@ vi.mock("../../../components/ui/RowPressable", () => ({
 vi.mock("../../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+// The page only asks whether the Duo rail owns the right band; the real rail
+// and its geometry are pinned in DuoEdgeRail.test.tsx.
+vi.mock("../../../components/ui/DuoEdgeRail", () => ({ useDuoEdgeRail: () => false }));
 vi.mock("../components/SettingsScreen", () => ({
   SettingsScreen: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
