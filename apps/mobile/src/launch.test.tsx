@@ -119,6 +119,49 @@ it("dismisses the splash and shows fixed copy with only a category in a shipped 
   expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error"]]);
 });
 
+it("logs a known error name as its own category", async () => {
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const loader = createAppLoader(() => {
+    throw new TypeError("bundle failed");
+  });
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "type-error"]]);
+});
+
+it("falls back to the generic category for an unknown error name", async () => {
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const loader = createAppLoader(() => {
+    const error = new Error("bundle failed");
+    error.name = "SomethingUnexpected";
+    throw error;
+  });
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error"]]);
+});
+
+it("does not crash when reading the error name throws", async () => {
+  using errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const loader = createAppLoader(() => {
+    const error = Object.create(Error.prototype) as Error;
+    Object.defineProperty(error, "name", {
+      get() {
+        throw new Error("the name getter itself failed");
+      },
+    });
+    throw error;
+  });
+
+  await using screen = await renderLaunch(loader);
+  // The categorization failure stays contained: the recovery screen still renders and the
+  // log names the generic category instead of letting a secondary exception escape.
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error"]]);
+});
+
 it("shows and logs the error details in development", async () => {
   devMode.enabled = true;
   using errors = vi.spyOn(console, "error").mockImplementation(() => {});

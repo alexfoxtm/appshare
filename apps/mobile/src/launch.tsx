@@ -65,8 +65,14 @@ const ERROR_NAME_CATEGORIES: ReadonlyMap<string, LaunchFailureCategory> = new Ma
 ]);
 
 function launchFailureCategory(error: unknown): LaunchFailureCategory {
-  if (!(error instanceof Error)) return "non-error";
-  return ERROR_NAME_CATEGORIES.get(error.name) ?? "error";
+  try {
+    if (!(error instanceof Error)) return "non-error";
+    return ERROR_NAME_CATEGORIES.get(error.name) ?? "error";
+  } catch {
+    // `instanceof` and `.name` can throw (revoked proxies, hostile getters). Reporting a failure
+    // must never fail: anything unexpected falls back to the generic category.
+    return "error";
+  }
 }
 
 type LaunchState =
