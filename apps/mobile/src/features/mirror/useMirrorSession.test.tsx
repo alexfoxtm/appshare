@@ -194,7 +194,13 @@ function makeApi() {
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
     sendRouteKey: vi.fn(
-      async (_owner: string, _focus: string, _hidUsage: number, _revision: string) => {},
+      async (
+        _owner: string,
+        _focus: string,
+        _hidUsage: number,
+        _revision: string,
+        _modifiers: number,
+      ) => {},
     ),
     setRouteInputMode: vi.fn(
       (owner: string, focus: string, mode: string, revision: string) =>
@@ -1041,10 +1047,32 @@ it("sends each key row usage through the HID key path and never asks for control
     });
   }
   expect(harness.api.sendRouteKey.mock.calls).toEqual(
-    usages.map((usage) => ["attempt-a", "focus-1", usage, controlRevisionOf(1)]),
+    usages.map((usage) => ["attempt-a", "focus-1", usage, controlRevisionOf(1), 0]),
   );
   // A key tap is input only: it never asks for control or permission.
   expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("carries latched modifiers on the same stroke and refuses a bare shortcut letter", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  const command = 0x10_0000;
+  await act(async () => {
+    // ⌘Tab and ⌘C go out as one stroke each, modifiers riding the key.
+    expect(await keys.send(43, command)).toBeNull();
+    expect(await keys.send(6, command)).toBeNull();
+    // A letter with no modifier would be a second text path: never sent.
+    expect(await keys.send(6, 0)).toBeNull();
+    // Bits outside 17..20 never reach native.
+    expect(await keys.send(43, 1)).toBeNull();
+  });
+  expect(harness.api.sendRouteKey.mock.calls).toEqual([
+    ["attempt-a", "focus-1", 43, controlRevisionOf(1), command],
+    ["attempt-a", "focus-1", 6, controlRevisionOf(1), command],
+  ]);
   await harness.dispose();
 });
 

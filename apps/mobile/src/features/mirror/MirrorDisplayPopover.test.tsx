@@ -106,7 +106,15 @@ const native = vi.hoisted(() => ({
   setRouteInputMode:
     vi.fn<(owner: string, focus: string, mode: string, revision: string) => Promise<void>>(),
   sendRouteKey:
-    vi.fn<(owner: string, focus: string, hidUsage: number, revision: string) => Promise<void>>(),
+    vi.fn<
+      (
+        owner: string,
+        focus: string,
+        hidUsage: number,
+        revision: string,
+        modifiers: number,
+      ) => Promise<void>
+    >(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
@@ -2229,10 +2237,15 @@ it("names every key row button in the mounted Display card", async () => {
     const row = ui.container.querySelector<HTMLElement>('[role="toolbar"][aria-label="Key row"]');
     expect(row).not.toBeNull();
     // Each key keeps its full accessible name over the short glyph face. The
-    // strip also carries its own Hide keyboard button after the Return key.
+    // sticky modifiers lead, and the strip carries its own Hide keyboard
+    // button after the Return key.
     expect(
       [...row!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
     ).toEqual([
+      "Control",
+      "Option",
+      "Shift",
+      "Command",
       "Escape key",
       "Tab key",
       "Arrow left key",
@@ -2271,6 +2284,7 @@ it("sends each key row usage through the HID key path and never asks for control
         "fixture-focus",
         usage,
         activeControl.screen.controlRevision,
+        0,
       );
     }
     expect(native.sendRouteKey).toHaveBeenCalledTimes(7);

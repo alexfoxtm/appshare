@@ -190,7 +190,23 @@ internal object MirrorHid {
   /** Bits 17..20: 0x20000, 0x40000, 0x80000 and 0x100000. */
   const val MODIFIER_MASK = 0x1E_0000L
 
+  const val LETTER_A = 4
+  const val LETTER_Z = 29
+  const val SPACE = 44
+
   /** The compact key row's fixed set: Esc, Tab, the four arrows and Return. */
   fun isKeyRowUsage(usage: Int): Boolean = usage == RETURN || usage == ESCAPE ||
     usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP
+
+  /**
+   * One stroke the key route may send: a row key with any modifiers, or a
+   * letter or the space bar only when at least one modifier rides it (⌘C,
+   * ⌘Space), so the row is never a second text path. Modifier bits outside
+   * 17..20 are refused. The JS row checks the same rule.
+   */
+  fun isKeyRouteStroke(usage: Int, modifiers: Long): Boolean {
+    if (modifiers < 0 || modifiers and MODIFIER_MASK.inv() != 0L) return false
+    if (isKeyRowUsage(usage)) return true
+    return modifiers != 0L && (usage in LETTER_A..LETTER_Z || usage == SPACE)
+  }
 }

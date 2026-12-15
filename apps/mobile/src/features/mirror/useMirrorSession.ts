@@ -34,7 +34,7 @@ import {
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
-import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
+import { isMirrorKeyStroke, mirrorKeyRowState } from "./mirrorKeys.ts";
 import {
   INITIAL_INPUT_MODE_STATE,
   beginInputModeChange,
@@ -120,7 +120,8 @@ export type MirrorControlSnapshot = {
    */
   readonly keys: {
     readonly disabled: boolean;
-    readonly send: (usage: number) => Promise<string | null>;
+    /** Modifier bits 17..20 ride the same stroke; 0 sends the bare key. */
+    readonly send: (usage: number, modifiers?: number) => Promise<string | null>;
   } | null;
 };
 
@@ -2112,11 +2113,15 @@ export function useMirrorSession(
    * surface. This never asks the Mac for control.
    */
   const sendControlKey = useCallback(
-    async (presentation: ControlPresentation, usage: number): Promise<string | null> => {
+    async (
+      presentation: ControlPresentation,
+      usage: number,
+      modifiers: number,
+    ): Promise<string | null> => {
       if (controlAttemptRef.current?.kind === "stop") return null;
       if (presentation.consent !== "active") return null;
       if (!isControlRevision(presentation.revision)) return null;
-      if (!isMirrorKeyUsage(usage)) return null;
+      if (!isMirrorKeyStroke(usage, modifiers)) return null;
       if (!isControlTargetCurrent(presentation, false)) return null;
       try {
         await getAppShareMirror().sendRouteKey?.(
@@ -2124,6 +2129,7 @@ export function useMirrorSession(
           presentation.focus,
           usage,
           presentation.revision,
+          modifiers,
         );
         return null;
       } catch (value) {
@@ -2379,7 +2385,7 @@ export function useMirrorSession(
           ? null
           : {
               disabled: keyRow.disabled,
-              send: (usage) => sendControlKey(controlPresentation, usage),
+              send: (usage, modifiers = 0) => sendControlKey(controlPresentation, usage, modifiers),
             },
     } satisfies MirrorControlSnapshot,
     quality: {

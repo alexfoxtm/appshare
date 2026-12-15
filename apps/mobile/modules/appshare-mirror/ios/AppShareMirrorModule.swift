@@ -365,7 +365,8 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("sendRouteKey") {
-      (owner: String, focusId: String, hidUsage: Double, revision: String, promise: Promise) in
+      (owner: String, focusId: String, hidUsage: Double, revision: String, modifiers: Double,
+       promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
@@ -377,8 +378,13 @@ public final class AppShareMirrorModule: Module {
           guard hidUsage > 0, hidUsage <= 255, hidUsage.rounded() == hidUsage else {
             throw MirrorModuleError.notOffered
           }
+          // Modifier bits 17..20 only; the stroke rule is checked natively.
+          guard modifiers >= 0, modifiers <= Double(MirrorHID.modifierMask),
+            modifiers.rounded() == modifiers
+          else { throw MirrorModuleError.notOffered }
           try self.session.sendKey(
-            owner: owner, focus: focus, hidUsage: UInt32(hidUsage), revision: revision)
+            owner: owner, focus: focus, hidUsage: UInt32(hidUsage), revision: revision,
+            modifiers: UInt32(modifiers))
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)

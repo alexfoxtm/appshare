@@ -5,7 +5,7 @@
  */
 
 import { useGT } from "gt-react-native";
-import type { ElementRef, ReactNode, Ref } from "react";
+import { useState, type ElementRef, type ReactNode, type Ref } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
@@ -13,7 +13,14 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
-import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
+import {
+  MIRROR_KEY_ROW,
+  MIRROR_MODIFIERS,
+  MIRROR_SHORTCUT_KEYS,
+  mirrorModifierMask,
+  type MirrorKeyName,
+  type MirrorModifierName,
+} from "./mirrorKeys.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
@@ -31,6 +38,8 @@ const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "acce
 
 /** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+/** Text on the active fill: white on iOS blue, on-primary on Android. */
+const ACTIVE_TEXT = Platform.OS === "ios" ? "text-white" : "text-primary-foreground";
 
 /** Neon spec §6.2: disabled icon past the 0.38 wash. */
 const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
@@ -527,19 +536,33 @@ const KEY_GLYPHS: Record<MirrorKeyName, string> = {
   return: "⏎",
 };
 
+const MODIFIER_GLYPHS: Record<MirrorModifierName, string> = {
+  control: "⌃",
+  option: "⌥",
+  shift: "⇧",
+  command: "⌘",
+};
+
+/** Neon spec §4.3: 36-high keys with a 48 min-width inside the strip. */
+const STRIP_KEY =
+  "h-9 min-h-[36px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-3 android:min-w-[48px]";
+
 /**
- * The single-row key accessory strip: special keys scroll sideways (never a
- * second row, never an orphan return) and the hide button stays pinned right.
+ * The single-row key strip: keys scroll sideways, hide stays pinned right.
+ * ⌃ ⌥ ⇧ ⌘ are sticky toggles that ride the next key (⌘Tab, ⌥←); while one is
+ * latched the row adds shortcut letters and space (⌘C, ⌘Space), then lets go.
  */
 export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
-  readonly onPress: (usage: number) => void;
+  /** The exact HID usage and the latched modifier bits (0 when none). */
+  readonly onPress: (usage: number, modifiers: number) => void;
   readonly onHide: () => void;
   readonly hideLabel: string;
   readonly hideIcon: AppSymbolName;
 }) {
   const gt = useGT();
+  const [latched, setLatched] = useState<ReadonlySet<MirrorModifierName>>(() => new Set());
   const labels: Record<MirrorKeyName, string> = {
     escape: gt`Escape key`,
     tab: gt`Tab key`,
@@ -549,6 +572,32 @@ export function MirrorKeyStrip(props: {
     right: gt`Arrow right key`,
     return: gt`Return key`,
   };
+  const modifierLabels: Record<MirrorModifierName, string> = {
+    control: gt({ context: "Mac modifier key" })`Control`,
+    option: gt({ context: "Mac modifier key" })`Option`,
+    shift: gt({ context: "Mac modifier key" })`Shift`,
+    command: gt({ context: "Mac modifier key" })`Command`,
+  };
+  const toggle = (name: MirrorModifierName) => {
+    setLatched((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+  const send = (usage: number) => {
+    props.onPress(usage, mirrorModifierMask(latched));
+    if (latched.size > 0) setLatched(new Set());
+  };
+  const keyClass = (active: boolean) =>
+    [
+      STRIP_KEY,
+      active ? ACTIVE_FILL : "bg-[#26272B]",
+      props.disabled ? "opacity-60" : "active:opacity-70",
+    ].join(" ");
+  const keyText = (active: boolean) =>
+    active ? `text-sm font-t3-medium ${ACTIVE_TEXT}` : "text-sm font-t3-medium text-foreground";
   return (
     <View
       accessibilityRole="toolbar"
@@ -570,6 +619,25 @@ export function MirrorKeyStrip(props: {
         className="flex-1"
         contentContainerStyle={{ alignItems: "center", gap: 6 }}
       >
+        {MIRROR_MODIFIERS.map((entry) => {
+          const on = latched.has(entry.name);
+          return (
+            <Pressable
+              key={entry.name}
+              accessibilityRole="button"
+              accessibilityLabel={modifierLabels[entry.name]}
+              accessibilityState={{ disabled: props.disabled, selected: on }}
+              disabled={props.disabled}
+              onPress={() => toggle(entry.name)}
+              className={keyClass(on)}
+            >
+              <AppText numberOfLines={1} className={keyText(on)}>
+                {MODIFIER_GLYPHS[entry.name]}
+              </AppText>
+            </Pressable>
+          );
+        })}
+        <View className="mx-1 h-5 w-px shrink-0 bg-white/[0.12]" />
         {MIRROR_KEY_ROW.map((entry) => (
           <Pressable
             key={entry.name}
@@ -577,18 +645,31 @@ export function MirrorKeyStrip(props: {
             accessibilityLabel={labels[entry.name]}
             accessibilityState={{ disabled: props.disabled }}
             disabled={props.disabled}
-            onPress={() => props.onPress(entry.usage)}
-            className={[
-              // Neon spec §4.3: 36-high keys with a 48 min-width inside the strip.
-              "h-9 min-h-[36px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3 android:min-w-[48px]",
-              props.disabled ? "opacity-60" : "active:opacity-70",
-            ].join(" ")}
+            onPress={() => send(entry.usage)}
+            className={keyClass(false)}
           >
-            <AppText numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+            <AppText numberOfLines={1} className={keyText(false)}>
               {KEY_GLYPHS[entry.name]}
             </AppText>
           </Pressable>
         ))}
+        {latched.size > 0
+          ? MIRROR_SHORTCUT_KEYS.map((entry) => (
+              <Pressable
+                key={`shortcut-${entry.usage}`}
+                accessibilityRole="button"
+                accessibilityLabel={entry.usage === 44 ? gt`Space key` : entry.label}
+                accessibilityState={{ disabled: props.disabled }}
+                disabled={props.disabled}
+                onPress={() => send(entry.usage)}
+                className={keyClass(false)}
+              >
+                <AppText numberOfLines={1} className={keyText(false)}>
+                  {entry.usage === 44 ? gt({ context: "space bar key face" })`space` : entry.label}
+                </AppText>
+              </Pressable>
+            ))
+          : null}
       </ScrollView>
       <View className="shrink-0">
         <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />

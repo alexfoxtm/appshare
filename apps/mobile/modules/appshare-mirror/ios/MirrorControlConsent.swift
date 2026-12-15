@@ -228,6 +228,23 @@ enum MirrorHID {
   static let control: UInt32 = 1 << 18
   static let option: UInt32 = 1 << 19
   static let command: UInt32 = 1 << 20
+
+  /// Bits 17..20: the only modifier bits the key route carries.
+  static let modifierMask: UInt32 = shift | control | option | command
+
+  static let letterA: UInt32 = 4
+  static let letterZ: UInt32 = 29
+  static let space: UInt32 = 44
+
+  /// One stroke the key route may send: a row key with any modifiers, or a
+  /// letter or the space bar only when at least one modifier rides it (⌘C,
+  /// ⌘Space), so the row is never a second text path. The JS row and
+  /// Android's `MirrorHid.isKeyRouteStroke` check the same rule.
+  static func isRouteStroke(_ hidUsage: UInt32, modifiers: UInt32) -> Bool {
+    guard modifiers & ~modifierMask == 0 else { return false }
+    if rowUsages.contains(hidUsage) { return true }
+    return modifiers != 0 && ((letterA...letterZ).contains(hidUsage) || hidUsage == space)
+  }
 }
 
 extension MirrorViewerModeRequest {

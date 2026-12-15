@@ -122,7 +122,24 @@ function setup() {
     },
     keyButtons() {
       const scroll = this.scroll();
-      return scroll ? [...scroll.querySelectorAll<HTMLButtonElement>("button")] : [];
+      const modifiers = new Set(["Control", "Option", "Shift", "Command"]);
+      return scroll
+        ? [...scroll.querySelectorAll<HTMLButtonElement>("button")].filter(
+            (button) => !modifiers.has(button.getAttribute("aria-label") ?? ""),
+          )
+        : [];
+    },
+    modifierButtons() {
+      const scroll = this.scroll();
+      const modifiers = new Set(["Control", "Option", "Shift", "Command"]);
+      return scroll
+        ? [...scroll.querySelectorAll<HTMLButtonElement>("button")].filter((button) =>
+            modifiers.has(button.getAttribute("aria-label") ?? ""),
+          )
+        : [];
+    },
+    button(label: string) {
+      return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
     },
     hideButton() {
       return container.querySelector<HTMLButtonElement>('button[aria-label="Hide keyboard"]');
@@ -165,7 +182,15 @@ test("draws seven named keys in reading order that each send their exact HID usa
       act(() => button.click());
     }
     // One press, one exact usage: the existing HID key path's own numbers.
-    expect(onPress.mock.calls).toEqual([[41], [43], [80], [81], [82], [79], [40]]);
+    expect(onPress.mock.calls).toEqual([
+      [41, 0],
+      [43, 0],
+      [80, 0],
+      [81, 0],
+      [82, 0],
+      [79, 0],
+      [40, 0],
+    ]);
   } finally {
     await screen.dispose();
   }
@@ -243,6 +268,40 @@ test("disabled without a grant: every key refuses and sends nothing", async () =
       act(() => button.click());
     }
     expect(onPress).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("⌃ ⌥ ⇧ ⌘ lead the row as sticky toggles that ride the next key, then let go", async () => {
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    expect(screen.modifierButtons().map((button) => button.textContent)).toEqual([
+      "⌃",
+      "⌥",
+      "⇧",
+      "⌘",
+    ]);
+    // No shortcut letters until a modifier is latched.
+    expect(screen.button("C")).toBeNull();
+    await act(async () => screen.button("Command")?.click());
+    await act(async () => screen.button("Tab key")?.click());
+    // ⌘Tab: one stroke with the command bit, then the latch lets go.
+    expect(onPress.mock.calls).toEqual([[43, 1 << 20]]);
+    expect(screen.button("C")).toBeNull();
+    await act(async () => screen.button("Command")?.click());
+    await act(async () => screen.button("Shift")?.click());
+    expect(screen.button("Space key")).not.toBeNull();
+    await act(async () => screen.button("C")?.click());
+    // ⇧⌘C: both bits ride the letter.
+    expect(onPress.mock.calls[1]).toEqual([6, (1 << 20) | (1 << 17)]);
+    // Tapping a latched modifier again releases it without sending anything.
+    await act(async () => screen.button("Option")?.click());
+    await act(async () => screen.button("Option")?.click());
+    await act(async () => screen.button("Escape key")?.click());
+    expect(onPress.mock.calls[2]).toEqual([41, 0]);
   } finally {
     await screen.dispose();
   }

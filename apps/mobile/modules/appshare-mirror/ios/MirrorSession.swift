@@ -2265,7 +2265,8 @@ final class MirrorSession {
   /// the keyboard's; nothing here asks the Mac for control or changes keyboard
   /// state, and the view re-checks its own lease before writing the pair.
   func sendKey(
-    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, revision: String
+    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, revision: String,
+    modifiers: UInt32 = 0
   ) throws {
     guard ownerToken == owner, focus?.isActive != false else {
       throw MirrorModuleError.notOffered
@@ -2278,7 +2279,9 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
-    guard controlInputArmed, let host = liveViewHost, host.tapHIDKey(hidUsage) else {
+    guard controlInputArmed, let host = liveViewHost,
+      host.tapHIDKey(hidUsage, modifiers: modifiers)
+    else {
       throw MirrorModuleError.notOffered
     }
   }

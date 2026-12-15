@@ -148,14 +148,17 @@ export type AppShareMirrorModule = {
   ) => Promise<void>;
   /**
    * Send one HID key tap (down then up) on the exact active grant. The usage
-   * is one of the compact key row's fixed set; the Mac translates it. Never
-   * asks for control. Absent from native builds without the key row.
+   * is one of the compact key row's fixed set, or a shortcut letter or the
+   * space bar when `modifiers` carries at least one modifier bit (17..20);
+   * the Mac translates it. Never asks for control. Absent from native builds
+   * without the key row.
    */
   sendRouteKey?: (
     owner: string,
     focus: string,
     hidUsage: number,
     revision: string,
+    modifiers: number,
   ) => Promise<void>;
   /**
    * Select the input mode for this exact owner, focus and revision. Never
@@ -317,8 +320,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("stopRouteControl", [owner, focus, revision]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
-    sendRouteKey: (owner, focus, hidUsage, revision) =>
-      invoke("sendRouteKey", [owner, focus, hidUsage, revision]),
+    sendRouteKey: (owner, focus, hidUsage, revision, modifiers) =>
+      invoke("sendRouteKey", [owner, focus, hidUsage, revision, modifiers]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
