@@ -16,14 +16,55 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class TerminalCanvasViewTest {
+  private class RecordingSelectionDelegate : TerminalSelectionDelegate {
+    val words = mutableListOf<Pair<Int, Int>>()
+    val extensions = mutableListOf<List<Int>>()
+
+    override fun selectWordAt(col: Int, row: Int): Boolean {
+      words += col to row
+      return true
+    }
+
+    override fun extendSelection(anchorCol: Int, anchorRow: Int, col: Int, row: Int) {
+      extensions += listOf(anchorCol, anchorRow, col, row)
+    }
+
+    override fun selectAll(): Boolean = false
+
+    override fun clearSelection() {}
+
+    override fun selectionText(): String? = null
+  }
+
+  private fun frame(cols: Int = 12, rows: Int = 6): TerminalFrame {
+    val cells = cols * rows
+    return TerminalFrame(
+      cols = cols,
+      rows = rows,
+      cursorX = 0,
+      cursorY = 0,
+      cursorVisible = false,
+      cursorStyle = 0,
+      cursorBlinking = false,
+      foreground = 0,
+      background = 0,
+      cursorColor = 0,
+      cellForegrounds = IntArray(cells),
+      cellBackgrounds = IntArray(cells),
+      cellFlags = IntArray(cells),
+      cellText = Array(cells) { "" },
+    )
+  }
+
   private fun touch(
     view: TerminalCanvasView,
     action: Int,
     y: Float,
     downTime: Long,
     eventTime: Long,
+    x: Float = 10f,
   ) {
-    val event = MotionEvent.obtain(downTime, eventTime, action, 10f, y, 0)
+    val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
     try {
       view.onTouchEvent(event)
     } finally {
@@ -80,18 +121,32 @@ class TerminalCanvasViewTest {
   }
 
   @Test
-  fun longPressSelectionLeavesTheKeyboardAlone() {
+  fun longPressSelectsThePressedWordAndDragExtendsItWithoutTheKeyboard() {
     val view = TerminalCanvasView(RuntimeEnvironment.getApplication())
+    view.setFrame(frame())
+    val delegate = RecordingSelectionDelegate()
+    view.selectionDelegate = delegate
     var requests = 0
     view.onRequestKeyboard = { requests++ }
 
+    // The press lands in the middle of row 1, column 3.
+    val density = view.resources.displayMetrics.density
+    val x = 8f * density + view.cellWidthPx * 3.5f
+    val y = 8f * density + view.cellHeightPx * 1.5f
     val downTime = SystemClock.uptimeMillis()
-    touch(view, MotionEvent.ACTION_DOWN, 10f, downTime, downTime)
-    // The long press fires from the gesture detector's own timeout, after
-    // which the lift is no longer a tap.
+    touch(view, MotionEvent.ACTION_DOWN, y, downTime, downTime, x)
+    // The long press fires from the gesture detector's own timeout; with a
+    // delegate it starts a word selection that the held finger can drag.
     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
-    touch(view, MotionEvent.ACTION_UP, 10f, downTime, downTime + 600)
+    assertEquals(listOf(3 to 1), delegate.words)
+    assertTrue(view.hasActiveSelection())
 
+    // Moving while held extends the same selection to the row under the finger.
+    touch(view, MotionEvent.ACTION_MOVE, y + view.cellHeightPx * 2, downTime, downTime + 620, x)
+    assertEquals(listOf(listOf(3, 1, 3, 3)), delegate.extensions)
+
+    // Selection is not a tap: the lift leaves the IME alone.
+    touch(view, MotionEvent.ACTION_UP, y + view.cellHeightPx * 2, downTime, downTime + 640, x)
     assertEquals(0, requests)
   }
 

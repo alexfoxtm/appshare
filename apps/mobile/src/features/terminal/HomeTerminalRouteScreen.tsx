@@ -892,8 +892,14 @@ function HomeTerminalSession({
       destructive: true,
       onConfirm: () => {
         // The confirmed end navigates next; its removal must not ask again.
+        // The bypass is armed for this call only: if that navigation does not
+        // happen, the next Back must still ask.
         leaveConfirmed.current = true;
-        current.close();
+        try {
+          current.close();
+        } finally {
+          leaveConfirmed.current = false;
+        }
       },
     });
   }
@@ -907,10 +913,7 @@ function HomeTerminalSession({
   useEffect(() => {
     if (!viewerActive || !ready) return;
     const unsubscribe = navigation.addListener("beforeRemove", (event) => {
-      if (leaveConfirmed.current) {
-        leaveConfirmed.current = false;
-        return;
-      }
+      if (leaveConfirmed.current) return;
       event.preventDefault();
       Dialog.confirm({
         title: gt`Leave terminal?`,
@@ -919,8 +922,15 @@ function HomeTerminalSession({
         confirmText: gt`Leave and end`,
         destructive: true,
         onConfirm: () => {
+          // The navigator may skip an already-visited route or another guard
+          // may hold the removal, so the bypass lives only for this call.
+          // Left armed, it would let the next Back leave unasked.
           leaveConfirmed.current = true;
-          navigation.dispatch(event.data.action);
+          try {
+            navigation.dispatch(event.data.action);
+          } finally {
+            leaveConfirmed.current = false;
+          }
         },
       });
     });
