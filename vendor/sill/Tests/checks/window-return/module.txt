@@ -1,0 +1,4 @@
+flags: -package-name sill
+Sources/SillHost/WindowReturnKey.swift
+Sources/SillHost/TypedText.swift
+Sources/StreamProtocol/Input.swift
