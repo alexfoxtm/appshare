@@ -14172,5 +14172,9 @@
   "524b7afbadadf50a": "AppShare Network is stopped. Start it to connect this device.",
   "27880e83eabad002": "AppShare Network reported an error.",
   "18bb4adf70237606": "Starts AppShare Network again.",
-  "9fd7185fd4db956e": "Not confirmed"
+  "9fd7185fd4db956e": "Not confirmed",
+  "ac6f3cae01bf1613": "Tilde key",
+  "95b825b55890b296": "Pipe key",
+  "faa93ab6e65d611e": "Slash key",
+  "26a98cca8291b32b": "Dash key"
 }
