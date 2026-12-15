@@ -14,6 +14,7 @@ const harness = vi.hoisted(() => ({
     revision: string;
   }>,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
+  launchTerminal: vi.fn(),
 }));
 
 vi.mock("expo", () => ({
@@ -43,8 +44,18 @@ vi.mock("react-native", async () => {
         React.createElement("div", null, props.children),
       spring: () => ({ start: () => {} }),
     },
-    Pressable: (props: { readonly children?: React.ReactNode }) =>
-      React.createElement("div", null, props.children),
+    Pressable: (props: {
+      readonly children?: React.ReactNode;
+      readonly accessibilityLabel?: string;
+      readonly onPress?: () => void;
+    }) =>
+      props.accessibilityLabel
+        ? React.createElement(
+            "button",
+            { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+            props.children,
+          )
+        : React.createElement("div", null, props.children),
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -99,7 +110,7 @@ vi.mock("./savedMacsNative", () => ({
       ? { status: "ready", rows: [] }
       : { status: "ready", rows: harness.rows },
 }));
-vi.mock("./terminalSelection", () => ({ launchTerminal: vi.fn() }));
+vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
 vi.mock("./DeviceArtwork", () => ({ DeviceArtwork: () => null }));
 vi.mock("./SetupChecklistSection", async () => {
   const React = await import("react");
@@ -161,6 +172,8 @@ async function setup(
       [...container.querySelectorAll("button")].find(
         (candidate) => candidate.textContent === label,
       ) ?? null,
+    labelled: (label: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
     [Symbol.dispose]: () => act(() => root.unmount()),
   };
 }
@@ -168,6 +181,7 @@ async function setup(
 afterEach(() => {
   harness.rows = [];
   harness.navigation.navigate.mockClear();
+  harness.launchTerminal.mockClear();
 });
 
 it("shows the empty state and the Add Mac action when nothing is saved", async () => {
@@ -227,4 +241,45 @@ it("keeps a saved Mac visible by its own name and keeps search and favorites unc
   });
   expect(favorites.text()).toContain("Mac Studio");
   expect(favorites.text()).not.toContain("Mac mini");
+});
+
+it("gives every saved Mac card Mirror, Window and Terminal in any tab", async () => {
+  for (const tab of ["devices", "windows"] as const) {
+    harness.rows = [studio];
+    using section = await setup({ tab });
+    expect(section.labelled("Start screen mirror · Mac Studio")).not.toBeNull();
+    expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
+    expect(section.labelled("Open Terminal · Mac Studio")).not.toBeNull();
+
+    await act(async () => section.labelled("Choose a window · Mac Studio")!.click());
+    expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+      selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+    });
+  }
+
+  harness.rows = [studio];
+  using screen = await setup({ tab: "windows" });
+  await act(async () => screen.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+
+  harness.rows = [studio];
+  using terminal = await setup({ tab: "windows" });
+  await act(async () => terminal.labelled("Open Terminal · Mac Studio")!.click());
+  expect(harness.launchTerminal).toHaveBeenCalledOnce();
+});
+
+it("shows what is wrong on a card that cannot open, with no actions", async () => {
+  harness.rows = [{ ...studio, source: "network", state: "re-pair-required" }];
+  using network = await setup();
+  expect(network.text()).toContain("Pair again to view.");
+  expect(network.text()).toContain("Manage this Mac in AppShare Network.");
+  expect(network.labelled("Start screen mirror · Mac Studio")).toBeNull();
+  expect(network.labelled("Open Terminal · Mac Studio")).toBeNull();
+
+  harness.rows = [{ ...mini, source: "legacy" }];
+  using legacy = await setup();
+  expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
+  expect(legacy.labelled("Open Terminal · Mac mini")).toBeNull();
 });

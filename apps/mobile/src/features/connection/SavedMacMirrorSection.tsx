@@ -99,6 +99,62 @@ function useReduceMotion() {
   return reduceMotion;
 }
 
+/** One button per way into a Mac, so no tab hides an action. */
+function SavedMacActions(props: {
+  readonly label: string;
+  readonly onCard: boolean;
+  readonly palette: SavedMacsPalette;
+  readonly onViewScreen: () => void;
+  readonly onViewWindow: () => void;
+  readonly onOpenTerminal: (() => void) | null;
+}) {
+  const gt = useGT();
+  const actions = [
+    {
+      icon: "desktopcomputer" as const,
+      title: gt`Mirror`,
+      name: gt`Start screen mirror`,
+      run: props.onViewScreen,
+    },
+    {
+      icon: "macwindow" as const,
+      title: gt`Window`,
+      name: gt`Choose a window`,
+      run: props.onViewWindow,
+    },
+    props.onOpenTerminal
+      ? {
+          icon: "terminal" as const,
+          title: gt`Terminal`,
+          name: gt`Open Terminal`,
+          run: props.onOpenTerminal,
+        }
+      : null,
+  ].filter((action) => action !== null);
+  const tint = props.onCard ? "#ffffff" : props.palette.foreground;
+  return (
+    <View style={{ flexDirection: "row", gap: 6 }}>
+      {actions.map((action) => (
+        <Pressable
+          key={action.icon}
+          accessibilityLabel={action.name + " · " + props.label}
+          accessibilityRole="button"
+          onPress={action.run}
+          className={[
+            "min-h-[40px] flex-1 flex-row items-center justify-center gap-1.5 rounded-full px-2 active:opacity-70 android:min-h-[48px]",
+            props.onCard ? "bg-white/15" : "bg-subtle",
+          ].join(" ")}
+        >
+          <SymbolView name={action.icon} size={16} tintColor={tint} />
+          <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: "600", color: tint }}>
+            {action.title}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function SavedMacRow(props: {
   readonly row: Row;
   readonly label: string;
@@ -228,13 +284,14 @@ function SavedMacRow(props: {
     }
     props.onToggleFavorite?.(props.row);
   };
-  const pressTerminal = () => {
+  // Card actions honour the same swipe guard as the row itself.
+  const guarded = (run: () => void) => () => {
     if (swiping.current) return;
     if (props.anyOpen) {
       props.onDismiss();
       return;
     }
-    props.onOpenTerminal(props.row);
+    run();
   };
 
   const saved = props.row.state === "saved";
@@ -270,8 +327,7 @@ function SavedMacRow(props: {
     onPress: rowEnabled ? pressRow : undefined,
   };
 
-  const showTerminal = props.tab !== "windows" && saved && props.row.source !== "legacy";
-  const terminalTint = props.variant === "grid" ? "rgba(255, 255, 255, 0.85)" : props.palette.muted;
+  const canTerminal = saved && props.row.source !== "legacy";
   const favoriteTint =
     props.variant === "grid"
       ? props.favorite
@@ -281,25 +337,15 @@ function SavedMacRow(props: {
         ? props.palette.foreground
         : props.palette.muted;
 
-  const terminalButton = showTerminal ? (
-    <Pressable
-      accessibilityLabel={gt`Open Terminal` + " · " + props.label}
-      accessibilityRole="button"
-      onPress={pressTerminal}
-      className="active:opacity-60"
-      style={{
-        minHeight: 48,
-        minWidth: 48,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <SymbolView
-        name="terminal"
-        size={props.variant === "grid" ? 18 : 20}
-        tintColor={terminalTint}
-      />
-    </Pressable>
+  const actions = props.canView ? (
+    <SavedMacActions
+      label={props.label}
+      onCard={props.variant === "grid"}
+      palette={props.palette}
+      onViewScreen={guarded(props.onViewScreen)}
+      onViewWindow={guarded(props.onViewWindow)}
+      onOpenTerminal={canTerminal ? guarded(() => props.onOpenTerminal(props.row)) : null}
+    />
   ) : null;
 
   const favoriteButton =
@@ -417,9 +463,13 @@ function SavedMacRow(props: {
                   ) : null}
                 </View>
               </Pressable>
-              {terminalButton}
               {favoriteButton}
             </View>
+            {actions ? (
+              <View style={{ paddingLeft: 114, paddingRight: 16, paddingBottom: 12 }}>
+                {actions}
+              </View>
+            ) : null}
           </Animated.View>
         </GestureDetector>
       </View>
@@ -453,12 +503,10 @@ function SavedMacRow(props: {
             style={{
               marginTop: "auto",
               minHeight: captionMinHeight,
-              flexDirection: "row",
-              alignItems: "center",
-              paddingLeft: 10,
+              gap: 8,
+              paddingHorizontal: 10,
               paddingTop: 6,
-              paddingBottom: 6,
-              paddingRight: showTerminal ? 2 : 10,
+              paddingBottom: 8,
               backgroundColor: "rgba(0, 0, 0, 0.62)",
             }}
           >
@@ -476,7 +524,7 @@ function SavedMacRow(props: {
               </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
             </View>
-            {terminalButton}
+            {actions}
           </View>
           {favoriteButton}
         </Animated.View>
@@ -791,21 +839,21 @@ export function SavedMacMirrorSection({
     row.state === "saved" &&
     presentation.viewable === true;
 
+  // Every card offers all three ways in, so none of them depends on the tab.
   function viewScreen(row: Row) {
-    if (presentation.tab === "windows" || !available(row)) return;
+    if (!available(row)) return;
     invalidate();
     navigation.navigate("Mirror", { selection: beginView(row, "screen") });
   }
 
   function viewWindow(row: Row) {
-    if (presentation.tab !== "windows" || !available(row)) return;
+    if (!available(row)) return;
     invalidate();
     navigation.navigate("Mirror", { selection: beginView(row, "window") });
   }
 
   function openTerminal(row: Row) {
     if (
-      presentation.tab === "windows" ||
       row.source === "legacy" ||
       row.state !== "saved" ||
       !eligible(row) ||
