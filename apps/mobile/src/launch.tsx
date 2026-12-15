@@ -2,6 +2,9 @@ import * as SplashScreen from "expo-splash-screen";
 import { createElement, useEffect, useState, type ComponentType } from "react";
 import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
 
+import { reloadApp } from "./reload";
+import { resetEarlyStartup } from "./startup";
+
 /** The app module, loaded once; a failed attempt is forgotten so the next call retries. */
 export interface AppLoader {
   /** The app component once a load has succeeded. */
@@ -42,7 +45,12 @@ export function createAppLoader(load: () => ComponentType | Promise<ComponentTyp
 
 type LaunchState =
   | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly error: unknown; readonly retrying: boolean }
+  | {
+      readonly status: "failed";
+      readonly error: unknown;
+      readonly retrying: boolean;
+      readonly reloadError: unknown;
+    }
   | { readonly status: "loaded"; readonly app: ComponentType };
 
 const LOADING_STATE: LaunchState = { status: "loading" };
@@ -52,7 +60,7 @@ function loadedState(app: ComponentType): LaunchState {
 }
 
 function failedState(error: unknown): LaunchState {
-  return { status: "failed", error, retrying: false };
+  return { status: "failed", error, retrying: false, reloadError: null };
 }
 
 function reportLaunchFailure(error: unknown) {
@@ -93,17 +101,22 @@ export function LaunchRoot(props: { readonly loader: AppLoader }) {
       return createElement(LaunchFailure, {
         error: state.error,
         retrying: state.retrying,
+        reloadError: state.reloadError,
         onRetry: () => {
           setState((current) =>
-            current.status === "failed" ? { ...current, retrying: true } : current,
+            current.status === "failed"
+              ? { ...current, retrying: true, reloadError: null }
+              : current,
           );
-          loader.load().then(
-            (app) => setState(loadedState(app)),
-            (error: unknown) => {
-              reportLaunchFailure(error);
-              setState(failedState(error));
-            },
-          );
+          resetEarlyStartup();
+          reloadApp().catch((error: unknown) => {
+            console.error("[launch] the app could not reload", error);
+            setState((current) =>
+              current.status === "failed"
+                ? { ...current, retrying: false, reloadError: error }
+                : current,
+            );
+          });
         },
       });
     default:
@@ -131,6 +144,7 @@ const DARK_COLORS = {
 function LaunchFailure(props: {
   readonly error: unknown;
   readonly retrying: boolean;
+  readonly reloadError: unknown;
   readonly onRetry: () => void;
 }) {
   const colors = useColorScheme() === "dark" ? DARK_COLORS : LIGHT_COLORS;
@@ -142,6 +156,12 @@ function LaunchFailure(props: {
         The app couldn't start
       </Text>
       <Text style={[styles.detail, { color: colors.detail }]}>{detail}</Text>
+      {props.reloadError === null ? null : (
+        <Text style={[styles.detail, { color: colors.detail }]}>
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
+          The app couldn't reload. Close and reopen it to try again.
+        </Text>
+      )}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled: props.retrying, busy: props.retrying }}
@@ -154,7 +174,7 @@ function LaunchFailure(props: {
       >
         <Text style={[styles.buttonLabel, { color: colors.buttonLabel }]}>
           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
-          {props.retrying ? "Retrying…" : "Try again"}
+          {props.retrying ? "Restarting…" : "Try again"}
         </Text>
       </Pressable>
     </View>
