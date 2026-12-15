@@ -548,6 +548,25 @@ describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
     expect(chrome.content).toEqual({ x: 0, y: 84, width: 700, height: 338 });
     expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
   });
+
+  test("short landscape with Keys open: the collapsed band still reserves the 44 pt strip", () => {
+    const window = { width: 900, height: 430 };
+    const safeArea = { top: 0, bottom: 8, left: 0, right: 0 };
+    const chrome = deriveMirrorChrome(
+      base({ platform: "ios", window, safeArea, hinge: null, keysOpen: true }),
+    );
+    expect(chrome.device).toBe("ipad");
+    // The corner band is gone, but the Keys row the person asked for is real:
+    // it keeps the platform's 44 pt height at the bottom instead of drawing 0.
+    expect(chrome.bottomBand).toEqual({ x: 0, y: 422, width: 900, height: 0 });
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 430 - 8 - 44, width: 900, height: 44 });
+    // The picture is reserved above the strip, never under it.
+    expect(chrome.content.y + chrome.content.height).toBe(chrome.keysStrip!.y - 4);
+    expect(overlap(chrome.content, chrome.keysStrip!)).toBe(false);
+    expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
+    // The strip's pinned close button owns the action.
+    expect(chrome.keyboardButton).toBeNull();
+  });
 });
 
 describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays)", () => {
