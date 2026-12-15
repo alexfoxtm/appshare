@@ -157,11 +157,11 @@ internal class HomeMirrorRoute internal constructor(
   ) : AutoCloseable {
     fun socketIfCurrent(): Socket? = session.socketIfCurrent()
     override fun close() {
-      try {
-        ticket.close()
-      } finally {
-        HomePathStatus.clear(pathToken)
-      }
+      // Drop this exact path record before disposal can block: Mirror retires the
+      // link without waiting for the abort, so a late clear would leave the
+      // retired interface and addresses projected as current.
+      HomePathStatus.clear(pathToken)
+      ticket.close()
     }
   }
 
