@@ -974,7 +974,7 @@ export function MirrorStage(props: {
     const pending = pendingFocusRef.current;
     if (pending === null) return;
     pendingFocusRef.current = null;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if (openingRef.current !== pending) return;
       if (!props.isRouteActive()) return;
       if (!sameToken(sessionRef.current.captureToken(), pending.token)) return;
@@ -1002,6 +1002,9 @@ export function MirrorStage(props: {
         // Best effort: no focus API, no trap.
       }
     });
+    // A stage that unmounts (or reopens) before the frame must not leave the
+    // restore scheduled against a tree that no longer draws the button.
+    return () => cancelAnimationFrame(frame);
   }, [popoverOpen, props.isRouteActive]);
 
   // Android hardware back closes the popover; the route itself is guarded by

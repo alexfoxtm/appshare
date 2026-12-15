@@ -112,6 +112,8 @@ export function MirrorDisplayPopover(props: {
   const chooserPickedRef = useRef(false);
   const chooserHandledRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  /** The one queued chooser focus restore; cancelled when this card goes. */
+  const focusFrameRef = useRef<number | null>(null);
   /** The newest live offer; a pick validates against this, not its render. */
   const liveOfferRef = useRef(props.liveOffer);
   useEffect(() => {
@@ -131,6 +133,8 @@ export function MirrorDisplayPopover(props: {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = null;
     };
   }, []);
 
@@ -186,7 +190,8 @@ export function MirrorDisplayPopover(props: {
       if (chooserHandledRef.current === chooser) return;
       chooserHandledRef.current = chooser;
       if (!openingLive()) return;
-      requestAnimationFrame(() => {
+      focusFrameRef.current = requestAnimationFrame(() => {
+        focusFrameRef.current = null;
         if (!canMeasure()) return;
         const row = shareWindowRowRef.current;
         const scroll = scrollRef.current?.getNativeScrollRef() ?? null;
