@@ -281,6 +281,7 @@ class MirrorSession internal constructor(
   private val keyframeThrottle = MirrorKeyframeThrottle()
   private var keyframeFlush: Job? = null
   private var keyframeFlushAt: Long? = null
+  private var keyframeFlushPresentation: MirrorPresentation? = null
   private var shareGeneration = 0
   private var frameId = 0
   private var pendingShare: PendingShare? = null
@@ -2261,9 +2262,11 @@ class MirrorSession internal constructor(
   internal fun surfacePresentationChanged(presentation: MirrorPresentation?) {
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
-        // A rehost is a new surface for the floor: no waiting ask survives it.
-        cancelKeyframeFlushLocked()
-        keyframeThrottle.retire()
+        // A rehost is a new surface for the floor: its waiting ask does not survive it.
+        if (keyframeFlushPresentation !== presentation) {
+          cancelKeyframeFlushLocked()
+          keyframeThrottle.retire()
+        }
         if (presentation !== readyPresentation) clearReadyLocked()
         val lease = publishedLease
         if (lease != null && lease.picture.window != null && lease.presentation !== presentation) {
@@ -3232,11 +3235,13 @@ class MirrorSession internal constructor(
     if (keyframeFlushAt == at && keyframeFlush?.isActive == true) return
     cancelKeyframeFlushLocked()
     keyframeFlushAt = at
+    keyframeFlushPresentation = presentation
     keyframeFlush = scope.launch(Dispatchers.Main) {
       delay((at - nanoTime()).coerceAtLeast(0L).nanoseconds)
       shareMutex.withLock {
         keyframeFlush = null
         keyframeFlushAt = null
+        keyframeFlushPresentation = null
         if (pictureGrantLocked(grant.owner) != grant || pictureBinding?.presentation !== presentation) {
           keyframeThrottle.retire()
           return@withLock
@@ -3257,6 +3262,7 @@ class MirrorSession internal constructor(
     keyframeFlush?.cancel()
     keyframeFlush = null
     keyframeFlushAt = null
+    keyframeFlushPresentation = null
   }
 
   internal fun failPicture(grant: PictureGrant, presentation: MirrorPresentation) {
