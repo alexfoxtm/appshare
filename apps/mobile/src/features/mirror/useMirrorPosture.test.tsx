@@ -91,23 +91,25 @@ function setup(options: { splitAtFold?: boolean } = {}) {
   let controls: {
     setMetrics: (metrics: NativeLayoutMetrics | null) => void;
     setSplitAtFold: (on: boolean) => void;
+    setKeyboard: (height: number) => void;
   } | null = null;
 
   function Probe() {
     const [hinge, setHinge] = useState<Hinge | null>(null);
     const [metrics, setMetrics] = useState<NativeLayoutMetrics | null>(null);
     const [splitAtFold, setSplitAtFold] = useState(options.splitAtFold ?? true);
+    const [keyboard, setKeyboard] = useState(0);
     const posture = useMirrorPosture(metrics, hinge);
     const layout = deriveMirrorLayout({
       window: viewport,
       safeArea: SAFE_AREA,
       hinge: posture,
       screenReader: false,
-      keyboardHeight: 0,
+      keyboardHeight: keyboard,
       splitAtFold,
     });
     latest = { layout, hinge: posture };
-    controls = { setMetrics, setSplitAtFold };
+    controls = { setMetrics, setSplitAtFold, setKeyboard };
     return <AndroidHingeObserver onChange={setHinge} />;
   }
 
@@ -138,12 +140,18 @@ function setup(options: { splitAtFold?: boolean } = {}) {
     async toggleSplitAtFold(on: boolean) {
       await act(async () => controls?.setSplitAtFold(on));
     },
+    async setKeyboard(height: number) {
+      await act(async () => controls?.setKeyboard(height));
+    },
+    /** Changes the window like a Fold switch; the delivered hinge state is kept. */
+    async resize(width: number, height: number) {
+      viewport.width = width;
+      viewport.height = height;
+      await act(async () => root.render(<Probe />));
+    },
     /** Rotates the window and re-renders; the delivered hinge state is kept. */
     async rotate() {
-      const width = viewport.width;
-      viewport.width = viewport.height;
-      viewport.height = width;
-      await act(async () => root.render(<Probe />));
+      await this.resize(viewport.height, viewport.width);
     },
     async render() {
       await act(async () => root.render(<Probe />));
@@ -453,5 +461,49 @@ it("ignores a metrics region spanning both axes instead of classifying by check 
   expect(layout.posture).toBe("laptop");
   // The second region is the hinge: the first was skipped, not classified.
   expect(layout.pictureRect.height).toBe(400 - 8 - 24);
+  await harness.dispose();
+});
+
+it("switches cover -> inner -> cover mid-session and re-resolves every step", async () => {
+  const harness = setup();
+  await harness.render();
+  // Cover portrait, the rail spec §7's folded Galaxy.
+  await harness.resize(360, 840);
+  expect(harness.layout().posture).toBe("flat");
+  expect(harness.layout().pictureRect).toEqual({ x: 0, y: 24, width: 360, height: 792 });
+
+  // Unfold: the crease spans the inner window, so it is a book.
+  await harness.resize(712, 844);
+  harness.deliver({ orientation: "vertical", x: 356, y: 0, width: 24, height: 844 });
+  let layout = harness.layout();
+  expect(harness.hinge()).toEqual({
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 356, y: 0, width: 24, height: 844 },
+  });
+  expect(layout.posture).toBe("book");
+  expectInWindow(layout.pictureRect);
+  expectInWindow(layout.popoverBounds);
+  expectCapsuleOffCrease(layout, harness.hinge());
+
+  // Fold back to the cover: the inner crease no longer spans this window and
+  // is dropped, instead of keeping a book built for the other display.
+  await harness.resize(360, 840);
+  expect(harness.hinge()).toBeNull();
+  layout = harness.layout();
+  expect(layout.posture).toBe("flat");
+  expect(layout.deckRect).toBeNull();
+  expectInWindow(layout.pictureRect);
+  expectCapsuleInWindow(layout);
+
+  // With the keyboard open the switch keeps the lift and the picture bounds.
+  await harness.setKeyboard(336);
+  const lifted = harness.capsule().bottom;
+  expect(lifted).toBe(36 + 336);
+  await harness.resize(712, 844);
+  harness.deliver({ orientation: "vertical", x: 356, y: 0, width: 24, height: 844 });
+  expect(harness.layout().posture).toBe("book");
+  expect(harness.capsule().bottom).toBe(lifted);
+  expectCapsuleInWindow(harness.layout());
   await harness.dispose();
 });

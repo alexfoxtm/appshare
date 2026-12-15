@@ -235,7 +235,10 @@ object MirrorFocalZoom {
 
   /**
    * A fold/resize: same logical gesture zoom and pan, re-derived against the
-   * new view size (re-clamped only where the new limits are tighter).
+   * new view size. The zoom is held to the context's range because the fold
+   * re-derives it too - a smaller view lowers the ceiling, and a Fill floor
+   * can rise above the kept zoom - so the result never leaves the drawing.
+   * The offset is re-clamped only where the new limits are tighter.
    */
   fun withViewSize(state: State, ctx: Context, newView: Size): State {
     val kept = if (state.gestureZoom.isFinite() && state.gestureZoom > 0.0) {
@@ -243,9 +246,12 @@ object MirrorFocalZoom {
     } else {
       ctx.minScale
     }
-    val limits = panLimits(newView, ctx.content, ctx.baseScale, kept)
+    val floor = if (ctx.minScale.isFinite() && ctx.minScale > 0.0) ctx.minScale else 1.0
+    val ceiling = if (ctx.maxScale.isFinite() && ctx.maxScale >= floor) ctx.maxScale else floor
+    val zoom = kept.coerceIn(floor, ceiling)
+    val limits = panLimits(newView, ctx.content, ctx.baseScale, zoom)
     return State(
-      kept,
+      zoom,
       Point(
         state.offset.x.coerceIn(-limits.x, limits.x),
         state.offset.y.coerceIn(-limits.y, limits.y),

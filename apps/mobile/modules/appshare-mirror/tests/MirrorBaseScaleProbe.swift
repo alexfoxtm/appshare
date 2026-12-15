@@ -49,6 +49,9 @@ private struct MirrorBaseScaleProbe {
     theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares()
     theViewReportsTheModeNotAnEqualityOfNumbers()
     theViewDrawsFillThroughTheCoverRule()
+    theViewCancelsTheStrokeOnAPaneChange()
+    theViewKeepsTheSessionOnAPaneChange()
+    theViewRebasesTheStrokeRollback()
     print(
       "PASS mirror base scale: Fill floors at cover, Fit crossing keeps Fit, "
         + "factor settle, re-derive, degenerate, cover rect")
@@ -317,5 +320,36 @@ private struct MirrorBaseScaleProbe {
       memberBody(surface, "override func layoutSubviews()")
         .contains("intendedHost?.syncLivePictureGeometry()"),
       "the surface must re-derive the picture rect after its own bounds change")
+  }
+
+  /// A layout or keyboard resize invalidates an in-flight stroke: its cached
+  /// fractions belong to the old drawing, so the pane change cancels it.
+  private static func theViewCancelsTheStrokeOnAPaneChange() {
+    let layout = memberBody(
+      source("ios/AppShareMirrorView.swift"), "override func layoutSubviews()")
+    expect(
+      layout.contains("pane != previous") && layout.contains("cancelLiveStroke()"),
+      "layoutSubviews must cancel the stroke exactly when the pane changed")
+  }
+
+  /// A fold keeps the session and its selected display: the new pane is
+  /// published on the same share, never a new one.
+  private static func theViewKeepsTheSessionOnAPaneChange() {
+    let sync = memberBody(source("ios/AppShareMirrorView.swift"), "private func syncPane(")
+    expect(
+      sync.contains("session.paneDidChange("),
+      "a fold keeps the session and publishes the new pane")
+    for forbidden in ["shareScreen(", "stopSharing(", "disconnect(", "clearPicture("] {
+      expect(!sync.contains(forbidden), "a fold must not \(forbidden)")
+    }
+  }
+
+  /// The §5.5 rebase keeps an active stroke's rollback inside the new pane.
+  private static func theViewRebasesTheStrokeRollback() {
+    let rebase = memberBody(
+      source("ios/AppShareMirrorView.swift"), "private func updateViewportGeometry(")
+    expect(
+      rebase.contains("strokeStart.zoom") && rebase.contains("strokeStart.pan"),
+      "a fold must rebase the stroke rollback too, or cancel restores the old pan")
   }
 }

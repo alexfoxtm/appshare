@@ -441,6 +441,105 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
   });
 });
 
+/**
+ * The same mounted chrome while the viewport changes under it, the way a
+ * Galaxy Fold switches cover<->inner mid-session: each step mutates the
+ * window (and the IME) and re-derives. Nothing from the previous display may
+ * survive into the next derivation.
+ */
+function viewportHarness(initial: Partial<MirrorChromeInput>) {
+  let input = base(initial);
+  type WindowPatch = {
+    readonly window?: { readonly width: number; readonly height: number };
+    readonly safeArea?: Partial<MirrorChromeInput["safeArea"]>;
+    readonly keyboardReservedHeight?: number;
+    readonly bannerHeight?: number;
+    readonly keysOpen?: boolean;
+  };
+  return {
+    chrome(): ReturnType<typeof deriveMirrorChrome> {
+      return deriveMirrorChrome(input);
+    },
+    set(patch: WindowPatch): ReturnType<typeof deriveMirrorChrome> {
+      input = {
+        ...input,
+        ...patch,
+        window: { ...input.window, ...(patch.window ?? {}) },
+        safeArea: { ...input.safeArea, ...(patch.safeArea ?? {}) },
+      };
+      return deriveMirrorChrome(input);
+    },
+  };
+}
+
+describe("Fold display transitions mid-session (mutable viewport harness)", () => {
+  const coverPortrait = { width: 360, height: 840 };
+  const innerPortrait = { width: 712, height: 844 };
+  const safeArea = { top: 24, bottom: 16, left: 0, right: 0 };
+
+  test("cover portrait -> inner -> cover re-resolves every band", () => {
+    const view = viewportHarness({ window: coverPortrait, safeArea });
+    const cover = view.chrome();
+    expect(cover.content).toEqual({ x: 0, y: 84, width: 360, height: 680 });
+
+    const inner = view.set({ window: innerPortrait });
+    expect(inner.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
+    expect(inner.bottomBand).toEqual({ x: 0, y: 772, width: 712, height: 56 });
+    expect(inner.content).toEqual({ x: 0, y: 84, width: 712, height: 684 });
+    // The picture grew with the window: the cover's width did not stick.
+    expect(inner.content.width).toBeGreaterThan(cover.content.width);
+    expect(overlap(inner.content, inner.topBar!)).toBe(false);
+    expect(overlap(inner.content, inner.bottomBand)).toBe(false);
+
+    // Back to the cover: byte for byte the first derivation, no inner rect kept.
+    expect(view.set({ window: coverPortrait })).toEqual(cover);
+  });
+
+  test("the IME band is reserved on both displays and released when it hides", () => {
+    const view = viewportHarness({
+      window: coverPortrait,
+      safeArea,
+      keyboardReservedHeight: 336,
+    });
+    for (const window of [coverPortrait, innerPortrait, coverPortrait]) {
+      const chrome = view.set({ window });
+      expect(chrome.keysStrip).not.toBeNull();
+      const strip = chrome.keysStrip!;
+      // The strip docks immediately above the IME it was reserved for.
+      expect(strip.y + strip.height).toBe(window.height - 336);
+      expect(chrome.content.y + chrome.content.height).toBe(strip.y - 4);
+      expect(overlap(chrome.content, strip)).toBe(false);
+      expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+      // The resting corner Keyboard folds into the strip: never duplicated.
+      expect(chrome.keyboardButton).toBeNull();
+    }
+    const hidden = view.set({ keyboardReservedHeight: 0 });
+    expect(hidden.keysStrip).toBeNull();
+    expect(hidden.keyboardButton).not.toBeNull();
+    expect(hidden.content).toEqual({
+      x: 0,
+      y: 84,
+      width: 360,
+      height: 680,
+    });
+  });
+
+  test("a banner keeps its reserved band on both displays", () => {
+    const view = viewportHarness({ window: coverPortrait, safeArea, bannerHeight: 52 });
+    for (const window of [coverPortrait, innerPortrait, coverPortrait]) {
+      const chrome = view.set({ window });
+      expect(chrome.banner).toEqual({
+        x: 12,
+        y: 88,
+        width: window.width - 24,
+        height: 52,
+      });
+      expect(chrome.content.y).toBe(chrome.banner!.y + chrome.banner!.height + 8);
+      expect(overlap(chrome.content, chrome.banner!)).toBe(false);
+    }
+  });
+});
+
 describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
   const ipad = (
     window: { width: number; height: number },

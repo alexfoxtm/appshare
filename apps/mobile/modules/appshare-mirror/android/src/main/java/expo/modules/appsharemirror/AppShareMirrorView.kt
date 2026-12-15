@@ -191,7 +191,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     var committed: Boolean = false,
   )
 
-  private val density = resources.displayMetrics.density
+  /**
+   * Read per use, never cached: a Fold cover<->inner switch or a split-screen
+   * move changes the display density mid-session while this view stays
+   * attached, and the pane, touches and surface transform are all in dp.
+   */
+  private val density: Float get() = resources.displayMetrics.density
 
   /**
    * This exact view still shows the session's current presentation: attached,

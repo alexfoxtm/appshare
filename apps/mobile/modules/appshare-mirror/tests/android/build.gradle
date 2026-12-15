@@ -37,6 +37,7 @@ def sources = files(
       'MirrorTransformGenerationTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
+      'MirrorFoldTransitionTest.kt',
       'FrameTimeHistogram.kt'
   },
   // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.
