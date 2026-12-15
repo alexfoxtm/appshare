@@ -13,6 +13,8 @@ interface NestedRouteState {
 interface TopRouteNavigation {
   readonly isReady?: () => boolean;
   readonly getState: () => NestedRouteState | undefined;
+  /** The mounted navigator's state; the container's own state can stay unset. */
+  readonly getRootState?: () => NestedRouteState | undefined;
   readonly addListener: (event: "state", listener: () => void) => () => void;
 }
 
@@ -39,10 +41,12 @@ export function useTopRouteName(): string | undefined {
     [navigation],
   );
   const getSnapshot = useCallback(() => {
-    // The container ref is not attached during the first render; reading its
-    // state then would throw. The first state event lands after subscribing.
+    // The container ref is not attached during the first render; the first
+    // state event lands after subscribing.
     if (navigation.isReady?.() === false) return undefined;
-    return topRouteName(navigation.getState());
+    // At the root the container's own state can stay unset even after the
+    // navigator mounts, so prefer the navigator's state.
+    return topRouteName(navigation.getRootState?.() ?? navigation.getState());
   }, [navigation]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

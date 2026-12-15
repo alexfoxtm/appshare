@@ -31,6 +31,11 @@ export type TerminalStatus = Readonly<{
   phase: TerminalPhase;
   modifier?: PendingModifier | "none";
   input?: TerminalInputPresentation;
+  /**
+   * The native grid's real cell height in dp (points on iOS). The mask
+   * budgets with it instead of its 1.35 em estimate.
+   */
+  cellHeight?: number;
 }>;
 
 interface HomeTerminalModule {
@@ -144,10 +149,25 @@ export function readTerminalStatus(value: unknown): TerminalStatus | null {
       return null;
     input = { state: candidate.state, generation: candidate.generation };
   }
+  let cellHeight: number | undefined;
+  if ("cellHeight" in value) {
+    const candidate = value.cellHeight;
+    // A cell the size of the whole screen is not a cell; bounded keeps a
+    // corrupt payload from clearing the mask.
+    if (
+      typeof candidate !== "number" ||
+      !Number.isFinite(candidate) ||
+      candidate <= 0 ||
+      candidate > 200
+    )
+      return null;
+    cellHeight = candidate;
+  }
   return {
     owner,
     phase: phase as TerminalPhase,
     ...(modifier ? { modifier } : {}),
     ...(input ? { input } : {}),
+    ...(cellHeight !== undefined ? { cellHeight } : {}),
   };
 }

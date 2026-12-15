@@ -5,18 +5,14 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { Platform, Pressable, TextInput, type TextInputInstance, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
 import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
-import {
-  DUO_EDGE_RAIL_WIDTH,
-  useDuoEdgeRail,
-  useDuoEdgeRailInset,
-} from "../../components/ui/DuoEdgeRail";
+import { useDuoEdgeRail, useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { home } from "../../connection/homePairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
@@ -68,7 +64,12 @@ export function ConnectionsRouteScreen({
   const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  // The field can commit its last IME composition after blur or Close already
+  // cleared the search; that late text must not filter a hidden list.
+  const searchOpenRef = useRef(false);
   const gt = useGT();
+  const tabTitle =
+    tab === "favorites" ? gt`Favorites` : tab === "windows" ? gt`Windows` : gt`Devices`;
   const { themeAppearance } = useAppearancePreferences();
   const dark = themeAppearance === "dark";
   const { layout, toggleLayout, favorites, toggleFavorite, reconcileFavorites } =
@@ -94,9 +95,12 @@ export function ConnectionsRouteScreen({
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const duoRail = useDuoEdgeRail();
-  const railInset = useDuoEdgeRailInset();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
+  // The rail and the content resolve the same viewport: while the search field
+  // owns the keyboard, both reserve for it.
+  const railInset = useDuoEdgeRailInset(undefined, searchOpen && !pairingOpen ? keyboardHeight : 0);
   const searchInput = useRef<TextInputInstance>(null);
   const pinIntent = useRef<PinIntent | null>(null);
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
@@ -108,6 +112,7 @@ export function ConnectionsRouteScreen({
       pinIntent.current = null;
       setPinFailure(null);
       setPairingOpen(false);
+      searchOpenRef.current = false;
       setSearchOpen(false);
       setQuery("");
       refreshSavedMacs();
@@ -154,6 +159,9 @@ export function ConnectionsRouteScreen({
     setPairingOpen(true);
   }, [route.params?.compose, focused, offerPairing, navigation, duoRail, searchOpen]);
   const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
+  // The hosted root already has a compose FAB on its navigation surface, so the
+  // screen keeps no second Add Mac in the header.
+  const showInlinePairing = offerPairing && !hostedRootNavigation;
   // Invalidate pending saves at the event, even if React batches a collapse and reopen.
   const editorRevision = useRef(0);
   const getEditorRevision = () => editorRevision.current;
@@ -174,10 +182,12 @@ export function ConnectionsRouteScreen({
   };
   const toggleSearch = () => {
     if (searchOpen) {
+      searchOpenRef.current = false;
       setSearchOpen(false);
       setQuery("");
       return;
     }
+    searchOpenRef.current = true;
     setSearchOpen(true);
   };
   const trimmedQuery = query.trim().toLocaleLowerCase();
@@ -221,10 +231,9 @@ export function ConnectionsRouteScreen({
           <Text
             accessibilityRole="header"
             className="font-t3-bold"
-            numberOfLines={1}
             style={{ minHeight: 48, fontSize: 24, lineHeight: 48, color: foregroundColor }}
           >
-            {gt`Devices`}
+            {tabTitle}
           </Text>
         ) : (
           <View
@@ -246,31 +255,47 @@ export function ConnectionsRouteScreen({
                 <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
               </Pressable>
             ) : null}
-            <Pressable
-              accessibilityLabel={gt`Appearance settings`}
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => navigation.navigate("SettingsAppearance")}
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 16,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: AMBER,
-              }}
-            >
-              <PersonGlyph />
-            </Pressable>
+            {hostedRootNavigation ? null : (
+              <Pressable
+                accessibilityLabel={gt`Appearance settings`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => navigation.navigate("SettingsAppearance")}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: AMBER,
+                }}
+              >
+                <PersonGlyph />
+              </Pressable>
+            )}
             <Text
               accessibilityRole="header"
               className="font-t3-bold"
-              numberOfLines={1}
               style={{ flexShrink: 1, fontSize: 24, color: foregroundColor }}
             >
-              {gt`Devices`}
+              {tabTitle}
             </Text>
             <View style={{ flex: 1 }} />
+            {searchOpen ? null : (
+              <Pressable
+                accessibilityLabel={layout === "grid" ? gt`Show list view` : gt`Show grid view`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => toggleLayout()}
+                style={iconButton}
+              >
+                <SymbolView
+                  name={layout === "grid" ? "list.number" : "square.grid.2x2"}
+                  size={20}
+                  tintColor={foregroundColor}
+                />
+              </Pressable>
+            )}
             <Pressable
               accessibilityLabel={gt`AppShare Network`}
               accessibilityRole="button"
@@ -284,7 +309,7 @@ export function ConnectionsRouteScreen({
                 tintColor={foregroundColor}
               />
             </Pressable>
-            {offerPairing ? (
+            {showInlinePairing ? (
               <Pressable
                 accessibilityLabel={gt`Add Mac`}
                 accessibilityRole="button"
@@ -317,7 +342,10 @@ export function ConnectionsRouteScreen({
               accessibilityLabel={gt`Search by name`}
               autoFocus
               keyboardAppearance={dark ? "dark" : "light"}
-              onChangeText={setQuery}
+              onChangeText={(text) => {
+                if (!searchOpenRef.current) return;
+                setQuery(text);
+              }}
               placeholder={gt`Search by name`}
               placeholderTextColor={mutedColor}
               returnKeyType="search"
@@ -332,33 +360,14 @@ export function ConnectionsRouteScreen({
               value={query}
             />
           </View>
-        ) : duoRail ? null : (
-          <View style={{ flexDirection: "row", marginTop: 2, marginBottom: 4 }}>
-            <Pressable
-              accessibilityLabel={layout === "grid" ? gt`Show list view` : gt`Show grid view`}
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={() => toggleLayout()}
-              style={{
-                marginLeft: 12,
-                width: 40,
-                height: 40,
-                justifyContent: "center",
-              }}
-            >
-              <SymbolView
-                name={layout === "grid" ? "square.grid.2x2" : "line.3.horizontal"}
-                size={20}
-                tintColor={foregroundColor}
-              />
-            </Pressable>
-          </View>
-        )}
+        ) : null}
       </View>
       <ConnectionScrollView
         className="flex-1"
-        // Its own safe-area padding already covers the right inset.
-        style={duoRail ? { marginRight: DUO_EDGE_RAIL_WIDTH } : undefined}
+        // The rail reserves the right band once; the scroll view keeps only
+        // its left edge and the vertical bars' automatic insets.
+        duoRailReserved={duoRail}
+        style={duoRail ? { marginRight: railInset } : undefined}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingBottom: 18 + navigationClearance,
@@ -380,16 +389,6 @@ export function ConnectionsRouteScreen({
               emptyAction={
                 offerPairing ? (
                   <View className="gap-2">
-                    {duoRail ? null : (
-                      <Button
-                        fullWidth
-                        icon="plus"
-                        label={gt`Add Mac`}
-                        onPress={openPairing}
-                        scaleOnPress
-                        tone="primary"
-                      />
-                    )}
                     <Text className="text-center text-sm leading-5 text-foreground-muted">
                       {local
                         ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
@@ -490,6 +489,7 @@ export function ConnectionsRouteScreen({
           tab={tab}
           onChangeTab={selectTab}
           searchOpen={searchOpen && !pairingOpen}
+          hidden={pairingOpen}
           onToggleSearch={toggleSearch}
           layout={layout}
           onToggleLayout={() => toggleLayout()}

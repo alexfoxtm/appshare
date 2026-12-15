@@ -113,9 +113,13 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  return {
+    SafeAreaInsetsContext: React.createContext(null),
+    useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
+  };
+});
 vi.mock("@react-navigation/native", () => ({ useRoute: () => ({ name: "SettingsAppearance" }) }));
 vi.mock("../../../native/native-layout-metrics", () => ({
   useNativeLayoutMetrics: () => ({ hasHinge: env.hinge }),

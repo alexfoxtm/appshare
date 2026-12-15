@@ -27,6 +27,8 @@ export function ConnectionsDuoRail(props: {
   readonly onNetwork: () => void;
   readonly onAppearance: () => void;
   readonly appearanceGlyph: ReactNode;
+  /** A modal owns the foreground; the rail keeps its place but leaves the a11y tree. */
+  readonly hidden?: boolean;
 }) {
   const gt = useGT();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -42,6 +44,7 @@ export function ConnectionsDuoRail(props: {
   return (
     <DuoEdgeRail
       testID="connections-duo-rail"
+      hidden={props.hidden}
       keyboardHeight={props.searchOpen ? keyboardHeight : 0}
       bottom={
         <DuoEdgeRailButton label={gt`Appearance settings`} onPress={props.onAppearance}>
@@ -74,7 +77,7 @@ export function ConnectionsDuoRail(props: {
       />
       <DuoEdgeRailButton
         label={props.layout === "grid" ? gt`Show list view` : gt`Show grid view`}
-        icon={props.layout === "grid" ? "square.grid.2x2" : "line.3.horizontal"}
+        icon={props.layout === "grid" ? "list.number" : "square.grid.2x2"}
         onPress={props.onToggleLayout}
       />
       {props.onAddMac ? (

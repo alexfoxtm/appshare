@@ -11,6 +11,7 @@ const env = vi.hoisted(() => ({
   hinge: true,
   back: vi.fn(),
   keyboard: { isVisible: false, height: 216 },
+  region: false,
 }));
 
 vi.mock("react-native-keyboard-controller", () => ({
@@ -71,12 +72,30 @@ vi.mock("react-native", () => ({
     );
   },
 }));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  const SafeAreaInsetsContext = React.createContext<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } | null>(null);
+  return {
+    SafeAreaInsetsContext,
+    useSafeAreaInsets: () =>
+      React.useContext(SafeAreaInsetsContext) ?? { top: 32, bottom: 20, left: 0, right: 0 },
+  };
+});
 vi.mock("@react-navigation/native", () => ({ useRoute: () => ({ name: "SettingsAppearance" }) }));
 vi.mock("../../../native/native-layout-metrics", () => ({
-  useNativeLayoutMetrics: () => ({ hasHinge: env.hinge }),
+  useNativeLayoutMetrics: () => ({
+    hasHinge: env.hinge,
+    width: 393,
+    height: 375,
+    ...(env.region
+      ? { reservedRegions: [{ kind: "occlusion", x: 337, y: 32, width: 56, height: 175 }] }
+      : {}),
+  }),
   useDeviceType: () => (env.hinge ? "duo-unfolded" : "phone"),
 }));
 vi.mock("../../layout/workspace/WorkspaceTabsContext", () => ({
@@ -142,6 +161,7 @@ afterEach(() => {
   env.hinge = true;
   env.back.mockReset();
   env.keyboard.isVisible = false;
+  env.region = false;
   vi.unstubAllGlobals();
 });
 
@@ -182,6 +202,11 @@ test("on the Duo the page has a heading and the rail, never the system header", 
     const headingStyle = JSON.parse(heading.getAttribute("data-style") ?? "null");
     expect(headingStyle.lineHeight).toBeUndefined();
     expect(headingStyle.minHeight).toBe(48);
+    // One right reservation: the rail band, not a second safe-area padding.
+    expect((heading.parentElement as HTMLElement).style.marginRight).toBe("56px");
+    expect(
+      (ui.container.querySelector("main")!.parentElement as HTMLElement).style.marginRight,
+    ).toBe("56px");
     const labels = [...ui.rail()!.querySelectorAll("button")].map((b) =>
       b.getAttribute("aria-label"),
     );
@@ -224,13 +249,13 @@ test("a searchable page puts Search on the rail and opens the field under the he
     const clear = ui.button("Clear package search")!;
     expect(clear.closest("[data-scroll]")).not.toBeNull();
     expect([clear.dataset.width, clear.dataset.height]).toEqual(["44", "44"]);
-    expect([rail.style.top, rail.style.right, rail.style.bottom]).toEqual(["0px", "0px", "0px"]);
+    expect([rail.style.top, rail.style.left, rail.style.height]).toEqual(["0px", "337px", "375px"]);
     // The 1 pt glass border is inside the panel. Clear must scroll fully above the keyboard.
     const height = 375;
     const top = 1 + Number.parseFloat(rail.style.paddingTop);
     const bottom = height - 1 - Number.parseFloat(rail.style.paddingBottom);
-    expect(top).toBe(72);
-    expect(bottom).toBe(height - env.keyboard.height - 8);
+    expect(top).toBe(32);
+    expect(bottom).toBe(height - env.keyboard.height);
     expect(bottom - top).toBeGreaterThanOrEqual(Number(clear.dataset.height));
     env.keyboard.isVisible = false;
     await ui.rerender(page("effect"));
@@ -239,6 +264,37 @@ test("a searchable page puts Search on the rail and opens the field under the he
     await act(async () => ui.button("Clear package search")!.click());
     expect(onChangeText).toHaveBeenLastCalledWith("");
     expect(ui.container.querySelector("input")).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("the Duo content and rail resolve the same keyboard viewport", async () => {
+  if (isAndroid) return;
+  // An occlusion over the band leaves it usable without the keyboard; with the
+  // keyboard up the rail relocates, so the content must reserve the moved panel.
+  env.region = true;
+  const page = (value: string) => (
+    <SettingsScreen
+      title="Open source licenses"
+      search={{ value, onChangeText: () => {}, placeholder: "Search packages" }}
+    >
+      <p>List</p>
+    </SettingsScreen>
+  );
+  const ui = await render(page(""));
+  try {
+    await act(async () => ui.button("Search packages")!.click());
+    const reservation = () =>
+      (ui.container.querySelector("h1")!.parentElement as HTMLElement).style.marginRight;
+    expect(reservation()).toBe("56px");
+    env.keyboard.isVisible = true;
+    await ui.rerender(page(""));
+    expect(ui.rail()!.style.left).toBe("281px");
+    expect(reservation()).toBe("112px");
+    env.keyboard.isVisible = false;
+    await ui.rerender(page(""));
+    expect(reservation()).toBe("56px");
   } finally {
     await ui.dispose();
   }
@@ -262,11 +318,11 @@ test("the Duo rail is one flush 56 pt column with the spec's rects, actions in o
     const rail = ui.rail()!;
     expect(rail.style.position).toBe("absolute");
     expect(rail.style.top).toBe("0px");
-    expect(rail.style.right).toBe("0px");
-    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.left).toBe("337px");
+    expect(rail.style.height).toBe("375px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    expect(rail.style.paddingTop).toBe("71px");
+    expect(rail.style.paddingTop).toBe("31px");
     expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     const buttons = [...rail.querySelectorAll("button")];

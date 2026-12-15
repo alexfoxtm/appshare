@@ -17,7 +17,10 @@ import {
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
-  duoRailSurfaceStyle,
+  DUO_RAIL_HIT_SLOP,
+  duoRailLanePadding,
+  duoRailPanelStyle,
+  type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
@@ -329,41 +332,75 @@ export function MirrorTopBar(
 /**
  * The Duo's edge rail: a flush, full-height panel on the right edge. Top to
  * bottom: Disconnect, Display, Direct Touch, Help, More; Keyboard is pinned
- * to the bottom and stays on the rail while the software keyboard is up.
+ * to the last confirmed edge while the software keyboard is up, or scrolls
+ * with the rest when the viewport cannot fit it below a full target.
  */
 export function MirrorDuoRail(
   props: MirrorChromeActions & {
-    /** The flush panel: right edge, full height even behind the IME. */
-    readonly rect: MirrorRect;
-    /** The 56 pt button column inside the panel. */
-    readonly items: MirrorRect;
+    /** The shared resolution: panel, viewport, scroller, first and footer. */
+    readonly layout: DuoRailLayout;
     readonly keyboard: MirrorKeyboardControl | null;
     readonly inputMode?: MirrorInputModeToggle | null;
-    /** How far the upper column is scrolled, so menus anchor to what is drawn. */
+    /** How far the column is scrolled, so menus anchor to what is drawn. */
     readonly onScrollOffset?: (offset: number) => void;
   },
 ) {
   const gt = useGT();
   const onScrollOffset = props.onScrollOffset;
+  const keyboard = props.keyboard;
+  const layout = props.layout;
+  // No confirmed interval: mount no interactive controls rather than a column
+  // the resolver refused to place. The panel itself still draws.
+  const hasLane = layout.first.height > 0;
+  // The system bar can push the confirmed hit lane off the panel's axis. The
+  // shared padding moves the centered column onto that confirmed axis in
+  // either direction, and the scrolling content and pinned foot both use it,
+  // so every control shares one rendered lane.
+  const lanePadding = duoRailLanePadding(layout);
   const divider = (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       className="self-center bg-border"
-      style={{ width: DUO_RAIL_DIVIDER_WIDTH, height: DUO_RAIL_DIVIDER_HEIGHT }}
+      style={{
+        width: DUO_RAIL_DIVIDER_WIDTH,
+        height: DUO_RAIL_DIVIDER_HEIGHT,
+        // The line overlays the gap: it never consumes layout space.
+        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+      }}
     />
   );
+  const keyboardButton =
+    keyboard === null ? null : (
+      <RoundButton
+        label={
+          keyboard.keysOnly === true
+            ? gt`Close keys`
+            : keyboard.checked
+              ? gt`Hide keyboard`
+              : gt`Show keyboard`
+        }
+        icon={
+          keyboard.keysOnly === true
+            ? { ios: "xmark", android: "close" }
+            : keyboard.checked
+              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+              : { ios: "keyboard", android: "keyboard" }
+        }
+        onPress={keyboard.onToggle}
+        disabled={keyboard.disabled}
+        active={keyboard.checked}
+      />
+    );
   return (
     <GlassSurface
       testID="mirror-chrome"
       glassEffectStyle="regular"
       chrome="none"
       className={DUO_RAIL_CLASS_NAME}
-      style={duoRailSurfaceStyle({
-        top: props.items.y,
-        right: Math.max(0, props.rect.width - props.items.width),
-        bottom: props.rect.height - (props.items.y + props.items.height),
-      })}
+      fallbackClassName="bg-glass-surface"
+      style={duoRailPanelStyle(props.layout)}
     >
       <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
         <ScrollView
@@ -372,7 +409,13 @@ export function MirrorDuoRail(
           bounces={false}
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}
-          contentContainerStyle={{ alignItems: "center", gap: DUO_RAIL_GAP }}
+          contentContainerStyle={{
+            alignItems: "center",
+            gap: DUO_RAIL_GAP,
+            paddingTop: DUO_RAIL_HIT_SLOP,
+            paddingBottom: DUO_RAIL_HIT_SLOP,
+            ...lanePadding,
+          }}
           scrollEventThrottle={16}
           onScroll={
             onScrollOffset
@@ -380,65 +423,62 @@ export function MirrorDuoRail(
               : undefined
           }
         >
-          <RoundButton
-            label={gt`Disconnect`}
-            icon={{ ios: "xmark", android: "close" }}
-            onPress={props.onDisconnect}
-            destructive
-          />
-          {divider}
-          <RoundButton
-            buttonRef={props.displayButtonRef}
-            label={gt`Open display options`}
-            value={props.displayName}
-            icon="desktopcomputer"
-            onPress={props.onOpenDisplay}
-            disabled={props.displayDisabled}
-            expanded={props.displayOpen === true}
-          />
-          {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
-          {props.helpVisible ? (
-            <RoundButton
-              buttonRef={props.helpButtonRef}
-              label={gt`Gestures and help`}
-              icon={"questionmark.bubble"}
-              onPress={props.onHelp}
-              expanded={props.helpOpen === true}
-            />
+          {hasLane ? (
+            <>
+              <RoundButton
+                label={gt`Disconnect`}
+                icon={{ ios: "xmark", android: "close" }}
+                onPress={props.onDisconnect}
+                destructive
+              />
+              {divider}
+              <RoundButton
+                buttonRef={props.displayButtonRef}
+                label={gt`Open display options`}
+                value={props.displayName}
+                icon="desktopcomputer"
+                onPress={props.onOpenDisplay}
+                disabled={props.displayDisabled}
+                expanded={props.displayOpen === true}
+              />
+              {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
+              {props.helpVisible ? (
+                <RoundButton
+                  buttonRef={props.helpButtonRef}
+                  label={gt`Gestures and help`}
+                  icon={"questionmark.bubble"}
+                  onPress={props.onHelp}
+                  expanded={props.helpOpen === true}
+                />
+              ) : null}
+              <RoundButton
+                buttonRef={props.overflowButtonRef}
+                label={gt`More options`}
+                icon={"ellipsis"}
+                onPress={props.onOverflow}
+                expanded={props.overflowOpen === true}
+              />
+              {props.layout.footerInScroll && keyboardButton !== null ? (
+                <>
+                  {divider}
+                  {keyboardButton}
+                </>
+              ) : null}
+            </>
           ) : null}
-          <RoundButton
-            buttonRef={props.overflowButtonRef}
-            label={gt`More options`}
-            icon={"ellipsis"}
-            onPress={props.onOverflow}
-            expanded={props.overflowOpen === true}
-          />
         </ScrollView>
-        {props.keyboard !== null ? (
+        {hasLane && !props.layout.footerInScroll && keyboardButton !== null ? (
           <View
             testID="mirror-rail-bottom"
-            style={{ alignItems: "center", gap: DUO_RAIL_GAP, paddingTop: DUO_RAIL_GAP }}
+            style={{
+              alignItems: "center",
+              gap: DUO_RAIL_GAP,
+              paddingBottom: DUO_RAIL_HIT_SLOP,
+              ...lanePadding,
+            }}
           >
             {divider}
-            <RoundButton
-              label={
-                props.keyboard.keysOnly === true
-                  ? gt`Close keys`
-                  : props.keyboard.checked
-                    ? gt`Hide keyboard`
-                    : gt`Show keyboard`
-              }
-              icon={
-                props.keyboard.keysOnly === true
-                  ? { ios: "xmark", android: "close" }
-                  : props.keyboard.checked
-                    ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                    : { ios: "keyboard", android: "keyboard" }
-              }
-              onPress={props.keyboard.onToggle}
-              disabled={props.keyboard.disabled}
-              active={props.keyboard.checked}
-            />
+            {keyboardButton}
           </View>
         ) : null}
       </View>
@@ -701,49 +741,52 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={props.title}
-      className={["gap-2 px-4 py-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}
+      className="gap-2 px-4 py-2"
     >
-      <View className="flex-row items-center gap-3">
-        <HiddenIcon>
-          <SymbolView
-            name={props.icon}
-            size={MENU_ICON_SIZE}
-            tintColorClassName={CHROME_BODY_TINT}
-          />
-        </HiddenIcon>
-        <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
-          {props.title}
-        </AppText>
-      </View>
-      <View className="flex-row gap-1 rounded-full bg-white/[0.06] p-1">
-        {props.choices.map((choice) => {
-          const on = choice.value === props.selected;
-          return (
-            <Pressable
-              key={String(choice.value)}
-              accessibilityRole="radio"
-              accessibilityLabel={choice.label}
-              accessibilityState={{ disabled: props.disabled === true, checked: on }}
-              disabled={props.disabled}
-              onPress={() => {
-                if (!on) props.onSelect(choice.value);
-              }}
-              className={[
-                "min-h-[44px] flex-1 items-center justify-center rounded-full px-2 android:min-h-[48px]",
-                on ? CHOICE_SELECTED_FILL : props.disabled ? "" : "active:bg-white/10",
-              ].join(" ")}
-            >
-              <AppText
+      {/* The disabled wash dims the control, never the reason it cannot act. */}
+      <View className={["gap-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}>
+        <View className="flex-row items-center gap-3">
+          <HiddenIcon>
+            <SymbolView
+              name={props.icon}
+              size={MENU_ICON_SIZE}
+              tintColorClassName={CHROME_BODY_TINT}
+            />
+          </HiddenIcon>
+          <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
+            {props.title}
+          </AppText>
+        </View>
+        <View className="flex-row gap-1 rounded-full bg-white/[0.06] p-1">
+          {props.choices.map((choice) => {
+            const on = choice.value === props.selected;
+            return (
+              <Pressable
+                key={String(choice.value)}
+                accessibilityRole="radio"
+                accessibilityLabel={choice.label}
+                accessibilityState={{ disabled: props.disabled === true, checked: on }}
+                disabled={props.disabled}
+                onPress={() => {
+                  if (!on) props.onSelect(choice.value);
+                }}
                 className={[
-                  "text-center text-[13px] font-t3-medium",
-                  on ? "text-white" : CHROME_BODY_TEXT,
+                  "min-h-[44px] flex-1 items-center justify-center rounded-full px-2 android:min-h-[48px]",
+                  on ? CHOICE_SELECTED_FILL : props.disabled ? "" : "active:bg-white/10",
                 ].join(" ")}
               >
-                {choice.label}
-              </AppText>
-            </Pressable>
-          );
-        })}
+                <AppText
+                  className={[
+                    "text-center text-[13px] font-t3-medium",
+                    on ? "text-white" : CHROME_BODY_TEXT,
+                  ].join(" ")}
+                >
+                  {choice.label}
+                </AppText>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
       {props.note ? (
         <AppText className={`text-xs ${CHROME_BODY_TEXT}`}>{props.note}</AppText>

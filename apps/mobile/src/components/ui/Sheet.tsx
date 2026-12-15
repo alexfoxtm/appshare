@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useId, useState } from "react";
-import { Platform, useWindowDimensions, View } from "react-native";
+import { Platform, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { FormSheet, ScreenStack } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
@@ -8,7 +8,6 @@ import { useResolveClassNames } from "uniwind";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
-import { DUO_RAIL_SHEET_TOP_CLEARANCE } from "../../lib/duoRail";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
@@ -19,6 +18,11 @@ const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Pl
 export type { SheetProps } from "./Sheet.types";
 import type { SheetProps } from "./Sheet.types";
 
+interface SheetBounds {
+  readonly width: number;
+  readonly height: number;
+}
+
 /** Native presentation. Scrollable children use automatic insets beneath the iOS header. */
 export function Sheet(props: SheetProps) {
   const gt = useGT();
@@ -26,6 +30,16 @@ export function Sheet(props: SheetProps) {
   const { fontScale } = useWindowDimensions();
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
+  // The sheet is its own presentation: the rail and the content reservation resolve
+  // against the presented bounds at the current detent, never the window behind it.
+  const [sheetBounds, setSheetBounds] = useState<SheetBounds | null>(null);
+  const measureSheet = (event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (width <= 0 || height <= 0) return;
+    setSheetBounds((current) =>
+      current?.width === width && current.height === height ? current : { width, height },
+    );
+  };
   // Android accessibility text can outgrow the half-height sheet; keep the cap below 0.9.
   const initialDetent =
     Platform.OS === "android" && props.onAndroidCloseRequest
@@ -38,7 +52,7 @@ export function Sheet(props: SheetProps) {
 
   // On the Duo, Close moves to the sheet's edge rail unless the caller opts into the header action.
   const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
-  const railInset = useDuoEdgeRailInset();
+  const railInset = useDuoEdgeRailInset(sheetBounds ?? undefined);
   const showSheetRail = duoRail && !props.onDuoHeaderCloseRequest;
   const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
@@ -56,7 +70,7 @@ export function Sheet(props: SheetProps) {
       onNativeDismiss={props.onClose}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
-      <View collapsable={false} className="absolute inset-0 bg-sheet">
+      <View collapsable={false} className="absolute inset-0 bg-sheet" onLayout={measureSheet}>
         {/* Android's sheet dialog has no ReactRootView for a nested ScreenStack. */}
         {Platform.OS === "android" && props.onAndroidCloseRequest ? (
           <SafeAreaProvider>
@@ -121,7 +135,7 @@ export function Sheet(props: SheetProps) {
         )}
         {/* Outside the ScreenStack, which holds screens only. */}
         {showSheetRail ? (
-          <DuoEdgeRail testID="sheet-duo-rail" topPadding={DUO_RAIL_SHEET_TOP_CLEARANCE}>
+          <DuoEdgeRail testID="sheet-duo-rail" bounds={sheetBounds ?? undefined}>
             <DuoEdgeRailButton
               label={gt`Close ${{ title: props.title }}`}
               icon="xmark"

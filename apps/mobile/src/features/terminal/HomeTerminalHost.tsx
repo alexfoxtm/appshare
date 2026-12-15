@@ -15,6 +15,14 @@ export type HomeTerminalHostState = Readonly<{
   theme: TerminalTheme;
   fontSize: number;
   frame: HomeTerminalFrame;
+  /**
+   * The route's current rect is empty or split off this pane, or the native
+   * grid's minimum complete rows do not fit. The frame stays the last usable
+   * one so the native owner is untouched, but its cells are covered and native
+   * input, IME and accessibility are suspended until a fresh measurement
+   * arrives.
+   */
+  masked: boolean;
   onStatus: (event: NativeSyntheticEvent<TerminalStatus>) => void;
 }>;
 
@@ -67,6 +75,8 @@ export function HomeTerminalHost() {
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <View
         pointerEvents="box-none"
+        accessibilityElementsHidden={current.masked}
+        importantForAccessibility={current.masked ? "no-hide-descendants" : "auto"}
         style={{
           position: "absolute",
           left: frame.x,
@@ -78,12 +88,24 @@ export function HomeTerminalHost() {
         <TerminalSurface
           pairedView={NativeView}
           selection={current.selection}
-          viewerActive={current.viewerActive}
+          // The mask suspends the native editor too: its IME and hardware keys
+          // reach the Mac without passing through the route. This gates input
+          // only, so the owner, attachment and shell all stay.
+          viewerActive={current.viewerActive && !current.masked}
           onStatus={current.onStatus}
           theme={current.theme}
           fontSize={current.fontSize}
           style={{ flex: 1 }}
         />
+        {current.masked ? (
+          // Opaque and touch-owning: a rect the route could not measure must
+          // not show an older picture or send taps to an invisible cell.
+          <View
+            testID="terminal-mask"
+            onStartShouldSetResponder={() => true}
+            style={[StyleSheet.absoluteFill, { backgroundColor: current.theme.background }]}
+          />
+        ) : null}
       </View>
     </View>
   );

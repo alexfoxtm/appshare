@@ -22,6 +22,11 @@ const mocks = vi.hoisted(() => {
     bridge: true,
   };
   const focusListeners = new Set<() => void>();
+  // The window the layout budget reads; tests set the Galaxy sizes they need.
+  const window = { width: 412, height: 915 };
+  // The presentation's safe area; a test may move the capsule to the right or
+  // raise the home indicator before a render.
+  const safe = { top: 0, bottom: 0, left: 0, right: 0 };
   // A real goBack is a removal request, so the native beforeRemove guard sees
   // it before the route would pop. Tests can still observe the call itself.
   const goBack = vi.fn(() => {
@@ -60,7 +65,9 @@ const mocks = vi.hoisted(() => {
   return {
     selection,
     flags,
+    safe,
     top,
+    window,
     focusListeners,
     appStateListeners,
     navListeners,
@@ -83,6 +90,8 @@ const mocks = vi.hoisted(() => {
     measure: undefined as
       | undefined
       | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
+    // The area's layout handler: jsdom does not lay out, so tests fire it.
+    onLayout: undefined as undefined | (() => void),
   };
 });
 
@@ -115,6 +124,7 @@ vi.mock("react-native", async () => {
       },
     },
     Platform: { OS: "android" },
+    useWindowDimensions: () => ({ ...mocks.window, fontScale: 1, scale: 1 }),
     Pressable: (props: {
       children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       onPress?: () => void;
@@ -161,6 +171,7 @@ vi.mock("react-native", async () => {
           style?: unknown;
           testID?: string;
           onStartShouldSetResponder?: () => boolean;
+          onLayout?: () => void;
         },
         ref,
       ) => {
@@ -170,6 +181,7 @@ vi.mock("react-native", async () => {
             callback: (x: number, y: number, width: number, height: number) => void,
           ) => mocks.measure?.(callback),
         }));
+        if (props.onLayout) mocks.onLayout = props.onLayout;
         return createElement(
           "div",
           {
@@ -231,7 +243,25 @@ vi.mock("react-native-keyboard-controller", async () => {
 });
 
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ ...mocks.safe }),
+}));
+
+type FoldRect = {
+  orientation: "horizontal" | "vertical";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+// The posture observer is native; the test drives its one callback directly.
+const hinge = vi.hoisted(() => ({
+  emit: undefined as undefined | ((h: FoldRect | null, w: FoldRect | null) => void),
+}));
+vi.mock("../../native/AndroidHingeObserver", () => ({
+  AndroidHingeObserver: (props: { onChange: (h: FoldRect | null, w: FoldRect | null) => void }) => {
+    hinge.emit = props.onChange;
+    return null;
+  },
 }));
 
 vi.mock("../../components/ui/Dialog", () => ({
@@ -248,9 +278,12 @@ vi.mock("../../components/ui/AppText", async () => {
 });
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/useToolbarLayout", () => ({
-  useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0, height: 44 }),
+  // The real Android header at scale 1: 56 dp row + 12 top + 7 bottom.
+  useToolbarLayout: () => ({ paddingTop: 12, paddingBottom: 7, height: 56 }),
 }));
 const fontMenu = vi.hoisted(() => ({ withItems: false }));
+// The appearance preference the route reads; layout tests set the font size.
+const appearance = vi.hoisted(() => ({ terminalFontSize: 12 }));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: (props: { accessibilityLabel?: string; children?: unknown }) => (
     <button aria-label={props.accessibilityLabel} data-menu="true">
@@ -275,10 +308,16 @@ vi.mock("../../components/ui/IconButton", () => ({
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const duo = vi.hoisted(() => ({ on: false }));
-// The real rail draws; only the Duo check is pinned per test.
+// The real rail draws; only the Duo check is pinned per test. The inset is the
+// shared resolver's: its geometry has its own tests, so this file only pins how
+// the Terminal consumes it.
 vi.mock("../../components/ui/DuoEdgeRail", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../components/ui/DuoEdgeRail")>();
-  return { ...actual, useDuoEdgeRail: () => duo.on };
+  return {
+    ...actual,
+    useDuoEdgeRail: () => duo.on,
+    useDuoEdgeRailInset: () => (duo.on ? Math.max(56, mocks.safe.right) : 0),
+  };
 });
 vi.mock("../../components/ui/GlassSurface", async () => {
   const { createElement } = await import("react");
@@ -299,7 +338,7 @@ vi.mock("../../components/ui/GlassSurface", async () => {
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
-    appearance: { terminalFontSize: 12 },
+    appearance: { terminalFontSize: appearance.terminalFontSize },
     themeAppearance: "dark",
     themeId: "default",
     setTerminalFontSize: () => {},
@@ -323,7 +362,8 @@ vi.mock("./NativeTerminalSurface", async () => {
 
 vi.mock("./TerminalAccessory", () => ({
   TerminalAccessory: () => null,
-  TERMINAL_ACCESSORY_HEIGHT: 44,
+  // The Android key row: 48 dp controls + 4 dp padding each side + 1 border.
+  TERMINAL_ACCESSORY_HEIGHT: 57,
   useTerminalFontMenu: () =>
     fontMenu.withItems
       ? {
@@ -420,6 +460,7 @@ function setup() {
       owner: string;
       phase: string;
       input?: { state: "active" | "suspended"; generation: number };
+      cellHeight?: number;
     }) {
       act(() => mocks.surface?.onStatus({ nativeEvent: status }));
       await settle();
@@ -479,6 +520,11 @@ function setup() {
 
 function reset() {
   duo.on = false;
+  appearance.terminalFontSize = 12;
+  mocks.window.width = 412;
+  mocks.window.height = 915;
+  hinge.emit = undefined;
+  Object.assign(mocks.safe, { top: 0, bottom: 0, left: 0, right: 0 });
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
   mocks.flags.bridge = true;
@@ -501,6 +547,7 @@ function reset() {
   mocks.keepAwakeDeactivate.mockClear();
   mocks.surface = undefined;
   mocks.surfaceProps = undefined;
+  mocks.onLayout = undefined;
   mocks.measure = (callback) => callback(6, 100, 320, 480);
 }
 
@@ -1338,6 +1385,103 @@ it("keeps the top bar and the corner Keyboard off the Duo", async () => {
   }
 });
 
+it("reserves the Duo band once on the live Terminal and clears the IME above it", async () => {
+  reset();
+  duo.on = true;
+  mocks.safe.right = 84;
+  mocks.safe.bottom = 34;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // The measured terminal slot is the content wrapper: one reservation plus
+    // the existing 6 pt gutter, never the column plus the safe inset.
+    const slot = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+        (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
+      )!;
+    expect(slot().style.marginRight).toBe("90px");
+    // The host draws exactly the measured slot; the rail is not charged twice.
+    const host = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.position === "absolute" && element.style.width === "320px",
+    )!;
+    expect([host.style.left, host.style.top, host.style.width, host.style.height]).toEqual([
+      "6px",
+      "100px",
+      "320px",
+      "480px",
+    ]);
+    expect(slot().style.paddingBottom).toBe("34px");
+    // Keys-only: the row sits on the home indicator (34 + the 57 pt row).
+    await screen.press("Show keyboard");
+    expect(slot().style.paddingBottom).toBe("91px");
+    // The IME owns the bottom, and the key row stacks above it.
+    await act(async () => ime.set({ isVisible: true, height: 300 }));
+    expect(slot().style.paddingBottom).toBe("357px");
+    // With 70 dp above the IME after the top inset, only the grid fits.
+    // Dropping the key row must leave Hide on the rail and the editor active.
+    mocks.window.height = 360;
+    mocks.safe.top = 24;
+    await act(async () => ime.set({ isVisible: true, height: 266 }));
+    expect(slot().style.paddingBottom).toBe("266px");
+    mocks.measure = (callback) => callback(6, 24, 316, 70);
+    act(() => mocks.onLayout?.());
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    await screen.press("Hide keyboard");
+    expect(mocks.sendKey).toHaveBeenLastCalledWith(mocks.selection.owner, 2, "keyboard");
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    expect(slot().style.paddingBottom).toBe("34px");
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    mocks.window.height = 915;
+    await act(async () => ime.set({ isVisible: true, height: 300 }));
+    // Suspended input is not a reason to let the terminal run under the IME.
+    await screen.blur();
+    expect(slot().style.paddingBottom).toBe("300px");
+    // A system band narrower than the design column keeps the 56 pt column.
+    mocks.safe.right = 47;
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    expect(slot().style.marginRight).toBe("62px");
+  } finally {
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
+it("reserves the Duo band once on the refused Terminal and still dismisses it", async () => {
+  reset();
+  duo.on = true;
+  mocks.safe.right = 84;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.blur();
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    expect(screen.container.textContent).toContain("Another Terminal is still running.");
+    // The refusal's Back column reserves the same single band: max(56, 84).
+    const refusal = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+      (element) =>
+        element.style.marginRight !== "" &&
+        element.textContent?.includes("Another Terminal is still running."),
+    )!;
+    expect(refusal.style.marginRight).toBe("84px");
+    // The refusal is still a way out: Back restores the owner it holds.
+    await screen.press("Back", { last: true });
+    expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
+    expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
+  } finally {
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
 it("names this device as the cause when the terminal module is unavailable", async () => {
   reset();
   mocks.flags.bridge = false;
@@ -1365,6 +1509,353 @@ it("does not blame the installed version when the native session reports unavail
     // none of them is evidence that this build is missing the Terminal.
     expect(screen.container.textContent).not.toContain("Update AppShare");
     expect(screen.container.textContent).not.toContain("version");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("keeps two complete rows and one Dismiss above the IME on a short Galaxy window", async () => {
+  reset();
+  fontMenu.withItems = true;
+  // The cover in landscape with a 224 dp IME: no room for header, key row and
+  // the native grid's two rows together.
+  mocks.window.width = 840;
+  mocks.window.height = 360;
+  mocks.measure = (callback) => callback(6, 75, 828, 465);
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // Keyboard closed: the corner control is the only keyboard affordance.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
+
+    await act(async () => ime.set({ isVisible: true, height: 224 }));
+    // The key row gives way to the two-row grid; Dismiss, Back, both text size
+    // controls and End stay reachable, and the corner control does not double
+    // the Hide target.
+    expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).not.toBeNull();
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    for (const label of [
+      "Back",
+      ...(isAndroid ? ["Smaller text", "Larger text"] : ["Terminal options"]),
+      "End terminal",
+    ]) {
+      expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
+    }
+    // One native attachment, still admitted, and no second reservation.
+    expect(screen.container.querySelectorAll("[data-terminal-surface]")).toHaveLength(1);
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+
+    await screen.press("Dismiss keyboard");
+    expect(mocks.sendKey).toHaveBeenLastCalledWith(
+      mocks.selection.owner,
+      expect.any(Number),
+      "keyboard",
+    );
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    // The row is available again, so Dismiss returns to it.
+    expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+
+    // Back still asks before leaving the live shell.
+    await screen.press("Back");
+    expect(lastConfirm().title).toBe("Leave terminal?");
+  } finally {
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    await screen.dispose();
+    fontMenu.withItems = false;
+  }
+});
+
+it("masks an empty rect and keeps the grid on one pane of a bent display", async () => {
+  reset();
+  mocks.window.width = 712;
+  mocks.window.height = 844;
+  mocks.measure = (callback) => callback(0, 87, 712, 700);
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    const frame = surface!.parentElement as HTMLElement;
+    const rect = () => [frame.style.left, frame.style.top, frame.style.width, frame.style.height];
+    expect(rect()).toEqual(["0px", "87px", "712px", "700px"]);
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).toBeNull();
+
+    // Tabletop: the grid keeps to the upper pane, never across the crease.
+    act(() =>
+      hinge.emit?.(null, {
+        orientation: "horizontal",
+        x: 0,
+        y: 420,
+        width: 712,
+        height: 8,
+      }),
+    );
+    expect(rect()).toEqual(["0px", "87px", "712px", "333px"]);
+
+    // Book: one page, the wider right one, so no line straddles the crease.
+    act(() =>
+      hinge.emit?.(null, {
+        orientation: "vertical",
+        x: 352,
+        y: 0,
+        width: 8,
+        height: 844,
+      }),
+    );
+    expect(rect()).toEqual(["360px", "87px", "352px", "700px"]);
+
+    // A transient sliver must not resize the native grid across the fold.
+    mocks.measure = (callback) => callback(0, 87, 712, 10);
+    act(() => mocks.onLayout?.());
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+    expect(rect()).toEqual(["360px", "87px", "352px", "700px"]);
+    mocks.measure = (callback) => callback(0, 87, 712, 700);
+    act(() => mocks.onLayout?.());
+
+    // Flattening restores the whole measured rect.
+    act(() => hinge.emit?.(null, null));
+    expect(rect()).toEqual(["0px", "87px", "712px", "700px"]);
+
+    // An empty measurement cannot expose the previous picture: the same
+    // native attachment stays, covered, and a fresh rect uncovers it.
+    mocks.measure = (callback) => callback(0, 87, 0, 0);
+    act(() => mocks.onLayout?.());
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+    // The native editor is suspended with the picture, so no IME text or
+    // hardware key can still reach the Mac from behind the mask.
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+
+    mocks.measure = (callback) => callback(0, 87, 712, 500);
+    act(() => mocks.onLayout?.());
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(rect()).toEqual(["0px", "87px", "712px", "500px"]);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it.skipIf(!isAndroid)(
+  "drops the key row before two rows the native canvas would clip",
+  async () => {
+    reset();
+    fontMenu.withItems = true;
+    appearance.terminalFontSize = 10.5;
+    // A Galaxy cover in landscape with a 224 dp IME: the compact header and
+    // the key row leave no room for the native grid's two rows at a 10.5 font.
+    // The key row must yield instead of keeping a grid that clips its second
+    // row.
+    mocks.window.width = 840;
+    mocks.window.height = 360;
+    mocks.measure = (callback) => callback(6, 75, 828, 120);
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+      expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
+      await act(async () => ime.set({ isVisible: true, height: 224 }));
+      // The row is gone; Dismiss, Back and End stay reachable.
+      expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).not.toBeNull();
+      expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+      expect(screen.container.querySelector('[aria-label="Back"]')).not.toBeNull();
+      expect(screen.container.querySelector('[aria-label="End terminal"]')).not.toBeNull();
+      // One native attachment, still admitted, and no second reservation.
+      expect(screen.container.querySelectorAll("[data-terminal-surface]")).toHaveLength(1);
+      expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => ime.set({ isVisible: false, height: 0 }));
+      await screen.dispose();
+      fontMenu.withItems = false;
+    }
+  },
+);
+
+it("suspends native and key input under an unusable clipped mask", async () => {
+  reset();
+  mocks.window.width = 840;
+  mocks.window.height = 360;
+  mocks.measure = (callback) => callback(6, 75, 828, 465);
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+
+    // Tabletop crease 10 dp from the top: the clipped pane cannot hold the
+    // native grid's two rows, so the mask covers it and suspends the editor.
+    act(() =>
+      hinge.emit?.(null, { orientation: "horizontal", x: 0, y: 10, width: 840, height: 8 }),
+    );
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    // No key control survives the mask, so nothing can be sent to the Mac.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).toBeNull();
+    // The owner, its attachment and its admission are untouched.
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+
+    // Flattening removes the crease, but 33 dp is still one nominal row plus
+    // the Android clip, not the two complete rows both native grids floor at.
+    act(() => hinge.emit?.(null, null));
+    mocks.measure = (callback) => callback(0, 87, 712, 33);
+    act(() => mocks.onLayout?.());
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+
+    // Two complete rows fit: input is restored, not re-admitted.
+    mocks.measure = (callback) => callback(0, 87, 712, 50);
+    act(() => mocks.onLayout?.());
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it.skipIf(!isAndroid)(
+  "budgets the renderer's real cell height, not the 1.35 em estimate",
+  async () => {
+    reset();
+    appearance.terminalFontSize = 10.5;
+    mocks.window.width = 412;
+    mocks.window.height = 915;
+    // Two estimated 15 dp rows plus the 16 dp canvas clip clear here, but
+    // Meslo at 10.5 sp with font scale 1.5 on a 2x display draws 22.5 dp rows:
+    // two of them plus the clip need 61 dp.
+    mocks.measure = (callback) => callback(0, 87, 412, 46);
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({
+        owner: mocks.selection.owner,
+        phase: "ready",
+        input: { state: "active", generation: 1 },
+        cellHeight: 22.5,
+      });
+      expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+      expect(mocks.surfaceProps?.viewerActive).toBe(false);
+
+      // The exact native floor: two 22.5 dp rows plus 16 dp of canvas padding.
+      mocks.measure = (callback) => callback(0, 87, 412, 61);
+      act(() => mocks.onLayout?.());
+      expect(screen.container.querySelector('[data-testid="terminal-mask"]')).toBeNull();
+      expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it("a mask that hides the IME never reopens it by itself", async () => {
+  reset();
+  appearance.terminalFontSize = 10.5;
+  // A short window under a tall IME: no room for two real rows while the
+  // keyboard is up, so the mask gates the viewer and the native editor resigns.
+  mocks.window.width = 360;
+  mocks.window.height = 360;
+  mocks.measure = (callback) => callback(0, 64, 360, 296);
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({
+      owner: mocks.selection.owner,
+      phase: "ready",
+      input: { state: "active", generation: 1 },
+      cellHeight: 22.5,
+    });
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+
+    await act(async () => ime.set({ isVisible: true, height: 260 }));
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).not.toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+
+    // The gated viewer is what hides the IME; the hide clears the mask, and
+    // nothing may ask the keyboard back on that path.
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    expect(screen.container.querySelector('[data-testid="terminal-mask"]')).toBeNull();
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(mocks.sendKey).not.toHaveBeenCalled();
+    expect(mocks.sendScopedKey).not.toHaveBeenCalled();
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
+
+    // The explicit reopen is still there and still the only way back.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledWith(
+      mocks.selection.owner,
+      expect.any(Number),
+      "keyboard",
+    );
+  } finally {
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    await screen.dispose();
+  }
+});
+
+it("keeps the keyboard trigger and the grid stable when the corner row cannot fit", async () => {
+  reset();
+  appearance.terminalFontSize = 10.5;
+  // 100 dp of Terminal fits the 61 dp two-row floor but not the 48 dp Show
+  // keyboard row. If that row takes the space the mask is judged on, showing
+  // it masks the grid, the mask removes the row, and the row returns forever.
+  mocks.window.width = 412;
+  mocks.window.height = 175;
+  const screen = setup();
+  // What the mounted layout really gets: the corner row takes its 48 dp only
+  // while it is the short row in the measured column; the header row is taller.
+  mocks.measure = (callback) => {
+    const button = screen.container.querySelector('[aria-label="Show keyboard"]');
+    const row = button?.parentElement as HTMLElement | null | undefined;
+    const cornerRow = row?.style.minHeight === "48px";
+    callback(0, 0, 412, cornerRow ? 52 : 100);
+  };
+  try {
+    await screen.start();
+    await screen.emit({
+      owner: mocks.selection.owner,
+      phase: "ready",
+      input: { state: "active", generation: 1 },
+      // Two rows plus the Android canvas clip, or two plain rows on iOS.
+      cellHeight: isAndroid ? 22.5 : 30.5,
+    });
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      act(() => mocks.onLayout?.());
+      await settle();
+      expect(
+        screen.container.querySelector('[data-testid="terminal-mask"]'),
+        `mask cycle ${cycle}`,
+      ).toBeNull();
+      expect(
+        screen.container.querySelector('[aria-label="Show keyboard"]'),
+        `trigger cycle ${cycle}`,
+      ).not.toBeNull();
+    }
+    // Reachable and safe: the trigger still sends the keyboard key and the
+    // grid under it stays live, never masked by the row it asked for.
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    expect(mocks.sendKey).toHaveBeenLastCalledWith(mocks.selection.owner, 1, "keyboard");
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
   } finally {
     await screen.dispose();
   }

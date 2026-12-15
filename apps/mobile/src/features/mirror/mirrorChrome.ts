@@ -11,25 +11,48 @@
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
 import {
   DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_COLUMN_WIDTH,
-  DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_GAP,
-  duoRailBottomInset,
-  duoRailColumnX,
-  duoRailItemsTop,
+  DUO_RAIL_HIT_SLOP,
+  resolveDuoRail,
+  type DuoRailLayout,
+  type DuoRailRegion,
 } from "../../lib/duoRail.ts";
 
 /** The chrome classes the spec resolves from platform + hinge + form. */
 export type MirrorChromeDevice = "galaxy" | "ipad" | "iphone" | "duo";
 
+/** Local insets in points: the owner's safe area, or the native right bar's limits. */
+export type MirrorInsets = {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+};
+
+/**
+ * The stage-local native metrics the shared rail resolver reads. Their bounds
+ * are checked against the chrome window before use: a frame from another host
+ * size is stale and is ignored.
+ */
+export type MirrorRailMetrics = {
+  readonly width: number;
+  readonly height: number;
+  readonly safeArea: MirrorInsets;
+  readonly rightBarInsets?: MirrorInsets;
+  readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
+};
+
 export type MirrorChromeInput = {
   readonly window: { readonly width: number; readonly height: number };
-  readonly safeArea: {
-    readonly top: number;
-    readonly bottom: number;
-    readonly left: number;
-    readonly right: number;
-  };
+  readonly safeArea: MirrorInsets;
+  /**
+   * The stage observer's local metrics, when it has reported: safe area,
+   * optional native right-bar insets (same shape as the safe area) and active
+   * reserved frames. Absent until the first report; stale bounds are ignored.
+   */
+  readonly metrics?: MirrorRailMetrics | null;
+  /** Pinned footer target size when the rail draws a Keyboard item. */
+  readonly footerSize?: number;
   /** The runtime platform: Android is always the Galaxy chrome. */
   readonly platform: "ios" | "android";
   readonly hinge: MirrorHinge | null;
@@ -87,10 +110,16 @@ export type MirrorChrome = {
    */
   readonly duoRail: MirrorRect | null;
   /**
-   * The rail's 56 pt button column inside the panel: under the status pill
-   * row, down to the bottom safe edge or the IME. Null off the Duo.
+   * The rail's control viewport inside the panel: from the confirmed top
+   * (safe area, native bar limit or obstruction) to the confirmed bottom
+   * (safe floor, bar limit or IME). Null off the Duo.
    */
   readonly duoRailItems: MirrorRect | null;
+  /**
+   * The shared resolution the rail draws from: panel, axis, viewport,
+   * scroller, first and footer frames. Null off the Duo.
+   */
+  readonly duoRailLayout: DuoRailLayout | null;
   /** The mirror picture slot: the remainder after every reserved band. */
   readonly content: MirrorRect;
 };
@@ -132,16 +161,38 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const bannerHeight = clampNonNegative(input.bannerHeight ?? 0);
 
   if (device === "duo") {
-    // The rail is a flush edge panel: no inset from the right edge, no
-    // floating pill. Its buttons sit in the 56 pt column left of the right
-    // safe inset; the panel itself runs under that inset to the edge.
-    const railX = Math.max(safe.left, duoRailColumnX(w, safe.right));
-    const itemsTop = duoRailItemsTop(safe.top);
-    const itemsBottom = h - duoRailBottomInset(safe.bottom, keyboard);
+    // One resolution for the panel, the control viewport, the content
+    // reservation and the anchor frames: the shared Duo rail geometry, fed
+    // with this stage's own metrics. A frame whose bounds are not this window
+    // is stale and is ignored.
+    const stageMetrics =
+      input.metrics !== null &&
+      input.metrics !== undefined &&
+      Math.abs(input.metrics.width - w) <= 0.5 &&
+      Math.abs(input.metrics.height - h) <= 0.5
+        ? input.metrics
+        : null;
+    const rail = resolveDuoRail({
+      metrics: {
+        width: w,
+        height: h,
+        safeArea: stageMetrics?.safeArea ?? safe,
+        ...(stageMetrics?.rightBarInsets !== undefined
+          ? { rightBarInsets: stageMetrics.rightBarInsets }
+          : {}),
+        ...(stageMetrics?.reservedRegions !== undefined
+          ? { reservedRegions: stageMetrics.reservedRegions }
+          : {}),
+      },
+      ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
+      targetSize: DUO_RAIL_BUTTON_SIZE,
+      ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
+      gap: DUO_RAIL_GAP,
+    });
     // Everything left of the rail is the picture's: no top bar, no corner
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
-    const contentRight = railX;
+    const contentRight = rail.contentRight;
     const banner: MirrorRect | null =
       bannerHeight > 0
         ? {
@@ -152,12 +203,26 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           }
         : null;
     const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
+    // A horizontal crease is the laptop posture on the Duo too: the picture
+    // keeps to the upper pane, exactly like the horizontal grammar. The stage
+    // passes the hinge only while the split is on (or the crease is bent), so
+    // with the split off there is no cap and one picture spans the fold.
+    const hingeTop =
+      hinge !== null &&
+      hinge.orientation === "horizontal" &&
+      (hinge.bent === true || hinge.bent === null)
+        ? hinge.rect.y - HINGE_CLEARANCE
+        : null;
     // The Duo gets the same single-row key strip; it reserves its height
     // from the picture exactly like the horizontal grammar, and stops at the
     // rail so the rail stays one clear column.
     const keyStripHeight = android ? 48 : 44;
     let keysStrip: MirrorRect | null = null;
-    let contentBottom = Math.min(h - safe.bottom, h - keyboard);
+    let contentBottom = Math.min(
+      h - safe.bottom,
+      h - keyboard,
+      hingeTop ?? Number.POSITIVE_INFINITY,
+    );
     if (keyboard > 0) {
       const stripY = keyboardTop - keyStripHeight;
       if (stripY >= safe.top) {
@@ -192,13 +257,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       topBarInput: true,
       clipboardButton: null,
       keysStrip,
-      duoRail: { x: railX, y: 0, width: Math.max(0, w - railX), height: h },
-      duoRailItems: {
-        x: railX,
-        y: itemsTop,
-        width: DUO_RAIL_COLUMN_WIDTH,
-        height: Math.max(0, itemsBottom - itemsTop),
-      },
+      duoRail: rail.panel,
+      duoRailItems: rail.viewport,
+      duoRailLayout: rail,
       content: {
         x: safe.left,
         y: contentTop,
@@ -225,13 +286,27 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     width: Math.max(0, available),
     height: topBarHeight,
   };
+  // A keyboard-up layout keeps a usable picture before it keeps a long notice:
+  // the floor is the platform's minimum row (48 dp Android, 44 pt iPad). The
+  // notice's intrinsic height stays with the caller; only its band is capped.
+  const pictureFloor = keyboard > 0 && !iphone ? (android ? 48 : 44) : 0;
+  const bannerTop = topBar.y + topBar.height + BANNER_GAP;
+  let bannerBand = bannerHeight;
+  if (pictureFloor > 0 && bannerHeight > 0) {
+    const room = Math.max(0, keyboardTop - bannerTop - BANNER_GAP);
+    // Leave the picture floor first; a compact notice action (24 pt visual,
+    // 44 pt hit slop) may claim at most the remainder when the floor is not
+    // feasible. The text scrolls inside whatever band is left.
+    const pictureFirst = Math.max(0, room - pictureFloor);
+    bannerBand = Math.min(bannerHeight, Math.min(room, Math.max(pictureFirst, 24)));
+  }
   const banner: MirrorRect | null =
-    bannerHeight > 0
+    bannerBand > 0
       ? {
           x: safe.left + 12,
-          y: topBar.y + topBar.height + BANNER_GAP,
+          y: bannerTop,
           width: Math.max(0, available - 24),
-          height: bannerHeight,
+          height: bannerBand,
         }
       : null;
   const topFloor =
@@ -266,7 +341,8 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // leaves no room below the bar, no strip is invented and the bar owns the
     // one Keyboard button instead.
     const stripY = keyboardTop - keyStripHeight;
-    if (stripY >= Math.max(topFloor, hingeBottom)) {
+    const stripTop = stripY - CHROME_GAP;
+    if (stripY >= Math.max(topFloor, hingeBottom) && stripTop - topFloor >= pictureFloor) {
       keysStrip = {
         x: safe.left,
         y: stripY,
@@ -361,6 +437,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     keysStrip,
     duoRail: null,
     duoRailItems: null,
+    duoRailLayout: null,
     content: {
       x: safe.left,
       y: topFloor,
@@ -380,38 +457,42 @@ export type MirrorDuoRailSlots = {
 };
 
 /**
+ * The horizontal center the resolver confirmed for the rail's targets. It is
+ * the band axis only while the native right bar allows the whole hit lane;
+ * when the bar excludes part of the band, `first` is clamped left of it.
+ */
+export function duoRailTargetCenter(layout: Pick<DuoRailLayout, "first">): number {
+  return layout.first.x + layout.first.width / 2;
+}
+
+/**
  * The Duo rail's control rects as drawn: Display, Direct Touch, Help, More
- * under Disconnect, Keyboard pinned at the foot. Upper rects move with the
- * column's `scroll` and stay inside it, so menus anchor to visible buttons.
+ * under Disconnect, Keyboard pinned at the foot. Anchors come from the shared
+ * resolution's confirmed frames (`first`, `footer`) and scroller, move with
+ * the column's `scroll`, and stay inside its scroller.
  */
 export function duoRailSlots(
-  items: MirrorRect,
+  layout: Pick<DuoRailLayout, "first" | "footer" | "scroller">,
   options: { readonly inputMode: boolean; readonly help: boolean; readonly keyboard: boolean },
   scroll = 0,
 ): MirrorDuoRailSlots {
   const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
-  const keyboard = options.keyboard
-    ? {
-        x: items.x + (items.width - DUO_RAIL_BUTTON_SIZE) / 2,
-        y: items.y + items.height - DUO_RAIL_BUTTON_SIZE,
-        width: DUO_RAIL_BUTTON_SIZE,
-        height: DUO_RAIL_BUTTON_SIZE,
-      }
-    : null;
-  // The upper column ends above the pinned group's gap and divider.
-  const upperBottom =
-    keyboard !== null
-      ? keyboard.y - DUO_RAIL_GAP - DUO_RAIL_DIVIDER_HEIGHT - DUO_RAIL_GAP
-      : items.y + items.height;
+  // Across the overlaid 1 pt divider: one gap on each side, no extra height.
+  const groupStep = step + DUO_RAIL_GAP;
   const offset = Math.max(0, Number.isFinite(scroll) ? scroll : 0);
+  const top = layout.scroller.y + DUO_RAIL_HIT_SLOP;
+  const bottom = Math.max(
+    top,
+    layout.scroller.y + layout.scroller.height - DUO_RAIL_HIT_SLOP - DUO_RAIL_BUTTON_SIZE,
+  );
   const slot = (y: number): MirrorRect => ({
-    x: items.x + (items.width - DUO_RAIL_BUTTON_SIZE) / 2,
-    y: Math.max(items.y, Math.min(y - offset, upperBottom - DUO_RAIL_BUTTON_SIZE)),
+    x: duoRailTargetCenter(layout) - DUO_RAIL_BUTTON_SIZE / 2,
+    y: Math.max(top, Math.min(y - offset, bottom)),
     width: DUO_RAIL_BUTTON_SIZE,
     height: DUO_RAIL_BUTTON_SIZE,
   });
-  // Disconnect, then the 1 pt divider with a gap on each side.
-  let y = items.y + step + DUO_RAIL_DIVIDER_HEIGHT + DUO_RAIL_GAP;
+  // Disconnect is `first`; Display follows the divider, then 48 pt steps.
+  let y = layout.first.y + groupStep;
   const display = slot(y);
   y += step;
   const inputMode = options.inputMode ? slot(y) : null;
@@ -419,6 +500,7 @@ export function duoRailSlots(
   const help = options.help ? slot(y) : null;
   if (help !== null) y += step;
   const overflow = slot(y);
+  const keyboard = options.keyboard ? layout.footer : null;
   return { display, inputMode, help, overflow, keyboard };
 }
 
@@ -428,9 +510,8 @@ export function duoRailStackHeight(options: {
   readonly help: boolean;
   readonly keyboard: boolean;
 }): number {
+  // One button per item; the divider overlays a gap and consumes no height.
   const buttons = 3 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
-  const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP + DUO_RAIL_DIVIDER_HEIGHT;
-  return options.keyboard
-    ? top + DUO_RAIL_GAP + DUO_RAIL_DIVIDER_HEIGHT + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE
-    : top;
+  const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP;
+  return options.keyboard ? top + DUO_RAIL_GAP + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE : top;
 }

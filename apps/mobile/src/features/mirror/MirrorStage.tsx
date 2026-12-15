@@ -48,6 +48,7 @@ import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObser
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
+import { DUO_RAIL_BUTTON_SIZE } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -77,10 +78,17 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
+  deriveAnchorPane,
   deriveInactivePanelPadding,
+  deriveInactivePanelSlot,
   deriveMirrorLayout,
+  deriveMirrorMenuRect,
   derivePopoverSlot,
+  deriveRailPickerBounds,
   isDeckPanelReachable,
+  MIRROR_HINGE_CLEARANCE,
+  MIRROR_MENU_MIN_HEIGHT,
+  splitAtFoldRenders,
   type MirrorPanelPadding,
   type MirrorRect,
 } from "./mirrorLayout.ts";
@@ -131,6 +139,9 @@ import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
+
+/** How long a claimed IME hide gets to move the observed geometry. */
+const MIRROR_MENU_IME_RECOVERY_MS = 500;
 
 function useScreenReaderEnabled() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -352,6 +363,14 @@ export function MirrorStage(props: {
       }),
     [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, trackpadDeck],
   );
+  // A horizontal crease with no angle divides the picture only while the
+  // split is on. With it off the picture spans the fold, so the chrome, the
+  // menu pane and the Display card plan against no hinge instead of an
+  // invisible division.
+  const pictureHinge =
+    hinge !== null && hinge.orientation === "horizontal" && layout.posture !== "laptop"
+      ? null
+      : hinge;
 
   const actionable =
     session.connection !== null &&
@@ -417,12 +436,18 @@ export function MirrorStage(props: {
     window: { width, height },
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
-    hinge,
+    hinge: pictureHinge,
     duo: duoPhone,
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
+    // The stage observer's local metrics: its bounds are this stage's, so its
+    // safe area, native right-bar limits and active reserved frames are the
+    // ones the rail draws in. deriveMirrorChrome ignores a stale frame size.
+    metrics: localMetrics,
+    // The pinned Keyboard footer exists whenever the rail draws its controls.
+    footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
   });
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
@@ -546,20 +571,22 @@ export function MirrorStage(props: {
   // readable Display beside it; every other grammar keeps it in the bar.
   const inputButtonVisible = railChrome.topBarInput;
   /**
-   * Drop the IME through the live grant. The session fences the request on the
-   * exact control presentation, so a lost grant sends nothing to the Mac.
+   * Drop the IME through the live grant, resolving with the failure line when
+   * the platform refused it. The session fences the request on the exact
+   * control presentation, so a lost grant sends nothing to the Mac.
    */
-  const dismissIme = () => {
-    if (!keyboardVisible) return;
-    void session.control.setKeyboard(false).then((message) => {
+  const dismissIme = (): Promise<string | null> => {
+    if (!keyboardVisible) return Promise.resolve(null);
+    return session.control.setKeyboard(false).then((message) => {
       if (message !== null) setNotice(message);
+      return message;
     });
   };
   const closeKeys = () => {
     // The checked state is the union of the IME and the standalone row:
     // turning it off must drop both, or the row would read On over an
     // empty screen.
-    dismissIme();
+    void dismissIme();
     setKeysOpen(false);
   };
   // The Duo keeps every control on its rail: the Keyboard item stays put
@@ -579,12 +606,12 @@ export function MirrorStage(props: {
           }
         : keyboardControl;
   // The upper column scrolls when it is cramped: anchor menus to where each
-  // control is drawn now, kept inside the visible column.
+  // control is drawn now, kept inside the shared scroller.
   const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
-    duoItems !== null
+    railChrome.duoRailLayout !== null
       ? duoRailSlots(
-          duoItems,
+          railChrome.duoRailLayout,
           {
             inputMode: inputModeControl !== undefined && inputModeControl !== null,
             help: helpButtonVisible,
@@ -636,14 +663,70 @@ export function MirrorStage(props: {
       : !helpButtonVisible
         ? overflowAnchor
         : (topBarTrailing(1) ?? { x: insets.left, y: insets.top, width: 0, height: 0 });
-  const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
-  // Anchored menus never extend behind the IME or its accessory strip.
+  // The rail's own edge is the one exclusion for menus too: with a wider
+  // native band than the safe inset, the right bound is the panel's left
+  // edge; off the Duo it stays the safe inset. Counted once.
+  const railEdge = railChrome.duoRail !== null ? railChrome.duoRail.x : width - insets.right;
+  const railViewport = railChrome.duoRailItems;
+  // A rail-anchored menu stays on the rail's side of a vertical crease; the
+  // layout's own popover area wins everywhere else (book half, tabletop deck).
+  const menuBounds = layout.popoverBounds;
+  const creaseRight =
+    hinge?.orientation === "vertical"
+      ? hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE
+      : null;
+  const menuRegion =
+    creaseRight !== null && railEdge > creaseRight
+      ? { ...menuBounds, x: creaseRight, width: railEdge - creaseRight }
+      : menuBounds;
+  const menuLeft = Math.max(insets.left, menuRegion.x) + 12;
+  const menuRight = Math.min(railEdge, menuRegion.x + menuRegion.width) - 12;
+  const menuWidth = Math.min(280, Math.max(0, menuRight - menuLeft));
+  // Anchored menus never extend behind the IME, its accessory strip, the
+  // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
-    height - insets.bottom,
+    railViewport !== null ? railViewport.y + railViewport.height : height - insets.bottom,
     railChrome.keysStrip !== null
       ? railChrome.keysStrip.y - 8
       : height - Math.max(0, keyboardReservedHeight),
+    menuRegion.y + menuRegion.height,
   );
+  const chromeTop = Math.max(railViewport !== null ? railViewport.y : insets.top, menuRegion.y);
+  // A tabletop or book fold is a hard edge for the menu too: it opens wholly on
+  // the trigger's pane, so its last action scrolls instead of crossing the
+  // hinge. The pane re-resolves on every fold change with the rest of the plan.
+  const foldPane =
+    pictureHinge !== null
+      ? deriveAnchorPane({
+          window: { width, height },
+          safeArea: insets,
+          anchor: overflowAnchor,
+          hinge: pictureHinge,
+        })
+      : undefined;
+  // The Duo menu is planned inward of its rail and inside that free area, so
+  // its height is the room on the side it actually uses. Every other grammar
+  // keeps the anchored top-bar card below.
+  const duoMenu =
+    duoSlots !== null
+      ? deriveMirrorMenuRect({
+          safeArea: insets,
+          anchor: overflowAnchor,
+          railX: railChrome.duoRail?.x ?? width - insets.right,
+          bottom: chromeBottom,
+          bounds: foldPane,
+        })
+      : null;
+  const foldMenu =
+    duoMenu === null && foldPane !== undefined
+      ? deriveMirrorMenuRect({
+          safeArea: insets,
+          anchor: overflowAnchor,
+          railX: width - insets.right,
+          bottom: chromeBottom,
+          bounds: foldPane,
+        })
+      : null;
   // The iPhone menu hangs from the bar's own bottom edge, right-aligned to
   // More, and never taller than the room the IME leaves.
   const iphoneMenuTop =
@@ -655,59 +738,174 @@ export function MirrorStage(props: {
   // side is roomier: a cramped Duo never gets an 8 pt menu.
   const menuBelow = overflowAnchor.y + overflowAnchor.height + 8;
   const menuRoomBelow = Math.max(0, chromeBottom - menuBelow - 16);
-  const menuRoomAbove = Math.max(0, overflowAnchor.y - 8 - (insets.top + 8) - 16);
+  const menuRoomAbove = Math.max(0, overflowAnchor.y - 8 - (chromeTop + 8) - 16);
   const menuHeight = Math.max(0, Math.min(440, Math.max(menuRoomBelow, menuRoomAbove)));
   const menuBelowFirst =
     menuRoomBelow >= Math.min(menuHeight, 160) || menuRoomBelow >= menuRoomAbove;
-  // Right-aligned to More, clamped to the 12 pt safe margin on both sides.
+  // Right-aligned to More, clamped to the usable content on both sides.
   const menuX = Math.max(
-    insets.left + 12,
-    Math.min(
-      overflowAnchor.x + overflowAnchor.width - menuWidth,
-      width - insets.right - 12 - menuWidth,
-    ),
+    menuLeft,
+    Math.min(overflowAnchor.x + overflowAnchor.width - menuWidth, menuRight - menuWidth),
   );
   const overflowRect: MirrorRect =
-    iphone && railChrome.topBar !== null
-      ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
-      : {
-          x: menuX,
-          y: menuBelowFirst
-            ? menuBelow
-            : Math.max(insets.top + 8, overflowAnchor.y - 8 - menuHeight),
-          width: menuWidth,
-          height: menuHeight,
-        };
+    duoMenu !== null
+      ? duoMenu.rect
+      : foldMenu !== null
+        ? foldMenu.rect
+        : iphone && railChrome.topBar !== null
+          ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
+          : {
+              x: menuX,
+              y: menuBelowFirst
+                ? menuBelow
+                : Math.max(chromeTop + 8, overflowAnchor.y - 8 - menuHeight),
+              width: menuWidth,
+              height: menuHeight,
+            };
   // One way into the menu: when the IME leaves less than a row under the bar,
   // drop the IME instead of drawing a sliver of menu.
   const openOverflow = () => {
-    if (railChrome.topBar !== null && keyboardVisible && overflowRect.height < 112) dismissIme();
+    if (railChrome.topBar !== null && keyboardVisible && overflowRect.height < 112)
+      void dismissIme();
     setMenuPage("root");
     setOverflowOpen(true);
   };
+  // A mounted menu re-plans through rotation, fold and IME changes on every
+  // grammar. If it still cannot show a header and one row, ask the IME to leave
+  // once per cramped interval; if that settles unusable, close it and return
+  // focus to More. A successful resize keeps the page.
+  const menuCramped =
+    overflowOpen &&
+    (duoMenu !== null ? duoMenu.cramped : overflowRect.height < MIRROR_MENU_MIN_HEIGHT);
+  // The continuous cramped interval owns the one recovery deadline. An effect
+  // run can end without ending the interval: geometry jitter, a page change or
+  // a hide settling must neither cancel the wait nor start another.
+  const crampedIntervalRef = useRef(0);
+  const crampedIntervalSeq = useRef(0);
+  /** Whether this interval already asked the IME to leave. */
+  const crampedHideAskedRef = useRef(false);
+  /** The one bounded wait for a claimed IME hide to show in the geometry. */
+  const crampedRecoveryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Hand accessibility focus back to the trigger that owns the menu. */
+  const focusOverflow = (interval: number) => {
+    requestAnimationFrame(() => {
+      // A newer cramped interval owns the menu: this restore is stale.
+      if (crampedIntervalRef.current !== 0 && crampedIntervalRef.current !== interval) return;
+      let tag: number | null = null;
+      try {
+        tag = findNodeHandle(overflowRef.current) ?? null;
+      } catch {
+        tag = null;
+      }
+      if (tag === null) return;
+      try {
+        AccessibilityInfo.setAccessibilityFocus(tag);
+      } catch {
+        // Best effort: no focus API, no trap.
+      }
+    });
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismissIme reads the live grant; the interval keys on its external inputs
+  useEffect(() => {
+    const endInterval = () => {
+      crampedIntervalRef.current = 0;
+      crampedHideAskedRef.current = false;
+      if (crampedRecoveryRef.current === null) return;
+      clearTimeout(crampedRecoveryRef.current);
+      crampedRecoveryRef.current = null;
+    };
+    /** Close the trapped page and return focus, once, for this interval. */
+    const recover = (id: number) => {
+      if (crampedIntervalRef.current !== id) return;
+      endInterval();
+      setOverflowOpen(false);
+      focusOverflow(id);
+    };
+    if (!menuCramped) {
+      endInterval();
+      return;
+    }
+    if (crampedIntervalRef.current === 0) {
+      const id = ++crampedIntervalSeq.current;
+      crampedIntervalRef.current = id;
+      crampedHideAskedRef.current = false;
+      // One deadline from the first cramped observation, whatever the hide
+      // answer says later and however the reported geometry jitters.
+      crampedRecoveryRef.current = setTimeout(() => recover(id), MIRROR_MENU_IME_RECOVERY_MS);
+    }
+    const interval = crampedIntervalRef.current;
+    if (keyboardVisible) {
+      if (crampedHideAskedRef.current) return;
+      crampedHideAskedRef.current = true;
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- dismissIme is a per-render closure over the live grant; the interval keys on its external inputs
+      void dismissIme().then((message) => {
+        // A recovery or a newer interval owns the menu now: a stale answer
+        // must neither close it nor pull focus.
+        if (crampedIntervalRef.current !== interval) return;
+        // A refused hide cannot grow the menu. Leave the header-only sliver
+        // with the page it trapped: close it, show the failure line and put
+        // focus back on More. The closed menu clears the interval, so a
+        // refusal is asked once, never retried in a loop.
+        if (message !== null) recover(interval);
+        // A success answer is not proof the IME left: Android can report the
+        // hide while the panel stays up after a rotation. The interval's
+        // deadline is already armed; only a real recovery ends it, so a
+        // recovered menu keeps its page.
+      });
+      return;
+    }
+    // Keep the old reservation while a hide settles: only a settled state
+    // proves the IME cannot give the menu more room. The interval deadline
+    // already covers a reservation that never settles.
+    if (keyboardReservedHeight > keyboardHeight) return;
+    recover(interval);
+  }, [menuCramped, keyboardVisible, keyboardReservedHeight, keyboardHeight, menuPage]);
+  // The interval outlives no stage: a deadline still pending at unmount would
+  // otherwise close and focus a tree that is gone, or the next screen's.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the IME recovery deadline is a timer tied to this stage's lifetime
+  useEffect(
+    () => () => {
+      crampedIntervalRef.current = 0;
+      if (crampedRecoveryRef.current === null) return;
+      clearTimeout(crampedRecoveryRef.current);
+      crampedRecoveryRef.current = null;
+    },
+    [],
+  );
   // The picture slot: the chrome reserved its bands first, the picture is the
   // rest (rail spec §3.2/§3.3). No control can overlap it.
   const pictureRect: MirrorRect = railChrome.content;
+  // The rail draws only with the chrome. While it is hidden the inactive page
+  // takes its column back; an actionable recovery keeps chrome, so it keeps
+  // the rail reserved.
+  const inactiveRail = showChrome ? railChrome.duoRail : null;
+  const inactiveSlot = deriveInactivePanelSlot({
+    slot: pictureRect,
+    window: { width },
+    safeRight: insets.right,
+    rail: inactiveRail,
+  });
   // The inactive panel shares that slot but must still clear what the slot
-  // can reach: the safe edges, the floating controls, the rail and the
-  // crease. It centres inside this padding and scrolls when it overflows.
+  // can reach: the safe edges, the input deck, a drawn rail and the crease.
+  // The retired floating capsule draws nothing, so it reserves nothing. It
+  // centres inside this padding and scrolls when it overflows.
   const inactivePanelPadding = deriveInactivePanelPadding({
     window: { width, height },
     safeArea: insets,
-    slot: pictureRect,
+    slot: inactiveSlot,
     hinge,
-    capsule: {
-      mode: layout.capsule.mode,
-      bottom: layout.capsule.bottom,
-      height: MIRROR_CAPSULE_HEIGHT,
-      side: layout.capsule.side,
-    },
     inputDeck: trackpadDeck,
-    rail: railChrome.duoRail,
+    rail: inactiveRail,
   });
+  // The live view keeps its planned frame through a transient interruption;
+  // only the inactive page takes the recovered slot.
+  const pageRect = mountPicture && MirrorView ? pictureRect : inactiveSlot;
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
+  // A capped notice band still keeps its text and dismissal: the action goes
+  // compact before the picture does.
+  const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
   const controlsColumn = railChrome.vertical;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
@@ -982,11 +1180,26 @@ export function MirrorStage(props: {
   // becomes a safe-area sheet, never a zero-height modal with a scrim. The
   // layout's own popover area keeps a book card on its side of the crease.
   const pickerAnchor = picker === "windows" ? overflowAnchor : displayAnchor;
+  // The Duo rail is a full-height column: across a horizontal fold the card may
+  // use either clear pane, the trigger's own side first, so a keyboard over the
+  // lower pane no longer hides Display and Window from the upper one.
+  const pickerBounds =
+    controlsColumn && railChrome.duoRail !== null
+      ? deriveRailPickerBounds({
+          window: { width, height },
+          safeArea: insets,
+          hinge: pictureHinge,
+          keyboardHeight,
+          trigger: pickerAnchor,
+          rail: railChrome.duoRail,
+          fallback: layout.popoverBounds,
+        })
+      : layout.popoverBounds;
   const popoverSlot = derivePopoverSlot({
     window: { width, height },
     safeArea: insets,
     rail: pickerAnchor,
-    bounds: layout.popoverBounds,
+    bounds: pickerBounds,
     inputDeck: trackpadDeck,
     keyboardHeight,
   });
@@ -1187,8 +1400,20 @@ export function MirrorStage(props: {
     });
   };
 
+  // The switch is offered only while the split actually leaves a deck to
+  // control: with the keyboard over the lower pane, on and off draw the same
+  // picture, so "Split at fold" would promise a split that never renders.
   const showSplitToggle =
-    Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
+    Platform.OS === "ios" &&
+    hinge?.orientation === "horizontal" &&
+    hinge.bent === null &&
+    splitAtFoldRenders({
+      window: { width, height },
+      safeArea: insets,
+      hinge,
+      screenReader,
+      keyboardHeight,
+    });
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const cardPosition = (slot: MirrorRect, margin: number) => {
@@ -1362,10 +1587,9 @@ export function MirrorStage(props: {
           importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
         >
           {showChrome ? (
-            railChrome.vertical && railChrome.duoRail !== null && duoItems !== null ? (
+            railChrome.vertical && railChrome.duoRailLayout !== null ? (
               <MirrorDuoRail
-                rect={railChrome.duoRail}
-                items={duoItems}
+                layout={railChrome.duoRailLayout}
                 displayButtonRef={displayRef}
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}
@@ -1547,14 +1771,21 @@ export function MirrorStage(props: {
 
         {bannerText !== null && railChrome.banner !== null ? (
           <View
+            testID="mirror-notice"
             collapsable={false}
-            pointerEvents="box-none"
+            // A panel owns the screen while it is open: the notice keeps its
+            // measured band and text, but its paint, touches and accessibility
+            // leave together so it can neither cover Close nor take its tap.
+            pointerEvents={dropdownOpen ? "none" : "box-none"}
+            accessibilityElementsHidden={dropdownOpen}
+            importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
             style={{
               position: "absolute",
               left: railChrome.banner.x,
               top: railChrome.banner.y,
               width: railChrome.banner.width,
               maxHeight: railChrome.banner.height,
+              opacity: dropdownOpen ? 0 : 1,
             }}
           >
             <View
@@ -1571,24 +1802,45 @@ export function MirrorStage(props: {
                     : { text: bannerText, height: measured },
                 );
               }}
-              className="flex-row items-center gap-2 rounded-2xl bg-danger px-3 py-2"
+              className={`flex-row items-center gap-2 rounded-2xl bg-danger px-3 ${noticeCompact ? "py-0" : "py-2"}`}
             >
-              <AppText
-                pointerEvents="none"
-                className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
-              >
-                {bannerText}
-              </AppText>
+              {noticeCompact ? (
+                <ScrollView
+                  horizontal
+                  bounces={false}
+                  showsHorizontalScrollIndicator={false}
+                  style={{ flexShrink: 1 }}
+                >
+                  <AppText
+                    pointerEvents="none"
+                    className="text-xs font-t3-medium text-danger-foreground"
+                  >
+                    {bannerText}
+                  </AppText>
+                </ScrollView>
+              ) : (
+                <AppText
+                  pointerEvents="none"
+                  className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
+                >
+                  {bannerText}
+                </AppText>
+              )}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Dismiss notice"
+                hitSlop={noticeCompact ? 10 : undefined}
                 onPress={() => {
                   setNotice(null);
                   setErrorDismissed(true);
                 }}
-                className="size-11 items-center justify-center rounded-full"
+                className={`${noticeCompact ? "size-6" : "size-11"} items-center justify-center rounded-full`}
               >
-                <SymbolView name="xmark" size={18} tintColorClassName="accent-danger-foreground" />
+                <SymbolView
+                  name="xmark"
+                  size={noticeCompact ? 14 : 18}
+                  tintColorClassName="accent-danger-foreground"
+                />
               </Pressable>
             </View>
           </View>
@@ -1710,10 +1962,10 @@ export function MirrorStage(props: {
         testID="mirror-picture"
         style={{
           position: "absolute",
-          left: pictureRect.x,
-          top: pictureRect.y,
-          width: pictureRect.width,
-          height: pictureRect.height,
+          left: pageRect.x,
+          top: pageRect.y,
+          width: pageRect.width,
+          height: pageRect.height,
         }}
       >
         {mountPicture && MirrorView ? (

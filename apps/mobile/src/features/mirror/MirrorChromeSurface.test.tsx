@@ -158,8 +158,21 @@ vi.mock("react-native", () => {
         {children}
       </div>
     ),
-    ScrollView: ({ children, className }: { children?: ReactNode; className?: string }) => (
-      <div data-scroll="" data-class={className}>
+    ScrollView: ({
+      children,
+      className,
+      contentContainerStyle,
+    }: {
+      children?: ReactNode;
+      className?: string;
+      contentContainerStyle?: { paddingLeft?: number; paddingRight?: number };
+    }) => (
+      <div
+        data-scroll=""
+        data-class={className}
+        data-pad-left={contentContainerStyle?.paddingLeft}
+        data-pad-right={contentContainerStyle?.paddingRight}
+      >
         {children}
       </div>
     ),
@@ -271,6 +284,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   ),
 }));
 
+import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import {
   MirrorCornerButtons,
   MirrorDuoRail,
@@ -291,6 +305,7 @@ import {
   MIRROR_CHROME_SELECTED_ROW,
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
+import { resolveDuoRail } from "../../lib/duoRail";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -314,6 +329,33 @@ function textNode(container: ParentNode, text: string): Element {
   );
   if (!found) throw new Error(`Missing text "${text}"`);
   return found;
+}
+
+/** The product of every opacity utility on the element and its ancestors. */
+function effectiveOpacity(element: Element): number {
+  let opacity = 1;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const classes = node.getAttribute("data-class") ?? "";
+    for (const match of classes.matchAll(/opacity-\[(\d+(?:\.\d+)?)\]/g)) {
+      opacity *= Number(match[1]);
+    }
+  }
+  return opacity;
+}
+
+/** A foreground drawn over its surface at an opacity, measured like the eye sees it. */
+function compositedContrast(foreground: string, surface: string, opacity: number): number {
+  const channels = (hex: string) =>
+    [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
+  const [fg, bg] = [channels(foreground), channels(surface)];
+  const blended = `#${fg
+    .map((value, index) =>
+      Math.round(value * opacity + (bg[index] ?? 0) * (1 - opacity))
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+  return themeColorContrastRatio(blended, surface);
 }
 
 function setup() {
@@ -619,27 +661,37 @@ test("the horizontal top bar holds the full item set: a missing grant disables, 
 });
 
 test("the Duo rail is a flush full-height edge panel, in rail order", async () => {
+  const layout = resolveDuoRail({
+    metrics: {
+      width: 900,
+      height: 1350,
+      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+    },
+    targetSize: 44,
+    footerSize: 44,
+  });
   const screen = setup();
   try {
     await screen.mount(
       <MirrorDuoRail
         {...actions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={layout}
         keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
       />,
     );
     const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(rail.hasAttribute("data-glass")).toBe(true);
     expect(screen.styleOf(rail)).toMatchObject({
-      right: 0,
+      position: "absolute",
+      left: 844,
       top: 0,
       width: 56,
-      bottom: 0,
+      height: 1350,
       borderRadius: 0,
-      // 72 pt column top and 20 pt safe floor, less GlassSurface's 1 pt border.
-      paddingTop: 71,
+      // Safe top and safe floor, less GlassSurface's 1 pt border.
+      paddingTop: 31,
       paddingBottom: 19,
+      paddingRight: 0,
     });
     expect(screen.cls(rail)).toContain("border-l");
     const labels = [...rail.querySelectorAll("button")].map((button) =>
@@ -655,6 +707,54 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
     const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
     expect(screen.cls(exit)).toContain("bg-[#FF6961]/[0.16]");
     expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
+
+    // The native bar can clamp the confirmed lane off the band's axis. The
+    // column must follow it in either direction, in the scroller and the foot.
+    const laneCases = [
+      // The bar spans [903, 951]: the whole hit lane sits right of the 909 axis.
+      { left: 903, right: 0, center: 927, padding: [36, 0] },
+      // The bar ends at 915: the hit lane is clamped left of the 909 axis.
+      { left: 0, right: 36, center: 891, padding: [0, 36] },
+    ] as const;
+    for (const laneCase of laneCases) {
+      await screen.mount(
+        <MirrorDuoRail
+          {...actions}
+          layout={resolveDuoRail({
+            metrics: {
+              width: 951,
+              height: 669,
+              safeArea: { top: 60, bottom: 34, left: 0, right: 84 },
+              rightBarInsets: {
+                top: 60,
+                bottom: 0,
+                left: laneCase.left,
+                right: laneCase.right,
+              },
+            },
+            targetSize: 44,
+            footerSize: 44,
+          })}
+          keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+        />,
+      );
+      const band = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
+      // The 84 pt band is kept; only the column moves inside it.
+      expect(screen.styleOf(band)).toMatchObject({ left: 867, width: 84 });
+      const scroll = band.querySelector("[data-scroll]")!;
+      expect(scroll.getAttribute("data-pad-left")).toBe(String(laneCase.padding[0]));
+      expect(scroll.getAttribute("data-pad-right")).toBe(String(laneCase.padding[1]));
+      const foot = screen.styleOf(band.querySelector('[data-testid="mirror-rail-bottom"]'));
+      expect([foot.paddingLeft, foot.paddingRight]).toEqual(laneCase.padding);
+      // The centered content box lands on the confirmed center, not the axis.
+      const innerWidth = 84 - 2;
+      const contentCenter =
+        867 +
+        1 +
+        laneCase.padding[0] +
+        (innerWidth - laneCase.padding[0] - laneCase.padding[1]) / 2;
+      expect(contentCenter).toBe(laneCase.center);
+    }
   } finally {
     await screen.dispose();
   }
@@ -951,8 +1051,14 @@ test("the display item reads the current display as its value; open surfaces rep
     await screen.mount(
       <MirrorDuoRail
         {...actions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={resolveDuoRail({
+          metrics: {
+            width: 900,
+            height: 1350,
+            safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+          },
+          targetSize: 44,
+        })}
         keyboard={null}
         displayOpen
         overflowOpen
@@ -1056,6 +1162,49 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     expect(textNode(group, "Screen shares only.").getAttribute("data-class")).toContain(
       fixedBodyText,
     );
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a disabled choice dims the control but keeps its reason readable", async () => {
+  const screen = setup();
+  const onSelect = vi.fn();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
+        <MirrorMenuChoiceRow
+          icon="timer"
+          title="Frame rate"
+          choices={[
+            { value: "auto", label: "Auto" },
+            { value: "60", label: "60 fps" },
+          ]}
+          selected="auto"
+          disabled
+          note="Screen shares only."
+          onSelect={onSelect}
+        />
+      </MirrorMenuPanel>,
+    );
+    const group = screen.container.querySelector('[role="radiogroup"]')!;
+    const note = textNode(group, "Screen shares only.");
+    // The note is the reason the control cannot act, so the disabled wash must
+    // not cover it: the body pair stays 9.45:1 on the menu, while washed it fell
+    // to 2.51:1.
+    const noteOpacity = effectiveOpacity(note);
+    expect(
+      compositedContrast(MIRROR_CHROME_BODY, MIRROR_CHROME_MENU, noteOpacity),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(noteOpacity).toBe(1);
+    // The control itself still reads as disabled: same wash, no action.
+    expect(effectiveOpacity(textNode(group, "Frame rate"))).toBeCloseTo(0.38);
+    for (const segment of group.querySelectorAll('button[role="radio"]')) {
+      expect((segment as HTMLButtonElement).disabled).toBe(true);
+      expect(segment.getAttribute("aria-disabled")).toBe("true");
+      (segment as HTMLButtonElement).click();
+    }
+    expect(onSelect).not.toHaveBeenCalled();
   } finally {
     await screen.dispose();
   }

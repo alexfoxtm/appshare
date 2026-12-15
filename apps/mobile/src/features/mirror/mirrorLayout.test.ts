@@ -10,11 +10,17 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
+  deriveAnchorPane,
   deriveInactivePanelPadding,
+  deriveInactivePanelSlot,
   deriveMirrorLayout,
+  deriveMirrorMenuRect,
   derivePopoverSlot,
+  deriveRailPickerBounds,
   floatingCapsuleBottom,
   isDeckPanelReachable,
+  MIRROR_MENU_MIN_HEIGHT,
+  splitAtFoldRenders,
   type MirrorLayoutInput,
   type MirrorRect,
 } from "./mirrorLayout.ts";
@@ -820,6 +826,118 @@ describe("popover slot around the rail", () => {
   });
 });
 
+describe("inactive panel slot", () => {
+  // The Duo chrome plans the picture to end at the rail: 951 wide with an
+  // 84 pt right inset leaves 811. A page with no rail drawn may use the safe
+  // content, not the empty rail column.
+  const planned: MirrorRect = { x: 0, y: 0, width: 811, height: 669 };
+
+  test("a hidden rail recovers its column up to the local safe edge", () => {
+    const recovered = deriveInactivePanelSlot({
+      slot: planned,
+      window: { width: 951 },
+      safeRight: 84,
+      rail: null,
+    });
+    expect(recovered).toEqual({ ...planned, width: 867 });
+    // Right inset zero: the whole 56 pt column comes back.
+    expect(
+      deriveInactivePanelSlot({
+        slot: { ...planned, width: 613 },
+        window: { width: 669 },
+        safeRight: 0,
+        rail: null,
+      }).width,
+    ).toBe(669);
+    // The retired floating capsule draws nothing, so only the safe bottom is
+    // left to pad - not its old 56 pt row.
+    expect(
+      deriveInactivePanelPadding({
+        window: { width: 951, height: 669 },
+        safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+        slot: recovered,
+        hinge: null,
+      }),
+    ).toEqual({ top: 0, right: 0, bottom: 34, left: 0 });
+  });
+
+  test("a drawn rail keeps its column and the slot never passes the safe edge", () => {
+    expect(
+      deriveInactivePanelSlot({
+        slot: planned,
+        window: { width: 951 },
+        safeRight: 84,
+        rail: { x: 811, y: 0, width: 140, height: 669 },
+      }),
+    ).toEqual(planned);
+    // A slot already at the safe edge is neither widened nor pushed past it.
+    const edge: MirrorRect = { ...planned, width: 867 };
+    expect(
+      deriveInactivePanelSlot({
+        slot: edge,
+        window: { width: 951 },
+        safeRight: 84,
+        rail: null,
+      }),
+    ).toEqual(edge);
+  });
+});
+
+describe("horizontal Duo with the software keyboard", () => {
+  // The reported posture: 669 × 951, division 455.5…495.5, keyboard 460.
+  const fixture = {
+    window: { width: 669, height: 951 },
+    safeArea: { top: 82, bottom: 34, left: 0, right: 0 },
+    hinge: {
+      orientation: "horizontal" as const,
+      bent: null,
+      rect: { x: 0, y: 455.5, width: 669, height: 40 },
+    },
+    screenReader: false,
+    keyboardHeight: 460,
+  };
+  const rail: MirrorRect = { x: 613, y: 0, width: 56, height: 951 };
+  const display: MirrorRect = { x: 619, y: 175, width: 44, height: 44 };
+  // The split's lower pane, fully covered by the keyboard.
+  const coveredDeck: MirrorRect = { x: 0, y: 503.5, width: 669, height: 0 };
+  const slotIn = (bounds: MirrorRect | readonly MirrorRect[]) =>
+    derivePopoverSlot({
+      window: fixture.window,
+      safeArea: fixture.safeArea,
+      rail: display,
+      bounds,
+      keyboardHeight: fixture.keyboardHeight,
+    });
+
+  test("M1: a covered lower pane keeps Display reachable from the upper pane", () => {
+    // The lower pane alone cannot draw the card: this is the reported loss.
+    expect(slotIn(coveredDeck)).toBeNull();
+    const bounds = deriveRailPickerBounds({
+      ...fixture,
+      trigger: display,
+      rail,
+      fallback: coveredDeck,
+    });
+    // The trigger's pane comes first; the covered pane follows with no height.
+    expect(bounds[0]).toEqual({ x: 0, y: 82, width: 613, height: 365.5 });
+    expect(bounds[1]?.height).toBe(0);
+    const slot = slotIn(bounds);
+    expect(slot).toMatchObject({ kind: "card", placement: "below" });
+    if (slot?.kind === "card") {
+      // The card stays in the clear pane, above the crease and left of the rail.
+      expect(slot.rect.y).toBeGreaterThanOrEqual(82);
+      expect(slot.rect.y + slot.rect.height).toBeLessThanOrEqual(455.5);
+      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(613);
+    }
+  });
+
+  test("failure: a covered lower pane hides the Split at fold switch", () => {
+    expect(splitAtFoldRenders(fixture)).toBe(false);
+    // With the keyboard gone the split has a deck again, so the switch returns.
+    expect(splitAtFoldRenders({ ...fixture, keyboardHeight: 0 })).toBe(true);
+  });
+});
+
 describe("inactive panel padding", () => {
   const window = { width: 393, height: 852 };
   const safeArea = { top: 59, bottom: 34, left: 0, right: 0 };
@@ -933,5 +1051,75 @@ describe("inactive panel padding", () => {
     });
     expect(padding.top).toBe(318);
     expect(padding.bottom).toBe(0);
+  });
+});
+
+describe("anchored menu beside the Duo rail", () => {
+  test("keeps the whole card inward of the rail in the free area above the IME", () => {
+    // Compact Duo landscape: the key strip ends the free area at y 148.
+    const menu = deriveMirrorMenuRect({
+      safeArea: { top: 0, bottom: 21, left: 0, right: 59 },
+      anchor: { x: 735, y: 95, width: 44, height: 44 },
+      railX: 729,
+      bottom: 148,
+    });
+    expect(menu.cramped).toBe(false);
+    // Ends one 8 pt gap before the rail, never over it.
+    expect(menu.rect.x + menu.rect.width).toBe(729 - 8);
+    expect(menu.rect.y).toBeGreaterThanOrEqual(8);
+    expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(148);
+    expect(menu.rect.height).toBeGreaterThanOrEqual(MIRROR_MENU_MIN_HEIGHT);
+  });
+
+  test("asks for the IME instead of a sliver, and never enters the key strip", () => {
+    // The sideways cover with a 306 pt IME: the old anchor math left 23 pt.
+    const tight = deriveMirrorMenuRect({
+      safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
+      anchor: { x: 628, y: 55, width: 44, height: 44 },
+      railX: 622,
+      bottom: 108,
+    });
+    expect(tight.cramped).toBe(true);
+    // The contiguous free area, not the 23 pt anchor sliver.
+    expect(tight.rect.height).toBe(100);
+    expect(tight.rect.y + tight.rect.height).toBeLessThanOrEqual(108);
+
+    // A roomy side must still be clamped to the side actually used.
+    const below = deriveMirrorMenuRect({
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      anchor: { x: 817, y: 237, width: 44, height: 44 },
+      railX: 811,
+      bottom: 469,
+    });
+    expect(below.rect.y + below.rect.height).toBeLessThanOrEqual(469);
+  });
+});
+
+describe("menu anchor pane", () => {
+  test("keeps More on the upper pane of a tabletop fold", () => {
+    const hinge = {
+      orientation: "horizontal" as const,
+      bent: true,
+      rect: { x: 0, y: 420, width: 712, height: 8 },
+    };
+    const anchor = { x: 652, y: 28, width: 44, height: 52 };
+    const pane = deriveAnchorPane({
+      window: { width: 712, height: 844 },
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      anchor,
+      hinge,
+    });
+    expect(pane.y).toBe(24);
+    expect(pane.y + pane.height).toBe(412);
+    const menu = deriveMirrorMenuRect({
+      safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      anchor,
+      railX: 712,
+      bottom: 828,
+      bounds: pane,
+    });
+    expect(menu.rect.y).toBeGreaterThanOrEqual(24);
+    expect(menu.rect.y + menu.rect.height).toBeLessThanOrEqual(412);
+    expect(menu.rect.height).toBeLessThanOrEqual(324);
   });
 });

@@ -18,6 +18,7 @@ import {
   Platform,
   StyleSheet,
   View,
+  useWindowDimensions,
   type NativeSyntheticEvent,
 } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -27,6 +28,7 @@ import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { Menu } from "../../components/ui/Menu";
 import {
   findAppBarMenuItem,
@@ -34,10 +36,10 @@ import {
 } from "../../components/ui/menuActionItems";
 import { IconButton } from "../../components/ui/IconButton";
 import {
-  DUO_EDGE_RAIL_WIDTH,
   DuoEdgeRail,
   DuoEdgeRailDivider,
   useDuoEdgeRail,
+  useDuoEdgeRailInset,
 } from "../../components/ui/DuoEdgeRail";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
@@ -54,6 +56,15 @@ import {
   type TerminalToolbarAction,
   useTerminalFontMenu,
 } from "./TerminalAccessory";
+import {
+  clipToPane,
+  foldPane,
+  planTerminalChrome,
+  terminalHeaderHeights,
+  terminalRowHeight,
+  TERMINAL_MINIMUM_ROWS,
+  TERMINAL_NATIVE_EDGE_INSET,
+} from "./homeTerminalLayout";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalKeepAwake } from "./terminalKeepAwake";
 import type { PendingModifier } from "./terminalInput";
@@ -105,6 +116,9 @@ const PHASE_RANK: Readonly<Record<TerminalPhase, number>> = {
 function isLivePhase(phase: TerminalPhase) {
   return PHASE_RANK[phase] < PHASE_RANK.ended;
 }
+
+/** The corner key row: one 48 dp touch row above the Terminal. */
+const TERMINAL_KEYBOARD_ROW_HEIGHT = 48;
 
 type SessionState =
   | { readonly kind: "idle" }
@@ -326,10 +340,19 @@ function TerminalHeader(props: {
   onBack: () => void;
   onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
+  /** Give back the spare vertical band, keeping every control. */
+  compact: boolean;
+  /** Present only when the key accessory was collapsed for want of room. */
+  onDismissKeyboard?: (() => void) | undefined;
+  /** Present only when the corner key row cannot be reserved. */
+  onShowKeyboard?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const layout = useToolbarLayout();
+  const heights = terminalHeaderHeights({ toolbar: layout, topInset: insets.top });
+  const paddingTop = props.compact ? heights.compactPaddingTop : layout.paddingTop;
+  const paddingBottom = props.compact ? heights.compactPaddingBottom : layout.paddingBottom;
   return (
     <View
       style={{
@@ -337,9 +360,9 @@ function TerminalHeader(props: {
         alignItems: "center",
         paddingLeft: insets.left + 4,
         paddingRight: insets.right + 4,
-        paddingTop: layout.paddingTop,
-        paddingBottom: layout.paddingBottom,
-        minHeight: layout.height + layout.paddingTop + layout.paddingBottom,
+        paddingTop,
+        paddingBottom,
+        minHeight: layout.height + paddingTop + paddingBottom,
       }}
     >
       <TerminalBarButton
@@ -355,6 +378,20 @@ function TerminalHeader(props: {
         {gt({ context: "screen title" })`Terminal`}
       </AppText>
       {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      {props.onShowKeyboard ? (
+        <TerminalBarButton
+          label={gt`Show keyboard`}
+          icon="keyboard"
+          onPress={props.onShowKeyboard}
+        />
+      ) : null}
+      {props.onDismissKeyboard ? (
+        <TerminalBarButton
+          label={gt`Dismiss keyboard`}
+          icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+          onPress={props.onDismissKeyboard}
+        />
+      ) : null}
       <TerminalBarButton
         label={props.endLabel}
         icon={props.ready ? "trash" : "xmark"}
@@ -432,6 +469,7 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = getMobileTerminalTheme(themeId, themeAppearance);
   const duoRail = useDuoEdgeRail();
+  const railInset = useDuoEdgeRailInset();
   const back = (
     <TerminalBarButton
       label={gt`Back`}
@@ -461,7 +499,7 @@ function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
           justifyContent: "center",
           alignItems: "center",
           paddingTop: duoRail ? insets.top : 0,
-          marginRight: duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : 0,
+          marginRight: duoRail ? railInset : 0,
         }}
       >
         <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
@@ -483,6 +521,8 @@ type TerminalActions = {
   sendKey(key: TerminalKey): void;
   status(status: TerminalStatus): void;
   reconcileFocus(): void;
+  /** The grid is covered: drop queued input and refuse new sends until usable. */
+  setMask(masked: boolean): void;
 };
 
 function HomeTerminalSession({
@@ -499,12 +539,37 @@ function HomeTerminalSession({
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const toolbar = useToolbarLayout();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  // Stage-space crease from the Android posture observer; null after a clear
+  // event, never stale. The Terminal keeps its grid on one pane of a bent
+  // display just as Mirror does.
+  const [androidHinge, setAndroidHinge] = useState<Hinge | null>(null);
+  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  const pane = useMemo(
+    () =>
+      foldPane({
+        window: { width: windowWidth, height: windowHeight },
+        hinge: androidHinge,
+        frame,
+      }),
+    [androidHinge, frame, windowHeight, windowWidth],
+  );
+  const duoRail = useDuoEdgeRail();
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
   const viewer = active && viewerActive;
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
+  // One keyboard figure for the whole screen: the space the content must clear,
+  // the height the rail reserves and the height it draws with. A visible IME
+  // owns the bottom even while input presentation is suspended.
+  const keyboardInset = keyboardVisible ? Math.max(keyboardHeight, insets.bottom) : insets.bottom;
+  const railKeyboard = keyboardVisible ? keyboardHeight : 0;
+  // The rail and this reservation must resolve the same keyboard state, or the
+  // reserved column and the drawn rail disagree while the IME is up.
+  const railInset = useDuoEdgeRailInset(undefined, railKeyboard);
   const [requestedKeys, setRequestedKeys] = useState(false);
   // A hardware keyboard can focus the terminal without showing an IME.
   if (requestedKeys && keyboardVisible) setRequestedKeys(false);
@@ -520,6 +585,10 @@ function HomeTerminalSession({
     onIncreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, 1)),
   });
   const [modifier, setModifier] = useState<PendingModifier | null>(null);
+  // The native grid's measured cell height, once its ready status reports it.
+  // Before that the 1.35 em estimate stands in; a large Android font scale
+  // makes that estimate optimistic, so the report is what the mask trusts.
+  const [nativeCellHeight, setNativeCellHeight] = useState<number | null>(null);
   const bridge = useMemo(() => resolveHomeTerminal(), []);
   const hasInputPresentation =
     typeof bridge?.module.sendHomeTerminalKeyForPresentation === "function";
@@ -531,10 +600,22 @@ function HomeTerminalSession({
   // The native view lives below the navigator (HomeTerminalHost); this route
   // measures the exact content rect it must occupy.
   const areaRef = useRef<ComponentRef<typeof View>>(null);
-  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  // Yoga clamps a negative budget to zero instead of reporting it, so an empty
+  // rect is a real state: the last frame is kept but never shown.
+  const [measuredEmpty, setMeasuredEmpty] = useState(false);
+  // Only the newest measurement may move the native view. A callback from a
+  // layout that no longer exists would otherwise put it back under the IME.
+  const measureEpoch = useRef(0);
   const measureArea = useCallback(() => {
+    const epoch = ++measureEpoch.current;
     areaRef.current?.measureInWindow((x, y, width, height) => {
-      if (width > 0 && height > 0) setFrame({ x, y, width, height });
+      if (epoch !== measureEpoch.current) return;
+      if (!(width > 0 && height > 0)) {
+        setMeasuredEmpty(true);
+        return;
+      }
+      setMeasuredEmpty(false);
+      setFrame({ x, y, width, height });
     });
   }, []);
 
@@ -550,6 +631,7 @@ function HomeTerminalSession({
     let input: TerminalStatus["input"];
     let minimumGeneration = 1;
     let focusRead: object | null = null;
+    let maskedNow = false;
     const queue: TerminalKey[] = [];
 
     function ownsRoute() {
@@ -572,6 +654,7 @@ function HomeTerminalSession({
 
     function maySend() {
       return (
+        !maskedNow &&
         ownsRoute() &&
         activity.current() &&
         (!hasInputPresentation ||
@@ -586,6 +669,16 @@ function HomeTerminalSession({
         setRequestedKeys(false);
         setModifier(null);
       }
+    }
+
+    // A covered grid is not an input surface: drop what is queued and hold the
+    // gate until a usable measurement returns. The owner, the attachment and
+    // the shell stay; only this gate and the native viewer flag change.
+    function setMask(next: boolean) {
+      if (maskedNow === next) return;
+      maskedNow = next;
+      if (next) discardInput();
+      else reconcileFocus();
     }
 
     function finish(next: SessionState = { kind: "retired" }) {
@@ -635,6 +728,14 @@ function HomeTerminalSession({
           input = value.input;
           setInputState(input);
         }
+      }
+      const reportedCellHeight = value.cellHeight;
+      if (reportedCellHeight !== undefined) {
+        // The renderer's own cell (font scale and density included) replaces
+        // the estimate the mask would otherwise trust.
+        setNativeCellHeight((previous) =>
+          previous === reportedCellHeight ? previous : reportedCellHeight,
+        );
       }
       if (value.phase === "ready" && value.modifier !== undefined) {
         if (maySend()) setModifier(value.modifier === "none" ? null : value.modifier);
@@ -764,7 +865,7 @@ function HomeTerminalSession({
             reconcileFocus();
           })
         : undefined;
-    actions.current = { selection, close, status, sendKey, reconcileFocus };
+    actions.current = { selection, close, status, sendKey, reconcileFocus, setMask };
 
     // Claim synchronously once per instance. Deferring only the reservation lets
     // StrictMode discard its probe without ever creating a native attachment.
@@ -815,11 +916,6 @@ function HomeTerminalSession({
     [selection],
   );
 
-  function sendKey(key: TerminalKey) {
-    const current = actions.current;
-    if (current && current.selection === selection) current.sendKey(key);
-  }
-
   const admitted = state.kind === "live" ? state : null;
   const phase: TerminalPhase | null = admitted?.phase ?? null;
   const ready = phase === "ready";
@@ -838,8 +934,82 @@ function HomeTerminalSession({
       (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
   useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
 
-  // Re-measure when the viewer returns or the layout settles; never while a
-  // covering screen may be resizing this one from under it.
+  // The Android canvas clips 8 dp at each vertical edge of its own bounds; the
+  // iOS viewport draws flush. A row budget that ignores it counts cells nobody
+  // can see.
+  const nativeInset = Platform.OS === "android" ? TERMINAL_NATIVE_EDGE_INSET * 2 : 0;
+  // The native grid floor is two complete rows on both platforms, so the
+  // header and accessory may never eat into it. The accessory goes first, then
+  // the header's spare band, so a short Galaxy window keeps a live shell and a
+  // reachable Dismiss instead of a zero-height grid.
+  const lineHeight = terminalRowHeight(fontSize, nativeCellHeight);
+  const header = duoRail
+    ? { full: insets.top, compact: insets.top }
+    : terminalHeaderHeights({ toolbar, topInset: insets.top });
+  const chrome = planTerminalChrome({
+    height: windowHeight,
+    headerFull: header.full,
+    headerCompact: header.compact,
+    keyboard: keyboardVisible ? keyboardInset : 0,
+    bottomInset: insets.bottom,
+    accessory: TERMINAL_ACCESSORY_HEIGHT,
+    lineHeight,
+    minimumRows: TERMINAL_MINIMUM_ROWS,
+    nativeInset,
+  });
+
+  // The measured rect, clipped to the pane a bent display leaves for the grid.
+  const bounded = frame === null ? null : clipToPane(frame, pane);
+  // The native floor: two complete rows plus the canvas clip.
+  const gridFloor = TERMINAL_MINIMUM_ROWS * lineHeight + nativeInset;
+  // The corner key row is real chrome, so it is only reserved when the grid
+  // keeps that floor under it. Its budget comes from the window, never from
+  // the row's own measurement: a row judged against the rect it shrinks masks
+  // itself away, regains the height and returns, forever.
+  const contentHeight =
+    windowHeight -
+    (chrome.compactHeader ? header.compact : header.full) -
+    (keyboardVisible ? keyboardInset : insets.bottom);
+  const keyboardRowFits = contentHeight - TERMINAL_KEYBOARD_ROW_HEIGHT >= gridFloor;
+  // Masked means "do not trust what is drawn now": an empty measurement, no
+  // room for the native grid's two complete rows, or a rect that fell through
+  // the crease. The owner and its last usable frame stay; the picture is
+  // covered and every input path is held until a fresh measurement arrives.
+  const masked =
+    measuredEmpty ||
+    !chrome.minimumRowsFit ||
+    bounded === null ||
+    bounded.width <= 0 ||
+    bounded.height < gridFloor;
+  // Keys are input too: the accessory, the header's Dismiss and the Duo rail
+  // all come through here, and none may reach the Mac under a mask.
+  function sendKey(key: TerminalKey) {
+    if (masked) return;
+    const current = actions.current;
+    if (current && current.selection === selection) current.sendKey(key);
+  }
+
+  const wantsAccessory = !masked && interactive && ready && (keyboardVisible || requestedKeys);
+  const showAccessory = wantsAccessory && chrome.accessory;
+  const accessoryCollapsed = wantsAccessory && !chrome.accessory;
+  // One trigger, two placements: the corner row when the grid can spare it,
+  // otherwise the header, so the keyboard stays reachable without covering a
+  // single cell.
+  const keyTrigger = interactive && ready && !masked && !wantsAccessory && !duoRail;
+  const showKeyboardRow = keyTrigger && keyboardRowFits;
+  const showHeaderKeyboard = keyTrigger && !keyboardRowFits;
+
+  // Hold the route's input gate in step with the mask. The host suspends the
+  // native editor; this covers the keys the route itself sends.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the derived mask into the session machine's input gate
+  useLayoutEffect(() => {
+    const current = actions.current;
+    if (current && current.selection === selection) current.setMask(masked);
+  }, [masked, selection]);
+
+  // Re-measure when the viewer returns; an actual layout change arrives as
+  // the area's own onLayout. Never while a covering screen may be resizing
+  // this one from under it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
   useLayoutEffect(() => {
     if (!viewer) return;
@@ -856,22 +1026,26 @@ function HomeTerminalSession({
     if (current && current.selection === selection) current.reconcileFocus();
   }, [isFocused, selection, viewerActive]);
 
-  // The one native view is rendered by HomeTerminalHost below the navigator.
-  // The machine stays here: this only mirrors its admitted selection, viewer
-  // gate, theme and measured rect to the host, and clears them on retire.
+  // Each selection gets its own keyed session. Keep the native grid on its
+  // last usable pane while covered, even if the next measurement spans a fold.
+  const lastUsableFrame = useRef<HomeTerminalFrame | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires
   useLayoutEffect(() => {
-    if (!showNative || admitted === null || frame === null) return;
+    if (!showNative || admitted === null) return;
+    const hostFrame = masked ? lastUsableFrame.current : bounded;
+    if (hostFrame === null) return;
+    lastUsableFrame.current = hostFrame;
     publishHomeTerminalHost({
       selection: admitted.selection,
       viewerActive: viewer,
       theme,
       fontSize,
-      frame,
+      frame: hostFrame,
+      masked,
       onStatus: handleStatus,
     });
     return () => clearHomeTerminalHost(admitted.selection.owner);
-  }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
+  }, [admitted, bounded, fontSize, handleStatus, masked, showNative, theme, viewer]);
 
   const leaveConfirmed = useRef(false);
 
@@ -1019,8 +1193,6 @@ function HomeTerminalSession({
     return key === "clear" ? gt`Clear` : undefined;
   }
 
-  const duoRail = useDuoEdgeRail();
-  const showAccessory = interactive && ready && (keyboardVisible || requestedKeys);
   const leave = () => {
     // A ready session is guarded by beforeRemove: this only starts the
     // dismissal, and the dialog decides whether it ends the Terminal.
@@ -1028,19 +1200,34 @@ function HomeTerminalSession({
     else navigation.navigate("Connections");
   };
   const toggleKeys = () => {
-    setRequestedKeys(!showAccessory);
+    if (masked) return;
+    setRequestedKeys(!wantsAccessory);
     sendKey("keyboard");
   };
   // On the Duo the rail owns every control and the terminal fills the rest.
-  const railRight = duoRail ? DUO_EDGE_RAIL_WIDTH + insets.right : insets.right;
-  const bottom =
-    (interactive && keyboardVisible ? keyboardHeight : insets.bottom) +
-    (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // The shared resolver reserves the band once, including its fallback.
+  const railRight = duoRail ? railInset : insets.right;
+  // Clear every bottom obstruction once: the IME while it is up (even if input
+  // is momentarily suspended), otherwise the home indicator; plus the key row.
+  const bottom = keyboardInset + (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  // In book posture the key row stays on the same page as the grid: a crease
+  // through the middle of a key run is not a usable control. A tabletop pane
+  // spans the width, so it leaves these insets alone.
+  const bookPage = androidHinge?.orientation === "vertical" ? pane : null;
+  const accessoryLeft = bookPage !== null && bookPage.x > 0 ? bookPage.x : insets.left;
+  const accessoryRight =
+    bookPage !== null && bookPage.x === 0 ? windowWidth - bookPage.width : railRight;
 
   return (
     // The hoisted native view draws under this route; only the header band and
     // the non-terminal states paint, so the Terminal stays visible through it.
     <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+      {/* Posture observer takes no touches and reports window-local bounds, so
+          the grid can stay on one pane of a bent display. A cleared fold is a
+          flat layout again. */}
+      <AndroidHingeObserver
+        onChange={(hinge, windowHinge) => setAndroidHinge(windowHinge ?? hinge)}
+      />
       {duoRail ? (
         <View style={{ height: insets.top, backgroundColor: theme.background }} />
       ) : (
@@ -1051,6 +1238,23 @@ function HomeTerminalSession({
             onBack={leave}
             onEnd={close}
             fontMenu={fontMenu}
+            compact={chrome.compactHeader}
+            onShowKeyboard={
+              showHeaderKeyboard
+                ? () => {
+                    setRequestedKeys(true);
+                    sendKey("keyboard");
+                  }
+                : undefined
+            }
+            onDismissKeyboard={
+              accessoryCollapsed
+                ? () => {
+                    setRequestedKeys(false);
+                    sendKey("keyboard");
+                  }
+                : undefined
+            }
           />
         </View>
       )}
@@ -1100,10 +1304,10 @@ function HomeTerminalSession({
               />
             ) : null}
           </View>
-          {interactive && ready && !showAccessory && !duoRail ? (
+          {showKeyboardRow ? (
             <View
               style={{
-                minHeight: 48,
+                minHeight: TERMINAL_KEYBOARD_ROW_HEIGHT,
                 flexDirection: "row",
                 justifyContent: "flex-end",
                 alignItems: "center",
@@ -1131,8 +1335,8 @@ function HomeTerminalSession({
             }}
             keyLabel={keyLabel}
             insets={{
-              left: insets.left,
-              right: railRight,
+              left: accessoryLeft,
+              right: accessoryRight,
               bottom: keyboardVisible ? 0 : insets.bottom,
             }}
             {...(duoRail
@@ -1154,15 +1358,15 @@ function HomeTerminalSession({
           onEnd={close}
           fontMenu={fontMenu}
           keyboard={
-            interactive && ready
+            interactive && ready && !masked
               ? {
-                  open: showAccessory,
-                  keysOnly: showAccessory && !keyboardVisible,
+                  open: wantsAccessory,
+                  keysOnly: wantsAccessory && !keyboardVisible,
                   onToggle: toggleKeys,
                 }
               : null
           }
-          keyboardHeight={interactive && keyboardVisible ? keyboardHeight : 0}
+          keyboardHeight={railKeyboard}
         />
       ) : null}
     </View>

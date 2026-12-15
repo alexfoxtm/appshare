@@ -200,7 +200,7 @@ import {
 import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
 import { MirrorOverflowMenu as MirrorOverflowMenuIos } from "./MirrorOverflowMenu.ios";
 import { deriveMirrorChrome } from "./mirrorChrome.ts";
-import type { MirrorRect } from "./mirrorLayout.ts";
+import { resolveDuoRail } from "../../lib/duoRail";
 
 const noop = () => {};
 
@@ -247,22 +247,29 @@ const fullInputMode = {
   disabled: false,
   onSelect: noop,
 };
+/** The shared resolution a full-height Mirror rail draws from. */
+const duoLayout = resolveDuoRail({
+  metrics: {
+    width: 900,
+    height: 1350,
+    safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+  },
+  targetSize: 44,
+  footerSize: 44,
+});
 
 // ---------------------------------------------------------------------------
 // 1. Rail item set and order per device grammar.
 // ---------------------------------------------------------------------------
 
 test("the rail keeps its exact item set and order per device grammar", async () => {
-  const duoRect: MirrorRect = { x: 844, y: 0, width: 56, height: 1350 };
-  const duoItems: MirrorRect = { x: 844, y: 72, width: 56, height: 1258 };
   const rows = [
     {
       grammar: "duo right rail",
       node: (
         <MirrorDuoRail
           {...railActions}
-          rect={duoRect}
-          items={duoItems}
+          layout={duoLayout}
           keyboard={fullKeyboard}
           inputMode={fullInputMode}
         />
@@ -474,8 +481,7 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     <>
       <MirrorDuoRail
         {...railActions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={duoLayout}
         keyboard={{ checked: false, disabled: true, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: true, onSelect: onInput }}
       />
@@ -531,8 +537,7 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
     <>
       <MirrorDuoRail
         {...railActions}
-        rect={{ x: 844, y: 0, width: 56, height: 1350 }}
-        items={{ x: 844, y: 72, width: 56, height: 1258 }}
+        layout={duoLayout}
         keyboard={{ checked: false, disabled: false, onToggle: onKeyboard }}
         inputMode={{ mode: "directTouch", disabled: false, onSelect: onInput }}
       />
@@ -697,24 +702,22 @@ test("MirrorDuoRail draws the flush rect it is given", async () => {
       rect: { x: 446, y: 0, width: 8, height: 1350 },
     },
     keyboardReservedHeight: 0,
+    footerSize: 44,
   });
   const view = await render(
-    <MirrorDuoRail
-      {...railActions}
-      rect={chrome.duoRail!}
-      items={chrome.duoRailItems!}
-      keyboard={fullKeyboard}
-    />,
+    <MirrorDuoRail {...railActions} layout={chrome.duoRailLayout!} keyboard={fullKeyboard} />,
   );
   try {
     const rail = view.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(JSON.parse(rail.getAttribute("data-style") ?? "{}")).toMatchObject({
       position: "absolute",
-      right: 0,
+      left: 844,
       top: 0,
       width: 56,
-      bottom: 0,
+      height: 1350,
       borderRadius: 0,
+      paddingTop: 31,
+      paddingBottom: 19,
     });
   } finally {
     await view.dispose();

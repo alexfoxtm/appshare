@@ -35,6 +35,24 @@ const environment = vi.hoisted(() => ({
   keyboardReserved: null as number | null,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  /** Stage-local native metrics; the observer publishes them when set. */
+  metrics: null as {
+    width: number;
+    height: number;
+    hasHinge?: boolean;
+    horizontalSizeClass: "compact" | "regular";
+    verticalBarEdge: "none" | "left" | "right";
+    safeArea: { top: number; bottom: number; left: number; right: number };
+    reservedRegions: readonly {
+      kind: "division" | "occlusion";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[];
+    bottomBarInset?: number;
+    rightBarInsets?: { top: number; bottom: number; left: number; right: number };
+  } | null,
   /** The system font scale the stage lays out at. */
   fontScale: 1,
   /** The form factor Platform reports: pad by default, phone for iPhone cases. */
@@ -489,7 +507,17 @@ vi.mock("../../lib/useHoverGesture", () => ({
   useHoverGesture: () => ({ hovered: false, hoverGesture: {} }),
 }));
 vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
-vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
+vi.mock("../../native/NativeLayoutObserver", async () => {
+  const { useLayoutEffect } = await import("react");
+  return {
+    NativeLayoutObserver: ({ onChange }: { onChange: (metrics: unknown) => void }) => {
+      useLayoutEffect(() => {
+        if (environment.metrics !== null) onChange(environment.metrics);
+      }, [onChange]);
+      return null;
+    },
+  };
+});
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string | { ios: string; android: string } }) => (
     <span data-symbol={typeof name === "string" ? name : name.ios} />
@@ -575,6 +603,8 @@ const offeredWindow: WindowOffer = {
 type PopoverEnvironment = {
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
+  /** The stage observer's local metrics, e.g. the native right bar's limits. */
+  metrics?: (typeof environment)["metrics"];
   /** Platform's form factor; pad unless a case is the iPhone grammar. */
   isPad?: boolean;
   posture?: (typeof environment)["posture"];
@@ -612,6 +642,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.fontScale = 1;
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.metrics = options.metrics ?? null;
   environment.isPad = options.isPad ?? true;
   environment.inputDeck = options.inputDeck ?? null;
   environment.posture = options.posture ?? null;
@@ -683,6 +714,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
+  native.setRouteKeyboard.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -2414,6 +2446,229 @@ it("short landscape with no IME room keeps one keyboard owner: dismissal reachab
   }
 });
 
+it("rechecks an open More after rotation: one IME request, then the page survives the resize", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      window: { width: 375, height: 667 },
+      insets: { top: 0, bottom: 21, left: 0, right: 0 },
+    });
+    await startSharedControl(ui);
+    await ui.press("More options");
+    await ui.press("Scaling");
+    const asked = native.setRouteKeyboard.mock.calls.length;
+    // Rotate with More open: the IME and its key strip leave only a sliver.
+    environment.window = { width: 667, height: 375 };
+    keyboard.height = 216;
+    await ui.rerender();
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+    // A hide still settling keeps the reservation: no second request.
+    keyboard.visible = false;
+    keyboard.height = 0;
+    environment.keyboardReserved = 216;
+    await ui.rerender();
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+    // Settled: the menu re-plans into the free area and keeps its page.
+    environment.keyboardReserved = null;
+    await ui.rerender();
+    expect(ui.menu()).not.toBeNull();
+    expect(ui.button("Back")).not.toBeNull();
+    // A pane that stays unusable after the hide closes the panel and returns
+    // focus to More instead of trapping the person in it.
+    environment.window = { width: 667, height: 180 };
+    await ui.rerender();
+    expect(ui.menu()).toBeNull();
+    await act(async () => frames.at(-1)!(0));
+    expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("recovers an open More on the 840x360 Galaxy pane instead of drawing a header alone", async () => {
+  // The reported posture: More open on the portrait pane, then rotate to a
+  // short landscape one while the 248 dp IME is up. The menu band is 32 dp -
+  // its header and no row - so the IME is asked to leave once.
+  keyboard.visible = true;
+  keyboard.height = 248;
+  try {
+    await using ui = await openPopover({ isPad: true, window: { width: 360, height: 840 } });
+    await startSharedControl(ui);
+    await ui.press("More options");
+    expect(ui.menu()).not.toBeNull();
+    const asked = native.setRouteKeyboard.mock.calls.length;
+    environment.window = { width: 840, height: 360 };
+    await ui.rerender();
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+    // The IME leaves: the menu re-plans with room for its rows and stays open.
+    keyboard.visible = false;
+    keyboard.height = 0;
+    await ui.rerender();
+    expect(ui.menu()).not.toBeNull();
+    expect(ui.button("Scaling")).not.toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("closes an unusable More when Android reports the IME hid but the panel stays", async () => {
+  // The reported failure: the hide resolves successfully, yet the 248 dp IME
+  // is still drawn on the rotated 840x360 pane. The recovery is bounded on the
+  // observed geometry, so the trapped page closes and focus returns to More.
+  vi.useFakeTimers();
+  keyboard.visible = true;
+  keyboard.height = 248;
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  try {
+    await using ui = await openPopover({ isPad: true, window: { width: 360, height: 840 } });
+    await startSharedControl(ui);
+    await ui.press("More options");
+    const asked = native.setRouteKeyboard.mock.calls.length;
+    environment.window = { width: 840, height: 360 };
+    await ui.rerender();
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+    // The panel never left and the height it reports jitters (248 -> 249):
+    // one deadline runs from the first cramped observation. A new geometry
+    // neither cancels it nor starts another.
+    await act(async () => vi.advanceTimersByTime(300));
+    keyboard.height = 249;
+    await ui.rerender();
+    expect(ui.menu()).not.toBeNull();
+    await act(async () => vi.advanceTimersByTime(199));
+    expect(ui.menu()).not.toBeNull();
+    await act(async () => vi.advanceTimersByTime(2));
+    expect(ui.menu()).toBeNull();
+    await act(async () => frames.at(-1)!(0));
+    expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps More usable when the cramped menu's IME hide is refused", async () => {
+  // 840x360 with the 248 dp IME up: the More band is 32 dp, less than its
+  // 48 dp header plus a row. The one hide request is refused, so the menu
+  // must not stay a header-only sliver with its failure line hidden behind it.
+  keyboard.visible = true;
+  keyboard.height = 248;
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  try {
+    await using ui = await openPopover({ isPad: true, window: { width: 360, height: 840 } });
+    await startSharedControl(ui);
+    await ui.press("More options");
+    expect(ui.menu()).not.toBeNull();
+    native.setRouteKeyboard.mockRejectedValueOnce({ code: "busy", message: "raw" });
+    const asked = native.setRouteKeyboard.mock.calls.length;
+    environment.window = { width: 840, height: 360 };
+    await ui.rerender();
+    // One ask, never a retry loop.
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+    // The refused hide cannot grow the menu: it closes, More survives, and
+    // the failure line is visible instead of yielding to the open panel.
+    expect(ui.menu()).toBeNull();
+    expect(ui.button("More options")).not.toBeNull();
+    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    expect(notice()).not.toBeNull();
+    expect(notice()!.textContent).toContain("The Mac is busy.");
+    expect(notice()!.style.opacity).toBe("1");
+    expect(notice()!.getAttribute("aria-hidden")).toBeNull();
+    await act(async () => frames.at(-1)!(0));
+    expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+    // Nothing keeps asking: another layout pass is silent.
+    await ui.rerender();
+    expect(native.setRouteKeyboard.mock.calls.length - asked).toBe(1);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("makes Split at fold move the live picture and the Display card, and hides it when inert", async () => {
+  // A horizontal crease with no reported angle: the switch decides the split.
+  const hinge = {
+    orientation: "horizontal" as const,
+    bent: null,
+    rect: { x: 0, y: 420, width: 840, height: 40 },
+  };
+  await using ui = await openPopover({
+    isPad: true,
+    window: { width: 840, height: 900 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    posture: hinge,
+  });
+  await startSharedControl(ui);
+  const pictureRect = (): MirrorRect => {
+    const style = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!.style;
+    return {
+      x: Number.parseFloat(style.left || "0"),
+      y: Number.parseFloat(style.top || "0"),
+      width: Number.parseFloat(style.width || "0"),
+      height: Number.parseFloat(style.height || "0"),
+    };
+  };
+  const cardHeight = () => Number.parseFloat(ui.card()!.style.maxHeight || "0");
+  const readCard = async () => {
+    await ui.press("Open display options");
+    const height = cardHeight();
+    await ui.dismissPicker();
+    return height;
+  };
+  // Split on by default: the picture stops above the crease and the card is
+  // planned in the one pane it can use.
+  const splitPicture = pictureRect();
+  expect(splitPicture.y + splitPicture.height).toBeLessThanOrEqual(hinge.rect.y);
+  const splitCard = await readCard();
+  await ui.press("More options");
+  if (isAndroid) {
+    // Android reports every crease bent, so the switch could never change a
+    // drawn rectangle: it is not offered at all.
+    expect(ui.button("Split at fold")).toBeNull();
+    return;
+  }
+  const row = ui.button("Split at fold")!;
+  expect(row).not.toBeNull();
+  expect(row.getAttribute("aria-checked")).toBe("true");
+  await ui.press("Split at fold");
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+  );
+  // Off: one picture spans the fold, and the card may plan across it too.
+  const mergedPicture = pictureRect();
+  expect(mergedPicture.height).toBeGreaterThan(splitPicture.height);
+  expect(mergedPicture.y + mergedPicture.height).toBeGreaterThan(hinge.rect.y + hinge.rect.height);
+  expect(await readCard()).not.toBe(splitCard);
+  // With the keyboard over the lower pane the split has no deck to control, so
+  // the switch is not offered: on and off would promise the same unusable pane.
+  keyboard.visible = true;
+  keyboard.height = 500;
+  try {
+    await ui.press("More options");
+    expect(ui.button("Split at fold")).toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
 it("moves every control between the Duo rail and the bar as the posture changes", async () => {
   await using ui = await openPopover({
     openDisplay: false,
@@ -2889,7 +3144,7 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
     // short for Disconnect, Display, Trackpad, Help, More and Keyboard.
     const rail = cramped.controls()!;
     expect(chromeRect(rail)).toEqual({ x: 617, y: 0, width: 56, height: 841 });
-    expect(rail.style.paddingBottom).toBe("607px");
+    expect(rail.style.paddingBottom).toBe("599px");
     expect(cramped.button("Gestures and help")).toBeNull();
     await cramped.press("More options");
     expect(cramped.container.textContent).toContain("Gestures & help");
@@ -3692,4 +3947,144 @@ it("cancels a superseded chooser focus frame instead of overwriting its id", asy
   expect(frames.pending.has(first[0]!)).toBe(false);
   await ui[Symbol.asyncDispose]();
   expect(frames.pending.size).toBe(0);
+});
+
+it("keeps the notice's band but yields paint, touch and accessibility to an open panel", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      isPad: false,
+      window: { width: 430, height: 932 },
+      insets: { top: 59, bottom: 34, left: 0, right: 0 },
+    });
+    await startSharedControl(ui);
+    await act(async () =>
+      ui.emit({ ...activeControl, screen: { ...activeControl.screen, controlKeyboard: true } }),
+    );
+    native.setRouteKeyboard.mockRejectedValueOnce({ code: "busy", message: "raw" });
+    await ui.press("Hide keyboard");
+    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    expect(notice()).not.toBeNull();
+    expect(notice()!.style.opacity).toBe("1");
+    // More owns the screen: the notice keeps its measured band but leaves.
+    await ui.press("More options");
+    expect(ui.menu()).not.toBeNull();
+    expect(notice()!.style.opacity).toBe("0");
+    expect(notice()!.getAttribute("aria-hidden")).toBe("true");
+    await ui.press("Close");
+    expect(ui.menu()).toBeNull();
+    expect(notice()!.style.opacity).toBe("1");
+    expect(notice()!.getAttribute("aria-hidden")).toBeNull();
+    // Help is the same owner.
+    await ui.press("Gestures and help");
+    expect(notice()!.style.opacity).toBe("0");
+    await ui.press("Close help");
+    expect(notice()!.style.opacity).toBe("1");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+/** An absolute-positioned anchored surface's rect, as the stage drew it. */
+const anchoredRect = (element: HTMLElement): MirrorRect => ({
+  x: Number.parseFloat(element.style.left || "0"),
+  y: Number.parseFloat(element.style.top || "0"),
+  width: Number.parseFloat(element.style.width || "0"),
+  height: Number.parseFloat(element.style.maxHeight || element.style.height || "0"),
+});
+
+// The Duo's right rail is the iOS grammar; Android always draws the Galaxy bar.
+const duoOnly = it.skipIf(isAndroid);
+
+duoOnly(
+  "951x669 with an 84 pt bar: More and Display cards stay clear of the rail lane and capsule",
+  async () => {
+    keyboard.visible = true;
+    keyboard.height = 300;
+    try {
+      await using ui = await openPopover({
+        window: { width: 951, height: 669 },
+        insets: { top: 0, bottom: 34, left: 0, right: 84 },
+        posture: {
+          orientation: "vertical",
+          bent: true,
+          rect: { x: 471, y: 0, width: 8, height: 669 },
+        },
+        metrics: {
+          width: 951,
+          height: 669,
+          hasHinge: true,
+          horizontalSizeClass: "compact",
+          verticalBarEdge: "right",
+          safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+          reservedRegions: [],
+          // The tall capsule vector: the bar limit is the capsule's bottom.
+          rightBarInsets: { top: 214, bottom: 34, left: 0, right: 0 },
+        },
+      });
+      await startSharedControl(ui);
+      const rail = chromeRect(ui.controls()!);
+      // The active rail is the flush right band: these checks are against it.
+      expect(rail.x).toBe(951 - 84);
+      expect(rail.width).toBe(84);
+      // The system capsule lives in the right band: the rail's own column.
+      const capsule = { x: 951 - 84, y: 0, width: 84, height: 214 };
+      const keyboardRect = { x: 0, y: 669 - 300, width: 951, height: 300 };
+      const check = (name: string, rect: MirrorRect) => {
+        expect(overlaps(rect, rail), `${name} over the rail`).toBe(false);
+        expect(overlaps(rect, capsule), `${name} over the capsule`).toBe(false);
+        expect(overlaps(rect, keyboardRect), `${name} under the IME`).toBe(false);
+      };
+      await ui.press("Open display options");
+      check("Display card", anchoredRect(ui.card()!));
+      await ui.dismissPicker();
+      await ui.press("More options");
+      check("More menu", anchoredRect(ui.menu()!));
+    } finally {
+      keyboard.visible = false;
+      keyboard.height = 0;
+    }
+  },
+);
+
+duoOnly("951x669 with an 84 pt bar: the Display card stays clear of a relocated rail", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    // An explicit obstruction: the observer reports a full-height occlusion
+    // over the 84 pt band, so the rail really gives the band up and sits in one
+    // 56 pt column left of it. The card is anchored to that rail and must
+    // follow it left, never stay under the band's safe-area edge.
+    await using ui = await openPopover({
+      window: { width: 951, height: 669 },
+      insets: { top: 0, bottom: 34, left: 0, right: 84 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 471, y: 0, width: 8, height: 669 },
+      },
+      metrics: {
+        width: 951,
+        height: 669,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
+      },
+    });
+    await startSharedControl(ui);
+    const rail = chromeRect(ui.controls()!);
+    // The obstructed band is not the rail: one 56 pt column ends at its edge.
+    expect(rail.x).toBe(811);
+    expect(rail.x + rail.width).toBe(867);
+    await ui.press("Open display options");
+    const card = anchoredRect(ui.card()!);
+    expect(card.x + card.width, "Display card over the rail").toBeLessThanOrEqual(rail.x);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });

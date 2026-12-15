@@ -453,6 +453,19 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
   };
 }
 
+/**
+ * Whether the "Split at fold" switch controls anything drawn. It is only
+ * offered for a horizontal crease with no angle, and only while the split
+ * actually leaves a deck: when the keyboard covers the lower pane, on and off
+ * draw the same picture and the switch would change invisible bounds only.
+ */
+export function splitAtFoldRenders(input: Omit<MirrorLayoutInput, "splitAtFold">): boolean {
+  const { hinge } = input;
+  if (hinge === null || hinge.orientation !== "horizontal" || hinge.bent !== null) return false;
+  const split = deriveMirrorLayout({ ...input, splitAtFold: true });
+  return split.deck !== null && split.deck.state !== "covered";
+}
+
 /** Edge inset of the compact rail inside the safe area. */
 const RAIL_EDGE = 8;
 /** Gap between the rail and the picture band, hinge or deck. */
@@ -465,6 +478,24 @@ export type MirrorPanelPadding = {
   readonly bottom: number;
   readonly left: number;
 };
+
+/**
+ * The slot an inactive page draws in. The chrome plans the picture around
+ * the Duo rail whether or not it shows; with no rail there is nothing to
+ * keep clear, so the page takes the local safe content instead of leaving
+ * the rail's column empty. A drawn rail keeps the planned slot exactly.
+ */
+export function deriveInactivePanelSlot(input: {
+  readonly slot: MirrorRect;
+  readonly window: { readonly width: number };
+  readonly safeRight: number;
+  /** The Duo rail when it draws; null when no rail is on screen. */
+  readonly rail: MirrorRect | null;
+}): MirrorRect {
+  if (input.rail !== null) return input.slot;
+  const right = Math.max(0, input.window.width - clampNonNegative(input.safeRight));
+  return { ...input.slot, width: Math.max(0, right - input.slot.x) };
+}
 
 /**
  * The inactive panel draws inside the picture slot, which already excludes
@@ -575,10 +606,12 @@ export function derivePopoverSlot(input: {
   };
   readonly rail: MirrorRect;
   /**
-   * The layout's own popover area (a book posture's side of the crease): the
-   * card may never cross the hinge just because the safe area spans it.
+   * The layout's own popover area (a book posture's side of the crease), or
+   * several candidate areas in preference order (a Duo's clear panes around a
+   * fold): the card may never cross the hinge just because the safe area
+   * spans it, and the first area that can draw it wins.
    */
-  readonly bounds?: MirrorRect;
+  readonly bounds?: MirrorRect | readonly MirrorRect[];
   /** The trackpad deck once it exists: never covered by the card either. */
   readonly inputDeck?: MirrorRect | null;
   /** The software keyboard's settled height: the card ends above it. */
@@ -604,7 +637,13 @@ export function derivePopoverSlot(input: {
     width: safeRight - safeLeft,
     height: safeBottom - safeTop,
   };
-  const requested = input.bounds ?? safeRect;
+  const requestedAreas: readonly MirrorRect[] =
+    input.bounds === undefined
+      ? [safeRect]
+      : Array.isArray(input.bounds)
+        ? (input.bounds as readonly MirrorRect[])
+        : [input.bounds as MirrorRect];
+  const [requested = safeRect, ...remainingAreas] = requestedAreas;
   const left = Math.max(requested.x, safeRect.x);
   const top = Math.max(requested.y, safeRect.y);
   const right = Math.min(requested.x + requested.width, safeRect.x + safeRect.width);
@@ -701,5 +740,190 @@ export function derivePopoverSlot(input: {
     sheet.width >= MIRROR_POPOVER_MIN.width &&
     sheet.height >= MIRROR_POPOVER_MIN.height
     ? { kind: "sheet", rect: sheet }
-    : null;
+    : remainingAreas.length > 0
+      ? derivePopoverSlot({ ...input, bounds: remainingAreas })
+      : null;
+}
+
+/**
+ * Ordered bounds for the Display/Window card on the Duo's vertical rail: the
+ * trigger's pane first, then the other clear pane of a horizontal fold, never
+ * under the rail. Without a horizontal fold the layout's area is the only one.
+ */
+export function deriveRailPickerBounds(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly hinge: MirrorHinge | null;
+  readonly keyboardHeight: number;
+  /** The drawn trigger: the pane holding it is tried first. */
+  readonly trigger: MirrorRect;
+  /** The edge rail panel: its near edge is the content boundary. */
+  readonly rail: MirrorRect;
+  /** The layout's own popover area, kept when there is no horizontal fold. */
+  readonly fallback: MirrorRect;
+}): readonly MirrorRect[] {
+  const { hinge, window: size, safeArea: safe } = input;
+  if (hinge === null || hinge.orientation !== "horizontal") {
+    // The rail is the rightmost control in every posture. A rail that could
+    // not claim the system band sits left of it, so the card's pane ends at
+    // the rail too: never under its 48 pt lane.
+    const fallback = input.fallback;
+    const right = Math.max(fallback.x, Math.min(fallback.x + fallback.width, input.rail.x));
+    return [{ ...fallback, width: right - fallback.x }];
+  }
+  const w = clampNonNegative(size.width);
+  const h = clampNonNegative(size.height);
+  const left = clampNonNegative(safe.left);
+  // The rail is the rightmost control: its near edge ends the clear content.
+  const right = Math.max(
+    left,
+    Math.min(clampNonNegative(w - safe.right), clampNonNegative(input.rail.x)),
+  );
+  const width = clampNonNegative(right - left);
+  const top = clampNonNegative(safe.top);
+  // The keyboard covers the bottom inset while it is up, never both.
+  const bottom = Math.min(
+    h - clampNonNegative(safe.bottom),
+    h - clampNonNegative(input.keyboardHeight),
+  );
+  const creaseTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
+  const creaseBottom = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
+  const upper: MirrorRect = {
+    x: left,
+    y: top,
+    width,
+    height: clampNonNegative(creaseTop - top),
+  };
+  const lowerY = Math.max(top, creaseBottom);
+  const lower: MirrorRect = {
+    x: left,
+    y: lowerY,
+    width,
+    height: clampNonNegative(bottom - lowerY),
+  };
+  const triggerCentre = input.trigger.y + input.trigger.height / 2;
+  const creaseCentre = hinge.rect.y + hinge.rect.height / 2;
+  return triggerCentre <= creaseCentre ? [upper, lower] : [lower, upper];
+}
+
+/** MirrorMenuPanel: 8 pt casing + a 48 pt header + one complete 48 pt row. */
+export const MIRROR_MENU_MIN_HEIGHT = 48 + 48 + 8;
+
+export type MirrorMenuPlacement = {
+  readonly rect: MirrorRect;
+  /**
+   * The free area beside the rail cannot show a header and one row: the stage
+   * asks the IME to leave once instead of drawing a sliver.
+   */
+  readonly cramped: boolean;
+};
+
+/**
+ * The usable pane around an anchor: the safe area minus a crease and its
+ * clearance. A menu is read and operated on one surface, so it takes the pane
+ * that holds its trigger, never the far side of a tabletop or book fold.
+ */
+export function deriveAnchorPane(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly anchor: MirrorRect;
+  readonly hinge: MirrorHinge | null;
+}): MirrorRect {
+  const { window: size, safeArea: safe, anchor, hinge } = input;
+  const safeRect: MirrorRect = {
+    x: safe.left,
+    y: safe.top,
+    width: Math.max(0, size.width - safe.left - safe.right),
+    height: Math.max(0, size.height - safe.top - safe.bottom),
+  };
+  if (hinge === null) return safeRect;
+  const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
+  const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
+  const creaseTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
+  const creaseBottom = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
+  const safeRight = safeRect.x + safeRect.width;
+  const safeBottom = safeRect.y + safeRect.height;
+  if (hinge.orientation === "vertical" && creaseLeft < safeRight && safeRect.x < creaseRight) {
+    const centre = anchor.x + anchor.width / 2;
+    if (centre >= (creaseLeft + creaseRight) / 2) {
+      const x = Math.max(safeRect.x, creaseRight);
+      return { ...safeRect, x, width: Math.max(0, safeRight - x) };
+    }
+    return { ...safeRect, width: Math.max(0, creaseLeft - safeRect.x) };
+  }
+  if (hinge.orientation === "horizontal" && creaseTop < safeBottom && safeRect.y < creaseBottom) {
+    const centre = anchor.y + anchor.height / 2;
+    if (centre >= (creaseTop + creaseBottom) / 2) {
+      const y = Math.max(safeRect.y, creaseBottom);
+      return { ...safeRect, y, height: Math.max(0, safeBottom - y) };
+    }
+    return { ...safeRect, height: Math.max(0, creaseTop - safeRect.y) };
+  }
+  return safeRect;
+}
+
+/**
+ * The anchored More menu: an inward card ending before the rail, inside the
+ * free area above the IME. It uses the room below the trigger, else above,
+ * else fills; its height never reaches into the keyboard.
+ */
+export function deriveMirrorMenuRect(input: {
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  /** The trigger the menu belongs to. */
+  readonly anchor: MirrorRect;
+  /** Left edge of the rail surface: the menu stays inward of it. */
+  readonly railX: number;
+  /** The IME and accessory-safe bottom already resolved by the chrome. */
+  readonly bottom: number;
+  /** The trigger's safe pane: the card never crosses a fold or deck edge. */
+  readonly bounds?: MirrorRect;
+  readonly gap?: number;
+  readonly maxWidth?: number;
+  readonly maxHeight?: number;
+}): MirrorMenuPlacement {
+  const gap = Math.max(0, input.gap ?? 8);
+  const maxWidth = Math.max(0, input.maxWidth ?? 280);
+  const maxHeight = Math.max(0, input.maxHeight ?? 440);
+  const bounds = input.bounds;
+  const top = Math.max(input.safeArea.top, bounds?.y ?? input.safeArea.top) + gap;
+  const bottom = Math.max(
+    top,
+    Math.min(input.bottom, bounds !== undefined ? bounds.y + bounds.height : input.bottom),
+  );
+  // The card keeps the 12 pt safe margin on its inward edge, then the rail gap.
+  const leftLimit = Math.max(input.safeArea.left, bounds?.x ?? input.safeArea.left) + 12;
+  const rightLimit = Math.min(
+    input.railX,
+    bounds !== undefined ? bounds.x + bounds.width : input.railX,
+  );
+  const width = Math.min(maxWidth, Math.max(0, rightLimit - gap - leftLimit));
+  const x = rightLimit - gap - width;
+  const area = Math.max(0, bottom - top);
+  const below = input.anchor.y + input.anchor.height + gap;
+  const roomBelow = Math.max(0, bottom - below);
+  const roomAbove = Math.max(0, input.anchor.y - gap - top);
+  const useBelow = roomBelow >= MIRROR_MENU_MIN_HEIGHT;
+  const useAbove = !useBelow && roomAbove >= MIRROR_MENU_MIN_HEIGHT;
+  const height = Math.min(maxHeight, useBelow ? roomBelow : useAbove ? roomAbove : area);
+  const preferredY = useBelow ? below : useAbove ? input.anchor.y - gap - height : input.anchor.y;
+  const y = Math.max(top, Math.min(preferredY, bottom - height));
+  return {
+    rect: { x, y, width, height },
+    cramped: area < MIRROR_MENU_MIN_HEIGHT,
+  };
 }
