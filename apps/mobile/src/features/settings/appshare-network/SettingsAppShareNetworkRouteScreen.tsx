@@ -192,6 +192,23 @@ function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
   );
 }
 
+/**
+ * The path as shown once its sample outlives the freshness window: the sample
+ * and the LAN addresses are no longer evidence, so the record reads as stale
+ * while keeping the route facts native reported.
+ */
+function expiredPath(path: AppSharePathStatus): AppSharePathStatus {
+  return {
+    ...path,
+    localAddress: null,
+    peerAddress: null,
+    stale: true,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  };
+}
+
 export function SettingsAppShareNetworkRouteScreen({
   navigation,
 }: {
@@ -202,6 +219,16 @@ export function SettingsAppShareNetworkRouteScreen({
   const navigationClearance = useNavigationContentClearance();
   const management = useAppShareNetworkManagement();
   const [read, setRead] = useState<AppShareStatusRead | null>(null);
+  /** When [read] was received from native; a reported sample ages from here. */
+  const readReceivedAt = useRef(0);
+  /** The shown sample outlived its freshness window while the screen idled. */
+  const [pathExpired, setPathExpired] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const applyRead = useCallback((next: AppShareStatusRead) => {
+    readReceivedAt.current = Date.now();
+    setPathExpired(false);
+    setRead(next);
+  }, []);
   const [signingOut, setSigningOut] = useState(false);
   /** A logout ticket kept until exact terminal evidence or explicit recovery. */
   const [pendingSignOut, setPendingSignOut] = useState<{
@@ -272,10 +299,13 @@ export function SettingsAppShareNetworkRouteScreen({
     if (canAnnounce.current?.()) AccessibilityInfo.announceForAccessibility(notice);
   }, [notice]);
 
-  const applyStatus = useCallback((status: AppShareAccountStatus) => {
-    readGeneration.current += 1;
-    setRead({ kind: "status", status });
-  }, []);
+  const applyStatus = useCallback(
+    (status: AppShareAccountStatus) => {
+      readGeneration.current += 1;
+      applyRead({ kind: "status", status });
+    },
+    [applyRead],
+  );
 
   /** Retires the pending wait. A late native reply is discarded by owner. */
   const cancelSignIn = useCallback((expected?: AppShareSignInAttempt) => {
@@ -344,11 +374,11 @@ export function SettingsAppShareNetworkRouteScreen({
     ) {
       return;
     }
-    setRead(next);
+    applyRead(next);
     // A retained ticket must reconcile on focus too, not only on Check status.
     const pending = pendingSignOutRef.current;
     if (pending) settleSignOut(recoverPendingSignOut(pending.generation, next));
-  }, [management, settleSignOut]);
+  }, [applyRead, management, settleSignOut]);
 
   // Opening the browser may leave the navigation screen focused throughout.
   // A network change (Wi-Fi to cellular, path re-resolution) does not blur
@@ -356,6 +386,7 @@ export function SettingsAppShareNetworkRouteScreen({
   // handler performs a fresh readStatus, never applying a cached value.
   useFocusEffect(
     useCallback(() => {
+      setFocused(true);
       void refresh();
       const unsubscribeStatus = management.subscribeStatus?.(() => {
         void refresh();
@@ -368,6 +399,7 @@ export function SettingsAppShareNetworkRouteScreen({
         }
       });
       return () => {
+        setFocused(false);
         subscription.remove();
         unsubscribeStatus?.();
         readGeneration.current += 1;
@@ -375,6 +407,20 @@ export function SettingsAppShareNetworkRouteScreen({
       };
     }, [refresh, cancelSignIn, management]),
   );
+
+  // A sample ages in real time, but the screen only learns its age when native
+  // answers. While focused, flip an expired sample to stale at the freshness
+  // window instead of showing the age captured at the last read indefinitely.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timer is the only way an idle screen learns the sample expired
+  useEffect(() => {
+    if (!focused || pathExpired) return;
+    const sampleAgeMs = read?.kind === "status" ? read.status.path.sampleAgeMs : null;
+    if (sampleAgeMs === null || sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS) return;
+    const remainingMs =
+      APP_SHARE_SAMPLE_FRESH_MS - sampleAgeMs - (Date.now() - readReceivedAt.current);
+    const timer = setTimeout(() => setPathExpired(true), Math.max(0, remainingMs));
+    return () => clearTimeout(timer);
+  }, [focused, pathExpired, read]);
 
   const signOut = useCallback(async () => {
     if (
@@ -400,14 +446,14 @@ export function SettingsAppShareNetworkRouteScreen({
     switch (result.kind) {
       case "unavailable":
         readGeneration.current += 1;
-        setRead({ kind: "unavailable" });
+        applyRead({ kind: "unavailable" });
         updatePendingSignOut(null);
         break;
       case "failed":
         if (result.status) applyStatus(result.status);
         else {
           readGeneration.current += 1;
-          setRead({ kind: "failed", code: result.code });
+          applyRead({ kind: "failed", code: result.code });
         }
         updatePendingSignOut(null);
         break;
@@ -423,7 +469,7 @@ export function SettingsAppShareNetworkRouteScreen({
         break;
     }
     setNotice(signOutNotice(gt, result));
-  }, [applyStatus, gt, management, updatePendingSignOut]);
+  }, [applyRead, applyStatus, gt, management, updatePendingSignOut]);
 
   const checkStatus = useCallback(async () => {
     const pending = pendingSignOutRef.current;
@@ -431,9 +477,9 @@ export function SettingsAppShareNetworkRouteScreen({
     const generation = ++readGeneration.current;
     const next = await management.readStatus();
     if (!mounted.current || generation !== readGeneration.current) return;
-    setRead(next);
+    applyRead(next);
     settleSignOut(recoverPendingSignOut(pending.generation, next));
-  }, [management, settleSignOut]);
+  }, [applyRead, management, settleSignOut]);
 
   /**
    * One explicit sign-in attempt. Native owns the login URL and the browser
@@ -474,7 +520,7 @@ export function SettingsAppShareNetworkRouteScreen({
         generation !== readGeneration.current
       )
         return;
-      setRead(next);
+      applyRead(next);
     }
 
     switch (result.kind) {
@@ -497,10 +543,10 @@ export function SettingsAppShareNetworkRouteScreen({
         break;
       case "unavailable":
         readGeneration.current += 1;
-        setRead({ kind: "unavailable" });
+        applyRead({ kind: "unavailable" });
         break;
     }
-  }, [gt, management, navigation, setNotice]);
+  }, [applyRead, gt, management, navigation, setNotice]);
 
   const stopNetwork = useCallback(async () => {
     const stop = management.stop;
@@ -530,7 +576,7 @@ export function SettingsAppShareNetworkRouteScreen({
         if (result.status) applyStatus(result.status);
         else {
           readGeneration.current += 1;
-          setRead({ kind: "unavailable" });
+          applyRead({ kind: "unavailable" });
         }
         setNotice(gt`AppShare Network is stopped.`);
         break;
@@ -540,12 +586,14 @@ export function SettingsAppShareNetworkRouteScreen({
         break;
       case "unavailable":
         readGeneration.current += 1;
-        setRead({ kind: "unavailable" });
+        applyRead({ kind: "unavailable" });
         break;
     }
-  }, [applyStatus, gt, management, navigation, setNotice]);
+  }, [applyRead, applyStatus, gt, management, navigation, setNotice]);
 
   const status = read?.kind === "status" ? read.status : null;
+  // An expired observation is shown as stale: no sample, no LAN addresses.
+  const path = status ? (pathExpired ? expiredPath(status.path) : status.path) : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
   // Identity only: the formatter reads no path or interface fact, so the
   // same login renders identically on Wi-Fi and on cellular.
@@ -705,8 +753,8 @@ export function SettingsAppShareNetworkRouteScreen({
                 />
               </SettingsSection>
             )}
-            {status ? <ConnectionPathSection path={status.path} /> : null}
-            {status ? <ConnectionQualitySection path={status.path} /> : null}
+            {path ? <ConnectionPathSection path={path} /> : null}
+            {path ? <ConnectionQualitySection path={path} /> : null}
             {primaryAction ? (
               <Button
                 label={
