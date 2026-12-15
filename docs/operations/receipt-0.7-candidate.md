@@ -62,3 +62,8 @@ those are separate product surfaces.
   actually installed on the devices.
 - The signed Android 335 APK (`f023dc9c…`) is built from source `3345b8b8`, i.e. before
   rounds 2-5, so it does not include the round 2-5 fixes. Installing it is a device step.
+
+## Review records
+
+- Astra 6.3 review, reviewer model `codex gpt-6.3-astra`: **PASS** for `t3/pairing-design`
+  @ `f67685e4` (one vacuous-test note, handled by the lane owner).
