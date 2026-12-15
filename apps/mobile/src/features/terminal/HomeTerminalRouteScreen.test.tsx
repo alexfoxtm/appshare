@@ -157,10 +157,32 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 
-vi.mock("react-native-keyboard-controller", () => ({
-  useKeyboardState: (selector: (state: { isVisible: boolean; height: number }) => unknown) =>
-    selector({ isVisible: false, height: 0 }),
-}));
+// The IME as the keyboard controller reports it; `set` notifies subscribers.
+const ime = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = { isVisible: false, height: 0 };
+  return {
+    state,
+    listeners,
+    set(next: { isVisible: boolean; height: number }) {
+      Object.assign(state, next);
+      for (const listener of listeners) listener();
+    },
+  };
+});
+vi.mock("react-native-keyboard-controller", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useKeyboardState: (selector: (state: { isVisible: boolean; height: number }) => unknown) =>
+      useSyncExternalStore(
+        (listener) => {
+          ime.listeners.add(listener);
+          return () => ime.listeners.delete(listener);
+        },
+        () => selector(ime.state),
+      ),
+  };
+});
 
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -177,7 +199,12 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/useToolbarLayout", () => ({
   useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0, height: 44 }),
 }));
-vi.mock("../../components/ui/Menu", () => ({ Menu: () => null }));
+const fontMenu = vi.hoisted(() => ({ withItems: false }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: { accessibilityLabel?: string }) => (
+    <button aria-label={props.accessibilityLabel} data-menu="true" />
+  ),
+}));
 vi.mock("../../components/ui/menuActionItems", () => ({
   findAppBarMenuItem: () => undefined,
   menuActionsFromAppBarItems: () => [],
@@ -191,13 +218,16 @@ vi.mock("../../components/ui/IconButton", () => ({
   ),
 }));
 
+// The react project compiles Platform.OS per test platform.
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
 const duo = vi.hoisted(() => ({ on: false }));
 vi.mock("../../components/ui/DuoEdgeRail", async () => {
   const { createElement } = await import("react");
   return {
     DUO_EDGE_RAIL_WIDTH: 56,
     useDuoEdgeRail: () => duo.on,
-    DuoEdgeRailDivider: () => null,
+    DuoEdgeRailDivider: () => createElement("hr", { "data-divider": "true" }),
     DuoEdgeRail: (props: { children?: unknown; bottom?: unknown; testID?: string }) =>
       createElement(
         "div",
@@ -235,7 +265,16 @@ vi.mock("./NativeTerminalSurface", async () => {
 vi.mock("./TerminalAccessory", () => ({
   TerminalAccessory: () => null,
   TERMINAL_ACCESSORY_HEIGHT: 44,
-  useTerminalFontMenu: () => ({}),
+  useTerminalFontMenu: () =>
+    fontMenu.withItems
+      ? {
+          title: "Text size",
+          items: [
+            { id: "font-decrease", title: "Smaller text", onPress: () => {} },
+            { id: "font-increase", title: "Larger text", onPress: () => {} },
+          ],
+        }
+      : {},
 }));
 
 vi.mock("./terminalTheme", () => ({
@@ -849,6 +888,61 @@ it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar",
     expect(mocks.cancel).toHaveBeenCalledTimes(1);
     expect(mocks.goBack).toHaveBeenCalledTimes(1);
   } finally {
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
+it("orders the Duo rail exactly, with the text size control between Back and End", async () => {
+  reset();
+  duo.on = true;
+  fontMenu.withItems = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
+    const order = [...rail.querySelectorAll("button, hr")].map((element) =>
+      element.tagName === "HR" ? "divider" : element.getAttribute("aria-label"),
+    );
+    // iOS: one native Terminal options menu; Android: the two size buttons.
+    expect(order).toEqual(
+      isAndroid
+        ? ["Back", "divider", "Smaller text", "Larger text", "End terminal", "Show keyboard"]
+        : ["Back", "divider", "Terminal options", "End terminal", "Show keyboard"],
+    );
+    if (!isAndroid) {
+      expect(rail.querySelector('[aria-label="Terminal options"]')!.getAttribute("data-menu")).toBe(
+        "true",
+      );
+    }
+  } finally {
+    await screen.dispose();
+    duo.on = false;
+    fontMenu.withItems = false;
+  }
+});
+
+it("names the Duo rail's Keyboard control for what it does in each keyboard state", async () => {
+  reset();
+  duo.on = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const keyboardLabel = () =>
+      screen.container
+        .querySelector('[data-testid="terminal-duo-rail"] [data-testid="rail-bottom"] button')!
+        .getAttribute("aria-label");
+    expect(keyboardLabel()).toBe("Show keyboard");
+    // Asked for keys with no IME (a hardware keyboard): the key row alone is up.
+    await screen.press("Show keyboard");
+    expect(keyboardLabel()).toBe("Close keys");
+    // The IME comes up: the control hides the keyboard.
+    await act(async () => ime.set({ isVisible: true, height: 300 }));
+    expect(keyboardLabel()).toBe("Hide keyboard");
+  } finally {
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
     await screen.dispose();
     duo.on = false;
   }

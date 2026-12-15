@@ -342,7 +342,8 @@ function TerminalDuoRail(props: {
   onBack: () => void;
   onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
-  keyboard: { open: boolean; onToggle: () => void } | null;
+  /** `keysOnly`: the key row is up without the IME, so the control closes the row. */
+  keyboard: { open: boolean; keysOnly: boolean; onToggle: () => void } | null;
   keyboardHeight: number;
 }) {
   const gt = useGT();
@@ -353,11 +354,19 @@ function TerminalDuoRail(props: {
       bottom={
         props.keyboard ? (
           <TerminalBarButton
-            label={props.keyboard.open ? gt`Hide keyboard` : gt`Show keyboard`}
+            label={
+              props.keyboard.keysOnly
+                ? gt`Close keys`
+                : props.keyboard.open
+                  ? gt`Hide keyboard`
+                  : gt`Show keyboard`
+            }
             icon={
-              props.keyboard.open
-                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-                : "keyboard"
+              props.keyboard.keysOnly
+                ? "xmark"
+                : props.keyboard.open
+                  ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                  : "keyboard"
             }
             onPress={props.keyboard.onToggle}
           />
@@ -1020,7 +1029,15 @@ function HomeTerminalSession({
           onBack={leave}
           onEnd={close}
           fontMenu={fontMenu}
-          keyboard={interactive && ready ? { open: showAccessory, onToggle: toggleKeys } : null}
+          keyboard={
+            interactive && ready
+              ? {
+                  open: showAccessory,
+                  keysOnly: showAccessory && !keyboardVisible,
+                  onToggle: toggleKeys,
+                }
+              : null
+          }
           keyboardHeight={interactive && keyboardVisible ? keyboardHeight : 0}
         />
       ) : null}
