@@ -1136,6 +1136,47 @@ it("restores focus to the More trigger after a Display card opened from its menu
   expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
 });
 
+it("returns Help focus to More when the layout folds the ? away while the sheet is open", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  await ui.press("Gestures and help");
+  expect(ui.button("Close help")).not.toBeNull();
+  // A rotation narrows the bar: `?` folds into More and unmounts under the sheet.
+  environment.window = { width: 320, height: 844 };
+  await ui.rerender();
+  expect(ui.button("Gestures and help")).toBeNull();
+  await ui.press("Close help");
+  expect(frames).toHaveLength(1);
+  await act(async () => frames[0]!(0));
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+});
+
+it("keeps More as Help's focus target when the ? reappears while the sheet is open", async () => {
+  await using ui = await openPopover({ openDisplay: false, window: { width: 320, height: 844 } });
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  await ui.press("More options");
+  await ui.press("Gestures & help");
+  expect(ui.button("Close help")).not.toBeNull();
+  // A rotation widens the bar: `?` is drawn again, but More was the trigger.
+  environment.window = { width: 390, height: 844 };
+  await ui.rerender();
+  expect(ui.button("Gestures and help")).not.toBeNull();
+  await ui.press("Close help");
+  expect(frames).toHaveLength(1);
+  await act(async () => frames[0]!(0));
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
+});
+
 const screens = {
   ...available,
   screen: {

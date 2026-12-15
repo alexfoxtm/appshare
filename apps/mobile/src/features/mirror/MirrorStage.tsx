@@ -286,8 +286,10 @@ export function MirrorStage(props: {
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
-  /** The More trigger; a Display card opened from its menu belongs to it. */
+  /** The More trigger; a Display card or the folded Help row belongs to it. */
   const overflowRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** The trigger that opened the help sheet; dismissal returns focus there. */
+  const helpOriginRef = useRef<"help" | "overflow">("help");
   /** The control that opened the current card: focus returns to this ref. */
   const openingOriginRef = useRef<RefObject<ElementRef<typeof Pressable> | null>>(displayRef);
   /** The current popover opening; identity fences every older callback. */
@@ -1054,18 +1056,17 @@ export function MirrorStage(props: {
 
   /**
    * The help sheet's one dismissal: Close, the escape gesture, the scrim and
-   * Back. Focus returns to the `?` after the sheet is gone; opened from the
-   * overflow row there is no trigger left to return to.
+   * Back. Focus returns to the trigger that opened it: `?`, or More when the
+   * bar folded Help into its menu. A layout change while the sheet is open can
+   * unmount that trigger, so the other one is the fallback.
    */
   const closeHelp = useCallback(() => {
+    const origin = helpOriginRef.current;
     setHelpOpen(false);
     requestAnimationFrame(() => {
-      let tag: number | null = null;
-      try {
-        tag = findNodeHandle(helpRef.current) ?? null;
-      } catch {
-        tag = null;
-      }
+      const primary = origin === "overflow" ? overflowRef : helpRef;
+      const fallback = origin === "overflow" ? helpRef : overflowRef;
+      const tag = controlTag(primary) ?? controlTag(fallback);
       if (tag === null) return;
       try {
         AccessibilityInfo.setAccessibilityFocus(tag);
@@ -1074,6 +1075,12 @@ export function MirrorStage(props: {
       }
     });
   }, []);
+
+  /** Open help from the trigger it belongs to; dismissal returns focus there. */
+  const openHelp = (origin: "help" | "overflow") => {
+    helpOriginRef.current = origin;
+    setHelpOpen(true);
+  };
 
   // Android hardware Back pops one overflow submenu level before closing the
   // anchored surface, and closes the help sheet first. A listener left from a
@@ -1311,7 +1318,7 @@ export function MirrorStage(props: {
               displayOpen={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
-              onHelp={() => setHelpOpen(true)}
+              onHelp={() => openHelp("help")}
               onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
@@ -1331,7 +1338,7 @@ export function MirrorStage(props: {
               displayOpen={popoverOpen}
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
-              onHelp={() => setHelpOpen(true)}
+              onHelp={() => openHelp("help")}
               onOverflow={openOverflow}
               helpVisible={helpButtonVisible}
               helpOpen={helpOpen}
@@ -1462,7 +1469,7 @@ export function MirrorStage(props: {
                   ? { value: splitAtFold, onChange: setSplitAtFold }
                   : null
               }
-              help={helpButtonVisible ? null : () => setHelpOpen(true)}
+              help={helpButtonVisible ? null : () => openHelp("overflow")}
             />
           </>
         ) : null}
