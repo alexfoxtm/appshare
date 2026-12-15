@@ -189,6 +189,38 @@ class MirrorHevcDecoderTest {
   }
 
   @Test
+  fun oversizedKeyframeIsAdmittedAndDeltasStayBounded() {
+    // The framing layer admits a whole 32 MiB access unit. A recovery keyframe
+    // that size must reach the codec even though the delta budget is smaller,
+    // or repeated recovery frames can never restore synchronization.
+    val queue = FeedQueue(capacity = 3, byteBudget = 10, keyframeBudget = MirrorHevc.MAX_FRAME_PAYLOAD)
+    val oversized = AccessUnit(ByteArray(MirrorHevc.MAX_FRAME_PAYLOAD), true, 1)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(oversized))
+    val keyframe = queue.take(0) as FeedQueue.Take.Frame
+    assertTrue(keyframe.unit.keyframe)
+    assertFalse(queue.needKeyframe)
+    assertEquals(0, queue.queuedBytes)
+
+    // The delta queue keeps its own bound, including behind an admitted
+    // oversized keyframe: the keyframe does not consume the delta budget.
+    val bounded = FeedQueue(capacity = 4, byteBudget = 10, keyframeBudget = MirrorHevc.MAX_FRAME_PAYLOAD)
+    assertEquals(FeedQueue.Offer.QUEUED, bounded.offer(AccessUnit(ByteArray(16), true, 2)))
+    assertEquals(FeedQueue.Offer.QUEUED, bounded.offer(AccessUnit(ByteArray(6), false, 3)))
+    assertEquals(FeedQueue.Offer.QUEUED, bounded.offer(AccessUnit(ByteArray(4), false, 4)))
+    assertEquals(FeedQueue.Offer.OVERFLOW, bounded.offer(AccessUnit(ByteArray(1), false, 5)))
+    assertTrue(bounded.needKeyframe)
+  }
+
+  @Test
+  fun codecInputSizingHoldsEveryFramedAccessUnit() {
+    // A keyframe may be as large as the framing cap whatever the picture size,
+    // and the input size is still capped for huge pictures.
+    assertTrue(MirrorHevcDecoder.maxInputBytes(64, 64) >= MirrorHevc.MAX_FRAME_PAYLOAD)
+    assertTrue(MirrorHevcDecoder.maxInputBytes(7680, 4320) >= MirrorHevc.MAX_FRAME_PAYLOAD)
+    assertEquals(64 shl 20, MirrorHevcDecoder.maxInputBytes(16384, 16384))
+  }
+
+  @Test
   fun orderedDeltaBehindAdmittedIdrIsKept() {
     val queue = FeedQueue(capacity = 3, byteBudget = 1024)
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(1), true, 10)))

@@ -144,7 +144,7 @@ internal class MirrorHevcDecoder(
     val surface: Surface,
     val slot: ReleaseLedger.Slot,
   ) {
-    val feed = FeedQueue(MAX_QUEUED, MAX_QUEUED_BYTES)
+    val feed = FeedQueue(MAX_QUEUED, MAX_QUEUED_BYTES, MirrorHevc.MAX_FRAME_PAYLOAD)
     val recovery = RecoveryPolicy()
     val renderLock = Any()
 
@@ -404,9 +404,7 @@ internal class MirrorHevcDecoder(
         configure = { candidate ->
           val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height)
           format.setByteBuffer("csd-0", ByteBuffer.wrap(snapshot.params.annexB()))
-          val pixels = width.toLong() * height.toLong()
-          val maxInput = pixels.coerceAtMost(MAX_INPUT_BYTES.toLong()).coerceAtLeast(MIN_INPUT_BYTES.toLong())
-          format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInput.toInt())
+          format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputBytes(width, height))
           format.setInteger(MediaFormat.KEY_PRIORITY, 0)
           if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
           // Vendor switches for the same thing on older Qualcomm and Exynos decoders.
@@ -1017,8 +1015,19 @@ internal class MirrorHevcDecoder(
     private const val MAX_IN_FLIGHT = 64
     private const val DEFAULT_WIDTH = 1920
     private const val DEFAULT_HEIGHT = 1080
-    private const val MIN_INPUT_BYTES = 2 shl 20
     private const val MAX_INPUT_BYTES = 64 shl 20
+
+    /**
+     * Input buffers must be able to hold any access unit the framing layer
+     * admits: a recovery keyframe can be up to [MirrorHevc.MAX_FRAME_PAYLOAD]
+     * even for a small picture, and a buffer that refuses it can never restore
+     * synchronization.
+     */
+    internal fun maxInputBytes(width: Int, height: Int): Int =
+      (width.toLong() * height.toLong())
+        .coerceAtMost(MAX_INPUT_BYTES.toLong())
+        .coerceAtLeast(MirrorHevc.MAX_FRAME_PAYLOAD.toLong())
+        .toInt()
   }
 }
 
@@ -1046,8 +1055,18 @@ internal class AccessUnit(
  * polled before the loss can never clear the wait or arm the render floor
  * after it. Dequeue, byte accounting, reset and offer all run under that one
  * monitor: a concurrent reset cannot leave [queuedBytes] understated.
+ *
+ * [byteBudget] bounds the deltas queued behind a keyframe, not the keyframe
+ * itself: one recovery frame may be as large as [keyframeBudget] (the
+ * framing limit) while the bounded delta queue stays small. Counting the
+ * keyframe against the delta budget would let the next delta evict the very
+ * keyframe that restores synchronization.
  */
-internal class FeedQueue(private val capacity: Int, private val byteBudget: Int) {
+internal class FeedQueue(
+  private val capacity: Int,
+  private val byteBudget: Int,
+  private val keyframeBudget: Int = byteBudget,
+) {
   sealed interface Take {
     /** [chain] is the loss chain the unit was offered in. */
     data class Frame(val unit: AccessUnit, val chain: Int) : Take
@@ -1063,6 +1082,9 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
   private val queue = ArrayDeque<Queued>()
   private var closed = false
   private var chain = 0
+
+  /** Bytes of queued deltas; a keyframe at the head does not count against [byteBudget]. */
+  private var deltaBytes = 0
 
   /** Guarded by [monitor]; volatile so the feeder and tests can read it. */
   @Volatile
@@ -1081,11 +1103,16 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
    */
   fun onParameterSets(): Int = synchronized(monitor) {
     chain += 1
-    queue.clear()
-    queuedBytes = 0
+    clearLocked()
     needKeyframe = true
     monitor.notifyAll()
     chain
+  }
+
+  private fun clearLocked() {
+    queue.clear()
+    queuedBytes = 0
+    deltaBytes = 0
   }
 
   /**
@@ -1097,9 +1124,8 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
     if (closed) return Offer.CLOSED
     val bytes = unit.data.size
     if (unit.keyframe) {
-      queue.clear()
-      queuedBytes = 0
-      if (bytes > byteBudget) {
+      clearLocked()
+      if (bytes > keyframeBudget) {
         dropped += 1
         needKeyframe = true
         return Offer.OVERFLOW
@@ -1109,15 +1135,15 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
       monitor.notifyAll()
       return Offer.QUEUED
     }
-    if (queue.size >= capacity || queuedBytes + bytes > byteBudget) {
+    if (queue.size >= capacity || deltaBytes + bytes > byteBudget) {
       dropped += queue.size + 1
-      queue.clear()
-      queuedBytes = 0
+      clearLocked()
       needKeyframe = true
       return Offer.OVERFLOW
     }
     queue.addLast(Queued(unit, chain))
     queuedBytes += bytes
+    deltaBytes += bytes
     monitor.notifyAll()
     return Offer.QUEUED
   }
@@ -1136,6 +1162,7 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
     if (queue.isEmpty()) return Take.Closed
     val item = queue.removeFirst()
     queuedBytes -= item.unit.data.size
+    if (!item.unit.keyframe) deltaBytes -= item.unit.data.size
     if (needKeyframe && !item.unit.keyframe) {
       // Waiting for a keyframe: this reference has no current chain. The
       // loss that set the wait owns recovery; the feeder never feeds it.
@@ -1151,8 +1178,7 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
 
   fun close() = synchronized(monitor) {
     closed = true
-    queue.clear()
-    queuedBytes = 0
+    clearLocked()
     monitor.notifyAll()
   }
 }
