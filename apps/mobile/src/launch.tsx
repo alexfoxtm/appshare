@@ -1,6 +1,7 @@
 import * as SplashScreen from "expo-splash-screen";
 import { createElement, useEffect, useState, type ComponentType } from "react";
-import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, useColorScheme } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { reloadApp } from "./reload";
 import { resetEarlyStartup } from "./startup";
@@ -150,40 +151,48 @@ function LaunchFailure(props: {
   const colors = useColorScheme() === "dark" ? DARK_COLORS : LIGHT_COLORS;
   const detail = props.error instanceof Error ? props.error.message : String(props.error);
   return (
-    <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <Text accessibilityRole="header" style={[styles.title, { color: colors.title }]}>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
-        The app couldn't start
-      </Text>
-      <Text style={[styles.detail, { color: colors.detail }]}>{detail}</Text>
-      {props.reloadError === null ? null : (
-        <Text style={[styles.detail, { color: colors.detail }]}>
+    <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+        <Text accessibilityRole="header" style={[styles.title, { color: colors.title }]}>
           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
-          The app couldn't reload. Close and reopen it to try again.
+          The app couldn't start
         </Text>
-      )}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ disabled: props.retrying, busy: props.retrying }}
-        disabled={props.retrying}
-        onPress={props.onRetry}
-        style={({ pressed }) => [
-          styles.button,
-          { backgroundColor: colors.button, opacity: pressed || props.retrying ? 0.6 : 1 },
-        ]}
-      >
-        <Text style={[styles.buttonLabel, { color: colors.buttonLabel }]}>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
-          {props.retrying ? "Restarting…" : "Try again"}
-        </Text>
-      </Pressable>
-    </View>
+        <Text style={[styles.detail, { color: colors.detail }]}>{detail}</Text>
+        {props.reloadError === null ? null : (
+          <Text style={[styles.detail, { color: colors.detail }]}>
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
+            The app couldn't reload. Close and reopen it to try again.
+          </Text>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: props.retrying, busy: props.retrying }}
+          disabled={props.retrying}
+          onPress={props.onRetry}
+          style={({ pressed }) => [
+            styles.button,
+            { backgroundColor: colors.button, opacity: pressed || props.retrying ? 0.6 : 1 },
+          ]}
+        >
+          <Text style={[styles.buttonLabel, { color: colors.buttonLabel }]}>
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the i18n provider lives in the app that failed to load */}
+            {props.retrying ? "Restarting…" : "Try again"}
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+  },
+  scroll: {
+    flex: 1,
+  },
+  content: {
+    flexGrow: 1,
     alignItems: "center",
     justifyContent: "center",
     gap: 12,
