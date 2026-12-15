@@ -322,10 +322,15 @@ internal class MirrorHevcDecoder(
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
+    // The keyframe status is known from the validated NALs without a copy, and
+    // it decides which feed budget the unit must fit: a delta can never be
+    // admitted past the bounded delta queue, so refuse it before conversion
+    // allocates, while a recovery keyframe may use the whole framing cap.
+    val isKeyframe = keyframe ?: MirrorHevc.hasIrap(payload, units)
     // Conversion allocates; it runs outside the lock. Admission is rechecked
     // on the parameter-set identity and share token, not the codec
     // generation: a Surface swap must not drop a fresh keyframe.
-    val annexB = MirrorHevc.toAnnexB(payload, units) ?: run {
+    val annexB = MirrorHevc.toAnnexB(payload, units, maxAnnexBBytes(isKeyframe)) ?: run {
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
@@ -335,7 +340,6 @@ internal class MirrorHevcDecoder(
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
-    val isKeyframe = keyframe ?: MirrorHevc.hasIrap(payload, units)
     synchronized(lock) {
       if (!tokens.isShare(share) || sets !== params) return false
       val active = owner ?: return false
@@ -1028,6 +1032,15 @@ internal class MirrorHevcDecoder(
         .coerceAtMost(MAX_INPUT_BYTES.toLong())
         .coerceAtLeast(MirrorHevc.MAX_FRAME_PAYLOAD.toLong())
         .toInt()
+
+    /**
+     * Most Annex B bytes a unit can ever be admitted with, by keyframe status:
+     * one keyframe may use the whole framing cap while the delta queue stays
+     * bounded at [MAX_QUEUED_BYTES]. An oversized delta is refused before its
+     * copy allocates, exactly as the feed would reject it afterwards.
+     */
+    internal fun maxAnnexBBytes(keyframe: Boolean): Int =
+      if (keyframe) MirrorHevc.MAX_FRAME_PAYLOAD else MAX_QUEUED_BYTES
   }
 }
 

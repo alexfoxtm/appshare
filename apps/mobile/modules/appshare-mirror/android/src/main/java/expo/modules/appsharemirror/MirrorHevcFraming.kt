@@ -240,12 +240,20 @@ object MirrorHevc {
   fun toAnnexB(frame: ByteArray, nalLength: Int): ByteArray? =
     nalUnits(frame, nalLength)?.let { toAnnexB(frame, it) }
 
-  /** [toAnnexB] over already validated [units]. */
-  fun toAnnexB(frame: ByteArray, units: List<NalUnit>): ByteArray? {
+  /**
+   * [toAnnexB] over already validated [units], refusing an output over
+   * [maxOutputBytes]. The size is summed first, so a unit that the caller
+   * could never admit is rejected before the copy allocates.
+   */
+  fun toAnnexB(
+    frame: ByteArray,
+    units: List<NalUnit>,
+    maxOutputBytes: Int = MAX_FRAME_PAYLOAD,
+  ): ByteArray? {
     var outSize = 0L
     for (unit in units) {
       outSize += START_CODE.size + unit.length
-      if (outSize > MAX_FRAME_PAYLOAD.toLong()) return null
+      if (outSize > maxOutputBytes.toLong()) return null
     }
     val out = ByteArray(outSize.toInt())
     var write = 0
