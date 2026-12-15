@@ -9,7 +9,8 @@ import android.view.inputmethod.BaseInputConnection
  * against both: a delayed commit, deletion or key edge from an editor whose
  * grant was replaced, whose presentation was lost or whose view dismissed it
  * is discarded instead of reaching the next grant. Composing (marked) text is
- * held here and never sent; only a commit becomes a kind 8 text or key event.
+ * held in [MirrorImeComposition] and never sent while composing; an explicit
+ * commit or a finish becomes a kind 8 text or key event exactly once.
  * Suggestions are off in the editor attributes, and the session rechecks
  * every event against the lease at enqueue and at write commit.
  */
@@ -18,7 +19,10 @@ internal class MirrorControlInputConnection(
   internal val lease: MirrorControlLease,
   private val generation: Long,
 ) : BaseInputConnection(host, false) {
-  private val composing = StringBuilder()
+  private val composing = MirrorImeComposition(
+    current = { current() },
+    deliver = { host.commitControlText(it, lease, generation) },
+  )
   @Volatile private var closed = false
 
   // Also runs on the socket writer. Never inspect or mutate Android UI here.
@@ -36,30 +40,19 @@ internal class MirrorControlInputConnection(
   fun invalidate() {
     if (closed) return
     closed = true
-    composing.clear()
+    composing.discard()
     host.forgetEditor(this)
   }
 
-  override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-    if (!current()) return true
-    composing.clear()
-    if (text != null) host.commitControlText(text, lease, generation)
-    return true
-  }
+  override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+    composing.commitText(text)
 
-  override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-    if (!current()) return true
-    composing.clear()
-    if (text != null) composing.append(text)
-    return true
-  }
+  override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
+    composing.setComposingText(text)
 
   override fun setComposingRegion(start: Int, end: Int): Boolean = current()
 
-  override fun finishComposingText(): Boolean {
-    composing.clear()
-    return true
-  }
+  override fun finishComposingText(): Boolean = composing.finishComposingText()
 
   override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
     if (!current()) return true
