@@ -160,7 +160,14 @@ export function isMirrorCommandUsage(usage: number): boolean {
 
 /** Whether a modifier field is exactly inside the schema's mask. */
 export function admitsMirrorModifiers(modifiers: MirrorModifierBits): boolean {
-  return Number.isInteger(modifiers) && modifiers >= 0 && (modifiers & ~MIRROR_MODIFIER_MASK) === 0;
+  // The explicit bound keeps values past 32-bit coercion (2 ** 32 reads as 0
+  // through `&`) from passing; the bit test still rejects masked-out bits.
+  return (
+    Number.isInteger(modifiers) &&
+    modifiers >= 0 &&
+    modifiers <= MIRROR_MODIFIER_MASK &&
+    (modifiers & ~MIRROR_MODIFIER_MASK) === 0
+  );
 }
 
 /**

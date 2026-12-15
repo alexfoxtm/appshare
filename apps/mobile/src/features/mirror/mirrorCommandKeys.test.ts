@@ -118,6 +118,8 @@ test("a shortcut key needs a modifier; the row and function keys do not", () => 
   expect(admitsMirrorCommandKey(43, MIRROR_NO_MODIFIERS)).toBe(true);
   expect(admitsMirrorCommandKey(58, MIRROR_NO_MODIFIERS)).toBe(true);
   // The mask and the usage set still hold.
+  expect(admitsMirrorCommandKey(6, 2 ** 32)).toBe(false);
+  expect(admitsMirrorCommandKey(6, -1)).toBe(false);
   expect(admitsMirrorCommandKey(6, command | 1)).toBe(false);
   expect(admitsMirrorCommandKey(5, command)).toBe(false);
 });
@@ -129,6 +131,9 @@ test("only whole modifier bits inside the schema's mask are admitted", () => {
   expect(admitsMirrorModifiers(command | shift)).toBe(true);
   expect(admitsMirrorModifiers(MIRROR_MODIFIER_MASK)).toBe(true);
   expect(admitsMirrorModifiers(1)).toBe(false);
+  // Past 32-bit coercion `&` reads 2 ** 32 as 0: the explicit bound refuses it.
+  expect(admitsMirrorModifiers(2 ** 32)).toBe(false);
+  expect(admitsMirrorModifiers(-1)).toBe(false);
   expect(admitsMirrorModifiers(-command)).toBe(false);
   expect(admitsMirrorModifiers(command + 0.5)).toBe(false);
   expect(admitsMirrorModifiers(Number.NaN)).toBe(false);
