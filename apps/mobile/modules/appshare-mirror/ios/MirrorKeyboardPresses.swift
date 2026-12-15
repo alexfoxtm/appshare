@@ -3,10 +3,12 @@ import Foundation
 /// One hardware key press, described without UIKit so the set-partition rule
 /// stays testable offline. `usage` is the HID usage this bridge recognizes
 /// (nil for an ordinary typing key UIKit must keep for the IME); `modifiers`
-/// rides the down in MirrorHID's modifier field.
+/// rides the down in MirrorHID's modifier field; `isARepeat` is UIKit's
+/// auto-repeat flag, a down for a key that is already held.
 struct MirrorHardwarePress: Equatable {
   let usage: UInt32?
   let modifiers: UInt32
+  let isARepeat: Bool
 }
 
 /// Splits one hardware press set into the presses this bridge consumes and
@@ -43,6 +45,11 @@ struct MirrorKeyboardPressPartition {
         forward.append(index)
         continue
       }
+      // One held edge per usage. A repeat (UIKit's isARepeat) and any second
+      // down for a key already held are the same HID edge: the host is
+      // already down. The first down's modifiers stay until the one release
+      // balances it, so a repeat never rewrites the ledger.
+      if press.isARepeat || held[usage] != nil { continue }
       held[usage] = press.modifiers
       downs.append(Down(usage: usage, modifiers: press.modifiers))
     }
