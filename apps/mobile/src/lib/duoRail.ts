@@ -16,9 +16,16 @@ export const DUO_RAIL_SHEET_TOP_CLEARANCE = 8;
 export const DUO_RAIL_CORNER_RADIUS = 0;
 export const DUO_RAIL_OUTER_MARGIN = 0;
 
-/** Side clearance of a button in the 56 pt column: 6 standard, 4 Terminal. */
-export function duoRailButtonClearance(buttonSize = DUO_RAIL_BUTTON_SIZE): number {
-  return (DUO_RAIL_COLUMN_WIDTH - buttonSize) / 2;
+/**
+ * GlassSurface's chrome border draws inside the panel's box (React Native
+ * lays out border-box), so a padding that lands an item on a spec edge has to
+ * give the border back.
+ */
+export const DUO_RAIL_BORDER_WIDTH = 1;
+
+/** Padding from the panel's outside edge that lands content on `edge`. */
+export function duoRailPadding(edge: number): number {
+  return Math.max(0, edge - DUO_RAIL_BORDER_WIDTH);
 }
 
 /** The interactive column's left edge inside the flush panel. */

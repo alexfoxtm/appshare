@@ -128,11 +128,27 @@ vi.mock("react-native", async () => {
       );
     },
     StyleSheet: { absoluteFill: {}, create: (styles: unknown) => styles },
+    ScrollView: (props: {
+      children?: unknown;
+      style?: unknown;
+      contentContainerStyle?: { alignItems?: string; gap?: number };
+    }) =>
+      createElement(
+        "div",
+        {
+          "data-scroll": "true",
+          "data-align": props.contentContainerStyle?.alignItems,
+          "data-gap": props.contentContainerStyle?.gap,
+          style: css(props.style) as never,
+        },
+        props.children as never,
+      ),
     View: forwardRef(
       (
         props: {
           children?: unknown;
           style?: unknown;
+          testID?: string;
           onStartShouldSetResponder?: () => boolean;
         },
         ref,
@@ -146,6 +162,7 @@ vi.mock("react-native", async () => {
         return createElement(
           "div",
           {
+            "data-testid": props.testID,
             "data-cover": props.onStartShouldSetResponder ? "true" : undefined,
             style: css(props.style) as never,
           },
@@ -219,8 +236,10 @@ vi.mock("../../components/ui/useToolbarLayout", () => ({
 }));
 const fontMenu = vi.hoisted(() => ({ withItems: false }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: (props: { accessibilityLabel?: string }) => (
-    <button aria-label={props.accessibilityLabel} data-menu="true" />
+  Menu: (props: { accessibilityLabel?: string; children?: unknown }) => (
+    <button aria-label={props.accessibilityLabel} data-menu="true">
+      {props.children as never}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/menuActionItems", () => ({
@@ -240,18 +259,24 @@ vi.mock("../../components/ui/IconButton", () => ({
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
 
 const duo = vi.hoisted(() => ({ on: false }));
-vi.mock("../../components/ui/DuoEdgeRail", async () => {
+// The real rail draws; only the Duo check is pinned per test.
+vi.mock("../../components/ui/DuoEdgeRail", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../components/ui/DuoEdgeRail")>();
+  return { ...actual, useDuoEdgeRail: () => duo.on };
+});
+vi.mock("../../components/ui/GlassSurface", async () => {
   const { createElement } = await import("react");
   return {
-    DUO_EDGE_RAIL_WIDTH: 56,
-    useDuoEdgeRail: () => duo.on,
-    DuoEdgeRailDivider: () => createElement("hr", { "data-divider": "true" }),
-    DuoEdgeRail: (props: { children?: unknown; bottom?: unknown; testID?: string }) =>
+    GlassSurface: (props: {
+      children?: unknown;
+      style?: unknown;
+      testID?: string;
+      className?: string;
+    }) =>
       createElement(
         "div",
-        { "data-testid": props.testID },
+        { "data-testid": props.testID, "data-class": props.className, style: props.style as never },
         props.children as never,
-        createElement("div", { "data-testid": "rail-bottom" }, props.bottom as never),
       ),
   };
 });
@@ -1003,16 +1028,24 @@ it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar",
     }
     expect(screen.container.textContent).not.toContain("Terminal");
     // Every rail target is the Terminal variant: 48x48 in the 56 pt column,
-    // so 4 pt on each side. The menu trigger draws its own 48 pt child.
-    const targets = [...rail.querySelectorAll("button")].filter(
-      (button) => button.getAttribute("data-menu") !== "true",
-    );
+    // so 4 pt on each side. The native menu trigger draws its own 48 pt child.
+    const railWidth = Number.parseFloat((rail as HTMLElement).style.width);
+    expect(railWidth).toBe(56);
+    const targets = [...rail.querySelectorAll<HTMLElement>("button")];
     expect(targets.length).toBeGreaterThan(0);
     for (const target of targets) {
-      expect([target.dataset.width, target.dataset.height]).toEqual(["48", "48"]);
+      const rect =
+        target.getAttribute("data-menu") === "true"
+          ? (target.firstElementChild as HTMLElement).style
+          : { width: `${target.dataset.width}px`, height: `${target.dataset.height}px` };
+      expect([rect.width, rect.height], target.getAttribute("aria-label") ?? "menu").toEqual([
+        "48px",
+        "48px",
+      ]);
     }
+    expect((railWidth - 48) / 2).toBe(4);
     // Keyboard is pinned to the rail's foot.
-    const bottom = rail.querySelector('[data-testid="rail-bottom"]')!;
+    const bottom = rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
     expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
     await screen.press("Show keyboard");
     expect(mocks.sendKey).toHaveBeenCalledOnce();
@@ -1034,14 +1067,26 @@ it("orders the Duo rail exactly, with the text size control between Back and End
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
     const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
-    const order = [...rail.querySelectorAll("button, hr")].map((element) =>
-      element.tagName === "HR" ? "divider" : element.getAttribute("aria-label"),
-    );
+    // The real rail: buttons in draw order, the group rule as its 24x1 View.
+    const order = [...rail.querySelectorAll<HTMLElement>("button, div")]
+      .filter((element) => element.tagName === "BUTTON" || element.style.height === "1px")
+      .map((element) =>
+        element.tagName === "BUTTON" ? element.getAttribute("aria-label") : "divider",
+      );
     // iOS: one native Terminal options menu; Android: the two size buttons.
+    // The pinned group draws its own divider above Keyboard.
     expect(order).toEqual(
       isAndroid
-        ? ["Back", "divider", "Smaller text", "Larger text", "End terminal", "Show keyboard"]
-        : ["Back", "divider", "Terminal options", "End terminal", "Show keyboard"],
+        ? [
+            "Back",
+            "divider",
+            "Smaller text",
+            "Larger text",
+            "End terminal",
+            "divider",
+            "Show keyboard",
+          ]
+        : ["Back", "divider", "Terminal options", "End terminal", "divider", "Show keyboard"],
     );
     if (!isAndroid) {
       expect(rail.querySelector('[aria-label="Terminal options"]')!.getAttribute("data-menu")).toBe(
@@ -1064,7 +1109,9 @@ it("names the Duo rail's Keyboard control for what it does in each keyboard stat
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
     const keyboardLabel = () =>
       screen.container
-        .querySelector('[data-testid="terminal-duo-rail"] [data-testid="rail-bottom"] button')!
+        .querySelector(
+          '[data-testid="terminal-duo-rail"] [data-testid="duo-edge-rail-bottom"] button',
+        )!
         .getAttribute("aria-label");
     expect(keyboardLabel()).toBe("Show keyboard");
     // Asked for keys with no IME (a hardware keyboard): the key row alone is up.

@@ -144,7 +144,8 @@ test("on the Duo, Close sits on the sheet's own edge rail, not in the header", a
     const rail = ui.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]')!;
     // Beside the screen stack, which holds screens only, and flush to the sheet's top.
     expect(rail.closest('[data-testid="screen-stack"]')).toBeNull();
-    expect(rail.style.paddingTop).toBe("8px");
+    // 8 pt sheet clearance, less GlassSurface's 1 pt border.
+    expect(rail.style.paddingTop).toBe("7px");
     const close = rail.querySelector<HTMLButtonElement>('button[aria-label="Close Add Mac"]')!;
     // The content stops short of the rail.
     const body = ui.container.querySelector("p")!.parentElement!;
@@ -193,9 +194,10 @@ test("the sheet rail is a flush square column: 8 pt from the sheet top, 44 pt Cl
     expect(rail.style.width).toBe("103px");
     expect(rail.style.paddingRight).toBe("47px");
     expect(rail.style.borderRadius).toBe("0px");
-    // A sheet has no status pill: only the spec's 8 pt sheet top clearance.
-    expect(rail.style.paddingTop).toBe("8px");
-    expect(rail.style.paddingBottom).toBe("20px");
+    // A sheet has no status pill: only the spec's 8 pt sheet top clearance and
+    // the 20 pt safe floor, less GlassSurface's 1 pt border.
+    expect(rail.style.paddingTop).toBe("7px");
+    expect(rail.style.paddingBottom).toBe("19px");
     const buttons = [...rail.querySelectorAll("button")];
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Close Add Mac"]);
     expect([buttons[0]!.dataset.width, buttons[0]!.dataset.height]).toEqual(["44", "44"]);

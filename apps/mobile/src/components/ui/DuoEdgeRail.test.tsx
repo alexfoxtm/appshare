@@ -114,7 +114,6 @@ import {
   useDuoEdgeRail,
   useDuoEdgeRailInset,
 } from "./DuoEdgeRail";
-import { duoRailButtonClearance } from "../../lib/duoRail";
 
 afterEach(() => {
   env.platform = { OS: "ios", isPad: false };
@@ -171,9 +170,11 @@ test("draws a flush full-height panel with the buttons under the status pill", a
     expect(rail.style.bottom).toBe("0px");
     expect(rail.style.width).toBe("56px");
     expect(rail.style.borderRadius).toBe("0px");
-    // 32 pt status pill row + 8 pt clearance under the 32 pt safe top.
-    expect(rail.style.paddingTop).toBe("72px");
-    expect(rail.style.paddingBottom).toBe("20px");
+    // 32 pt status pill row + 8 pt clearance under the 32 pt safe top, less
+    // the 1 pt border GlassSurface draws inside the panel. The real-surface
+    // rects are pinned in DuoEdgeRail.rects.test.tsx.
+    expect(rail.style.paddingTop).toBe("71px");
+    expect(rail.style.paddingBottom).toBe("19px");
     expect(rail.style.paddingRight).toBe("0px");
     expect(rail.getAttribute("data-class")).toContain("border-l");
     // One column, 4 pt apart.
@@ -204,9 +205,15 @@ test("centers 44 pt buttons with 6 pt clearance beside a 24x1 group divider", as
       ["44", "44"],
       ["44", "44"],
     ]);
-    expect(duoRailButtonClearance()).toBe(6);
-    // Terminal's 48 pt variant leaves the spec's 4 pt.
-    expect(duoRailButtonClearance(48)).toBe(4);
+    // The column centers the drawn buttons: (56 - 44) / 2 on each side.
+    const columnWidth = Number.parseFloat(rail.style.width);
+    expect(columnWidth).toBe(56);
+    expect(
+      rail.querySelector<HTMLElement>('[data-scroll="true"]')!.getAttribute("data-align"),
+    ).toBe("center");
+    for (const button of buttons) {
+      expect((columnWidth - Number(button.dataset.width)) / 2).toBe(6);
+    }
     const divider = [...rail.querySelectorAll<HTMLElement>("div")].find(
       (element) => element.style.height === "1px",
     )!;
@@ -269,7 +276,8 @@ test("stops at the software keyboard and covers the right safe inset", async () 
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     expect(rail.style.bottom).toBe("300px");
-    expect(rail.style.paddingBottom).toBe("8px");
+    // 8 pt clearance, less the 1 pt border.
+    expect(rail.style.paddingBottom).toBe("7px");
     expect(rail.style.width).toBe("100px");
     expect(rail.style.paddingRight).toBe("44px");
     // No bottom group without a pinned item.
@@ -287,7 +295,8 @@ test("a sheet's rail starts its buttons at the padding it passes", async () => {
   );
   try {
     const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
-    expect(rail.style.paddingTop).toBe("8px");
+    // The sheet's 8 pt clearance, less the 1 pt border.
+    expect(rail.style.paddingTop).toBe("7px");
   } finally {
     await view.dispose();
   }

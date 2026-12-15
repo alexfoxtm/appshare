@@ -334,13 +334,14 @@ it("on the Duo the pairing sheet's one Close sits on the flush edge rail", async
   using sheet = setup();
   const rail = sheet.container.querySelector<HTMLElement>('[data-testid="sheet-duo-rail"]');
   expect(rail).not.toBeNull();
-  // The rail is the flush right column: no margin, square, 8 pt from the top.
+  // The rail is the flush right column: no margin, square, 8 pt from the top
+  // (less the 1 pt border GlassSurface draws inside it).
   expect(rail!.style.top).toBe("0px");
   expect(rail!.style.right).toBe("0px");
   expect(rail!.style.bottom).toBe("0px");
   expect(rail!.style.width).toBe("56px");
   expect(rail!.style.borderRadius).toBe("0px");
-  expect(rail!.style.paddingTop).toBe("8px");
+  expect(rail!.style.paddingTop).toBe("7px");
   // One Close: the header no longer draws a second one.
   expect(
     [...rail!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),

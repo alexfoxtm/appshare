@@ -12,7 +12,12 @@ import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-n
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { DUO_RAIL_DIVIDER_HEIGHT, DUO_RAIL_DIVIDER_WIDTH, DUO_RAIL_GAP } from "../../lib/duoRail";
+import {
+  DUO_RAIL_DIVIDER_HEIGHT,
+  DUO_RAIL_DIVIDER_WIDTH,
+  DUO_RAIL_GAP,
+  duoRailPadding,
+} from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
@@ -332,10 +337,9 @@ export function MirrorDuoRail(
       style={{ width: DUO_RAIL_DIVIDER_WIDTH, height: DUO_RAIL_DIVIDER_HEIGHT }}
     />
   );
-  const padTop = Math.max(0, props.items.y - props.rect.y);
-  const padBottom = Math.max(
-    0,
-    props.rect.y + props.rect.height - (props.items.y + props.items.height),
+  const padTop = duoRailPadding(Math.max(0, props.items.y - props.rect.y));
+  const padBottom = duoRailPadding(
+    Math.max(0, props.rect.y + props.rect.height - (props.items.y + props.items.height)),
   );
   const padLeft = Math.max(0, props.items.x - props.rect.x);
   const padRight = Math.max(
