@@ -21,10 +21,10 @@ def moduleRoot = file('../..')
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
-      'MirrorFrameCoalescer.kt'
+      'MirrorFrameCoalescer.kt', 'HomeTerminalKeymap.kt'
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
-    include 'MirrorGeometryTest.kt',
+    include 'HomeTerminalKeymapTest.kt', 'MirrorGeometryTest.kt',
       'MirrorLiftAskTest.kt',
       'MirrorPinchTransformTest.kt',
       'MirrorSurfaceTransformTest.kt',

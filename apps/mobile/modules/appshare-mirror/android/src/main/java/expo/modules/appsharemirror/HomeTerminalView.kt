@@ -673,23 +673,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (data.length == 3 && data.startsWith("\u001b[") && data[2] in "ABCD") {
       return "\u001b[1;${if (modifier == Modifier.CTRL) 5 else 3}${data[2]}"
     }
-    return if (modifier == Modifier.CTRL) applyCtrl(data) else "\u001b$data"
-  }
-
-  private fun applyCtrl(input: String): String {
-    val first = input.firstOrNull() ?: return input
-    val lower = first.lowercaseChar()
-    if (lower in 'a'..'z') return (lower.code - 96).toChar().toString()
-    return when (first) {
-      '@', ' ' -> "\u0000"
-      '[' -> "\u001b"
-      '\\' -> "\u001c"
-      ']' -> "\u001d"
-      '^' -> "\u001e"
-      '_' -> "\u001f"
-      '?' -> "\u007f"
-      else -> input
-    }
+    return if (modifier == Modifier.CTRL) HomeTerminalKeymap.applyCtrl(data) else "\u001b$data"
   }
 
   private companion object {
