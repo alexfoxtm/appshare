@@ -15,11 +15,21 @@ vi.mock("expo-splash-screen", () => ({ hideAsync: mocks.hideSplash }));
 vi.mock("expo-updates", () => ({ reloadAsync: mocks.updateReload }));
 vi.mock("./startup", () => ({ resetEarlyStartup: mocks.resetEarlyStartup }));
 
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  return {
+    SafeAreaView: (props: { readonly children?: ReactNode }) =>
+      React.createElement("div", { "data-safe-area": "true" }, props.children),
+  };
+});
+
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
+    ScrollView: (props: { readonly children?: ReactNode }) =>
+      React.createElement("div", { "data-scroll": "true" }, props.children),
     Text: (props: { readonly children?: ReactNode; readonly accessibilityRole?: string }) =>
       React.createElement("span", { role: props.accessibilityRole }, props.children),
     Pressable: (props: {
@@ -127,4 +137,23 @@ it("says to reopen the app when a shipped build cannot reload", async () => {
   expect(screen.text()).toContain("The app couldn't reload. Close and reopen it to try again.");
   expect(screen.text()).toContain("bundle failed");
   expect(screen.button("Try again")).not.toBeNull();
+});
+
+it("keeps a very long error message and the retry action reachable", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const longMessage = `bundle failed: ${"the app module could not be evaluated. ".repeat(200)}`;
+  const loader = createAppLoader(() => {
+    throw new Error(longMessage);
+  });
+
+  await using screen = await renderLaunch(loader);
+  // The message and the controls share one scrollable container, so neither can be pushed
+  // off-screen by a long failure, landscape or large fonts.
+  const scroller = screen.container.querySelector('[data-scroll="true"]');
+  expect(scroller).not.toBeNull();
+  expect(scroller?.textContent).toContain(longMessage);
+  expect(scroller?.querySelector("button")?.textContent).toBe("Try again");
+
+  await screen.press("Try again");
+  expect(mocks.updateReload).toHaveBeenCalledOnce();
 });
