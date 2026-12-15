@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.junit.Assert.assertEquals
@@ -95,9 +96,147 @@ class PairCodeRowTest {
         assertNull(caretCells(failed.row).firstOrNull())
     }
 
+    /**
+     * H5: both Add Mac dialogs' inner widths at 320, 360 and 416 dp, at normal and large type,
+     * keep six whole digits, the 3 + 3 grouping, the last caret and the error words. The same
+     * attached row is then re-measured wide → narrow → wide, as an open sheet shrinking does.
+     */
+    @Test fun sixCellsFitBothDialogPaddingsAtNarrowWidths() {
+        for (scale in listOf(1f, 1.3f)) {
+            RuntimeEnvironment.setFontScale(scale)
+            try {
+                for (width in listOf(320, 360, 416)) {
+                    for (pad in listOf(D.Layout.GUTTER_DP, D.Layout.WINDOW_PADDING_DP)) {
+                        val inner = width - 2 * D.Layout.GUTTER_DP - 2 * pad
+                        val case = "$width dp with $pad dp padding at $scale"
+                        val (frame, pair) = measuredRow(inner, "48291")
+                        val cells = cells(pair.row)
+                        val digit = "0123456789".maxOf { cells[0].paint.measureText(it.toString()) }
+                        assertEquals(case, 6, cells.size)
+                        assertEquals(case, 1, cells.map { it.width }.distinct().size)
+                        assertEquals(case, listOf(5), caretCells(pair.row))
+                        for ((index, cell) in cells.withIndex()) {
+                            assertTrue("$case cell $index keeps its digit", cell.width >= digit + GalaxyStyles.dp(context, 4))
+                            assertTrue("$case cell $index keeps its line", cell.height >= cell.paint.fontMetrics.run { bottom - top })
+                            if (index > 0) assertTrue("$case cell $index does not overlap", cells[index - 1].right <= cell.left)
+                            assertTrue("$case cell $index stays in the row", cell.right <= pair.row.measuredWidth)
+                        }
+                        assertTrue(case, cells[3].left - cells[2].right > cells[1].left - cells[0].right)
+                        val bitmap = Bitmap.createBitmap(frame.measuredWidth, frame.measuredHeight, Bitmap.Config.ARGB_8888)
+                        frame.draw(Canvas(bitmap))
+                        val caret = cells[5].foreground
+                        assertNotNull("$case caret in the last cell", caret)
+                        assertTrue("$case caret stays in its cell", caret.bounds.right <= cells[5].width)
+                        pair.render("48291", CodePhase.Error("The code has 6 digits."))
+                        remeasure(frame)
+                        val words = errorWords(pair.row)
+                        assertNotNull("$case error words show once", words)
+                        assertTrue("$case error words stay in the row", words!!.measuredWidth <= pair.row.measuredWidth)
+                        pair.render("482913", CodePhase.Entry)
+                        remeasure(frame)
+                        assertNull("$case correction clears the words", errorWords(pair.row))
+                        assertEquals(case, 6, digits(pair.row).length)
+                    }
+                }
+            } finally {
+                RuntimeEnvironment.setFontScale(1f)
+            }
+        }
+        // The sheet can open wide and shrink while the row stays attached: one row, wide → narrow → wide.
+        val (frame, pair) = measuredRow(416, "48291")
+        for (width in listOf(416, 240, 416)) {
+            measureAt(frame, width)
+            val case = "attached row at $width dp"
+            val cells = cells(pair.row)
+            assertEquals(case, 6, cells.size)
+            assertEquals(case, 1, cells.map { it.width }.distinct().size)
+            assertEquals(case, listOf(5), caretCells(pair.row))
+            for ((index, cell) in cells.withIndex()) {
+                if (index > 0) assertTrue("$case cell $index does not overlap", cells[index - 1].right <= cell.left)
+                assertTrue("$case cell $index stays in the row", cell.right <= pair.row.measuredWidth)
+            }
+            assertTrue(case, cells[3].left - cells[2].right > cells[1].left - cells[0].right)
+        }
+    }
+
+    /** H5 failure path: when no cell can hold one digit, grouped text keeps all six uncropped and keeps the caret. */
+    @Test fun groupedTextKeepsAllSixDigitsWhenCellsCannotFit() {
+        val (frame, pair) = measuredRow(120, "482913")
+        val grouped = groupedText(pair.row)
+        assertNotNull(grouped)
+        assertEquals(View.VISIBLE, grouped!!.visibility)
+        assertEquals("482913", grouped.text.filter { it.isDigit() }.toString())
+        assertTrue(grouped.measuredWidth <= frame.measuredWidth)
+        assertEquals(View.GONE, (cells(pair.row)[0].parent as View).visibility)
+
+        // Empty and focused: the grouped line still shows the caret where the first digit goes.
+        pair.render("", CodePhase.Entry, focused = true)
+        remeasure(frame)
+        val bitmap = Bitmap.createBitmap(frame.measuredWidth, frame.measuredHeight, Bitmap.Config.ARGB_8888)
+        frame.draw(Canvas(bitmap))
+        val bar = grouped.caret
+        assertNotNull("empty focused grouped line keeps its caret", bar)
+        assertTrue("caret has a visible size", bar!!.bounds.width() > 0 && bar.bounds.height() > 0)
+        assertTrue("caret stays in the grouped line", bar.bounds.left >= 0 && bar.bounds.right <= grouped.width)
+        // No caret without focus, or once every digit is in.
+        pair.render("", CodePhase.Entry, focused = false)
+        remeasure(frame)
+        assertNull(grouped.caret)
+        pair.render("482913", CodePhase.Entry, focused = true)
+        remeasure(frame)
+        assertNull(grouped.caret)
+    }
+
+    /** One PairCodeRow at [widthDp] inside the dialog's width, as MainActivity stacks it. */
+    private fun measuredRow(widthDp: Int, code: String): Pair<FrameLayout, PairCodeRow> {
+        val pair = PairCodeRow(context)
+        pair.render(code, CodePhase.Entry, focused = true)
+        val frame = FrameLayout(context)
+        frame.addView(pair, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // An attached row resolves its layout direction once. Without this the test re-resolves
+        // margins on every measure and hides stale-margin bugs.
+        frame.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        val width = GalaxyStyles.dp(context, widthDp)
+        frame.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        frame.layout(0, 0, frame.measuredWidth, frame.measuredHeight)
+        return frame to pair
+    }
+
+    private fun remeasure(frame: FrameLayout) {
+        frame.measure(
+            View.MeasureSpec.makeMeasureSpec(frame.measuredWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        frame.layout(0, 0, frame.measuredWidth, frame.measuredHeight)
+    }
+
+    /** Re-measures the same attached row at a new dialog width, as the open sheet shrinking does. */
+    private fun measureAt(frame: FrameLayout, widthDp: Int) {
+        frame.measure(
+            View.MeasureSpec.makeMeasureSpec(GalaxyStyles.dp(context, widthDp), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        frame.layout(0, 0, frame.measuredWidth, frame.measuredHeight)
+    }
+
+    private fun errorWords(row: CodeCellsView): TextView? {
+        var found: TextView? = null
+        collect(row) { if (it is TextView && it.visibility == View.VISIBLE && it.text.startsWith("The code has")) found = it }
+        return found
+    }
+
     private fun cells(row: CodeCellsView): List<TextView> {
         val line = row.getChildAt(0) as LinearLayout
         return List(line.childCount) { line.getChildAt(it) as TextView }
+    }
+
+    private fun groupedText(row: CodeCellsView): GroupedCodeText? {
+        var found: GroupedCodeText? = null
+        collect(row) { if (it is GroupedCodeText) found = it }
+        return found
     }
 
     private fun digits(row: CodeCellsView) = cells(row).joinToString("") { it.text }

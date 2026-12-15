@@ -25,6 +25,9 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import sill.protocol.DesignTokens as D
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 // AppShare's shared Galaxy components, the Android Views twin of the iPhone's AppShareStyles.swift:
@@ -549,17 +552,25 @@ internal class EmptyStateView(
 internal class CodeCellsView(context: Context, words: Boolean = true) : LinearLayout(context) {
     private val row = LinearLayout(context)
     private val cells = List(CodeEntry.COUNT) { TextView(context) }
+    private val grouped = GroupedCodeText(context)
     private val caret = Caret(GalaxyStyles.dp(context, D.Component.Focus.RING_DP),
         GalaxyStyles.dp(context, D.Component.Button.ICON_DP + D.Space.XS_DP))
+    private val groupedCaret = Caret(GalaxyStyles.dp(context, D.Component.Focus.RING_DP),
+        GalaxyStyles.dp(context, D.Component.Button.ICON_DP + D.Space.XS_DP))
     private val error = TextView(context)
+    private val fullCell = GalaxyStyles.dp(context, D.Component.CodeCell.WIDTH_DP)
+    private val baseHeight = GalaxyStyles.dp(context, D.Component.CodeCell.HEIGHT_DP)
+    private val fullGap = GalaxyStyles.dp(context, D.Space.SM_DP)
+    private val fullGroupGap = GalaxyStyles.dp(context, D.Space.LG_DP)
+    private val minGap = GalaxyStyles.dp(context, MIN_GAP_DP)
+    private val minGroupGap = GalaxyStyles.dp(context, MIN_GROUP_GAP_DP)
+    private val minCellPad = GalaxyStyles.dp(context, MIN_CELL_PAD_DP)
 
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
         row.orientation = HORIZONTAL
         row.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        val width = GalaxyStyles.dp(context, D.Component.CodeCell.WIDTH_DP)
-        val height = GalaxyStyles.dp(context, D.Component.CodeCell.HEIGHT_DP)
         for ((g, group) in CodeEntry.groups.withIndex()) {
             for (index in group) {
                 val cell = cells[index]
@@ -569,14 +580,25 @@ internal class CodeCellsView(context: Context, words: Boolean = true) : LinearLa
                 cell.includeFontPadding = false
                 val gap = when {
                     // The gap between the two groups of three is twice the gap inside one: 3 + 3 at a glance.
-                    index == group.first && g > 0 -> GalaxyStyles.dp(context, D.Space.LG_DP)
+                    index == group.first && g > 0 -> fullGroupGap
                     index == group.first -> 0
-                    else -> GalaxyStyles.dp(context, D.Space.SM_DP)
+                    else -> fullGap
                 }
-                row.addView(cell, LayoutParams(width, height).apply { marginStart = gap })
+                row.addView(cell, LayoutParams(fullCell, baseHeight).apply { marginStart = gap })
             }
         }
         addView(row, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        grouped.setTextColor(D.Text.PRIMARY)
+        GalaxyType.DISPLAY.style(grouped)
+        grouped.includeFontPadding = false
+        grouped.gravity = Gravity.CENTER
+        grouped.maxLines = 1
+        grouped.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        grouped.visibility = GONE
+        // Shrinks to fit instead of cropping a digit when even the narrowest cells cannot hold one.
+        grouped.setAutoSizeTextTypeUniformWithConfiguration(
+            MIN_GROUPED_SP, D.TypeRole.DISPLAY_SP, 1, TypedValue.COMPLEX_UNIT_SP)
+        addView(grouped, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         error.setTextColor(D.Text.ERROR)
         GalaxyType.FOOTNOTE.style(error)
         error.gravity = Gravity.CENTER
@@ -614,6 +636,11 @@ internal class CodeCellsView(context: Context, words: Boolean = true) : LinearLa
             cell.text = entry.digit(index)?.toString().orEmpty()
             cell.foreground = if (active && entry.digit(index) == null) caret else null
         }
+        val code = entry.code
+        val half = CodeEntry.COUNT / 2
+        grouped.text = if (code.length > half) code.take(half) + " " + code.drop(half) else code
+        // The cells' caret lives in a cell foreground, so the grouped line draws its own.
+        grouped.caret = if (phase == CodePhase.Entry && focused && !entry.isComplete) groupedCaret else null
         if (phase is CodePhase.Error) {
             error.text = phase.message
             error.visibility = VISIBLE
@@ -622,14 +649,117 @@ internal class CodeCellsView(context: Context, words: Boolean = true) : LinearLa
         }
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            Int.MAX_VALUE
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec)
+        }
+        fit(available)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /**
+     * Fits the six cells to [available]: gaps shrink first, then cell widths. When even the narrowest
+     * cell cannot hold one digit at the current font scale, grouped text replaces the row.
+     */
+    private fun fit(available: Int) {
+        val gutters = (CodeEntry.COUNT - 2) * fullGap + fullGroupGap
+        val natural = CodeEntry.COUNT * fullCell + gutters
+        var cell = fullCell
+        var gap = fullGap
+        var groupGap = fullGroupGap
+        if (available < natural) {
+            val overflow = natural - available
+            val slack = (CodeEntry.COUNT - 2) * (fullGap - minGap) + (fullGroupGap - minGroupGap)
+            if (overflow <= slack) {
+                val share = overflow.toFloat() / slack
+                gap = fullGap - ((fullGap - minGap) * share).roundToInt()
+                groupGap = fullGroupGap - ((fullGroupGap - minGroupGap) * share).roundToInt()
+            } else {
+                gap = minGap
+                groupGap = minGroupGap
+                val room = available - ((CodeEntry.COUNT - 2) * minGap + minGroupGap)
+                cell = floor(room.toFloat() / CodeEntry.COUNT).toInt()
+            }
+        }
+        val showCells = cell >= digitWidth() + minCellPad * 2
+        if ((row.visibility == VISIBLE) != showCells) {
+            row.visibility = if (showCells) VISIBLE else GONE
+            grouped.visibility = if (showCells) GONE else VISIBLE
+        }
+        if (!showCells) return
+        val metrics = cells.first().paint.fontMetrics
+        val fittedHeight = max(baseHeight, ceil((metrics.bottom - metrics.top).toDouble()).toInt() + minCellPad)
+        val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+        cells.forEachIndexed { index, view ->
+            (view.layoutParams as LayoutParams).apply {
+                width = cell
+                height = fittedHeight
+                val margin = when {
+                    index == 0 -> 0
+                    index == CodeEntry.COUNT / 2 -> groupGap
+                    else -> gap
+                }
+                marginStart = margin
+                marginEnd = 0
+                // This runs after the row is attached, when nothing resolves relative margins again;
+                // LinearLayout measures the physical ones, so write both sides to match the direction.
+                leftMargin = if (rtl) 0 else margin
+                rightMargin = if (rtl) margin else 0
+            }
+        }
+    }
+
+    /** The widest digit's advance at the current type and font scale. */
+    private fun digitWidth(): Int {
+        val paint = cells.first().paint
+        return "0123456789".maxOf { paint.measureText(it.toString()) }.roundToInt()
+    }
+
     /** Shake the cells once, for a new error. Zero animator duration scale skips it. */
     fun shake() {
         if (!ValueAnimator.areAnimatorsEnabled()) return
         val travel = GalaxyStyles.dp(context, D.Space.SM_DP).toFloat()
-        ObjectAnimator.ofFloat(row, View.TRANSLATION_X, 0f, travel, -travel, travel, -travel, travel, -travel, 0f).apply {
+        val target = if (grouped.visibility == VISIBLE) grouped else row
+        ObjectAnimator.ofFloat(target, View.TRANSLATION_X, 0f, travel, -travel, travel, -travel, travel, -travel, 0f).apply {
             duration = D.Motion.BASE_MS
             start()
         }
+    }
+
+    private companion object {
+        const val MIN_GAP_DP = 2
+        const val MIN_GROUP_GAP_DP = 4
+        const val MIN_CELL_PAD_DP = 2
+        const val MIN_GROUPED_SP = 12
+    }
+}
+
+/**
+ * The grouped fallback line: all six digits on one auto-sized line. The cell row that normally
+ * carries the caret is gone here, so it draws the caret after its text (centred while empty).
+ */
+internal class GroupedCodeText(context: Context) : TextView(context) {
+    var caret: Drawable? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val bar = caret ?: return
+        val line = layout ?: return
+        val half = bar.intrinsicWidth / 2
+        val cx = if (text.isEmpty()) {
+            width / 2
+        } else {
+            (line.getLineRight(0).roundToInt() + half).coerceAtMost(width - half)
+        }
+        val cy = height / 2
+        bar.setBounds(cx - half, cy - bar.intrinsicHeight / 2, cx + half, cy + bar.intrinsicHeight / 2)
+        bar.draw(canvas)
     }
 }
 
@@ -684,6 +814,9 @@ private class Caret(private val widthPx: Int, private val heightPx: Int) : Drawa
         val cy = bounds.exactCenterY()
         canvas.drawRect(cx - widthPx / 2f, cy - heightPx / 2f, cx + widthPx / 2f, cy + heightPx / 2f, paint)
     }
+
+    override fun getIntrinsicWidth() = widthPx
+    override fun getIntrinsicHeight() = heightPx
 
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
