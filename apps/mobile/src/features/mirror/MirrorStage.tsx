@@ -425,14 +425,14 @@ export function MirrorStage(props: {
   // sitting over the error panel (the owner's "Can't reach this Mac" with
   // Scaling open).
   /* oxlint-disable react/set-state-in-effect -- closing before paint is the point: the overlay must not flash over the error panel */
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the picture lifetime is an external source for menu state
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the picture and route lifetime are external sources for menu state
   useLayoutEffect(() => {
-    if (mountPicture) return;
+    if (mountPicture && props.active) return;
     setOverflowOpen(false);
     setMenuPage("root");
     setHelpOpen(false);
     retireOpening();
-  }, [mountPicture, retireOpening]);
+  }, [mountPicture, props.active, retireOpening]);
   /* oxlint-enable react/set-state-in-effect */
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
@@ -999,10 +999,14 @@ export function MirrorStage(props: {
   };
 
   // Android hardware Back pops one overflow submenu level before closing the
-  // anchored surface, and closes the help sheet first.
+  // anchored surface, and closes the help sheet first. A listener left from a
+  // blurred route must not swallow Back, so delivery re-checks the live route
+  // even though the menu closes when the route goes inactive.
+  const isRouteActive = props.isRouteActive;
   useEffect(() => {
-    if (!overflowOpen && !helpOpen) return;
+    if ((!overflowOpen && !helpOpen) || !showChrome) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!isRouteActive()) return false;
       if (helpOpen) {
         setHelpOpen(false);
         return true;
@@ -1015,7 +1019,7 @@ export function MirrorStage(props: {
       return true;
     });
     return () => subscription.remove();
-  }, [overflowOpen, helpOpen, menuPage]);
+  }, [overflowOpen, helpOpen, menuPage, showChrome, isRouteActive]);
 
   const interact = () => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });

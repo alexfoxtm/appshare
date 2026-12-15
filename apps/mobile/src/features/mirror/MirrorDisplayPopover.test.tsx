@@ -32,6 +32,11 @@ const environment = vi.hoisted(() => ({
   /** The route's interactive and foreground props (AppState is not driven here). */
   active: true,
   foreground: true,
+  /**
+   * The live route-activity answer. It can disagree with `active` for one
+   * commit: navigation blur has happened but React has not re-rendered yet.
+   */
+  routeActive: true,
   /** The drawn controls' keyboard-ride offset (the real hook's Animated.Value). */
   keyboardLift: 0,
   /** The lifted slot held during a hide; null follows the visible height. */
@@ -502,6 +507,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.inputDeck = options.inputDeck ?? null;
   environment.posture = options.posture ?? null;
+  environment.routeActive = true;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
@@ -573,7 +579,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const container = document.createElement("div");
   const root = createRoot(container);
   // Stable prop identities: a rerender must not resubscribe the native session.
-  const isRouteActive = () => true;
+  const isRouteActive = () => environment.routeActive;
   // The stage, the session and the zoom handle subscribe independently: track
   // each registration, so one unsubscribe cannot hide two leaked ones.
   const routeInactive = {
@@ -2419,6 +2425,29 @@ it("pops the overflow with Android Back before closing it", async () => {
     captured.back.at(-1)!();
   });
   expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+});
+
+it("closes the overflow and stops consuming Back once the route goes inactive", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("More options");
+  expect(ui.menu()).not.toBeNull();
+  expect(captured.back).toHaveLength(1);
+  // The route blurred but React has not committed yet: the stale listener must
+  // refuse Back rather than spend it on a menu the next screen cannot see.
+  environment.routeActive = false;
+  let consumed: boolean | undefined;
+  await act(async () => {
+    consumed = captured.back.at(-1)!();
+  });
+  expect(consumed).toBe(false);
+  expect(ui.menu()).not.toBeNull();
+  // The commit follows: the anchored menu closes with the route in front of it.
+  environment.active = false;
+  await ui.rerender();
+  expect(ui.menu()).toBeNull();
+  expect(captured.back).toHaveLength(0);
+  environment.active = true;
+  environment.routeActive = true;
 });
 
 it("closes the overflow on an outside tap one level at a time, swallowing it", async () => {
