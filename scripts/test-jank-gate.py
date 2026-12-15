@@ -3,7 +3,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -20,6 +20,13 @@ JANKY = FIXTURES / "appshare_pinch.csv"
 EXPECTED = FIXTURES / "appshare_expected.csv"
 EMPTY = FIXTURES / "empty.csv"
 BASELINE = FIXTURES / "smooth_baseline.json"
+# No blank line before the closing ---PROFILEDATA--- marker.
+PINCH_FRAMESTATS = (
+    Path(__file__).with_name("fixtures")
+    / "pinch-analyze"
+    / "good"
+    / "framestats-after.txt"
+)
 
 
 def run_main(argv):
@@ -27,6 +34,13 @@ def run_main(argv):
     with redirect_stdout(buf):
         rc = mod.main(argv)
     return rc, buf.getvalue()
+
+
+def run_main_stderr(argv):
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc, out = run_main(argv)
+    return rc, out, err.getvalue()
 
 
 class JankGate(unittest.TestCase):
@@ -52,6 +66,54 @@ class JankGate(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("input: framestats csv (20 frames)", out)
         self.assertIn("Result: PASS", out)
+
+    def test_framestats_closing_marker_is_not_a_record(self):
+        # Regression: the closing ---PROFILEDATA--- marker used to become a
+        # CSV record and fail numeric parsing when no blank line preceded it.
+        rc, out = run_main([str(PINCH_FRAMESTATS)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("input: framestats csv (90 frames)", out)
+        self.assertIn("Result: PASS", out)
+
+    def test_nonpositive_timeline_duration_is_rejected(self):
+        # A negative dur used to count as a very fast frame and could pull
+        # the p95 under budget; invalid evidence must not pass the gate.
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "negative.csv"
+            bad.write_text(
+                "layer_name,ts,dur,jank_type\n"
+                "app/Main#1,1000000000,-8000000,None\n"
+                "app/Main#1,1008333333,8330000,None\n"
+            )
+            rc, _, err = run_main_stderr([str(bad)])
+        self.assertEqual(rc, 2)
+        self.assertIn("frame duration must be positive", err)
+
+    def test_zero_duration_framestats_record_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "zero.txt"
+            bad.write_text(
+                "---PROFILEDATA---\n"
+                "Flags,IntendedVsync,FrameCompleted\n"
+                "0,500000000000,500000000000\n"
+                "---PROFILEDATA---\n"
+            )
+            rc, _, err = run_main_stderr([str(bad)])
+        self.assertEqual(rc, 2)
+        self.assertIn("frame duration must be positive", err)
+
+    def test_incomplete_framestats_record_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "incomplete.txt"
+            bad.write_text(
+                "---PROFILEDATA---\n"
+                "Flags,IntendedVsync,FrameCompleted\n"
+                "0,500000000000\n"
+                "---PROFILEDATA---\n"
+            )
+            rc, _, err = run_main_stderr([str(bad)])
+        self.assertEqual(rc, 2)
+        self.assertIn("incomplete framestats record", err)
 
     def test_dropped_budget_fails_when_expected_exceeds_actual(self):
         rc, out = run_main([str(JANKY), "--expected-csv", str(EXPECTED)])

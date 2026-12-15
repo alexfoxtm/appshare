@@ -11,6 +11,8 @@ Takes either input the harness already produces:
    Flags,IntendedVsync,FrameCompleted. A full dumpsys dump is fine -- only
    the block after ---PROFILEDATA--- is read. Frame cost is
    FrameCompleted - IntendedVsync; a frame with Flags != 0 missed its vsync.
+   Records with a nonpositive frame cost or missing framestats fields are
+   rejected as bad evidence (exit 2), never counted as fast frames.
 
 Applies the budgets documented in docs/operations/appshare-pinch-capture.md
 ("What proves the fix"):
@@ -72,7 +74,8 @@ def csv_block_lines(path):
 
     A dumpsys gfxinfo dump wraps the CSV block after ---PROFILEDATA---;
     plain CSV files are used whole. In both cases reading stops at the
-    first blank line after the header.
+    closing ---PROFILEDATA--- marker or the first blank line after the
+    header.
     """
     text = Path(path).read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -83,6 +86,8 @@ def csv_block_lines(path):
             break
     block = []
     for line in lines[start:]:
+        if "---PROFILEDATA---" in line:
+            break
         if not line.strip():
             if block:
                 break
@@ -113,6 +118,17 @@ def load_frames(path, matches=()):
         )
     frames = []
     for lineno, record in enumerate(reader, start=2):
+        if mode == "framestats":
+            missing = [
+                column
+                for column in sorted(FRAMESTATS_REQUIRED)
+                if not (record.get(column) or "").strip()
+            ]
+            if missing:
+                raise ValueError(
+                    f"{path}:{lineno}: incomplete framestats record "
+                    f"(missing: {', '.join(missing)})"
+                )
         try:
             if mode == "frame-timeline":
                 layer = (record.get("layer_name") or "").strip()
@@ -124,20 +140,20 @@ def load_frames(path, matches=()):
                     continue
                 dur_ms = int(float(record["dur"])) / 1e6
                 jank = (record.get("jank_type") or "").strip()
-                frames.append(
-                    {"dur_ms": dur_ms, "flagged": bool(jank and jank.lower() != "none")}
-                )
+                flagged = bool(jank and jank.lower() != "none")
             else:
                 done = int(float(record["FrameCompleted"]))
                 vsync = int(float(record["IntendedVsync"]))
-                frames.append(
-                    {
-                        "dur_ms": (done - vsync) / 1e6,
-                        "flagged": int(float(record["Flags"])) != 0,
-                    }
-                )
+                dur_ms = (done - vsync) / 1e6
+                flagged = int(float(record["Flags"])) != 0
         except (TypeError, ValueError):
             raise ValueError(f"{path}:{lineno}: bad numeric values: {record!r}")
+        if dur_ms <= 0:
+            raise ValueError(
+                f"{path}:{lineno}: frame duration must be positive, "
+                f"got {dur_ms:.3f} ms"
+            )
+        frames.append({"dur_ms": dur_ms, "flagged": flagged})
     return mode, frames
 
 
