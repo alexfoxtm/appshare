@@ -56,7 +56,7 @@ enum HomeTerminalHardwareKeys {
     return combos
   }()
 
-  static func sequence(for combo: Combo) -> String? {
+  static func sequence(for combo: Combo, cursorKeysApplication: Bool = false) -> String? {
     switch combo.key {
     case .up, .down, .right, .left:
       let final: Character
@@ -71,7 +71,11 @@ enum HomeTerminalHardwareKeys {
         + (combo.modifiers.contains(.shift) ? 1 : 0)
         + (combo.modifiers.contains(.alternate) ? 2 : 0)
         + (combo.modifiers.contains(.control) ? 4 : 0)
-      return parameter == 1 ? "\u{1B}[\(final)" : "\u{1B}[1;\(parameter)\(final)"
+      if parameter == 1 {
+        // DECCKM: a full-screen program that enables application cursor keys expects SS3.
+        return cursorKeysApplication ? "\u{1B}O\(final)" : "\u{1B}[\(final)"
+      }
+      return "\u{1B}[1;\(parameter)\(final)"
     case .tab:
       if combo.modifiers.isEmpty { return "\t" }
       if combo.modifiers == .shift { return "\u{1B}[Z" }

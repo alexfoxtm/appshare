@@ -157,7 +157,7 @@ final class VTTerminalViewport: UIView {
       return String(repeating: report, count: abs(rows))
     }
     if isAlternateScreen, modeEnabled(1007) {
-      let applicationCursor = modeEnabled(1)
+      let applicationCursor = applicationCursorKeys
       let key = rows < 0 ? (applicationCursor ? "\u{1B}OA" : "\u{1B}[A") : (applicationCursor ? "\u{1B}OB" : "\u{1B}[B")
       return String(repeating: key, count: abs(rows))
     }
@@ -170,6 +170,9 @@ final class VTTerminalViewport: UIView {
     return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS
       && screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
   }
+
+  /// DECCKM: whether the running program asked for application cursor keys.
+  var applicationCursorKeys: Bool { modeEnabled(1) }
 
   private func terminalFlag(_ data: GhosttyTerminalData) -> Bool {
     var value = false

@@ -403,6 +403,14 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   fun nativeCellHeightDp(): Float? =
     if (nativeMode) terminalCanvas.cellSizeDp().second else null
 
+  /** DECCKM of the shown terminal: arrows are SS3 in application mode. */
+  fun nativeApplicationCursorKeys(): Boolean =
+    if (nativeMode && terminalHandle != 0L) {
+      GhosttyBridge.nativeModeEnabled(terminalHandle, 1)
+    } else {
+      false
+    }
+
   fun nativeFeed(bytes: ByteArray) {
     if (!nativeMode || bytes.isEmpty()) return
     // The bytes are applied now; the frame they produce is drawn once.
@@ -570,7 +578,10 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
         onInput(mapOf("data" to "\r"))
       },
     )
-    val navigationKeys = TerminalNavigationKeyListener { onInput(mapOf("data" to it)) }
+    val navigationKeys = TerminalNavigationKeyListener(
+      { onInput(mapOf("data" to it)) },
+      { nativeApplicationCursorKeys() },
+    )
     inputView.setOnKeyListener { _, keyCode, event ->
       if (readOnly) return@setOnKeyListener true
       if (navigationKeys.onKey(inputView, keyCode, event)) return@setOnKeyListener true

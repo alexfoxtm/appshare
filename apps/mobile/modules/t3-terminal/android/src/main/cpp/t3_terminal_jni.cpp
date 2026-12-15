@@ -289,6 +289,21 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeResize(
   return ToJavaBytes(env, DrainResponses(session));
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_expo_modules_t3terminal_GhosttyBridge_nativeModeEnabled(JNIEnv*, jclass, jlong handle,
+                                                             jint mode) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr || mode < 0 || mode > 0xFFFF) return JNI_FALSE;
+  std::lock_guard<std::mutex> lock(session->mutex);
+  GhosttyTerminalModeConfig config = {
+      .mode = ghostty_mode_new(static_cast<uint16_t>(mode), false), .value = false};
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_MODE, &config) !=
+      GHOSTTY_SUCCESS) {
+    return JNI_FALSE;
+  }
+  return config.value ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_expo_modules_t3terminal_GhosttyBridge_nativeScroll(JNIEnv*, jclass, jlong handle,
                                                          jint rows) {

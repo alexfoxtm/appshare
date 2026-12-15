@@ -83,6 +83,11 @@ import {
   type HostPlatform,
   type PendingModifier,
 } from "./terminalInput";
+import {
+  takeTerminalModifier,
+  toggleTerminalModifier,
+  type TerminalCursorKeysMode,
+} from "./terminalKeySequences";
 import { createTerminalPasteSession } from "./terminalPaste";
 import { cacheTerminalGridSize, getCachedTerminalGridSize } from "./terminalUiState";
 import { getKeyboardShowEpoch, subscribeKeyboardShowing } from "./terminalKeyboardShowing";
@@ -461,6 +466,8 @@ function ThreadTerminal(props: {
   const surfaceRef = useRef<TerminalSurfaceHandle>(null);
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [pendingModifier, setPendingModifier] = useState<PendingModifier | null>(null);
+  // iOS reports DECCKM as the VT sees it; elsewhere the strip keeps CSI arrows.
+  const [cursorKeys, setCursorKeys] = useState<TerminalCursorKeysMode>("normal");
   const launchLocation = useInitialTerminalLaunchLocation({
     targetKey: terminalKey,
     pendingLaunch,
@@ -617,10 +624,15 @@ function ThreadTerminal(props: {
       return;
     }
 
-    setPendingModifier(null);
+    const { modifier, next } = takeTerminalModifier(pendingModifier);
+    setPendingModifier(next);
+    if (modifier === null) {
+      void pasteSession.write(data, writeInput);
+      return;
+    }
     const resolved = resolveModifiedTerminalInput({
       data,
-      modifier: pendingModifier,
+      modifier,
       hostPlatform,
     });
     if (resolved.kind === "paste") {
@@ -743,7 +755,7 @@ function ThreadTerminal(props: {
 
   const handleToolbarActionPress = (action: TerminalToolbarAction) => {
     if (action.kind === "modifier") {
-      setPendingModifier((current) => (current === action.modifier ? null : action.modifier));
+      setPendingModifier((current) => toggleTerminalModifier(current, action.modifier));
       return;
     }
 
@@ -942,6 +954,7 @@ function ThreadTerminal(props: {
                   onInput={handleInput}
                   onPaste={(text) => handlePaste(async () => text)}
                   onResize={handleResize}
+                  onModes={setCursorKeys}
                   style={{ flex: 1 }}
                   terminalKey={terminalKey}
                   theme={terminalTheme}
@@ -985,6 +998,7 @@ function ThreadTerminal(props: {
                   hostPlatform={hostPlatform}
                   terminalTheme={terminalTheme}
                   pendingModifier={pendingModifier}
+                  cursorKeys={cursorKeys}
                   onPress={handleToolbarActionPress}
                   onPaste={() => handlePaste(Clipboard.getStringAsync)}
                   onDismiss={handleDismissKeyboard}

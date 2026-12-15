@@ -16,6 +16,11 @@ import {
   TERMINAL_FONT_SIZE_STEP,
 } from "../../lib/appearancePreferences";
 import type { HostPlatform, PendingModifier } from "./terminalInput";
+import {
+  stripKeySequence,
+  type TerminalCursorKeysMode,
+  type TerminalStripKey,
+} from "./terminalKeySequences";
 import type { TerminalTheme } from "./terminalTheme";
 
 const TERMINAL_ACCESSORY_VERTICAL_PADDING = 4;
@@ -95,6 +100,7 @@ export function TerminalAccessory({
   hostPlatform,
   terminalTheme,
   pendingModifier,
+  cursorKeys = "normal",
   onPress,
   onPaste,
   onDismiss,
@@ -104,6 +110,8 @@ export function TerminalAccessory({
   readonly hostPlatform: HostPlatform;
   readonly terminalTheme: TerminalTheme;
   readonly pendingModifier: PendingModifier | null;
+  /** DECCKM of the shown terminal; arrows flip to SS3 in application mode. */
+  readonly cursorKeys?: TerminalCursorKeysMode;
   readonly onPress: (action: TerminalToolbarAction) => void;
   readonly onPaste?: () => void;
   /** Absent on the iPhone Duo, where the edge rail's Keyboard closes it. */
@@ -153,21 +161,28 @@ export function TerminalAccessory({
             { kind: "modifier", key: "alt", label: "alt", modifier: "meta" },
           ];
 
+    const send = (key: TerminalStripKey, label: string): TerminalToolbarAction => ({
+      kind: "send",
+      key,
+      label,
+      data: stripKeySequence(key, cursorKeys),
+    });
+
     return [
-      { kind: "send", key: "up", label: "↑", data: "\u001b[A" },
-      { kind: "send", key: "down", label: "↓", data: "\u001b[B" },
-      { kind: "send", key: "left", label: "←", data: "\u001b[D" },
-      { kind: "send", key: "right", label: "→", data: "\u001b[C" },
-      { kind: "send", key: "esc", label: "esc", data: "\u001b" },
+      send("up", "↑"),
+      send("down", "↓"),
+      send("left", "←"),
+      send("right", "→"),
+      send("esc", "esc"),
       ...modifierActions,
-      { kind: "send", key: "tab", label: "tab", data: "\t" },
+      send("tab", "tab"),
       { kind: "clear", key: "clear", label: "clear" },
-      { kind: "send", key: "tilde", label: "~", data: "~" },
-      { kind: "send", key: "pipe", label: "|", data: "|" },
-      { kind: "send", key: "slash", label: "/", data: "/" },
-      { kind: "send", key: "dash", label: "-", data: "-" },
+      send("tilde", "~"),
+      send("pipe", "|"),
+      send("slash", "/"),
+      send("dash", "-"),
     ];
-  }, [hostPlatform]);
+  }, [cursorKeys, hostPlatform]);
   return (
     <KeyboardStickyView
       style={{

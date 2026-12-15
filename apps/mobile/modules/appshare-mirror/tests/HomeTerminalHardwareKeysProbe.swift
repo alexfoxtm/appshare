@@ -45,6 +45,11 @@ private struct HomeTerminalHardwareKeysProbe {
     expect(sequence(.up, [.shift, .alternate, .control]) == "\u{1B}[1;8A")
     expect(sequence(.left, .control) == "\u{1B}[1;5D")
     expect(sequence(.right, .alternate) == "\u{1B}[1;3C")
+    // DECCKM: application cursor keys use SS3 for a plain arrow only; a
+    // modified arrow keeps CSI 1;<mod> in either mode.
+    expect(sequence(.up, cursorKeysApplication: true) == "\u{1B}OA")
+    expect(sequence(.left, cursorKeysApplication: true) == "\u{1B}OD")
+    expect(sequence(.up, .control, cursorKeysApplication: true) == "\u{1B}[1;5A")
 
     // Tab and its back-tab; Escape; the hardware Forward Delete.
     expect(sequence(.tab) == "\t")
@@ -73,7 +78,7 @@ private struct HomeTerminalHardwareKeysProbe {
       view.contains("HomeTerminalHardwareKeys.combos.map"),
       "the UIKeyCommands must come from the shared table")
     expect(
-      view.contains("HomeTerminalHardwareKeys.sequence(for: combo)"),
+      view.contains("HomeTerminalHardwareKeys.sequence("),
       "a delivered hardware key must use the shared mapping")
     expect(
       view.contains("commands.append(command(\"v\", .command))"),
@@ -87,9 +92,12 @@ private struct HomeTerminalHardwareKeysProbe {
 
   private static func sequence(
     _ key: HomeTerminalHardwareKeys.Key,
-    _ modifiers: HomeTerminalHardwareKeys.Modifiers = []
+    _ modifiers: HomeTerminalHardwareKeys.Modifiers = [],
+    cursorKeysApplication: Bool = false
   ) -> String? {
-    HomeTerminalHardwareKeys.sequence(for: .init(key: key, modifiers: modifiers))
+    HomeTerminalHardwareKeys.sequence(
+      for: .init(key: key, modifiers: modifiers),
+      cursorKeysApplication: cursorKeysApplication)
   }
 
   private static func expect(_ condition: Bool, _ message: @autoclosure () -> String = "") {
