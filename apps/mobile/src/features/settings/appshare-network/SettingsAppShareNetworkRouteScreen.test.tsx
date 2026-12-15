@@ -1235,6 +1235,61 @@ it("marks a stale path as unconfirmed and never as relay or direct", async () =>
   }
 });
 
+it("withholds every stale or expired route diagnostic, not only the addresses", async () => {
+  const page = setup();
+  const endpoint = "[2001:db8:1234:5678:9abc:def0:1234:5678]:41641";
+  const path = {
+    ...SIGNED_IN.status.path,
+    kind: "local",
+    interface: "wifi",
+    via: "derp",
+    region: "retired-region",
+    peerEndpoint: endpoint,
+    tailnetAddress: "100.64.0.10",
+    localAddress: "192.0.2.10",
+    peerAddress: "192.0.2.20",
+    stale: false,
+    rttMs: 20,
+    sampleAgeMs: 10,
+    transport: "tcp",
+  } as const;
+  const facts = [
+    path.region,
+    path.peerEndpoint,
+    path.tailnetAddress,
+    path.localAddress,
+    path.peerAddress,
+    "Connection quality",
+    "Interface: Wi-Fi",
+  ];
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, path },
+    });
+    for (const fact of facts) expect(page.hasText(fact), fact).toBe(true);
+
+    // Already past the freshness window on arrival, then flagged stale by
+    // native: neither may keep a diagnostic the projection dropped.
+    const changes = [{ sampleAgeMs: APP_SHARE_SAMPLE_FRESH_MS + 1 }, { stale: true }];
+    for (const [index, change] of changes.entries()) {
+      await page.focus();
+      await page.deliver(page.reads[index + 1]!, {
+        kind: "status",
+        status: { ...SIGNED_IN.status, path: { ...path, ...change } },
+      });
+      for (const fact of facts) expect(page.hasText(fact), fact).toBe(false);
+      expect(page.hasText("Path: Not confirmed")).toBe(true);
+      expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
+      expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+    }
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("states a missing peer path as Not reported with no inferred route", async () => {
   const page = setup();
   try {
