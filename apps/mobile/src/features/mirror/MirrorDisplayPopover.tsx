@@ -52,8 +52,19 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type { Sources, WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
-import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
+import type {
+  Sources,
+  WindowChoice,
+  WindowOffer,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  flattenOfferPages,
+  isOfferActionable,
+  isWindowListTerminal,
+  windowListCopy,
+  windowListState,
+  type WindowOfferPage,
+} from "./mirrorOffers.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
@@ -69,9 +80,7 @@ function windowChoiceLabel(choice: Pick<WindowChoice, "app" | "title" | "detail"
   return `Share ${choice.app}, ${choice.title}${detail}`;
 }
 
-function windowChoicePendingLabel(
-  choice: Pick<WindowChoice, "app" | "title" | "detail">,
-): string {
+function windowChoicePendingLabel(choice: Pick<WindowChoice, "app" | "title" | "detail">): string {
   const detail = choice.detail?.trim() ? `, ${choice.detail.trim()}` : "";
   return `${choice.app}, ${choice.title}${detail} (not ready)`;
 }
@@ -748,6 +757,16 @@ function WindowChooserSheet(props: {
    */
   const [failedPage, setFailedPage] = useState<{ page: number; reset: boolean } | null>(null);
   const liveOfferId = props.liveOffer?.offerId;
+  /**
+   * The last live offer this sheet fetched under. It tells a list that closed
+   * (live offer gone) from one that was never live, so the sheet can name the
+   * close instead of keeping stale rows tappable.
+   */
+  const lastLiveOfferId = useRef<string | undefined>(undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the live offer across its disappearance
+  useEffect(() => {
+    if (liveOfferId !== undefined) lastLiveOfferId.current = liveOfferId;
+  }, [liveOfferId]);
 
   const fetchPage = (page: number, reset: boolean) => {
     if (!props.isLive()) return;
@@ -796,12 +815,33 @@ function WindowChooserSheet(props: {
     );
   }, [pages, props.liveOffer]);
   const hasActionable = rows.some((row) => isOfferActionable(row.phase));
+  /**
+   * The newest page's state, with the live offer's phase applied to it. The
+   * sheet keeps every fetched page, so one stale page is never the whole list.
+   */
+  const tail = pages.at(-1);
+  const sheetState = windowListState(
+    tail === undefined
+      ? undefined
+      : {
+          phase:
+            props.liveOffer !== undefined && tail.offerId === props.liveOffer.offerId
+              ? props.liveOffer.phase
+              : tail.phase,
+          choices: tail.choices,
+        },
+    {
+      failed: failedPage !== null,
+      closed:
+        pages.length > 0 && liveOfferId === undefined && lastLiveOfferId.current !== undefined,
+    },
+  );
 
   return (
     <Sheet title="Share a window" onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
         {rows.map((row) => {
-          const actionable = isOfferActionable(row.phase);
+          const actionable = isOfferActionable(row.phase) && sheetState !== "closed";
           return (
             <RowPressable
               key={`${row.offerId}:${row.choice.id}`}
@@ -839,19 +879,33 @@ function WindowChooserSheet(props: {
               <AppText className="text-sm font-t3-medium text-secondary-foreground">Retry</AppText>
             </Pressable>
           </View>
-        ) : loading && rows.length === 0 ? (
-          <ActivityIndicator accessibilityLabel="Loading windows" />
-        ) : rows.length === 0 ? (
+        ) : sheetState === "pending" ? (
+          rows.length === 0 ? (
+            <View className="flex-row items-center gap-2 px-2 py-3">
+              <ActivityIndicator accessibilityLabel="Loading windows" />
+              <AppText className="text-sm text-foreground-muted">
+                {windowListCopy.pending()}
+              </AppText>
+            </View>
+          ) : !hasActionable ? (
+            <AppText className="px-2 py-1 text-xs text-foreground-muted">
+              The Mac has not made these windows ready to share yet.
+            </AppText>
+          ) : null
+        ) : sheetState === "denied" ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            No windows are offered right now.
+            {windowListCopy.denied()}
+          </AppText>
+        ) : sheetState === "closed" ? (
+          <AppText className="px-2 py-3 text-sm text-foreground-muted">
+            {windowListCopy.closed()}
+          </AppText>
+        ) : sheetState === "empty" && rows.length === 0 ? (
+          <AppText className="px-2 py-3 text-sm text-foreground-muted">
+            {windowListCopy.empty()}
           </AppText>
         ) : null}
-        {!hasActionable && !loading && failedPage === null && rows.length > 0 ? (
-          <AppText className="px-2 py-1 text-xs text-foreground-muted">
-            The Mac has not made these windows ready to share yet.
-          </AppText>
-        ) : null}
-        {failedPage === null && loadedPages < pageCount ? (
+        {failedPage === null && !isWindowListTerminal(sheetState) && loadedPages < pageCount ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Load more windows"

@@ -10,6 +10,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
+  deriveInactivePanelPadding,
   deriveMirrorLayout,
   derivePopoverSlot,
   floatingCapsuleBottom,
@@ -816,5 +817,121 @@ describe("popover slot around the rail", () => {
       },
     );
     expect(result).toBeNull();
+  });
+});
+
+describe("inactive panel padding", () => {
+  const window = { width: 393, height: 852 };
+  const safeArea = { top: 59, bottom: 34, left: 0, right: 0 };
+  // A slot already below the bar: nothing of the safe top is left to pad.
+  const slot: MirrorRect = { x: 0, y: 119, width: 393, height: 600 };
+
+  test("a slot inside the safe area needs no padding", () => {
+    expect(deriveInactivePanelPadding({ window, safeArea, slot, hinge: null })).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    });
+  });
+
+  test("a slot that reaches every edge pads the safe remainders", () => {
+    const full: MirrorRect = { x: 0, y: 0, width: 393, height: 852 };
+    expect(deriveInactivePanelPadding({ window, safeArea, slot: full, hinge: null })).toEqual({
+      top: 59,
+      right: 0,
+      bottom: 34,
+      left: 0,
+    });
+  });
+
+  test("the floating capsule reserves the foot of the slot", () => {
+    const capsule = {
+      mode: "floating" as const,
+      bottom: floatingCapsuleBottom(safeArea.bottom),
+      height: 56,
+      side: null,
+    };
+    const tall: MirrorRect = { ...slot, height: 700 };
+    // Capsule top: 852 - 46 - 56 = 750; the slot ends at 819.
+    const padding = deriveInactivePanelPadding({
+      window,
+      safeArea,
+      slot: tall,
+      hinge: null,
+      capsule,
+    });
+    expect(padding.bottom).toBe(819 - 750);
+  });
+
+  test("a docked capsule lives outside the slot and reserves nothing", () => {
+    const capsule = { mode: "docked" as const, bottom: 0, height: 56, side: null };
+    const padding = deriveInactivePanelPadding({ window, safeArea, slot, hinge: null, capsule });
+    expect(padding.bottom).toBe(0);
+  });
+
+  test("the input deck reserves the foot it covers", () => {
+    const padding = deriveInactivePanelPadding({
+      window,
+      safeArea,
+      slot,
+      hinge: null,
+      inputDeck: { x: 0, y: 500, width: 393, height: 300 },
+    });
+    expect(padding.bottom).toBe(719 - 500);
+  });
+
+  test("a rail crossing the slot pads its side", () => {
+    const padding = deriveInactivePanelPadding({
+      window,
+      safeArea,
+      slot: { x: 0, y: 0, width: 393, height: 852 },
+      hinge: null,
+      rail: { x: 340, y: 0, width: 53, height: 852 },
+    });
+    expect(padding.right).toBe(53);
+  });
+
+  test("a vertical crease keeps the panel on the capsule's side", () => {
+    const hinge = {
+      orientation: "vertical" as const,
+      bent: true,
+      rect: { x: 500, y: 0, width: 10, height: 900 },
+    };
+    const wide = { width: 1000, height: 900 };
+    const edges = { top: 0, bottom: 0, left: 0, right: 0 };
+    const full: MirrorRect = { x: 0, y: 0, width: 1000, height: 900 };
+    const capsule = { mode: "floating" as const, bottom: 40, height: 56, side: "right" as const };
+    // creaseRight = 500 + 10 + 8, so the panel starts right of the hinge.
+    expect(
+      deriveInactivePanelPadding({ window: wide, safeArea: edges, slot: full, hinge, capsule })
+        .left,
+    ).toBe(518);
+    expect(
+      deriveInactivePanelPadding({
+        window: wide,
+        safeArea: edges,
+        slot: full,
+        hinge,
+        capsule: { ...capsule, side: "left" },
+      }).right,
+    ).toBe(508);
+  });
+
+  test("a horizontal crease keeps the roomier half", () => {
+    const hinge = {
+      orientation: "horizontal" as const,
+      bent: false,
+      rect: { x: 0, y: 300, width: 1000, height: 10 },
+    };
+    // Above: 292. Below: 900 - 318 = 582. Keep below.
+    const padding = deriveInactivePanelPadding({
+      window: { width: 1000, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      slot: { x: 0, y: 0, width: 1000, height: 900 },
+      hinge,
+    });
+    expect(padding.top).toBe(318);
+    expect(padding.bottom).toBe(0);
   });
 });

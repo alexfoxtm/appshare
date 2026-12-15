@@ -17,12 +17,14 @@ const harness = vi.hoisted(() => ({
     state: "saved" | "re-pair-required";
     revision: string;
   }>,
-  snapshot: null as null | { status: "locked" | "unreadable" },
+  snapshot: null as null | { status: "locked" | "unreadable" | "unavailable" },
   reads: 0,
   access: "unknown" as "granted" | "denied" | "unknown",
   pairing: true,
   scan: false,
   anchor: null as unknown,
+  /** The first read never answers: the section is in its missing state. */
+  holdRead: false,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
   savePreferences: vi.fn(),
@@ -180,6 +182,7 @@ vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
 vi.mock("./savedMacsNative", () => ({
   readSavedMacs: async () => {
     harness.reads += 1;
+    if (harness.holdRead) return new Promise(() => {});
     if (harness.snapshot) return harness.snapshot;
     return harness.rows.length === 0
       ? { status: "ready", rows: [] }
@@ -279,6 +282,7 @@ afterEach(() => {
   harness.pairing = true;
   harness.scan = false;
   harness.anchor = null;
+  harness.holdRead = false;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
   harness.savePreferences.mockReset();
@@ -456,6 +460,32 @@ it("shows what is wrong on a card that cannot open, with no actions", async () =
   expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
   expect(legacy.labelled("menu: Choose a window")).not.toBeNull();
   expect(legacy.labelled("menu: Open Terminal")).toBeNull();
+});
+
+it("draws nothing before the first read answers, and explains an unavailable read", async () => {
+  harness.holdRead = true;
+  using pending = await setup();
+  // Missing is a transient frame, not a fact: no header flash, no claim.
+  expect(pending.text()).toBe("");
+
+  harness.holdRead = false;
+  harness.snapshot = { status: "unavailable" };
+  using unavailable = await setup();
+  expect(unavailable.text()).toContain("Saved Macs");
+  expect(unavailable.text()).toContain("Saved Macs aren’t available");
+  expect(unavailable.text()).toContain("This device can’t read saved Macs.");
+  expect(unavailable.text()).not.toContain("Setup checklist");
+  expect(unavailable.button("Add Mac")).toBeNull();
+});
+
+it("explains an unavailable saved-Mac read on every tab", async () => {
+  for (const tab of ["devices", "favorites", "windows"] as const) {
+    harness.snapshot = { status: "unavailable" };
+    using section = await setup({ tab });
+    expect(section.text()).toContain("Saved Macs aren’t available");
+    expect(section.text()).toContain("This device can’t read saved Macs.");
+    expect(section.text()).not.toContain("Setup checklist");
+  }
 });
 
 it("titles a locked read and keeps the unlock step without inventing an action", async () => {

@@ -458,6 +458,91 @@ const RAIL_EDGE = 8;
 /** Gap between the rail and the picture band, hinge or deck. */
 const RAIL_GAP = 8;
 
+/** Free space the inactive panel keeps inside its slot, in slot space. */
+export type MirrorPanelPadding = {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+};
+
+/**
+ * The inactive panel draws inside the picture slot, which already excludes
+ * the top bar, the Duo rail and the reserved bottom band. It still pads the
+ * safe edges the slot can reach, the floating capsule over its foot, the
+ * input deck, a rail that crosses it, and the crease it spans, so its centred
+ * content is never under a control or on a hinge. The panel scrolls; this
+ * only says where its content may sit.
+ */
+export function deriveInactivePanelPadding(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly slot: MirrorRect;
+  readonly hinge: MirrorHinge | null;
+  /** The floating capsule when it draws; docked controls live outside the slot. */
+  readonly capsule?: {
+    readonly mode: "floating" | "docked";
+    readonly bottom: number;
+    readonly height: number;
+    readonly side: "left" | "right" | null;
+  };
+  readonly inputDeck?: MirrorRect | null;
+  /** The Duo edge rail, when it could cross the slot. */
+  readonly rail?: MirrorRect | null;
+}): MirrorPanelPadding {
+  const { window: size, safeArea: safe, slot } = input;
+  const slotRight = slot.x + slot.width;
+  const slotBottom = slot.y + slot.height;
+  let top = clampNonNegative(safe.top - slot.y);
+  let left = clampNonNegative(safe.left - slot.x);
+  let right = clampNonNegative(safe.right - (size.width - slotRight));
+  let bottom = clampNonNegative(safe.bottom - (size.height - slotBottom));
+
+  const capsule = input.capsule;
+  if (capsule?.mode === "floating") {
+    const capsuleTop = size.height - capsule.bottom - capsule.height;
+    if (capsuleTop < slotBottom) bottom = Math.max(bottom, slotBottom - capsuleTop);
+  }
+  const deck = input.inputDeck ?? null;
+  if (deck !== null && deck.y > slot.y && deck.y < slotBottom) {
+    bottom = Math.max(bottom, slotBottom - deck.y);
+  }
+  const rail = input.rail ?? null;
+  if (rail !== null && rail.x > slot.x && rail.x < slotRight) {
+    right = Math.max(right, slotRight - rail.x);
+  }
+
+  const hinge = input.hinge;
+  if (hinge !== null) {
+    const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
+    const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
+    const creaseTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
+    const creaseBottom = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
+    if (hinge.orientation === "vertical" && creaseLeft < slotRight && slot.x < creaseRight) {
+      // The capsule's half first: it is where the person already reaches.
+      const widerRight = slotRight - creaseRight > creaseLeft - slot.x;
+      const keepRight = capsule?.side === "right" || (capsule?.side !== "left" && widerRight);
+      if (keepRight) left = Math.max(left, creaseRight - slot.x);
+      else right = Math.max(right, slotRight - creaseLeft);
+    } else if (
+      hinge.orientation === "horizontal" &&
+      creaseTop < slotBottom &&
+      slot.y < creaseBottom
+    ) {
+      // Keep the roomier half, never a sliver above the crease.
+      const above = creaseTop - slot.y;
+      const below = slotBottom - creaseBottom;
+      if (above >= below) bottom = Math.max(bottom, slotBottom - creaseTop);
+      else top = Math.max(top, creaseBottom - slot.y);
+    }
+  }
+  return { top, right, bottom, left };
+}
 
 function intersects(a: MirrorRect, b: MirrorRect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;

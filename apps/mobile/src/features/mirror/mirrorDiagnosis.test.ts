@@ -6,7 +6,12 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import type { CloseReason, ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  CloseReason,
+  ConnectionState,
+  ShareState,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import {
   classifyMirrorProblem,
   type MirrorProblem,
@@ -287,6 +292,71 @@ describe("the action always names an affordance that can exist", () => {
       controlNotGranted: null,
       engineStopped: null,
     });
+  });
+});
+
+describe("the window list names its own state", () => {
+  const sharingWindow: ShareState = {
+    phase: "sharing",
+    target: "window",
+    app: "Editor",
+    title: "Draft",
+    picture: { width: 100, height: 100 },
+  };
+  const offer = (phase: "available" | "pending" | "ready" | "denied", choices = 0): Sources => ({
+    screen: { offered: false, displays: [], canControl: false },
+    window: {
+      offered: false,
+      offer: {
+        offerId: "offer-1",
+        phase,
+        catalog: "running",
+        page: 0,
+        pageCount: 1,
+        choices: Array.from({ length: choices }, (_, index) => ({
+          id: `choice-${index}`,
+          app: "Editor",
+          title: `Draft ${index}`,
+          kind: "window" as const,
+        })),
+      },
+    },
+    siblings: [],
+  });
+  const onWindow: Partial<MirrorProblemInput> = { share: sharingWindow };
+
+  test("a pending offer is a wait, not a problem", () => {
+    expect(classify({ ...onWindow, sources: offer("pending") })).toBeNull();
+    expect(classify({ ...onWindow, sources: offer("available") })).toBeNull();
+  });
+
+  test("a ready offer with windows has nothing to diagnose", () => {
+    expect(classify({ ...onWindow, sources: offer("ready", 1) })).toBeNull();
+  });
+
+  test("a denial names the refusal, not an empty list", () => {
+    const result = problem({ ...onWindow, sources: offer("denied") });
+    expect(result.title).toBe("Window sharing isn’t allowed");
+    expect(result.detail).toBe("Allow window sharing on the Mac, then try again.");
+    expect(result.action).toBe("openDisplay");
+  });
+
+  test("a ready empty list names the empty list, not a denial", () => {
+    const result = problem({ ...onWindow, sources: offer("ready") });
+    expect(result.title).toBe("No windows to share");
+    expect(result.detail).toBe("Open a window on the Mac, then try again.");
+    expect(result.action).toBe("openDisplay");
+  });
+
+  test("a closed window share keeps its own line", () => {
+    const result = problem({ share: { phase: "ended", reason: "windowClosed" } });
+    expect(result.title).toBe("No window to share");
+  });
+
+  test("a Mac-ended share is a failure, not a close", () => {
+    const result = problem({ share: { phase: "ended", reason: "revoked" } });
+    expect(result.title).toBe("Window sharing ended");
+    expect(result.detail).toBe("The Mac stopped sharing. Try again.");
   });
 });
 

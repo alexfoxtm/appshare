@@ -315,7 +315,7 @@ vi.mock("react-native", () => {
         {children}
       </div>
     ),
-    ActivityIndicator: () => null,
+    ActivityIndicator: () => <span data-spinner="true" />,
     Platform: {
       OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
       get isPad() {
@@ -1061,7 +1061,7 @@ it("shows an empty offer as the empty state, without a Retry", async () => {
     pageCount: 0,
   });
   await ui.press("Share a window");
-  expect(ui.container.textContent).toContain("No windows are offered right now.");
+  expect(ui.container.textContent).toContain("No windows are available.");
   expect(ui.container.textContent).not.toContain("Couldn’t load the window list.");
   expect(ui.button("Retry loading windows")).toBeNull();
 });
@@ -1388,6 +1388,89 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(ui.container.textContent).toContain("No window to share");
   expect(ui.container.textContent).toContain("The Mac isn’t offering a window right now.");
+});
+
+const offerWith = (phase: WindowOffer["phase"], choices: WindowOffer["choices"] = []): Sources => ({
+  ...pending,
+  window: {
+    offered: false,
+    offer: {
+      offerId: `offer-${phase}-${choices.length}`,
+      phase,
+      catalog: "running",
+      page: 0,
+      pageCount: 1,
+      choices,
+    },
+  },
+});
+
+/** The full-screen chooser, held open by a start that never settles. */
+async function openWindowChooser() {
+  const ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  native.shareRoute.mockReturnValueOnce(new Promise(() => {}));
+  await ui.press(requestWindow);
+  await act(async () => {
+    ui.emit(pending);
+    ui.share({ phase: "starting", target: "window" });
+  });
+  const chooserSpinner = () =>
+    ui.container.querySelector('[data-testid="mirror-picture"] [data-spinner="true"]');
+  return {
+    ui,
+    chooserSpinner,
+    async [Symbol.asyncDispose]() {
+      await ui[Symbol.asyncDispose]();
+    },
+  };
+}
+
+it("keeps the chooser spinning only while the window list is pending", async () => {
+  await using chooser = await openWindowChooser();
+  const { ui, chooserSpinner } = chooser;
+  expect(ui.container.textContent).toContain(waiting);
+  expect(chooserSpinner()).not.toBeNull();
+  await act(async () => ui.emit(offerWith("pending")));
+  expect(ui.container.textContent).toContain(waiting);
+  expect(chooserSpinner()).not.toBeNull();
+});
+
+it("names a denied window list in the chooser and stops the spinner", async () => {
+  await using chooser = await openWindowChooser();
+  const { ui, chooserSpinner } = chooser;
+  await act(async () => ui.emit(offerWith("denied")));
+  expect(ui.container.textContent).toContain("The Mac did not allow window sharing.");
+  expect(ui.container.textContent).not.toContain(waiting);
+  expect(chooserSpinner()).toBeNull();
+});
+
+it("names a ready empty window list in the chooser and stops the spinner", async () => {
+  await using chooser = await openWindowChooser();
+  const { ui, chooserSpinner } = chooser;
+  await act(async () => ui.emit(offerWith("ready")));
+  expect(ui.container.textContent).toContain("No windows are available.");
+  expect(ui.container.textContent).not.toContain(waiting);
+  expect(chooserSpinner()).toBeNull();
+});
+
+it("lists a ready offer in the chooser without a spinner", async () => {
+  await using chooser = await openWindowChooser();
+  const { ui, chooserSpinner } = chooser;
+  await act(async () => ui.emit(choiceOffer));
+  expect(ui.container.textContent).toContain("Choose a window");
+  expect(ui.button("Fixture, Draft")).not.toBeNull();
+  expect(chooserSpinner()).toBeNull();
+});
+
+it("names a closed window list in the chooser instead of spinning forever", async () => {
+  await using chooser = await openWindowChooser();
+  const { ui, chooserSpinner } = chooser;
+  await act(async () => ui.emit(offerWith("denied")));
+  await act(async () => ui.emit({ ...pending, window: { offered: false } }));
+  expect(ui.container.textContent).toContain("The window list closed.");
+  expect(ui.container.textContent).not.toContain(waiting);
+  expect(chooserSpinner()).toBeNull();
 });
 
 it("rejects invalid offers and fences a cancelled start and late ACK across a fresh View", async () => {

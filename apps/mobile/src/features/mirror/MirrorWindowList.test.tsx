@@ -20,7 +20,7 @@ vi.mock("react-native", () => {
   return {
     View,
     ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-    ActivityIndicator: () => null,
+    ActivityIndicator: () => <span data-spinner="true" />,
     Platform: { OS: "ios" },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
@@ -99,6 +99,24 @@ vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 const deniedOffer: WindowOffer = {
   offerId: "denied",
   phase: "denied",
+  catalog: "running",
+  choices: [],
+  page: 0,
+  pageCount: 0,
+};
+
+const pendingOffer: WindowOffer = {
+  offerId: "pending",
+  phase: "pending",
+  catalog: "running",
+  choices: [],
+  page: 0,
+  pageCount: 0,
+};
+
+const emptyOffer: WindowOffer = {
+  offerId: "empty",
+  phase: "ready",
   catalog: "running",
   choices: [],
   page: 0,
@@ -338,4 +356,46 @@ it("speaks the detail in the window chooser rows too", async () => {
   await ui.press("Share a window");
   expect(ui.button("Share Fixture, Draft, Minimized")).not.toBeNull();
   expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+});
+
+it("keeps a denied page a refusal, not an empty list", async () => {
+  await using ui = await renderCard({ requestWindowChoices: async () => deniedOffer });
+  await ui.press("Share a window");
+  expect(ui.container.textContent).toContain("The Mac did not allow window sharing.");
+  expect(ui.container.textContent).not.toContain("No windows are available.");
+  // A refusal is terminal: no spinner keeps waiting on it.
+  expect(ui.container.querySelector('section[role="dialog"] [data-spinner="true"]')).toBeNull();
+});
+
+it("keeps a pending page waiting with a spinner, not an empty list", async () => {
+  await using ui = await renderCard({ requestWindowChoices: async () => pendingOffer });
+  await ui.press("Share a window");
+  expect(ui.container.textContent).toContain("Loading windows…");
+  expect(ui.container.querySelector('section[role="dialog"] [data-spinner="true"]')).not.toBeNull();
+  expect(ui.container.textContent).not.toContain("No windows are available.");
+  expect(ui.container.textContent).not.toContain("The Mac did not allow window sharing.");
+});
+
+it("names a ready page with no windows as empty and stops waiting", async () => {
+  await using ui = await renderCard({ requestWindowChoices: async () => emptyOffer });
+  await ui.press("Share a window");
+  expect(ui.container.textContent).toContain("No windows are available.");
+  expect(ui.container.querySelector('section[role="dialog"] [data-spinner="true"]')).toBeNull();
+  expect(ui.container.textContent).not.toContain("The Mac did not allow window sharing.");
+});
+
+it("closes the sheet when the live offer goes away, and stops its rows", async () => {
+  await using ui = await renderCard({
+    liveOffer: pendingOffer,
+    requestWindowChoices: async () => ({ ...offerA, pageCount: 2 }),
+  });
+  await ui.press("Share a window");
+  expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+  await ui.rerender({ liveOffer: undefined });
+  expect(ui.container.textContent).toContain("The window list closed.");
+  // Stale rows no longer act, and no further page is offered.
+  expect(ui.button("Share Fixture, Draft")).toBeNull();
+  expect(ui.button("Fixture, Draft (not ready)")?.disabled).toBe(true);
+  expect(ui.button("Load more windows")).toBeNull();
+  expect(ui.container.querySelector('section[role="dialog"] [data-spinner="true"]')).toBeNull();
 });

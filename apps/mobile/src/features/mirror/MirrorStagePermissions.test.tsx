@@ -31,8 +31,20 @@ vi.mock("react-native", () => {
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
   );
+  const ScrollView = ({
+    children,
+    contentContainerStyle,
+  }: {
+    children?: ReactNode;
+    contentContainerStyle?: Record<string, unknown>;
+  }) => (
+    <div data-scroll="true" data-content-style={JSON.stringify(contentContainerStyle)}>
+      {children}
+    </div>
+  );
   return {
     View,
+    ScrollView,
     ActivityIndicator: () => null,
     Platform: { OS: "ios" },
     findNodeHandle: () => 42,
@@ -53,7 +65,9 @@ vi.mock("react-native", () => {
     }: {
       children?: ReactNode | (() => ReactNode);
       onPress?: () => void;
-    }) => <button onClick={onPress}>{typeof children === "function" ? children() : children}</button>,
+    }) => (
+      <button onClick={onPress}>{typeof children === "function" ? children() : children}</button>
+    ),
   };
 });
 
@@ -133,7 +147,11 @@ const displayProblem: MirrorProblem = {
 
 async function renderPanel(
   problem: MirrorProblem | null,
-  options: { canRetry?: boolean; onOpenDisplay?: () => void } = {},
+  options: {
+    canRetry?: boolean;
+    onOpenDisplay?: () => void;
+    padding?: { top: number; right: number; bottom: number; left: number };
+  } = {},
 ) {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -148,7 +166,7 @@ async function renderPanel(
         foreignMac={false}
         closedReason={null}
         recovery={null}
-        topInset={0}
+        padding={options.padding ?? { top: 0, right: 0, bottom: 0, left: 0 }}
         problem={problem}
         retrying={false}
         canRetry={options.canRetry ?? true}
@@ -160,8 +178,13 @@ async function renderPanel(
   );
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const contentStyle = () => {
+    const scroll = container.querySelector<HTMLElement>('[data-scroll="true"]');
+    return JSON.parse(scroll?.dataset.contentStyle ?? "{}") as Record<string, unknown>;
+  };
   return {
     button,
+    contentStyle,
     async press(label: string) {
       await act(async () => button(label)!.click());
     },
@@ -210,5 +233,21 @@ it("a display diagnosis without a card draws no Display button", async () => {
   const panel = await renderPanel(displayProblem);
   expect(panel.button("Display")).toBeNull();
   expect(panel.button("Open Settings")).toBeNull();
+  panel.unmount();
+});
+
+it("centres inside the slot and keeps the padding of every edge", async () => {
+  const panel = await renderPanel(permissionProblem, {
+    padding: { top: 8, right: 10, bottom: 60, left: 12 },
+  });
+  const style = panel.contentStyle();
+  // flexGrow + center is the "center when it fits, scroll when it overflows"
+  // contract of a ScrollView's content container.
+  expect(style.flexGrow).toBe(1);
+  expect(style.justifyContent).toBe("center");
+  expect(style.paddingTop).toBe(8);
+  expect(style.paddingBottom).toBe(60);
+  expect(style.paddingLeft).toBe(12 + 32);
+  expect(style.paddingRight).toBe(10 + 32);
   panel.unmount();
 });
