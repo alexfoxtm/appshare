@@ -39,7 +39,7 @@ import {
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
-import type { ElementRef } from "react";
+import type { ElementRef, RefObject } from "react";
 import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -166,6 +166,15 @@ function useLocalNetworkAccess() {
   return access;
 }
 
+/** Native tag of a mounted control, or null when it cannot resolve. */
+function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): number | null {
+  try {
+    return findNodeHandle(control.current) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -275,6 +284,10 @@ export function MirrorStage(props: {
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** The More trigger; a Display card opened from its menu belongs to it. */
+  const overflowRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** The control that opened the current card: focus returns to this ref. */
+  const openingOriginRef = useRef<RefObject<ElementRef<typeof Pressable> | null>>(displayRef);
   /** The current popover opening; identity fences every older callback. */
   const openingRef = useRef<PopoverOpening | null>(null);
   /** The one pending focus restore, consumed when its frame is scheduled. */
@@ -904,7 +917,9 @@ export function MirrorStage(props: {
   const deckDocked = !controlsColumn && layout.capsule.mode === "docked";
   const panelReachable = deckDocked ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
 
-  const openPopover = (): boolean => {
+  const openPopover = (
+    origin: RefObject<ElementRef<typeof Pressable> | null> = displayRef,
+  ): boolean => {
     if (waitingForWindow) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
@@ -912,13 +927,8 @@ export function MirrorStage(props: {
     // A pane with no room for the card would open an unreachable card; the
     // deck plan and the rail slot both refuse it, before any side effect.
     if (!panelReachable) return false;
-    let originTag: number | null = null;
-    try {
-      originTag = findNodeHandle(displayRef.current) ?? null;
-    } catch {
-      originTag = null;
-    }
-    openingRef.current = beginOpening(session.captureToken(), originTag);
+    openingOriginRef.current = origin;
+    openingRef.current = beginOpening(session.captureToken(), controlTag(origin));
     pendingFocusRef.current = null;
     setPopoverOpen(true);
     return true;
@@ -953,12 +963,7 @@ export function MirrorStage(props: {
       if (openingRef.current !== pending) return;
       if (!props.isRouteActive()) return;
       if (!sameToken(sessionRef.current.captureToken(), pending.token)) return;
-      let originTag: number | null = null;
-      try {
-        originTag = findNodeHandle(displayRef.current) ?? null;
-      } catch {
-        originTag = null;
-      }
+      const originTag = controlTag(openingOriginRef.current);
       if (
         originTag === null ||
         !canRestoreFocus({
@@ -1217,8 +1222,8 @@ export function MirrorStage(props: {
     isRouteActive: props.isRouteActive,
     captureToken: () => sessionRef.current.captureToken(),
   });
-  /** One Display handler for every Display button, so they cannot drift. */
-  const onOpenDisplay = () => {
+  /** One Display toggle for every entry point; focus returns to `origin`. */
+  const openDisplay = (origin: RefObject<ElementRef<typeof Pressable> | null>) => {
     interact();
     const decision = toggleDisplay();
     if (decision.close !== null) {
@@ -1226,8 +1231,12 @@ export function MirrorStage(props: {
       return;
     }
     // Only an opening that was actually admitted owns the shared slot.
-    if (decision.open) openPopover();
+    if (decision.open) openPopover(origin);
   };
+  /** One Display handler for every Display button, so they cannot drift. */
+  const onOpenDisplay = () => openDisplay(displayRef);
+  /** The More menu's Display row: the card belongs to the More trigger. */
+  const onOpenDisplayFromOverflow = () => openDisplay(overflowRef);
 
   /**
    * One switch press. Fit returns to the whole picture, Fill grows to cover;
@@ -1256,6 +1265,7 @@ export function MirrorStage(props: {
               items={duoItems}
               displayButtonRef={displayRef}
               helpButtonRef={helpRef}
+              overflowButtonRef={overflowRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
               displayOpen={popoverOpen}
@@ -1278,6 +1288,7 @@ export function MirrorStage(props: {
               rect={railChrome.topBar}
               displayButtonRef={displayRef}
               helpButtonRef={helpRef}
+              overflowButtonRef={overflowRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
               displayOpen={popoverOpen}
@@ -1348,7 +1359,7 @@ export function MirrorStage(props: {
               onPage={setMenuPage}
               onClose={() => setOverflowOpen(false)}
               onEscape={dismissOverflow}
-              display={{ name: displayName, onOpen: onOpenDisplay }}
+              display={{ name: displayName, onOpen: onOpenDisplayFromOverflow }}
               input={
                 inputModeControl
                   ? {

@@ -63,6 +63,8 @@ export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   /** The `?` trigger, so closing the help sheet can return focus to it. */
   readonly helpButtonRef?: Ref<ElementRef<typeof Pressable>>;
+  /** The More trigger: a card opened from its menu returns focus here. */
+  readonly overflowButtonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly displayName: string;
   readonly displayDisabled: boolean;
   /** The display popover is drawn: the Display trigger reads expanded. */
@@ -262,6 +264,7 @@ export function MirrorTopBar(
         />
       ) : null}
       <RoundButton
+        buttonRef={props.overflowButtonRef}
         label={gt`More options`}
         icon={"ellipsis"}
         onPress={props.onOverflow}
@@ -365,6 +368,7 @@ export function MirrorDuoRail(
             />
           ) : null}
           <RoundButton
+            buttonRef={props.overflowButtonRef}
             label={gt`More options`}
             icon={"ellipsis"}
             onPress={props.onOverflow}

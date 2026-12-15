@@ -303,7 +303,10 @@ vi.mock("react-native", () => {
     ),
     ActivityIndicator: () => null,
     Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
-    findNodeHandle: (handle?: unknown) => (handle == null ? null : 42),
+    // Distinct native tags per control, so a focus restore can be traced back
+    // to the control that opened the card; no handle stays no handle.
+    findNodeHandle: (node?: { tag?: number } | null) =>
+      node == null ? null : (node.tag ?? 42),
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => environment.screenReader,
       // Reduce motion is known off here, so zoom commands animate; the lane's
@@ -370,7 +373,11 @@ vi.mock("react-native", () => {
         data-class={className}
         style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
-          if (ref) ref.current = node && { measureInWindow: captured.measure };
+          if (ref)
+            ref.current = node && {
+              measureInWindow: captured.measure,
+              tag: accessibilityLabel === "More options" ? 43 : 42,
+            };
           if (node && onPress) captured.presses.set(node, onPress);
           if (node && onLongPress) captured.longPresses.set(node, onLongPress);
           if (node && onAccessibilityAction)
@@ -1080,6 +1087,25 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
     target: "screen",
     displayId: undefined,
   });
+});
+
+it("restores focus to the More trigger after a Display card opened from its menu", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  // The More menu's Display row belongs to the More trigger, not to the
+  // toolbar Display button the card is about.
+  await ui.press("More options");
+  await ui.press("Display");
+  expect(ui.button("Close display options")).not.toBeNull();
+  await ui.press("Close display options");
+  expect(frames).toHaveLength(1);
+  await act(async () => frames[0]!(0));
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(43);
 });
 
 const screens = {
