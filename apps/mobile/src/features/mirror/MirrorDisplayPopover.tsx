@@ -52,11 +52,29 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type { Sources, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
+import type { Sources, WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
+
+/**
+ * Spoken name for one window choice. The visible row already shows the
+ * choice's detail ("Minimized", …), so the accessibility label must carry a
+ * nonempty detail too — otherwise two choices sharing an app and title
+ * sound identical.
+ */
+function windowChoiceLabel(choice: Pick<WindowChoice, "app" | "title" | "detail">): string {
+  const detail = choice.detail?.trim() ? `, ${choice.detail.trim()}` : "";
+  return `Share ${choice.app}, ${choice.title}${detail}`;
+}
+
+function windowChoicePendingLabel(
+  choice: Pick<WindowChoice, "app" | "title" | "detail">,
+): string {
+  const detail = choice.detail?.trim() ? `, ${choice.detail.trim()}` : "";
+  return `${choice.app}, ${choice.title}${detail} (not ready)`;
+}
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -389,7 +407,7 @@ export function MirrorDisplayPopover(props: {
                         icon="macwindow"
                         text={choice.title}
                         detail={[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                        label={`Share ${choice.app}, ${choice.title}`}
+                        label={windowChoiceLabel(choice)}
                         disabled={props.disabled}
                         onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
                       />
@@ -564,7 +582,7 @@ export function MirrorDisplayPopover(props: {
                       <RowPressable
                         key={`${inlineOffer.offerId}:${choice.id}`}
                         accessibilityRole="button"
-                        accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
+                        accessibilityLabel={windowChoiceLabel(choice)}
                         disabled={props.disabled}
                         onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
                         className="rounded-2xl bg-secondary px-4 py-3"
@@ -789,9 +807,7 @@ function WindowChooserSheet(props: {
               key={`${row.offerId}:${row.choice.id}`}
               accessibilityRole="button"
               accessibilityLabel={
-                actionable
-                  ? `Share ${row.choice.app}, ${row.choice.title}`
-                  : `${row.choice.app}, ${row.choice.title} (not ready)`
+                actionable ? windowChoiceLabel(row.choice) : windowChoicePendingLabel(row.choice)
               }
               accessibilityState={{ disabled: !actionable }}
               disabled={!actionable}
