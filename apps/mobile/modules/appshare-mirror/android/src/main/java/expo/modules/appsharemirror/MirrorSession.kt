@@ -417,7 +417,7 @@ class MirrorSession internal constructor(
   private val hostFocus = MirrorHostFocusGate { connectEpoch }
   var onControlKeyboard: ((Boolean) -> Unit)? = null
   /** One HID key tap admitted for the live grant; the view resolves its lease. */
-  var onControlKey: ((Int, Long) -> Unit)? = null
+  var onControlKey: ((Int) -> Unit)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
    * The view applies it on the main thread and cancels any stroke it owns.
@@ -2097,7 +2097,6 @@ class MirrorSession internal constructor(
    */
   internal suspend fun sendControlKeyRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, usage: Int, revision: String,
-    modifiers: Long = 0L,
   ) {
     val send = shareMutex.withLock {
       requireRouteShareLocked(RouteShare(owner, focus))
@@ -2106,10 +2105,10 @@ class MirrorSession internal constructor(
       requireControlFocusLocked(focus)
       val lease = publishedLease ?: throw error("notOffered")
       if (!leaseCurrentLocked(lease)) throw error("notOffered")
-      if (!MirrorHid.isKeyRouteStroke(usage, modifiers)) throw error("notOffered")
+      if (!MirrorHid.isKeyRowUsage(usage)) throw error("notOffered")
       onControlKey ?: throw error("notOffered")
     }
-    send(usage, modifiers)
+    send(usage)
   }
 
   /**
@@ -2415,14 +2414,8 @@ class MirrorSession internal constructor(
   }
 
   /** One key tap admitted as a complete down/up pair. */
-  internal fun sendControlKeyTap(
-    hidUsage: Int, lease: MirrorControlLease, current: () -> Boolean = { true }, modifiers: Long = 0L,
-  ) {
-    if (modifiers == 0L) {
-      sendControlKeyTaps(hidUsage, 1, lease, current)
-    } else {
-      sendControlKeyTaps(listOf(hidUsage), lease, current, modifiers)
-    }
+  internal fun sendControlKeyTap(hidUsage: Int, lease: MirrorControlLease, current: () -> Boolean = { true }) {
+    sendControlKeyTaps(hidUsage, 1, lease, current)
   }
 
   /**
@@ -2453,7 +2446,7 @@ class MirrorSession internal constructor(
   }
 
   private fun sendControlKeyTaps(
-    usages: List<Int>, lease: MirrorControlLease, current: () -> Boolean, modifiers: Long = 0L,
+    usages: List<Int>, lease: MirrorControlLease, current: () -> Boolean,
   ) {
     val count = usages.size
     if (count == 0 || controlRetiring || !current()) return
@@ -2461,8 +2454,8 @@ class MirrorSession internal constructor(
     val ups = ArrayList<ByteArray>(count)
     try {
       for (usage in usages) {
-        downs += MirrorControlEvent.Key(usage, true, modifiers).payload(lease.scope)
-        ups += MirrorControlEvent.Key(usage, false, modifiers).payload(lease.scope)
+        downs += MirrorControlEvent.Key(usage, true, 0).payload(lease.scope)
+        ups += MirrorControlEvent.Key(usage, false, 0).payload(lease.scope)
       }
     } catch (_: IllegalArgumentException) {
       revokeControl(lease)

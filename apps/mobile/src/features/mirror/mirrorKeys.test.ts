@@ -1,51 +1,6 @@
 import { expect, test } from "vite-plus/test";
 
-import {
-  isMirrorKeyStroke,
-  isMirrorKeyUsage,
-  MIRROR_KEY_ROW,
-  MIRROR_MODIFIER_MASK,
-  MIRROR_MODIFIERS,
-  MIRROR_SHORTCUT_KEYS,
-  mirrorKeyRowState,
-  mirrorModifierMask,
-} from "./mirrorKeys.ts";
-
-test("modifiers use the wire's UIKeyModifierFlags bits in the Mac's order", () => {
-  expect(MIRROR_MODIFIERS.map((entry) => [entry.name, entry.flag])).toEqual([
-    ["control", 1 << 18],
-    ["option", 1 << 19],
-    ["shift", 1 << 17],
-    ["command", 1 << 20],
-  ]);
-  expect(MIRROR_MODIFIERS.reduce((mask, entry) => mask | entry.flag, 0)).toBe(MIRROR_MODIFIER_MASK);
-  expect(mirrorModifierMask(new Set())).toBe(0);
-  expect(mirrorModifierMask(new Set(["command", "shift"]))).toBe((1 << 20) | (1 << 17));
-});
-
-test("shortcut keys are HID letters and the space bar, and need a modifier", () => {
-  const byLabel = Object.fromEntries(
-    MIRROR_SHORTCUT_KEYS.map((entry) => [entry.label, entry.usage]),
-  );
-  // USB HID: a = 4 ... z = 29, space = 44.
-  expect(byLabel).toMatchObject({ A: 4, C: 6, V: 25, X: 27, Z: 29, Space: 44 });
-  const command = 1 << 20;
-  for (const entry of MIRROR_SHORTCUT_KEYS) {
-    expect(isMirrorKeyStroke(entry.usage, command)).toBe(true);
-    expect(isMirrorKeyStroke(entry.usage, 0)).toBe(false);
-  }
-  for (const entry of MIRROR_KEY_ROW) {
-    expect(isMirrorKeyStroke(entry.usage, 0)).toBe(true);
-    expect(isMirrorKeyStroke(entry.usage, MIRROR_MODIFIER_MASK)).toBe(true);
-  }
-  // Digits, Backspace and bits outside 17..20 stay out.
-  expect(isMirrorKeyStroke(30, command)).toBe(false);
-  expect(isMirrorKeyStroke(42, command)).toBe(false);
-  expect(isMirrorKeyStroke(43, 1)).toBe(false);
-  expect(isMirrorKeyStroke(43, 1 << 21)).toBe(false);
-  expect(isMirrorKeyStroke(43, -1)).toBe(false);
-  expect(isMirrorKeyStroke(6.5, command)).toBe(false);
-});
+import { isMirrorKeyUsage, MIRROR_KEY_ROW, mirrorKeyRowState } from "./mirrorKeys.ts";
 
 test("the row carries the exact HID usages the native key path sends", () => {
   // MirrorHID (iOS) and MirrorHid (Android): Esc 41, Tab 43, ← 80, ↓ 81,

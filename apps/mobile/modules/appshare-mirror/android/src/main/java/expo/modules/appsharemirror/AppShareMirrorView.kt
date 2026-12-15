@@ -163,7 +163,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var strokeLease: MirrorControlLease? = null
   private var rightDown: Pair<MirrorGeometry.Point, MirrorControlLease>? = null
   private var installedKeyboard: ((Boolean) -> Unit)? = null
-  private var installedControlKey: ((Int, Long) -> Unit)? = null
+  private var installedControlKey: ((Int) -> Unit)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
   private var editor: MirrorControlInputConnection? = null
   /** Bumped whenever the live editor retires: queued work of an older one is dropped. */
@@ -255,7 +255,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val keyboard: (Boolean) -> Unit = { visible -> if (visible) showKeyboard() else hideKeyboard() }
     installedKeyboard = keyboard
     session.onControlKeyboard = keyboard
-    val controlKey: (Int, Long) -> Unit = { usage, modifiers -> sendHIDKey(usage, modifiers) }
+    val controlKey: (Int) -> Unit = { usage -> sendHIDKey(usage) }
     installedControlKey = controlKey
     session.onControlKey = controlKey
     val inputMode: (String) -> Unit = { mode -> applyInputMode(mode) }
@@ -1890,11 +1890,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   internal fun tapControlKey(
     usage: Int, lease: MirrorControlLease? = null, current: () -> Boolean = { true },
-    modifiers: Long = 0L,
   ) {
     val active = lease ?: currentLease() ?: return
     if (!current() || !presentationCurrent()) return
-    session.sendControlKeyTap(usage, active, current, modifiers)
+    session.sendControlKeyTap(usage, active, current)
   }
 
   /**
@@ -1903,10 +1902,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * this view or the usage is outside the key row's fixed set. It never asks
    * the Mac for control.
    */
-  internal fun sendHIDKey(usage: Int, modifiers: Long = 0L): Boolean {
-    if (!MirrorHid.isKeyRouteStroke(usage, modifiers)) return false
+  internal fun sendHIDKey(usage: Int): Boolean {
+    if (!MirrorHid.isKeyRowUsage(usage)) return false
     val lease = currentLease() ?: return false
-    tapControlKey(usage, lease, modifiers = modifiers)
+    tapControlKey(usage, lease)
     return true
   }
 

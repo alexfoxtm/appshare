@@ -504,9 +504,9 @@ export function MirrorStage(props: {
       ? undefined
       : {
           disabled: keyControl.disabled,
-          onPress: (usage: number, modifiers = 0) => {
+          onPress: (usage: number) => {
             if (!props.isRouteActive()) return;
-            void keyControl.send(usage, modifiers).then((message) => {
+            void keyControl.send(usage).then((message) => {
               if (message !== null) setNotice(message);
             });
           },

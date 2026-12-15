@@ -112,28 +112,6 @@ class MirrorControlProtocolTest {
   }
 
   @Test
-  fun theKeyRouteTakesModifiersAndShortcutLettersOnlyWithOne() {
-    val command = MirrorHid.COMMAND
-    // Row keys take any modifier set, or none.
-    assertTrue(MirrorHid.isKeyRouteStroke(MirrorHid.TAB, 0L))
-    assertTrue(MirrorHid.isKeyRouteStroke(MirrorHid.TAB, command))
-    assertTrue(MirrorHid.isKeyRouteStroke(MirrorHid.LEFT, MirrorHid.OPTION or MirrorHid.SHIFT))
-    // A letter or the space bar needs at least one modifier: never a text path.
-    assertFalse(MirrorHid.isKeyRouteStroke(6, 0L))
-    assertTrue(MirrorHid.isKeyRouteStroke(6, command))
-    assertTrue(MirrorHid.isKeyRouteStroke(MirrorHid.SPACE, command))
-    assertFalse(MirrorHid.isKeyRouteStroke(MirrorHid.SPACE, 0L))
-    // Digits, Backspace and other usages stay out even with a modifier.
-    for (usage in listOf(0, 30, MirrorHid.BACKSPACE, MirrorHid.DELETE_FORWARD, 255)) {
-      assertFalse(MirrorHid.isKeyRouteStroke(usage, command))
-    }
-    // Bits outside 17..20 are refused.
-    assertFalse(MirrorHid.isKeyRouteStroke(MirrorHid.TAB, 1L))
-    assertFalse(MirrorHid.isKeyRouteStroke(MirrorHid.TAB, 0x20_0000L))
-    assertFalse(MirrorHid.isKeyRouteStroke(MirrorHid.TAB, -1L))
-  }
-
-  @Test
   fun malformedConsentAndUnscopedEventsAreRejected() {
     assertNull(MirrorControlConsent.parse(JSONObject("""{"version":2,"phase":"offered"}""")))
     assertNull(MirrorControlConsent.parse(JSONObject("""{"version":1,"phase":"granted"}""")))
