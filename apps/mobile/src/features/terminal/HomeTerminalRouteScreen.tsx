@@ -879,24 +879,7 @@ function HomeTerminalSession({
           : describePhase(phase);
 
   function keyLabel(key: TerminalToolbarAction["key"]) {
-    switch (key) {
-      case "esc":
-        return gt`Escape key`;
-      case "tab":
-        return gt`Tab key`;
-      case "up":
-        return gt`Arrow up key`;
-      case "down":
-        return gt`Arrow down key`;
-      case "left":
-        return gt`Arrow left key`;
-      case "right":
-        return gt`Arrow right key`;
-      case "clear":
-        return gt`Clear`;
-      default:
-        return undefined;
-    }
+    return key === "clear" ? gt`Clear` : undefined;
   }
 
   const duoRail = useDuoEdgeRail();
