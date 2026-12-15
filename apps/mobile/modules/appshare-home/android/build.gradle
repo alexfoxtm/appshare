@@ -1,0 +1,30 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'dev.appshare.appsharehome'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.appsharehome'
+  compileSdk rootProject.ext.compileSdkVersion
+  defaultConfig {
+    minSdkVersion 34
+    targetSdkVersion rootProject.ext.targetSdkVersion
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation project(':appshare-lan')
+  implementation project(':appshare-network')
+  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.activity:activity:1.8.2'
+  implementation 'androidx.window:window:1.5.1'
+  implementation 'androidx.camera:camera-core:1.6.0'
+  implementation 'androidx.camera:camera-camera2:1.6.0'
+  implementation 'androidx.camera:camera-lifecycle:1.6.0'
+  implementation 'androidx.camera:camera-view:1.6.0'
+  implementation 'com.google.zxing:core:3.5.4'
+  implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+  testImplementation 'junit:junit:4.13.2'
+}

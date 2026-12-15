@@ -1,0 +1,64 @@
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+
+/**
+ * Fixed user-safe text for a native pairing failure. `null` means nothing is
+ * shown: the person cancelled, or another attempt holds the screen. Unknown
+ * codes get the generic line; the native code is never echoed.
+ */
+export function appSharePairingErrorText(code: string): string | null {
+  switch (code) {
+    case "cancelled":
+    case "busy":
+      return null;
+    case "pairing-unavailable":
+      return m(msg("Pairing isn't available right now. Try again later."));
+    case "camera-unconfigured":
+      return m(
+        msg(
+          "The camera isn't configured for scanning. Use a version of AppShare that supports pairing.",
+        ),
+      );
+    case "denied":
+      // The native comparison can be declined independently of camera permission.
+      return m(msg("Pairing was denied. Check both screens and try again."));
+    case "timeout":
+      return m(msg("Pairing timed out. Try again."));
+    case "wrong-mac":
+      return m(msg("That code belongs to a different Mac."));
+    case "identity-mismatch":
+      return m(msg("The Mac's identity didn't match. Try again."));
+    case "not-paired":
+      return m(msg("The Mac isn't reachable. Make sure it shows the pairing screen."));
+    case "proof-rejected":
+      return m(msg("The Mac couldn't verify this device. Try again."));
+    case "invalid-request":
+      return m(msg("The pairing request was invalid. Try again."));
+    case "anchor-required":
+    case "anchor-unavailable":
+      return m(msg("Couldn't open the scanner here. Try again."));
+    case "not-presentable":
+      return m(msg("Couldn't open the scanner here. Try again."));
+    case "identity-unavailable":
+      return m(msg("This device's identity isn't available. Try again."));
+    case "bridge-unavailable":
+      return m(msg("The AppShare network isn't available in this build."));
+    case "refused-busy":
+      return m(msg("Your Mac is busy pairing with another device. Wait a moment and try again."));
+    case "refused-declined":
+      return m(msg("Your Mac declined the pairing."));
+    case "refused":
+      return m(msg("Your Mac refused the pairing. Try again."));
+    case "refused-expired":
+      return m(msg("The code expired. Show a new code on your Mac."));
+    case "refused-stopped":
+      return m(msg("The pairing screen on your Mac closed. Try again."));
+    case "refused-closed":
+      return m(msg("The Mac closed the connection. Try again."));
+    case "refused-code":
+      return m(msg("The Mac rejected the code. Try again."));
+    default:
+      return m(msg("Pairing didn't finish. Try again."));
+  }
+}
