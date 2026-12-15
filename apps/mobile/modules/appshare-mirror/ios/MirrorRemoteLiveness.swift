@@ -26,8 +26,7 @@ struct MirrorRemoteLiveness {
 
   let timing: Timing
   private var lastInbound: TimeInterval
-  private var worstRTT: TimeInterval = 0
-  private var worstRTTAt: TimeInterval = -.infinity
+  private var samples: [(at: TimeInterval, rtt: TimeInterval)] = []
   private var pending: [(payload: Data, sentAt: TimeInterval)] = []
   private var nextPayload: UInt64 = 0
 
@@ -57,19 +56,15 @@ struct MirrorRemoteLiveness {
     guard let index = pending.firstIndex(where: { $0.payload == payload }) else { return }
     let sent = pending[index].sentAt
     pending.removeSubrange(0...index)
-    let rtt = now - sent
-    if now - worstRTTAt > timing.rttLifetime {
-      worstRTT = rtt
-    } else {
-      worstRTT = max(worstRTT, rtt)
-    }
-    worstRTTAt = now
+    samples.removeAll { now - $0.at > timing.rttLifetime }
+    samples.append((now, now - sent))
   }
 
-  /// The longest silence that still counts as an idle link, not a lost one.
   func silenceLimit(at now: TimeInterval) -> TimeInterval {
-    let recent = now - worstRTTAt <= timing.rttLifetime ? worstRTT : 0
-    return max(timing.floor, timing.rttFactor * recent)
+    let worst = samples.reduce(0.0) { peak, sample in
+      now - sample.at <= timing.rttLifetime ? max(peak, sample.rtt) : peak
+    }
+    return max(timing.floor, timing.rttFactor * worst)
   }
 
   func isLost(at now: TimeInterval) -> Bool {

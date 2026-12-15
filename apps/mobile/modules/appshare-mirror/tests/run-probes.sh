@@ -133,6 +133,7 @@ session_sources() {
     MirrorPicturePolicy.swift \
     MirrorGeometry.swift \
     HomeTerminalWire.swift \
+    MirrorRemoteLiveness.swift \
     MirrorLiveTransport.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
