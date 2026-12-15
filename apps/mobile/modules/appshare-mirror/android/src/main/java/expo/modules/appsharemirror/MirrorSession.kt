@@ -3336,11 +3336,13 @@ class MirrorSession internal constructor(
         runningPicture = grant
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
-        // The accepted display is what the admitted request named; a later
-        // resize keeps the live one. Without it, two equal-sized displays
-        // share one Share value and a display switch never publishes.
+        // The accepted display is what the admitted request named, else what
+        // the Mac granted; a later resize keeps the live one. Without it, two
+        // equal-sized displays share one Share value and a display switch
+        // never publishes.
         share = if (window == null) Share.SharingScreen(
-          pendingShare?.request?.display ?: (share as? Share.SharingScreen)?.displayId, size,
+          pendingShare?.request?.display ?: grant.display.takeIf(String::isNotEmpty)
+            ?: (share as? Share.SharingScreen)?.displayId, size,
         )
         else Share.SharingWindow(window.appName, window.title, size)
         settleShareLocked(null)
