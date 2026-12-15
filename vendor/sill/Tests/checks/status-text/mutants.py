@@ -77,6 +77,9 @@ MUTANTS = [
     ("a pending virtual desktop names a paired device", P,
      'guard let recipient else { return "Starting a virtual desktop…" }',
      'guard let recipient else { return "Sharing a verified display with Paired device" }'),
+    ("a pending virtual desktop picks sharing", P,
+     "static func isStarting(recipient: String?) -> Bool { recipient == nil }",
+     "static func isStarting(recipient: String?) -> Bool { recipient != nil }"),
 ]
 
 sys.exit(0 if module.mutate("status-text", MUTANTS, sys.argv[1]) else 1)

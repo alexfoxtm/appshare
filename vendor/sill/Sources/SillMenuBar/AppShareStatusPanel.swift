@@ -17,6 +17,9 @@ struct AppShareStatusPanel: View {
         case terminal(StreamCoordinator.TerminalStopTarget)
         case signedInRemotely
         case sharing
+        /// A Virtual Desktop start that has claimed the display but not yet armed its capture:
+        /// Stop Sharing stays, but nothing has been granted to a viewer.
+        case starting
         case finishing
         case desktop
 
@@ -31,7 +34,7 @@ struct AppShareStatusPanel: View {
             case .pair: .showPairing
             case .ready: .shareOneWindow
             case .localChoosing: .cancelWindowChoice
-            case .choosing, .signedInRemotely, .sharing: .stopWindowShare
+            case .choosing, .signedInRemotely, .sharing, .starting: .stopWindowShare
             case let .terminalChoosing(target), let .terminal(target): .stopTerminal(target)
             case .unavailable, .waiting, .finishing, .desktop: nil
             }
@@ -44,7 +47,7 @@ struct AppShareStatusPanel: View {
             case .terminalChoosing: "Stop Terminal Request"
             case .terminal: "Stop Terminal"
             case .signedInRemotely: "End Screen Sharing"
-            case .sharing: "Stop Sharing"
+            case .sharing, .starting: "Stop Sharing"
             default: "Share Window…"
             }
         }
@@ -56,7 +59,7 @@ struct AppShareStatusPanel: View {
             case .terminalChoosing: "appshare-menu-stop-terminal-request"
             case .terminal: "appshare-menu-stop-terminal"
             case .signedInRemotely: "appshare-menu-end-remote-sign-in"
-            case .sharing: "appshare-menu-stop-sharing"
+            case .sharing, .starting: "appshare-menu-stop-sharing"
             default: "appshare-menu-share-window"
             }
         }
@@ -269,6 +272,7 @@ struct AppShareStatusPanel: View {
         if let readiness = idleReadiness, readiness != .ready { return readiness.title }
         switch session.access {
         case .sharing: return "Sharing"
+        case .starting: return "Starting"
         case .ready: return "Connected"
         case .pair, .waiting: return "Ready to connect"
         default: return session.title
@@ -669,10 +673,11 @@ struct LiveAppShareStatusPanel: View {
                          detail: "\(StatusText.shortName(viewer)) selected Terminal.", symbol: "terminal")
         }
         if coordinator.virtualDesktopActive {
-            // A start claims the display before its capture is armed: keep Stop (.sharing),
-            // but report a verified display only for the live grant's recipient.
+            // A start claims the display before its capture is armed: Stop Sharing stays, but
+            // only a live grant reads as sharing, in the header and the detail alike.
             let recipient = coordinator.virtualDesktopRecipientName.map(StatusText.shortName)
-            return .init(access: .sharing, title: "Virtual Desktop",
+            return .init(access: VirtualDesktopPanelText.isStarting(recipient: recipient) ? .starting : .sharing,
+                         title: "Virtual Desktop",
                          detail: VirtualDesktopPanelText.detail(recipient: recipient),
                          notice: coordinator.scopedWindowNote, symbol: "display")
         }

@@ -182,6 +182,11 @@ check(VirtualDesktopPanelText.detail(recipient: nil) == "Starting a virtual desk
       "a pending virtual desktop claims no verified display")
 check(VirtualDesktopPanelText.detail(recipient: "iPad") == "Sharing a verified display with iPad",
       "a live virtual desktop grant names its recipient")
+check(VirtualDesktopPanelText.isStarting(recipient: nil)
+      && VirtualDesktopPanelText.detail(recipient: nil).hasPrefix("Starting")
+      && !VirtualDesktopPanelText.isStarting(recipient: "iPad")
+      && VirtualDesktopPanelText.detail(recipient: "iPad").hasPrefix("Sharing"),
+      "a virtual desktop is starting until its grant names a viewer, then sharing")
 
 // At most three device rows, the ones that matter first, then a count.
 let many = snapshot(.advertising("AppShare on Studio Mac"), devices: [
