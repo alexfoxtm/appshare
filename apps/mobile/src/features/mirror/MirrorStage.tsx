@@ -1599,6 +1599,7 @@ export function MirrorStage(props: {
             topInset={insets.top}
             problem={problem}
             retrying={retrying}
+            actionable={actionable}
             canRetry={!actionable}
             onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
             onRetry={session.reload}
@@ -1721,6 +1722,8 @@ function InactiveMirrorPanel(props: {
   readonly problem: MirrorProblem | null;
   /** Native owns the retry: its Reconnecting line admits no competing action. */
   readonly retrying: boolean;
+  /** Whether this route can act on the connection at all (the chrome gate). */
+  readonly actionable: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
   /** The stage's Display card, when this state can actually open it. */
@@ -1796,14 +1799,16 @@ function InactiveMirrorPanel(props: {
       ) : props.guidance !== null ? (
         <AppText className="text-center text-sm text-foreground-muted">{props.guidance}</AppText>
       ) : null}
-      {/* Loading always offers an exit: leaving never waits on hung getters,
-          and the removal guard confirms owned sessions while letting foreign,
-          idle or failed ones go without teardown. */}
+      {/* No chrome can act without an actionable connection, so the panel is
+          the whole surface then: it must keep Back, or a stalled connect or
+          retry traps the route behind iOS's disabled swipe-back. The removal
+          guard treats such links as non-actionable, so Back ends no owner. */}
       {props.loading ||
       props.foreignMac ||
       props.error !== null ||
       props.closedReason !== null ||
-      problem !== null ? (
+      problem !== null ||
+      !props.actionable ? (
         <View className="flex-row flex-wrap justify-center gap-3">
           {retry ? (
             <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />

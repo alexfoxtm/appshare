@@ -132,6 +132,11 @@ const captured = vi.hoisted(() => ({
   viewport: null as ((viewport: Viewport) => void) | null,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
+  /** The stage's removal-guard listeners, as registered on the navigator. */
+  beforeRemove: [] as Array<{
+    event: string;
+    listener: (event: { preventDefault: () => void; data: { action: unknown } }) => void;
+  }>,
 }));
 
 let live = false;
@@ -368,7 +373,15 @@ vi.mock("react-native", () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { addListener: () => () => {} };
+  const navigation = {
+    addListener: (
+      event: string,
+      listener: (event: { preventDefault: () => void; data: { action: unknown } }) => void,
+    ) => {
+      captured.beforeRemove.push({ event, listener });
+      return () => {};
+    },
+  };
   return { useNavigation: () => navigation };
 });
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
@@ -496,6 +509,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   connectCalls = 0;
   owner = "fixture-owner";
   captured.viewport = null;
+  captured.beforeRemove = [];
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
@@ -849,6 +863,40 @@ it("shows a native reconnect attempt without starting a retry of its own", async
   // No manual Retry while native owns the retry, and no second connect.
   expect(ui.button("Retry")).toBeNull();
   expect(connectCalls).toBe(1);
+});
+
+it("keeps Back through a connecting state with no chrome, and it pops without ending the owner", async () => {
+  const pops: string[] = [];
+  // The route's real Back is goBack: the stage's removal guard runs first and
+  // only an unprevented removal actually pops.
+  const onClose = () => {
+    const removal = { preventDefault: vi.fn(), data: { action: { type: "POP" } } };
+    for (const entry of captured.beforeRemove) {
+      if (entry.event === "beforeRemove") entry.listener(removal);
+    }
+    if (removal.preventDefault.mock.calls.length === 0) pops.push("popped");
+  };
+  await using ui = await openPopover({ openDisplay: false, onClose });
+  // A connect in flight: this route owns the link but cannot act on it, so no
+  // rail is drawn and the status panel is the whole surface.
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "connecting",
+      macId: "fixture-mac",
+      owner,
+    }),
+  );
+  expect(ui.container.textContent).toContain("Connecting to the Mac…");
+  expect(ui.toolbars()).toHaveLength(0);
+  // iOS disables swipe-back on this route, so the panel must keep the exit.
+  expect(ui.button("Back")).not.toBeNull();
+  await ui.press("Back");
+  // The pop goes through quietly: a connecting link is non-actionable, so the
+  // guard neither confirms a Disconnect nor ends the owner it belongs to.
+  expect(pops).toEqual(["popped"]);
+  expect(captured.confirm).not.toHaveBeenCalled();
+  expect(native.disconnectRoute).not.toHaveBeenCalled();
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
 });
 
 it("adopts an ownerless native retry instead of opening a competing connection", async () => {
