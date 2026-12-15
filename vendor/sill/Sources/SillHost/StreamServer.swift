@@ -338,6 +338,7 @@ final class StreamServer {
 
         var macTerminal = false
         var viewerModes: HostViewerModeSession?
+        var sentTerminalGeneration: String?
         var macTerminalResume = false
         var macTerminalPersistence = false
         /// The dedicated Terminal open awaiting capacity: its one bounded read stays active.
@@ -2509,6 +2510,10 @@ final class StreamServer {
         let id = ObjectIdentifier(connection)
         let data = message.serialized()
         queue.async { [self] in
+            // A picker refresh (including another viewer leaving) can repeat a one-shot
+            // Terminal offer, pending or grant. A duplicate is neither a new send nor a drop.
+            if let modeState, modeState.terminalConsent != nil,
+               clients[id]?.sentTerminalGeneration == modeState.generation { return }
             var published = false
             defer {
                 // A Terminal list the peer never got is reported to its exact session: a dropped
@@ -2630,6 +2635,9 @@ final class StreamServer {
             published = true
             if message.kind == .windowList, !client.evicted {
                 client.scopedPictureGeneration = generation
+                if let modeState, modeState.terminalConsent != nil {
+                    client.sentTerminalGeneration = modeState.generation
+                }
                 if let modeState, modeState.singleWindow?.phase == .pending
                     || modeState.terminalConsent?.phase == .pending {
                     client.viewerModes?.sentPending(modeState)
