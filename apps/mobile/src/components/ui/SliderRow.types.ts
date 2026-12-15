@@ -10,7 +10,8 @@ export interface SliderRowProps {
   readonly minimumIcon?: SymbolName;
   readonly maximumIcon?: SymbolName;
   readonly label: string;
-  readonly valueLabel: string;
+  /** Formats a slider value for display and for the accessibility announcement. */
+  readonly formatValue: (value: number) => string;
   readonly min: number;
   readonly max: number;
   readonly step: number;

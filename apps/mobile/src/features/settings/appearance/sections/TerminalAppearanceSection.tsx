@@ -54,7 +54,7 @@ export function TerminalAppearanceSection() {
           onChange={setTerminalFontSize}
           step={TERMINAL_FONT_SIZE_STEP}
           value={appearance.terminalFontSize}
-          valueLabel={gt`${{ size: fontSizeFormat.format(appearance.terminalFontSize) }} pt`}
+          formatValue={(size) => gt`${{ size: fontSizeFormat.format(size) }} pt`}
         />
       ) : null}
     </SettingsSection>

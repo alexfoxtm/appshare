@@ -6,7 +6,7 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import * as Haptics from "expo-haptics";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText } from "./AppText";
@@ -21,13 +21,18 @@ export function SliderRow(props: SliderRowProps) {
   const { colors } = useControlTheme();
   // The value of the drag in progress; null until the drag moves.
   const draft = useRef<number | null>(null);
+  // Mirrors the draft so the announced value follows the drag; the ref keeps the commit exact.
+  const [draftValue, setDraftValue] = useState<number | null>(null);
   const editing = useRef(false);
-  const commit = (value: number) => {
-    if (props.disabled) return;
-    const next = Math.min(
+  const snap = (value: number) =>
+    Math.min(
       props.max,
       Math.max(props.min, props.min + Math.round((value - props.min) / props.step) * props.step),
     );
+  const commit = (value: number) => {
+    setDraftValue(null);
+    if (props.disabled) return;
+    const next = snap(value);
     if (next === props.value) return;
     void Haptics.selectionAsync().catch(() => undefined);
     props.onChange(next);
@@ -38,7 +43,7 @@ export function SliderRow(props: SliderRowProps) {
         <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
         <AppText className="flex-1 text-lg text-foreground">{props.label}</AppText>
         <AppText className="text-base font-t3-medium text-foreground-muted">
-          {props.valueLabel}
+          {props.formatValue(props.value)}
         </AppText>
       </View>
       <View className="flex-row items-center gap-3">
@@ -55,18 +60,24 @@ export function SliderRow(props: SliderRowProps) {
               tint(colors["--color-primary"]),
               disabled(Boolean(props.disabled)),
               accessibilityLabel(props.accessibilityLabel ?? props.label),
-              accessibilityValue(props.valueLabel),
+              accessibilityValue(
+                props.formatValue(draftValue === null ? props.value : snap(draftValue)),
+              ),
             ]}
             onValueChange={(value) => {
               // Accessibility adjustments do not begin a touch editing session.
-              if (editing.current) draft.current = value;
-              else commit(value);
+              if (editing.current) {
+                draft.current = value;
+                setDraftValue(value);
+              } else commit(value);
             }}
             onEditingChanged={(isEditing) => {
               editing.current = isEditing;
+              if (isEditing) return;
               const value = draft.current;
               draft.current = null;
-              if (!isEditing && value !== null) commit(value);
+              if (value === null) setDraftValue(null);
+              else commit(value);
             }}
           />
         </NativeThemeHost>
