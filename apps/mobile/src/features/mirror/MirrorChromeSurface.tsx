@@ -451,6 +451,79 @@ export function MirrorMenuRow(props: {
   );
 }
 
+export type MirrorMenuChoice<T extends string | number> = {
+  readonly value: T;
+  readonly label: string;
+};
+
+/**
+ * A root menu row that sets its value in place: the title over a pill of
+ * 2 to 4 choices, so Input or Frame rate is one tap with no submenu. The
+ * same pill on Galaxy and iPhone; only the selected fill follows the platform.
+ */
+export function MirrorMenuChoiceRow<T extends string | number>(props: {
+  readonly icon: AppSymbolName;
+  readonly title: string;
+  readonly choices: readonly MirrorMenuChoice<T>[];
+  readonly selected: T;
+  readonly disabled?: boolean;
+  readonly note?: string | null;
+  readonly onSelect: (value: T) => void;
+}) {
+  return (
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={props.title}
+      className={["gap-2 px-4 py-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}
+    >
+      <View className="flex-row items-center gap-3">
+        <SymbolView
+          name={props.icon}
+          size={MENU_ICON_SIZE}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
+          {props.title}
+        </AppText>
+      </View>
+      <View className="flex-row gap-1 rounded-full bg-white/[0.06] p-1">
+        {props.choices.map((choice) => {
+          const on = choice.value === props.selected;
+          return (
+            <Pressable
+              key={String(choice.value)}
+              accessibilityRole="radio"
+              accessibilityLabel={choice.label}
+              accessibilityState={{ disabled: props.disabled === true, checked: on }}
+              disabled={props.disabled}
+              onPress={() => {
+                if (!on) props.onSelect(choice.value);
+              }}
+              className={[
+                "min-h-[44px] flex-1 items-center justify-center rounded-full px-2 android:min-h-[48px]",
+                on ? ACTIVE_FILL : props.disabled ? "" : "active:bg-white/10",
+              ].join(" ")}
+            >
+              <AppText
+                numberOfLines={1}
+                className={[
+                  "text-[13px] font-t3-medium",
+                  on ? ACTIVE_TEXT : "text-secondary-foreground",
+                ].join(" ")}
+              >
+                {choice.label}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </View>
+      {props.note ? (
+        <AppText className="text-xs text-foreground-muted">{props.note}</AppText>
+      ) : null}
+    </View>
+  );
+}
+
 /** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;

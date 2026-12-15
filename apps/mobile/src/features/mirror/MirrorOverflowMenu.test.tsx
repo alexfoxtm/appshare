@@ -166,7 +166,22 @@ function setup() {
       await act(async () => root.render(<MirrorOverflowMenu {...fullProps(overrides)} />));
     },
     rows() {
-      return [...container.querySelectorAll<HTMLButtonElement>("button[aria-label]")];
+      return [
+        ...container.querySelectorAll<HTMLButtonElement>('button[aria-label]:not([role="radio"])'),
+      ];
+    },
+    /** The segments of an inline choice row, by label, with the picked one. */
+    choice(title: string) {
+      const group = container.querySelector(`[role="radiogroup"][aria-label="${title}"]`);
+      if (group === null) return null;
+      const segments = [...group.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+      return {
+        labels: segments.map((segment) => segment.getAttribute("aria-label")),
+        picked: segments
+          .filter((segment) => segment.getAttribute("aria-checked") === "true")
+          .map((segment) => segment.getAttribute("aria-label")),
+        segment: (label: string) => segments.find((s) => s.getAttribute("aria-label") === label)!,
+      };
     },
     labels() {
       return this.rows().map((row) => row.getAttribute("aria-label"));
@@ -199,13 +214,12 @@ function setup() {
   };
 }
 
-it("draws every root row once, each with its current value and a chevron or checkmark", async () => {
+it("draws every root row once, with Input and Frame rate set in place", async () => {
   const ui = setup();
   try {
     await ui.render();
     expect(ui.labels()).toEqual([
       "Display",
-      "Input",
       "Scaling",
       "Quality",
       "Keys",
@@ -214,15 +228,23 @@ it("draws every root row once, each with its current value and a chevron or chec
       "Gestures & help",
     ]);
     expect(ui.row("Display")!.getAttribute("aria-valuetext")).toBe("Studio Display 2");
-    expect(ui.row("Input")!.getAttribute("aria-valuetext")).toBe("Trackpad");
     expect(ui.row("Scaling")!.getAttribute("aria-valuetext")).toBe("Fit screen");
     expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
     expect(ui.row("Spaces")!.getAttribute("aria-valuetext")).toBe("2 / 4");
     expect(ui.row("Split at fold")!.getAttribute("aria-valuetext")).toBe("On");
+    // Two-way and four-way choices sit in the menu itself, no submenu.
+    expect(ui.choice("Input")).toMatchObject({
+      labels: ["Direct Touch", "Trackpad"],
+      picked: ["Trackpad"],
+    });
+    expect(ui.choice("Frame rate")).toMatchObject({
+      labels: ["Auto", "30 fps", "60 fps", "120 fps"],
+      picked: ["60 fps"],
+    });
     // Submenus disclose; direct toggles show their state instead.
     expect(ui.checkmarked()).toEqual(["Split at fold"]);
-    for (const label of ["Display", "Input", "Scaling", "Quality", "Spaces", "Gestures & help"]) {
+    for (const label of ["Display", "Scaling", "Quality", "Spaces", "Gestures & help"]) {
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
@@ -231,22 +253,48 @@ it("draws every root row once, each with its current value and a chevron or chec
   }
 });
 
-it("falls back to this device's frame rate for Quality when the Mac sends no settings", async () => {
+it("switches Input and Frame rate in one press and ignores a press on the current pick", async () => {
   const ui = setup();
+  const onInput = vi.fn();
+  const onRate = vi.fn();
   try {
     await ui.render({
-      quality: { settings: null, busy: false, disabled: false, note: null, onChange: vi.fn() },
-      frameRate: { value: "auto", disabled: false, onChange: vi.fn() },
+      input: { mode: "touchpad", enabled: true, onChange: onInput },
+      frameRate: { value: 60, disabled: false, onChange: onRate },
     });
-    expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Auto");
+    await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
+    expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
+    await act(async () => ui.choice("Input")!.segment("Trackpad").click());
+    expect(onInput).toHaveBeenCalledOnce();
+    await act(async () => ui.choice("Frame rate")!.segment("120 fps").click());
+    expect(onRate).toHaveBeenCalledExactlyOnceWith(120);
+    // The Mac confirms: the shown pick follows the new value.
+    await ui.render({ frameRate: { value: 120, disabled: false, onChange: onRate } });
+    expect(ui.choice("Frame rate")!.picked).toEqual(["120 fps"]);
+    // Still on the root: nothing drilled in.
+    expect(ui.row("Display")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("disables an inline choice that cannot act and says why for frame rate", async () => {
+  const ui = setup();
+  const onInput = vi.fn();
+  const onRate = vi.fn();
+  try {
     await ui.render({
-      quality: { settings: null, busy: false, disabled: false, note: null, onChange: vi.fn() },
-      frameRate: { value: 30, disabled: false, onChange: vi.fn() },
+      input: { mode: "directTouch", enabled: false, onChange: onInput },
+      frameRate: { value: 30, disabled: true, onChange: onRate },
     });
-    expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("30 fps");
-    // Nothing to show inside: no Quality entry at all.
-    await ui.render({ quality: null, frameRate: null });
-    expect(ui.row("Quality")).toBeNull();
+    const trackpad = ui.choice("Input")!.segment("Trackpad");
+    expect(trackpad.disabled).toBe(true);
+    expect(trackpad.getAttribute("aria-disabled")).toBe("true");
+    trackpad.click();
+    expect(onInput).not.toHaveBeenCalled();
+    ui.choice("Frame rate")!.segment("Auto").click();
+    expect(onRate).not.toHaveBeenCalled();
+    expect(ui.text()).toContain("Screen shares only.");
   } finally {
     await ui.dispose();
   }
@@ -257,41 +305,22 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
   const onClose = vi.fn();
   try {
     await ui.render({ onClose });
-    await ui.press("Input");
+    await ui.press("Scaling");
     // The same panel now holds the child page behind its back header.
-    expect(ui.labels()).toEqual(["Back", "Direct Touch", "Trackpad"]);
-    expect(ui.text()).toContain("Input");
+    expect(ui.labels()).toEqual(["Back", "Fit screen", "Fill screen", "Reset zoom"]);
     expect(ui.row("Display")).toBeNull();
+    expect(ui.choice("Input")).toBeNull();
     await ui.press("Back");
     expect(ui.row("Display")).not.toBeNull();
 
     // Hardware Back: one level per press, then the dropdown closes.
-    await ui.press("Scaling");
-    expect(ui.row("Fit screen")).not.toBeNull();
+    await ui.press("Quality");
+    expect(ui.row("Display")).toBeNull();
     await ui.hardwareBack();
     expect(ui.row("Display")).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     await ui.hardwareBack();
     expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    await ui.dispose();
-  }
-});
-
-it("moves the checkmark when a submenu pick changes", async () => {
-  const ui = setup();
-  const onChange = vi.fn();
-  try {
-    await ui.render({ frameRate: { value: 60, disabled: false, onChange } });
-    await ui.press("Quality");
-    expect(ui.checkmarked()).toContain("60 fps");
-    expect(ui.checkmarked()).not.toContain("120 fps");
-    await ui.press("120 fps");
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(120);
-    // The Mac confirms: the shown state follows the new value.
-    await ui.render({ frameRate: { value: 120, disabled: false, onChange } });
-    expect(ui.checkmarked()).toContain("120 fps");
-    expect(ui.checkmarked()).not.toContain("60 fps");
   } finally {
     await ui.dispose();
   }
@@ -331,7 +360,6 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
   try {
     await ui.render();
     for (const [page, rows, shown] of [
-      ["Input", ["Back", "Direct Touch", "Trackpad"], "Direct Touch"],
       ["Scaling", ["Back", "Fit screen", "Fill screen", "Reset zoom"], "Fill screen"],
       ["Spaces", ["Back"], "Space rows"],
     ] as const) {
@@ -341,11 +369,11 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       expect(ui.text()).toContain(shown);
       await ui.press("Back");
     }
+    // Quality holds resolution only; frame rate lives on the root.
     await ui.press("Quality");
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
-    for (const label of ["Auto", "30 fps", "60 fps", "120 fps"]) {
-      expect(ui.labels().filter((row) => row === label)).toHaveLength(1);
-    }
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("120 fps");
     await ui.press("Back");
 
     // Optional rows stay away when their page would be empty.
@@ -359,8 +387,11 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       help: null,
     });
     expect(ui.labels()).toEqual(["Display", "Scaling"]);
+    expect(ui.choice("Input")).toBeNull();
+    expect(ui.choice("Frame rate")).toBeNull();
     await ui.render({ spaces: { value: "2 / 4", row: null } });
     expect(ui.row("Spaces")).toBeNull();
+    // No Mac settings: no Quality entry, and frame rate still sits on the root.
     await ui.render({
       quality: {
         settings: { supported: false },
@@ -369,24 +400,10 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
         note: null,
         onChange: vi.fn(),
       },
-      frameRate: null,
+      frameRate: { value: 30, disabled: false, onChange: vi.fn() },
     });
     expect(ui.row("Quality")).toBeNull();
-    // A frame rate alone still gets its entry, and the page holds only it.
-    await ui.render({
-      quality: {
-        settings: { supported: false },
-        busy: false,
-        disabled: false,
-        note: null,
-        onChange: vi.fn(),
-      },
-      frameRate: { value: 30, disabled: true, onChange: vi.fn() },
-    });
-    await ui.press("Quality");
-    expect(ui.labels()).toEqual(["Back", "Auto", "30 fps", "60 fps", "120 fps"]);
-    expect(ui.row("30 fps")!.disabled).toBe(true);
-    expect(ui.text()).toContain("Screen shares only.");
+    expect(ui.choice("Frame rate")!.picked).toEqual(["30 fps"]);
   } finally {
     await ui.dispose();
   }

@@ -1,13 +1,7 @@
 /**
- * The anchored `⋯` overflow menu from the Neon rail spec §5.2: one drill-down
- * panel (never a centered modal) whose root rows carry their current value, a
- * checkmark for direct toggles and a chevron for submenus. Submenus replace the
- * panel in place; the back header pops one level, and Android's hardware Back
- * pops one level before it closes the dropdown.
- *
- * Android draws it as the M3 Expressive menu surface, iOS as the same dark
- * native-style platter: the platform difference is the row styling, not a
- * second copy of the tree.
+ * The anchored `⋯` menu (Neon spec §5.2): Input and Frame rate switch in place
+ * on the root, toggles carry a checkmark, and Scaling, Quality and Spaces
+ * drill down in place; Android's hardware Back pops one level before closing.
  */
 
 import { useGT } from "gt-react-native";
@@ -19,14 +13,13 @@ import type {
   MirrorInputMode,
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { AppText } from "../../components/ui/AppText";
-import { MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
+import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { qualitySummary } from "./mirrorQuality.ts";
 
-export type MirrorMenuPage = "root" | "input" | "scaling" | "quality" | "spaces";
+export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -74,7 +67,6 @@ export function MirrorOverflowMenu(props: {
   const [page, setPage] = useState<MirrorMenuPage>("root");
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
-    input: gt`Input`,
     scaling: gt`Scaling`,
     quality: gt`Quality`,
     spaces: gt`Spaces`,
@@ -100,10 +92,9 @@ export function MirrorOverflowMenu(props: {
   // A row exists only when its submenu has something to show: no entry point
   // leads to an empty page.
   const qualitySection = props.quality?.settings?.supported === true;
-  const frameRatesShown = props.frameRate != null;
-  const qualityValue =
-    (props.quality?.settings ? qualitySummary(props.quality.settings)?.current : null) ??
-    (props.frameRate ? frameRateName(props.frameRate.value) : gt`Auto`);
+  const qualityValue = props.quality?.settings
+    ? qualitySummary(props.quality.settings)?.current
+    : undefined;
   const spacesRow = props.spaces?.row ?? null;
 
   return (
@@ -125,12 +116,16 @@ export function MirrorOverflowMenu(props: {
             }}
           />
           {props.input ? (
-            <MirrorMenuRow
+            <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
               title={gt`Input`}
-              value={props.input.mode === "touchpad" ? gt`Trackpad` : gt`Direct Touch`}
-              chevron
-              onPress={() => setPage("input")}
+              choices={[
+                { value: "directTouch", label: gt`Direct Touch` },
+                { value: "touchpad", label: gt`Trackpad` },
+              ]}
+              selected={props.input.mode}
+              disabled={!props.input.enabled}
+              onSelect={(mode) => props.input?.onChange(mode)}
             />
           ) : null}
           <MirrorMenuRow
@@ -140,7 +135,18 @@ export function MirrorOverflowMenu(props: {
             chevron
             onPress={() => setPage("scaling")}
           />
-          {qualitySection || frameRatesShown ? (
+          {props.frameRate ? (
+            <MirrorMenuChoiceRow
+              icon="timer"
+              title={gt`Frame rate`}
+              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
+              selected={props.frameRate.value}
+              disabled={props.frameRate.disabled}
+              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => props.frameRate?.onChange(value)}
+            />
+          ) : null}
+          {qualitySection ? (
             <MirrorMenuRow
               icon="slider.horizontal.3"
               title={gt`Quality`}
@@ -195,25 +201,6 @@ export function MirrorOverflowMenu(props: {
         </>
       ) : null}
 
-      {page === "input" && props.input ? (
-        <>
-          <MirrorMenuRow
-            icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-            title={gt`Direct Touch`}
-            checked={props.input.mode === "directTouch"}
-            disabled={!props.input.enabled}
-            onPress={() => props.input?.onChange("directTouch")}
-          />
-          <MirrorMenuRow
-            icon={{ ios: "computermouse", android: "mouse" }}
-            title={gt`Trackpad`}
-            checked={props.input.mode === "touchpad"}
-            disabled={!props.input.enabled}
-            onPress={() => props.input?.onChange("touchpad")}
-          />
-        </>
-      ) : null}
-
       {page === "scaling" ? (
         <>
           <MirrorMenuRow
@@ -253,31 +240,6 @@ export function MirrorOverflowMenu(props: {
               }
               remembered={props.quality?.remembered}
             />
-          ) : null}
-          {frameRatesShown ? (
-            <View className="gap-1">
-              <AppText
-                accessibilityRole="header"
-                className="px-3 text-xs font-t3-bold uppercase text-foreground-muted"
-              >
-                {gt`Frame rate`}
-              </AppText>
-              {frameRates.map((value) => (
-                <MirrorMenuRow
-                  key={value}
-                  icon="timer"
-                  title={frameRateName(value)}
-                  checked={props.frameRate?.value === value}
-                  disabled={props.frameRate?.disabled}
-                  onPress={() => props.frameRate?.onChange(value)}
-                />
-              ))}
-              {props.frameRate?.disabled ? (
-                <AppText className="px-3 text-xs text-foreground-muted">
-                  {gt`Screen shares only.`}
-                </AppText>
-              ) : null}
-            </View>
           ) : null}
         </View>
       ) : null}

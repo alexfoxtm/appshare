@@ -156,12 +156,22 @@ function setup() {
       await act(async () => root.render(<MirrorOverflowMenu {...baseProps(props)} />));
     },
     menu: () => container.querySelector('[role="menu"]') as HTMLElement | null,
-    rows: () =>
-      [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
+    rows: () => [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
     row: (label: string) =>
-      container.querySelector<HTMLButtonElement>(
-        `button[role="menuitem"][aria-label="${label}"]`,
-      ),
+      container.querySelector<HTMLButtonElement>(`button[role="menuitem"][aria-label="${label}"]`),
+    /** An inline choice row's segment labels and its picked one. */
+    choice: (title: string) => {
+      const group = container.querySelector(`[role="radiogroup"][aria-label="${title}"]`);
+      if (group === null) return null;
+      const segments = [...group.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+      return {
+        labels: segments.map((segment) => segment.getAttribute("aria-label")),
+        picked: segments
+          .filter((segment) => segment.getAttribute("aria-checked") === "true")
+          .map((segment) => segment.getAttribute("aria-label")),
+        segment: (label: string) => segments.find((s) => s.getAttribute("aria-label") === label)!,
+      };
+    },
     async dispose() {
       await act(async () => root.unmount());
       container.remove();
@@ -177,7 +187,6 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
     expect(ui.row("Display")?.getAttribute("aria-valuetext")).toBe("Display 1");
     expect(ui.row("Quality")?.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Scaling")?.getAttribute("aria-valuetext")).toBe("Fit");
-    expect(ui.row("Input")?.getAttribute("aria-valuetext")).toBe("Trackpad");
     expect(ui.row("Keys")?.getAttribute("aria-valuetext")).toBe("Off");
     expect(ui.row("Spaces")?.getAttribute("aria-valuetext")).toBe("1 / 2");
     expect(ui.row("Split at fold")?.getAttribute("aria-valuetext")).toBe("On");
@@ -185,27 +194,65 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
       "Display",
       "Quality",
       "Scaling",
-      "Input",
       "Keys",
       "Spaces",
       "Split at fold",
       "Help",
     ]);
+    // Input and Frame rate are set in the menu itself, no submenu.
+    expect(ui.row("Input")).toBeNull();
+    expect(ui.choice("Input")).toMatchObject({
+      labels: ["Direct Touch", "Trackpad"],
+      picked: ["Trackpad"],
+    });
+    expect(ui.choice("Frame rate")).toMatchObject({
+      labels: ["Auto", "30 fps", "60 fps", "120 fps"],
+      picked: ["60 fps"],
+    });
   } finally {
     await ui.dispose();
   }
 });
 
-it("drills into the nested Quality submenu (Resolution + Frame rate) and back", async () => {
+it("switches Input and Frame rate in one tap and ignores a tap on the current pick", async () => {
+  const ui = setup();
+  const onInput = vi.fn();
+  const onRate = vi.fn();
+  try {
+    await ui.render({
+      input: { mode: "touchpad", enabled: true, onChange: onInput },
+      frameRate: { value: 60, disabled: false, onChange: onRate },
+    });
+    await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
+    expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
+    await act(async () => ui.choice("Frame rate")!.segment("60 fps").click());
+    expect(onRate).not.toHaveBeenCalled();
+    await act(async () => ui.choice("Frame rate")!.segment("Auto").click());
+    expect(onRate).toHaveBeenCalledExactlyOnceWith("auto");
+    // Disabled: the segments ignore taps and the note says why.
+    await ui.render({
+      input: { mode: "touchpad", enabled: false, onChange: onInput },
+      frameRate: { value: 30, disabled: true, onChange: onRate },
+    });
+    ui.choice("Input")!.segment("Direct Touch").click();
+    ui.choice("Frame rate")!.segment("120 fps").click();
+    expect(onInput).toHaveBeenCalledOnce();
+    expect(onRate).toHaveBeenCalledOnce();
+    expect(ui.container.textContent).toContain("Screen shares only.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("drills into the Quality submenu (Resolution only) and back", async () => {
   const ui = setup();
   try {
     await ui.render();
     await act(async () => ui.row("Quality")!.click());
-    // The Quality page names both sections and the frame-rate options.
     expect(ui.container.textContent).toContain("Resolution");
-    expect(ui.container.textContent).toContain("Frame rate");
-    expect(ui.row("Auto")).not.toBeNull();
-    expect(ui.row("120 fps")).not.toBeNull();
+    // Frame rate moved to the root, so the Quality page holds none of it.
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.row("120 fps")).toBeNull();
     // The resolution presets arrive with the Mac's current selection.
     const balanced = ui.container.querySelector('button[aria-label="Balanced, 15 Mbps"]');
     expect(balanced).not.toBeNull();
@@ -214,7 +261,7 @@ it("drills into the nested Quality submenu (Resolution + Frame rate) and back", 
     expect(back).not.toBeNull();
     await act(async () => (back as HTMLButtonElement).click());
     expect(ui.row("Display")).not.toBeNull();
-    expect(ui.row("Auto")).toBeNull();
+    expect(ui.choice("Frame rate")).not.toBeNull();
   } finally {
     await ui.dispose();
   }
@@ -231,14 +278,10 @@ it("marks direct toggles and submenu picks with the native checkmark state", asy
     await act(async () => ui.row("Keys")!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
     // A nested submenu marks the active option.
-    await act(async () => ui.row("Input")!.click());
-    expect(ui.row("Direct Touch")?.getAttribute("aria-checked")).toBe("false");
-    expect(ui.row("Trackpad")?.getAttribute("aria-checked")).toBe("true");
-    expect(
-      ui
-        .row("Trackpad")
-        ?.querySelector('[data-symbol="checkmark"]'),
-    ).not.toBeNull();
+    await act(async () => ui.row("Scaling")!.click());
+    expect(ui.row("Fit")?.getAttribute("aria-checked")).toBe("true");
+    expect(ui.row("Fill screen")?.getAttribute("aria-checked")).toBe("false");
+    expect(ui.row("Fit")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
   } finally {
     await ui.dispose();
   }

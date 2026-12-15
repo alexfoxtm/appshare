@@ -8,10 +8,11 @@
  * Metro `.ios` platform extension — `MirrorStage` keeps importing
  * `./MirrorOverflowMenu` untouched. Android keeps `MirrorOverflowMenu.tsx`.
  *
- * The tree (spec §4) in order: Display, Quality (Resolution + Frame rate),
- * Scaling, Input, Keys, Spaces, Split at fold, Help. Every row carries its
- * current value as a trailing subtitle, submenus replace the panel in place
- * with a back header, direct toggles show the native checkmark, and there
+ * The tree (spec §4) in order: Display, Quality (Resolution), Frame rate,
+ * Scaling, Input, Keys, Spaces, Split at fold, Help. Frame rate and Input
+ * switch in place on the root; other rows carry their current value, submenus
+ * replace the panel in place with a back header, toggles show the native
+ * checkmark, and there
  * are no orphan rows (Scaling offers only Fit/Fill; the zoom reset lives on
  * the zoom switch) and none of the removed view-only items (no control
  * labels, no clipboard row).
@@ -25,12 +26,12 @@ import { View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
-import { MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
+import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
 import { qualitySummary } from "./mirrorQuality.ts";
 
-export type MirrorMenuPage = "root" | "input" | "scaling" | "quality" | "spaces";
+export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -74,24 +75,16 @@ export function MirrorOverflowMenu(props: {
   const [page, setPage] = useState<MirrorMenuPage>("root");
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
-    input: gt`Input`,
     scaling: gt`Scaling`,
     quality: gt`Quality`,
     spaces: gt`Spaces`,
   };
   const frameRates = ["auto", 30, 60, 120] as const;
-  const frameRateLabel =
-    props.frameRate === undefined || props.frameRate === null
-      ? null
-      : props.frameRate.value === "auto"
-        ? gt`Auto`
-        : `${props.frameRate.value} fps`;
+  const frameRateName = (value: (typeof frameRates)[number]) =>
+    value === "auto" ? gt`Auto` : `${value} fps`;
   const qualitySettings = props.quality?.settings ?? null;
-  const qualityValue =
-    qualitySettings !== null
-      ? (qualitySummary(qualitySettings)?.current ?? frameRateLabel)
-      : frameRateLabel;
-  const showQuality = props.quality?.settings != null || props.frameRate != null;
+  const qualityValue = qualitySettings !== null ? qualitySummary(qualitySettings)?.current : null;
+  const showQuality = qualitySettings !== null;
 
   return (
     <MirrorMenuPanel
@@ -120,6 +113,17 @@ export function MirrorOverflowMenu(props: {
               onPress={() => setPage("quality")}
             />
           ) : null}
+          {props.frameRate ? (
+            <MirrorMenuChoiceRow
+              icon="timer"
+              title={gt`Frame rate`}
+              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
+              selected={props.frameRate.value}
+              disabled={props.frameRate.disabled}
+              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => props.frameRate?.onChange(value)}
+            />
+          ) : null}
           <MirrorMenuRow
             icon="arrow.up.left.and.arrow.down.right"
             title={gt`Scaling`}
@@ -128,12 +132,16 @@ export function MirrorOverflowMenu(props: {
             onPress={() => setPage("scaling")}
           />
           {props.input ? (
-            <MirrorMenuRow
+            <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
               title={gt`Input`}
-              value={props.input.mode === "touchpad" ? gt`Trackpad` : gt`Direct Touch`}
-              chevron
-              onPress={() => setPage("input")}
+              choices={[
+                { value: "directTouch", label: gt`Direct Touch` },
+                { value: "touchpad", label: gt`Trackpad` },
+              ]}
+              selected={props.input.mode}
+              disabled={!props.input.enabled}
+              onSelect={(mode) => props.input?.onChange(mode)}
             />
           ) : null}
           {props.keys ? (
@@ -194,23 +202,6 @@ export function MirrorOverflowMenu(props: {
               />
             </View>
           ) : null}
-          {props.frameRate ? (
-            <View className="mt-2 gap-1">
-              <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
-                {gt`Frame rate`}
-              </AppText>
-              {frameRates.map((value) => (
-                <MirrorMenuRow
-                  key={value}
-                  icon="slider.horizontal.3"
-                  title={value === "auto" ? gt`Auto` : `${value} fps`}
-                  checked={props.frameRate?.value === value}
-                  disabled={props.frameRate?.disabled}
-                  onPress={() => props.frameRate?.onChange(value)}
-                />
-              ))}
-            </View>
-          ) : null}
         </View>
       ) : null}
 
@@ -230,29 +221,6 @@ export function MirrorOverflowMenu(props: {
             disabled={!props.scaling.enabled || props.scaling.fillDisabled}
             onPress={() => props.scaling.onSelect("fill")}
           />
-        </>
-      ) : null}
-
-      {page === "input" ? (
-        <>
-          {props.input ? (
-            <>
-              <MirrorMenuRow
-                icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-                title={gt`Direct Touch`}
-                checked={props.input.mode === "directTouch"}
-                disabled={!props.input.enabled}
-                onPress={() => props.input?.onChange("directTouch")}
-              />
-              <MirrorMenuRow
-                icon={{ ios: "computermouse", android: "mouse" }}
-                title={gt`Trackpad`}
-                checked={props.input.mode === "touchpad"}
-                disabled={!props.input.enabled}
-                onPress={() => props.input?.onChange("touchpad")}
-              />
-            </>
-          ) : null}
         </>
       ) : null}
 
