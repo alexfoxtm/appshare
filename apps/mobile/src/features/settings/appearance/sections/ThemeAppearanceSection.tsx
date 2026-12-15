@@ -1,5 +1,6 @@
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { useState } from "react";
+import { Pressable, useWindowDimensions, View } from "react-native";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
@@ -19,7 +20,7 @@ const APPEARANCE_MODES: ReadonlyArray<{
   { id: "dark", label: msg({ context: "dark appearance" })`Dark` },
 ];
 
-function PreviewPane(props: { readonly compact?: boolean }) {
+function PreviewPane(props: { readonly compact: boolean }) {
   return (
     <View className="flex-1 overflow-hidden bg-screen">
       <View
@@ -32,7 +33,7 @@ function PreviewPane(props: { readonly compact?: boolean }) {
       </View>
       <View
         className={
-          props.compact ? "flex-1 justify-between px-1 py-2" : "flex-1 justify-between px-1.5 py-2"
+          props.compact ? "flex-1 justify-between px-1 pt-1" : "flex-1 justify-between px-1.5 py-2"
         }
       >
         <View className="gap-1">
@@ -48,26 +49,36 @@ function PreviewPane(props: { readonly compact?: boolean }) {
   );
 }
 
-function ModePreview(props: { readonly mode: MobileThemeAppearance }) {
+function ModePreview(props: { readonly mode: MobileThemeMode; readonly stacked: boolean }) {
   const { themeVariablesByAppearance } = useAppearancePreferences();
+  const panes: readonly MobileThemeAppearance[] =
+    props.mode === "system" ? ["light", "dark"] : [props.mode];
   return (
-    <ScopedTheme theme={props.mode}>
-      <View className="h-24 w-14 self-center rounded-[16px] border-[1.5px] border-border bg-drawer p-[3px]">
-        <View className="flex-1 flex-row overflow-hidden rounded-[11px]">
-          <ScopedVariables variables={themeVariablesByAppearance[props.mode]}>
-            <PreviewPane />
-          </ScopedVariables>
-        </View>
-        <View className="absolute bottom-[6px] left-1/2 h-1 w-4 -translate-x-1/2 rounded-full bg-foreground-muted" />
+    <View
+      className={cn(
+        "self-center rounded-[16px] border-[1.5px] border-border bg-drawer p-[3px]",
+        props.stacked ? "h-20 w-12" : "h-24 w-14",
+      )}
+    >
+      <View className="flex-1 flex-row overflow-hidden rounded-[11px]">
+        {panes.map((appearance) => (
+          <ScopedTheme key={appearance} theme={appearance}>
+            <ScopedVariables variables={themeVariablesByAppearance[appearance]}>
+              <PreviewPane compact={props.stacked || props.mode === "system"} />
+            </ScopedVariables>
+          </ScopedTheme>
+        ))}
       </View>
-    </ScopedTheme>
+      <View className="absolute bottom-[6px] left-1/2 h-1 w-4 -translate-x-1/2 rounded-full bg-foreground-muted" />
+    </View>
   );
 }
 
 function ModeCard(props: {
   readonly disabled: boolean;
   readonly label: string;
-  readonly mode: MobileThemeAppearance;
+  readonly mode: MobileThemeMode;
+  readonly stacked: boolean;
   readonly onPress: () => void;
   readonly selected: boolean;
 }) {
@@ -78,7 +89,8 @@ function ModeCard(props: {
       accessibilityRole="radio"
       accessibilityState={{ checked: props.selected, disabled: props.disabled }}
       className={cn(
-        "min-w-0 flex-1 gap-2 rounded-[24px] p-2 active:scale-[0.97]",
+        "min-w-0 rounded-[24px] p-2 active:scale-[0.97]",
+        props.stacked ? "w-full flex-row items-center gap-3" : "flex-1 gap-2",
         props.selected
           ? "border-2 border-primary bg-subtle"
           : "border border-border bg-grouped-card",
@@ -86,13 +98,13 @@ function ModeCard(props: {
       disabled={props.disabled}
       onPress={props.onPress}
     >
-      <ModePreview mode={props.mode} />
+      <ModePreview mode={props.mode} stacked={props.stacked} />
       <Text
-        className={
-          props.selected
-            ? "text-center text-base font-t3-bold text-foreground"
-            : "text-center text-base text-foreground-muted"
-        }
+        className={cn(
+          "text-base",
+          props.stacked ? "min-w-0 flex-1" : "text-center",
+          props.selected ? "font-t3-bold text-foreground" : "text-foreground-muted",
+        )}
       >
         {props.label}
       </Text>
@@ -113,21 +125,46 @@ export function ThemeAppearanceSection() {
     setThemeMode,
     systemColorsActive,
     systemColorsAvailable,
-    themeAppearance,
     themeMode,
   } = useAppearancePreferences();
+  const { fontScale } = useWindowDimensions();
+  const [groupWidth, setGroupWidth] = useState<number>();
+  const [labelWidth, setLabelWidth] = useState(0);
+  const modes = APPEARANCE_MODES.map(({ id, label }) => ({ id, label: m(label) }));
+  // Each card must fit the preview or the widest selected label, plus padding and border.
+  const cardWidth = Math.max(56, labelWidth) + 2 * (8 + 2);
+  const stacked =
+    fontScale >= 1.5 || (groupWidth !== undefined && groupWidth < 3 * cardWidth + 2 * 8);
 
   return (
     <View className="gap-6">
       <View className="gap-2">
         <SectionLabel>{gt`Color scheme`}</SectionLabel>
-        <View accessibilityRole="radiogroup" className="flex-row gap-2">
-          {APPEARANCE_MODES.map((mode) => (
+        <View
+          accessibilityRole="radiogroup"
+          className={stacked ? "gap-2" : "flex-row gap-2"}
+          onLayout={(event) => setGroupWidth(event.nativeEvent.layout.width)}
+        >
+          <View
+            className="absolute opacity-0"
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <Text
+              className="text-base font-t3-bold"
+              onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}
+            >
+              {modes.map((mode) => mode.label).join("\n")}
+            </Text>
+          </View>
+          {modes.map((mode) => (
             <ModeCard
               disabled={!isReady}
               key={mode.id}
-              label={m(mode.label)}
-              mode={mode.id === "system" ? themeAppearance : mode.id}
+              label={mode.label}
+              mode={mode.id}
+              stacked={stacked}
               onPress={() => setThemeMode(mode.id)}
               selected={mode.id === themeMode}
             />
