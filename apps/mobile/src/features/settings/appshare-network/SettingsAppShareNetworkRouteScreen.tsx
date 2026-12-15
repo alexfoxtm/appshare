@@ -93,6 +93,14 @@ function connectionPathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathSta
   return gt`Not reported`;
 }
 
+function DiagnosticValue({ children }: { children: string }) {
+  return (
+    <Text selectable textRole="footnote" className="text-foreground-muted">
+      {children}
+    </Text>
+  );
+}
+
 /**
  * The path actually in use, as native observed it. Addresses are shown only
  * for a fresh local path: the overlay path is managed by AppShare Network and
@@ -121,16 +129,28 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
       <ListRowLayout
         icon="point.3.connected.trianglepath.dotted"
         label={gt`Path`}
-        detail={pathLabel}
+        meta={<DiagnosticValue>{pathLabel}</DiagnosticValue>}
       />
       <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
-      <ListRowLayout label={gt`Tailnet IP`} detail={path.tailnetAddress ?? gt`Not reported`} />
-      <ListRowLayout label={gt`Peer endpoint`} detail={path.peerEndpoint ?? gt`Not reported`} />
+      <ListRowLayout
+        label={gt`Tailnet IP`}
+        meta={<DiagnosticValue>{path.tailnetAddress ?? gt`Not reported`}</DiagnosticValue>}
+      />
+      <ListRowLayout
+        label={gt`Peer endpoint`}
+        meta={<DiagnosticValue>{path.peerEndpoint ?? gt`Not reported`}</DiagnosticValue>}
+      />
       {local && !path.stale && path.localAddress ? (
-        <ListRowLayout label={gt`This device`} detail={path.localAddress} />
+        <ListRowLayout
+          label={gt`This device`}
+          meta={<DiagnosticValue>{path.localAddress}</DiagnosticValue>}
+        />
       ) : null}
       {local && !path.stale && path.peerAddress ? (
-        <ListRowLayout label={gt`Mac`} detail={path.peerAddress} />
+        <ListRowLayout
+          label={gt`Mac`}
+          meta={<DiagnosticValue>{path.peerAddress}</DiagnosticValue>}
+        />
       ) : null}
     </SettingsSection>
   );
@@ -178,7 +198,9 @@ function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
       <ListRowLayout
         label={gt`Sample age`}
         detail={
-          path.sampleAgeMs === null ? gt`Unavailable` : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
+          path.sampleAgeMs === null
+            ? gt`Unavailable`
+            : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
         }
       />
       <ListRowLayout label={gt`Transport`} detail={transportLabel(gt, path.transport)} />
@@ -186,18 +208,17 @@ function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
   );
 }
 
-/**
- * The single expiry projection for a sample that outlived the freshness
- * window, however it arrived: already expired at the last native read, or
- * freshly reported and then aged while the screen idled. The sample and the
- * LAN addresses are no longer evidence, so the record reads as stale while
- * keeping the route facts native reported. Both arrival states project
- * through here, so LAN-address visibility never depends on when the screen
- * opened.
- */
-function expiredPath(path: AppSharePathStatus): AppSharePathStatus {
+// A stale observation cannot supply even a copyable endpoint or interface.
+function displayPath(path: AppSharePathStatus, timedOut: boolean): AppSharePathStatus {
+  const expired = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
+  if (!path.stale && !timedOut && !expired) return path;
   return {
-    ...path,
+    kind: "unknown",
+    interface: "unknown",
+    via: "unknown",
+    region: null,
+    tailnetAddress: null,
+    peerEndpoint: null,
     localAddress: null,
     peerAddress: null,
     stale: true,
@@ -205,24 +226,6 @@ function expiredPath(path: AppSharePathStatus): AppSharePathStatus {
     sampleAgeMs: null,
     transport: "unknown",
   };
-}
-
-/**
- * Whether the reported sample already outlived the freshness window at
- * arrival. The idle timer only covers a fresh arrival aging out; this covers
- * the already-expired arrival so both states share [expiredPath].
- */
-function isSampleExpired(path: AppSharePathStatus): boolean {
-  return path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
-}
-
-/**
- * One display projection for both arrival states: a timed-out observation or
- * an already-expired sample both read as stale with no sample and no LAN
- * addresses.
- */
-function displayPath(path: AppSharePathStatus, timedOut: boolean): AppSharePathStatus {
-  return timedOut || isSampleExpired(path) ? expiredPath(path) : path;
 }
 
 export function SettingsAppShareNetworkRouteScreen({
@@ -430,8 +433,6 @@ export function SettingsAppShareNetworkRouteScreen({
   // A sample ages in real time, but the screen only learns its age when native
   // answers. While focused, flip a fresh sample to stale at the freshness
   // window instead of showing the age captured at the last read indefinitely.
-  // An already-expired arrival needs no timer: [displayPath] projects it
-  // stale on arrival through the same [expiredPath].
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timer is the only way an idle screen learns the sample expired
   useEffect(() => {
     if (!focused || pathExpired) return;
@@ -442,9 +443,12 @@ export function SettingsAppShareNetworkRouteScreen({
     const scheduled = observation.current;
     const remainingMs =
       APP_SHARE_SAMPLE_FRESH_MS - sampleAgeMs - (Date.now() - readReceivedAt.current);
-    const timer = setTimeout(() => {
-      if (observation.current === scheduled) setPathExpired(true);
-    }, Math.max(0, remainingMs));
+    const timer = setTimeout(
+      () => {
+        if (observation.current === scheduled) setPathExpired(true);
+      },
+      Math.max(0, remainingMs),
+    );
     return () => clearTimeout(timer);
   }, [focused, pathExpired, read]);
 
@@ -618,9 +622,6 @@ export function SettingsAppShareNetworkRouteScreen({
   }, [applyRead, applyStatus, gt, management, navigation, setNotice]);
 
   const status = read?.kind === "status" ? read.status : null;
-  // One expiry projection for both arrival states: an already-expired sample
-  // and a fresh sample that aged out while idle both read as stale with no
-  // sample and no LAN addresses.
   const path = status ? displayPath(status.path, pathExpired) : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
   // Identity only: the formatter reads no path or interface fact, so the
@@ -774,12 +775,16 @@ export function SettingsAppShareNetworkRouteScreen({
                   }
                   labelAccessibilityRole="header"
                   labelAccessibilityLiveRegion="polite"
-                  description={
-                    accountKind === "signed-out"
-                      ? undefined
-                      : gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`
+                  meta={
+                    <>
+                      {accountKind !== "signed-out" ? (
+                        <DiagnosticValue>
+                          {gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`}
+                        </DiagnosticValue>
+                      ) : null}
+                      <DiagnosticValue>{identityDevice}</DiagnosticValue>
+                    </>
                   }
-                  detail={identityDevice}
                 />
               </SettingsSection>
             )}

@@ -58,7 +58,9 @@ vi.mock("../../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => null,
 }));
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span data-testid="notice">{children}</span>,
+  AppText: ({ children, selectable }: { children?: ReactNode; selectable?: boolean }) => (
+    <span data-testid={selectable ? "value" : "notice"}>{children}</span>
+  ),
 }));
 vi.mock("../../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -71,6 +73,7 @@ vi.mock("../../../components/ui/ListRowLayout", () => ({
   ListRowLayout: ({
     label,
     detail,
+    meta,
     description,
     icon,
     labelAccessibilityRole,
@@ -78,6 +81,7 @@ vi.mock("../../../components/ui/ListRowLayout", () => ({
   }: {
     label: string;
     detail?: string;
+    meta?: ReactNode;
     description?: string;
     icon?: string;
     labelAccessibilityRole?: "header";
@@ -89,6 +93,7 @@ vi.mock("../../../components/ui/ListRowLayout", () => ({
       </span>
       {detail ? `: ${detail}` : ""}
       {description ? ` ${description}` : ""}
+      {meta ? <>: {meta}</> : null}
     </span>
   ),
 }));

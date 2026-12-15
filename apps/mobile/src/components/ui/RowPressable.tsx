@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 
 import { cn } from "../../lib/cn";
@@ -19,17 +19,30 @@ export function RowPressable({
   const { hovered, hoverGesture } = useHoverGesture(props.disabled ?? false);
   return (
     <GestureDetector gesture={hoverGesture}>
-      <Pressable {...props} className={cn("relative overflow-hidden", className)}>
-        {() => (
-          <>
-            <View
-              pointerEvents="none"
-              className={cn("absolute inset-0", interactionClassName)}
-              style={{ opacity: props.disabled || !hovered ? 0 : interactionOpacity }}
-            />
-            {children}
-          </>
-        )}
+      <Pressable
+        android_ripple={Platform.OS === "android" ? { borderless: false } : undefined}
+        pressRetentionOffset={0}
+        {...props}
+        className={cn("relative overflow-hidden", className)}
+      >
+        {({ pressed }) => {
+          const touchPressed = Platform.OS === "ios" && pressed;
+          return (
+            <>
+              <View
+                pointerEvents="none"
+                className={cn(
+                  "absolute inset-0",
+                  touchPressed ? "bg-foreground/12" : interactionClassName,
+                )}
+                style={{
+                  opacity: !props.disabled && (hovered || touchPressed) ? interactionOpacity : 0,
+                }}
+              />
+              {children}
+            </>
+          );
+        }}
       </Pressable>
     </GestureDetector>
   );
