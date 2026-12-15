@@ -428,6 +428,8 @@ it("delivers the variant to both phases of every native entrypoint", async () =>
     await NodeFSP.chmod(stub, 0o755);
     for (const name of entrypoints) {
       const script = scripts[name];
+      if (script === undefined)
+        throw new Error(`missing ${name} script in apps/mobile/package.json`);
       const variant = script.includes("APP_VARIANT=production")
         ? "production"
         : script.includes("APP_VARIANT=preview")
@@ -448,8 +450,12 @@ it("delivers the variant to both phases of every native entrypoint", async () =>
       expect(phases).toHaveLength(2);
       for (const phase of phases) expect(phase.split("|")[0]).toBe(variant);
       if (name === "android:dev") {
-        expect(phases[0].split("|")[1]).toBe("");
-        expect(phases[1].split("|")[1]).toBe("localhost");
+        const [firstPhase, secondPhase] = phases;
+        if (firstPhase === undefined || secondPhase === undefined) {
+          throw new Error("android:dev must run both expo phases");
+        }
+        expect(firstPhase.split("|")[1]).toBe("");
+        expect(secondPhase.split("|")[1]).toBe("localhost");
       }
     }
   } finally {
