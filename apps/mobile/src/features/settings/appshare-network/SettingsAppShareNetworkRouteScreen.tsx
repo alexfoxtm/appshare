@@ -720,12 +720,14 @@ export function SettingsAppShareNetworkRouteScreen({
                 labelAccessibilityLiveRegion="polite"
               />
             </SettingsSection>
-            <Button
-              label={gt`Try again`}
-              icon="arrow.clockwise"
-              tone="secondary"
-              onPress={() => void refresh()}
-            />
+            {pendingSignOut ? null : (
+              <Button
+                label={gt`Try again`}
+                icon="arrow.clockwise"
+                tone="secondary"
+                onPress={() => void refresh()}
+              />
+            )}
           </>
         ) : (
           <>

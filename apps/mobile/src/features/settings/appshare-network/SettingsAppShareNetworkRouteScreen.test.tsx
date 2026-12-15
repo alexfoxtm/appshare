@@ -1020,6 +1020,36 @@ it("states an unreadable account and retries it on demand", async () => {
   }
 });
 
+it("keeps only Check status when a pending sign-out read is unreadable", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    await page.click("Sign Out");
+    await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
+    expect(page.buttons()).toEqual(["Check status"]);
+
+    // The recovery read is unreadable: the ticket is kept and reread only
+    // through Check status, never through a second generic Try again.
+    await page.click("Check status");
+    await page.deliver(page.reads[1]!, { kind: "failed", code: "invalid-reply" });
+    expect(page.labelState("Couldn't read the account")).toEqual({
+      role: "header",
+      live: "polite",
+    });
+    expect(page.buttons()).toEqual(["Check status"]);
+    expect(page.button("Try again")).toBeNull();
+    expect(page.notice()).toBe("Couldn't read the account. Try again.");
+
+    // Check status stays the one recovery action and rereads again.
+    await page.click("Check status");
+    expect(page.readCalls()).toBe(3);
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("states a signed-out device and offers only Sign In, never Stop", async () => {
   const page = setup();
   withEngineActions();

@@ -196,6 +196,7 @@ async function setup(
     readonly query?: string;
     readonly tab?: "favorites" | "devices" | "windows";
     readonly favorites?: ReadonlySet<string>;
+    readonly onClearQuery?: () => void;
   } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -389,4 +390,33 @@ it("titles an unreadable read and retries the existing read on demand", async ()
   await act(async () => section.button("Retry")?.click());
   expect(harness.reads).toBeGreaterThan(before);
   expect(section.text()).toContain("Mac Studio");
+});
+
+it("names a favorites search miss as a favorite miss and offers Clear search", async () => {
+  harness.rows = [studio];
+  const onClearQuery = vi.fn();
+  using section = await setup({ tab: "favorites", query: "studio", onClearQuery });
+  expect(section.text()).toContain("No favorite Macs match");
+  expect(section.text()).not.toContain("No saved Macs match");
+  expect(section.button("Clear search")).not.toBeNull();
+  await act(async () => section.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+});
+
+it("keeps the saved miss copy on other tabs and clears the search on demand", async () => {
+  harness.rows = [studio, mini];
+  const onClearQuery = vi.fn();
+  using section = await setup({ tab: "devices", query: "MacBook", onClearQuery });
+  expect(section.text()).toContain("No saved Macs match");
+  expect(section.text()).not.toContain("No favorite Macs match");
+  expect(section.button("Clear search")).not.toBeNull();
+  await act(async () => section.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+
+  harness.rows = [studio, mini];
+  using favorites = await setup({
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  expect(favorites.text()).not.toContain("Clear search");
 });

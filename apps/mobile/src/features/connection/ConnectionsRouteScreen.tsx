@@ -369,6 +369,7 @@ export function ConnectionsRouteScreen({
               favorites={favorites}
               onToggleFavorite={toggleFavorite}
               onReconcileFavorites={reconcileFavorites}
+              onClearQuery={() => setQuery("")}
               emptyAction={
                 offerPairing ? (
                   <View className="gap-2">

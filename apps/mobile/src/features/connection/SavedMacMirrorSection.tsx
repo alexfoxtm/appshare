@@ -25,6 +25,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { confirm } from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { Menu } from "../../components/ui/Menu";
@@ -593,6 +594,7 @@ function SavedMacsContent(props: {
   readonly onOpenTerminal: (row: Row) => void;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onForget: (row: Row, label: string, accessible: boolean) => void;
+  readonly onClearQuery?: () => void;
 }) {
   const gt = useGT();
   const { themeAppearance } = useAppearancePreferences();
@@ -655,6 +657,7 @@ function SavedMacsContent(props: {
     );
   };
 
+  const trimmedQuery = props.query.trim();
   return (
     <View style={{ gap: 12 }}>
       {props.filtered.length === 0 ? (
@@ -668,10 +671,17 @@ function SavedMacsContent(props: {
           }}
         >
           <Text style={{ color: palette.muted, fontSize: 14 }}>
-            {props.query.trim()
-              ? gt`No saved Macs match “${{ query: props.query.trim() }}”.`
-              : gt`No favorite Macs yet.`}
+            {!trimmedQuery
+              ? gt`No favorite Macs yet.`
+              : props.tab === "favorites"
+                ? gt`No favorite Macs match “${{ query: trimmedQuery }}”.`
+                : gt`No saved Macs match “${{ query: trimmedQuery }}”.`}
           </Text>
+          {trimmedQuery && props.onClearQuery ? (
+            <View style={{ marginTop: 12, alignItems: "flex-start" }}>
+              <Button label={gt`Clear search`} tone="secondary" onPress={props.onClearQuery} />
+            </View>
+          ) : null}
         </View>
       ) : props.layout === "list" ? (
         <View style={{ overflow: "hidden", backgroundColor: palette.background }}>
@@ -698,6 +708,7 @@ export function SavedMacMirrorSection({
   favorites = NO_FAVORITES,
   onToggleFavorite,
   onReconcileFavorites,
+  onClearQuery,
 }: {
   readonly refreshVersion?: number;
   readonly emptyAction?: ReactNode;
@@ -707,6 +718,7 @@ export function SavedMacMirrorSection({
   readonly favorites?: ReadonlySet<string>;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onReconcileFavorites?: (rows: readonly Row[]) => void;
+  readonly onClearQuery?: () => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -1007,6 +1019,7 @@ export function SavedMacMirrorSection({
               })
             }
             onForget={forget}
+            onClearQuery={onClearQuery}
           />
         )
       ) : snapshot.status === "locked" ? (
