@@ -8,6 +8,7 @@ const reactTests = [
   "src/launch.startup-failure.test.tsx",
   "src/components/ui/EmptyState.test.tsx",
   "src/components/ui/SliderRow.test.tsx",
+  "src/components/ui/SliderRow.pin.test.tsx",
   "src/features/mirror/MirrorChromeSurface.test.tsx",
   "src/features/mirror/MirrorCommandStrip.test.tsx",
   "src/features/mirror/MirrorDisplayPopover.test.tsx",
