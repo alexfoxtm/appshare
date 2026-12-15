@@ -18,10 +18,11 @@ const expoDriver: KeepAwakeDriver = {
 };
 
 // Exact tag ownership: serialized transitions, first hold activates, last
-// release deactivates. A non-holder can never clear another flag, and a fast
-// acquire/release/acquire (StrictMode, reopen) settles activated once.
+// release deactivates. A non-holder can never clear another flag. A rejected
+// release stays pending and is retried once on the next transition.
 export class TerminalKeepAwake {
   private holders = 0;
+  private releasePending = false;
   private transition: Promise<void> = Promise.resolve();
 
   constructor(
@@ -32,14 +33,40 @@ export class TerminalKeepAwake {
   /** Takes one hold. The returned release is exact and idempotent. */
   hold(): () => void {
     this.holders += 1;
-    if (this.holders === 1) this.enqueue(() => this.driver.activate(this.tag));
+    if (this.holders === 1) this.enqueue(() => this.acquire());
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.holders -= 1;
-      if (this.holders === 0) this.enqueue(() => this.driver.deactivate(this.tag));
+      if (this.holders === 0) this.enqueue(() => this.release());
     };
+  }
+
+  private async acquire(): Promise<void> {
+    // Reconcile a release that rejected earlier: the native flag may still be
+    // on. Exactly one retry per transition; a second failure stays pending.
+    if (this.releasePending) {
+      try {
+        await this.driver.deactivate(this.tag);
+        this.releasePending = false;
+      } catch {
+        // Still pending; the following transition gets the next retry.
+      }
+    }
+    await this.driver.activate(this.tag);
+  }
+
+  private async release(): Promise<void> {
+    try {
+      await this.driver.deactivate(this.tag);
+      this.releasePending = false;
+    } catch (error) {
+      // The holder count is already zero, so this flag is the only memory
+      // that the native hold may still be live.
+      this.releasePending = true;
+      throw error;
+    }
   }
 
   private enqueue(step: () => Promise<void>): void {
