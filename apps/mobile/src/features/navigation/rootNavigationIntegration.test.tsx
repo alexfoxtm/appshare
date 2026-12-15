@@ -127,7 +127,14 @@ vi.mock("../../state/preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   const atom = Atom.make(AsyncResult.success({}));
   store.atom = atom;
-  return { mobilePreferencesAtom: atom, saveMobilePreferences: {} };
+  return {
+    mobilePreferencesAtom: atom,
+    mobilePreferencesLoadStateAtom: Atom.make({ status: "idle", error: null, canRetry: false }),
+    mobilePreferencesSaveStateAtom: Atom.make({ status: "idle", error: null, canRetry: false }),
+    retryMobilePreferences: {},
+    retryMobilePreferencesLoad: {},
+    saveMobilePreferences: {},
+  };
 });
 
 vi.mock("../../state/use-atom-command", async () => {
