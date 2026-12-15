@@ -268,7 +268,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
         try {
           scanner.cancelAll(coordinator, "stopped")
           dialer.cancelPending()
-          if (controller.stopAndWait()) acknowledged() else PairingCodes.failureMap("stop-failed")
+          NetworkCallPolicy.stopReply(controller.stopAndWait())
         } finally {
           reset.close()
         }
@@ -287,9 +287,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
     }
   }
-
-  private fun acknowledged(): Map<String, Any?> =
-    linkedMapOf("ok" to true, "acknowledged" to true)
 
   /** 0700 on the directory the engine really uses, not a sibling. */
   private fun prepareStateDir() {

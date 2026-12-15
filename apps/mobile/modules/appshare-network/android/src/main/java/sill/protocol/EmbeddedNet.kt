@@ -398,11 +398,11 @@ class EmbeddedController(
                 restoreEnabled = false
                 runCatching { saveAccountEnabled(false) }.isSuccess
             }
-            stopNode()
-            if (snapshot.state != "stopped" && snapshot.failure != "logout-state") {
+            val stopped = stopNode()
+            if (stopped && snapshot.state != "stopped" && snapshot.failure != "logout-state") {
                 publish(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), ticket)
             }
-            settled?.complete(saved && epoch.get() == ticket)
+            settled?.complete(saved && stopped && epoch.get() == ticket)
         }
     }
 
@@ -719,12 +719,14 @@ class EmbeddedController(
         publish(AccountSnapshot(state, null, null, null, emptyList(), "login-unfinished", false), ticket)
     }
 
-    private fun stopNode() {
+    /** Returns whether the engine acknowledged the Stop, or there was nothing to stop. */
+    private fun stopNode(): Boolean {
         alive = false
         releaseHeld()
-        if (nodeStarted) net.stop()
+        val acknowledged = if (nodeStarted) net.stop() else true
         nodeStarted = false
         try { links.stop() } catch (_: Exception) {}
+        return acknowledged
     }
 
     private fun publish(next: AccountSnapshot, ticket: Long) {
@@ -797,9 +799,16 @@ class AppShareNet(private val transport: (String) -> String) {
         try { transport(Json.write(linkedMapOf("op" to "close", "handle" to handle))) } catch (_: Exception) {}
     }
 
-    fun stop() {
+    /** Returns whether the engine acknowledged the Stop; a transport failure is not one. */
+    fun stop(): Boolean {
         generation.incrementAndGet()
-        try { transport(Json.write(linkedMapOf("op" to "stop"))) } catch (_: Exception) {}
+        val ticket = generation.get()
+        return try {
+            invoke(linkedMapOf("op" to "stop"), ticket)
+            true
+        } catch (_: NetError) {
+            false
+        }
     }
 
     /** Returns whether the engine acknowledged remote revocation. */
