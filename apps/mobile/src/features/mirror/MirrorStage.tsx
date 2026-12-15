@@ -516,9 +516,7 @@ export function MirrorStage(props: {
         },
       }
     : undefined;
-  // The input-mode switch shares the rail with Keyboard. One chip in every
-  // state: without a full-display grant it states the native default (Direct
-  // Touch), disabled. A press never asks for control again.
+  // Before consent, the switch changes only this viewer's preference.
   const inputModeControlState = session.control.inputMode;
   const inputModeControl = capsuleSlotFree
     ? {

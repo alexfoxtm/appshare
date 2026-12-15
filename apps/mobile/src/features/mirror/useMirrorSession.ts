@@ -106,11 +106,7 @@ export type MirrorControlSnapshot = {
    * Manual show/hide stays the fallback while the host reports no focus.
    */
   readonly setKeyboard: (visible: boolean) => Promise<string | null>;
-  /**
-   * The input-mode switch, or null when it must not exist: no native
-   * capability, no live grant that admits Touchpad, or no presentation to
-   * bind a call to. Selecting never asks for control.
-   */
+  /** A viewer preference until this display has an active control grant. */
   readonly inputMode: {
     readonly mode: MirrorInputMode;
     readonly pending: boolean;
@@ -555,6 +551,12 @@ export function useMirrorSession(
     useState<MirrorInputModeState>(INITIAL_INPUT_MODE_STATE);
   const inputModeStateRef = useRef<MirrorInputModeState>(INITIAL_INPUT_MODE_STATE);
   const inputModeOpRef = useRef(0);
+  // A viewer can choose Trackpad before consent. A replacement viewer starts
+  // with Direct Touch, even if it connects to the same Mac.
+  const [trackpadViewer, setTrackpadViewer] = useState<Pick<
+    ControlPresentation,
+    "owner" | "focus" | "gen"
+  > | null>(null);
   const controlAttemptRef = useRef<ControlAttempt | null>(null);
   const displayStart = useRef<{
     token: MirrorActionToken;
@@ -2102,10 +2104,18 @@ export function useMirrorSession(
           fence,
           snapshot: answered,
         });
-        if (settled.applied) commitInputModeState(settled.state);
+        if (settled.applied) {
+          const { owner, focus, gen } = presentation;
+          setTrackpadViewer(answered.mode === "touchpad" ? { owner, focus, gen } : null);
+          commitInputModeState(settled.state);
+        }
         return null;
       } catch (value) {
         if (inputModeOpRef.current === id) {
+          // Clear a rejected preference before making this grant selectable again.
+          if (mode === "touchpad" && isControlTargetCurrent(presentation, false)) {
+            setTrackpadViewer(null);
+          }
           commitInputModeState(failInputModeChange(inputModeStateRef.current, id));
         }
         return toMessage(value);
@@ -2178,15 +2188,16 @@ export function useMirrorSession(
     sameControlPresentation(controlRequest.presentation, controlPresentation)
       ? controlRequest.kind
       : null;
-  const controlEligible =
+  const viewerEligible =
     active &&
     !acting &&
     !disconnecting &&
     !teardownRef.current &&
     shareRef.current === null &&
-    controlPresentation !== null &&
     renderedOwner !== undefined &&
+    renderedOwner === attemptRef.current &&
     renderedFocus !== undefined &&
+    renderedFocus.trim() !== "" &&
     // The drawn publication is the one event intake validated; never a
     // snapshot that a retirement already replaced.
     sourcesRef.current === shownSources &&
@@ -2207,6 +2218,7 @@ export function useMirrorSession(
     isConnectionActionable(snapshot.connection, macId) &&
     getOptionalAppShareMirrorView() !== null &&
     isRouteControlAvailable();
+  const controlEligible = viewerEligible && controlPresentation !== null;
   const controlPhase: MirrorControlPhase = !controlEligible
     ? "unavailable"
     : localControl === "stop"
@@ -2229,16 +2241,77 @@ export function useMirrorSession(
           revision: controlPresentation.revision,
           generation: controlPresentation.gen,
         };
+  const nativeInputMode = isMirrorInputModeAvailable();
   const inputMode = inputModeView({
     state: inputModeState,
     fence: inputModeFence,
-    native: isMirrorInputModeAvailable(),
+    native: nativeInputMode,
     // Touchpad needs an armed full-display grant; a window share is single-window.
     granted:
       controlPhase === "active" &&
       snapshot.share?.phase === "sharing" &&
       snapshot.share.target === "screen",
   });
+
+  const viewerGeneration = genRef.current;
+  const prefersTrackpad =
+    trackpadViewer !== null &&
+    trackpadViewer.owner === renderedOwner &&
+    trackpadViewer.focus === renderedFocus &&
+    trackpadViewer.gen === viewerGeneration;
+  const localInputMode: MirrorControlSnapshot["inputMode"] =
+    viewerEligible &&
+    snapshot.share.target === "screen" &&
+    controlPhase !== "active" &&
+    controlPhase !== "stopping" &&
+    nativeInputMode
+      ? {
+          mode: prefersTrackpad ? "touchpad" : "directTouch",
+          pending: false,
+          canSelect: true,
+          select: async (mode) => {
+            if (
+              !mayAct() ||
+              teardownRef.current ||
+              shareRef.current !== null ||
+              viewerGeneration !== genRef.current ||
+              renderedOwner !== attemptRef.current ||
+              renderedFocus !== routeFocusRef.current ||
+              sourcesRef.current !== shownSources ||
+              shareStateRef.current !== snapshot.share
+            )
+              return null;
+            setTrackpadViewer(
+              mode === "touchpad"
+                ? { owner: renderedOwner, focus: renderedFocus, gen: viewerGeneration }
+                : null,
+            );
+            return null;
+          },
+        }
+      : null;
+
+  // Sync the viewer preference only through the exact active native grant.
+  useEffect(() => {
+    if (
+      !prefersTrackpad ||
+      !inputMode?.canSelect ||
+      inputMode.mode === "touchpad" ||
+      !controlPresentation
+    )
+      return;
+    void selectControlInputMode(controlPresentation, "touchpad").then((message) => {
+      if (message !== null && isControlTargetCurrent(controlPresentation, false)) {
+        setDirectError(message);
+      }
+    });
+  }, [
+    prefersTrackpad,
+    inputMode,
+    controlPresentation,
+    selectControlInputMode,
+    isControlTargetCurrent,
+  ]);
 
   const keyRow = mirrorKeyRowState({
     consent: controlConsent,
@@ -2380,7 +2453,7 @@ export function useMirrorSession(
           : setControlKeyboard(controlPresentation, visible),
       inputMode:
         inputMode === null || controlPresentation === null
-          ? null
+          ? localInputMode
           : {
               mode: inputMode.mode,
               pending: inputMode.pending,

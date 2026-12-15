@@ -871,10 +871,16 @@ it("sends no input without a control grant, even when a picture is shared", asyn
       screen: { ...noControl.screen, canControl: false },
     }),
   );
-  // Without the Mac's grant there is no input surface and nothing is sent.
+  // The viewer can prepare Trackpad locally even if the Mac offers no control.
   expect(harness.latest().control.phase).not.toBe("active");
   expect(harness.latest().control.keys).toBeNull();
-  expect(harness.latest().control.inputMode).toBeNull();
+  const preference = harness.latest().control.inputMode;
+  if (!preference) throw new Error("missing local input preference");
+  await act(async () => {
+    await preference.select("touchpad");
+  });
+  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+  expect(harness.api.setRouteInputMode).not.toHaveBeenCalled();
   expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
   expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
   await harness.dispose();
@@ -903,6 +909,13 @@ it("asks once for control and never re-asks after a revoke", async () => {
     ),
   );
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  const preference = harness.latest().control.inputMode;
+  if (!preference) throw new Error("missing local input preference");
+  await act(async () => {
+    await preference.select("touchpad");
+  });
+  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+  expect(harness.api.setRouteInputMode).not.toHaveBeenCalled();
   // The Mac grants it: input is live.
   await act(async () =>
     harness.api.emit(
@@ -915,6 +928,20 @@ it("asks once for control and never re-asks after a revoke", async () => {
     ),
   );
   expect(harness.latest().control.phase).toBe("active");
+  expect(harness.api.setRouteInputMode).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    "touchpad",
+    revision1,
+  );
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
   // The Mac revokes it and offers input again: still no second ask.
   await act(async () =>
     harness.api.emit(
@@ -923,6 +950,37 @@ it("asks once for control and never re-asks after a revoke", async () => {
     ),
   );
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  expect(harness.api.setRouteInputMode).toHaveBeenCalledTimes(1);
+  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+  await harness.dispose();
+});
+
+it("does not retry a rejected Trackpad preference on the same grant", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const revision = controlRevisionOf(2);
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: revision }),
+    ),
+  );
+  const preference = harness.latest().control.inputMode;
+  if (!preference) throw new Error("missing local input preference");
+  await act(async () => {
+    await preference.select("touchpad");
+  });
+  const grant = screenSources({ controlState: "active", controlRevision: revision });
+  await act(async () => harness.api.emit("onSourcesChanged", grant));
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.reject({ code: "notOffered" });
+  });
+  await act(async () => harness.api.emit("onSourcesChanged", grant));
+  expect(harness.api.setRouteInputMode).toHaveBeenCalledTimes(1);
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "directTouch",
+    canSelect: true,
+  });
   await harness.dispose();
 });
 

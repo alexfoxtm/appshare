@@ -8,10 +8,9 @@
  *   carries no control flag; native defaults the viewer-mode request to
  *   control:false, and only one deliberate control ask carries the consent
  *   marker);
- * - input requires the armed control lease (key taps, input-mode selects and
+ * - input requires the armed control lease (key taps, native mode changes and
  *   the keyboard intent resolve only on the exact active presentation);
- * - a no-grant session sends no key or pointer (no key row, no input mode,
- *   no keyboard, no ask).
+ * - a no-grant session sends no key or pointer and never asks for control.
  *
  * The behavioral cases reuse the `useMirrorSession` test shape (fake
  * `AppShareMirror` module, real hook); the wire defaults are asserted as
@@ -346,10 +345,9 @@ it("a no-grant session sends no key or pointer and asks for no control", async (
   );
   const control = harness.latest().control;
   expect(control.phase).not.toBe("active");
-  // No input surface exists without the grant: no key row, no input-mode
-  // switch, no keyboard affordance.
+  // The local preference cannot arm any input path.
   expect(control.keys).toBeNull();
-  expect(control.inputMode).toBeNull();
+  expect(control.inputMode?.canSelect).toBe(true);
   expect(control.keyboardVisible).toBe(false);
   expect(control.canToggleKeyboard).toBe(false);
   await act(async () => {
@@ -385,7 +383,7 @@ it("input requires the armed active grant and retires with it", async () => {
     ),
   );
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  // The Mac grants it: the lease arms the key row and the input-mode switch.
+  // The Mac grants it: the lease arms the key row and native input changes.
   await act(async () =>
     harness.api.emit(
       "onSourcesChanged",
@@ -411,7 +409,7 @@ it("input requires the armed active grant and retires with it", async () => {
   );
   expect(harness.latest().control.phase).not.toBe("active");
   expect(harness.latest().control.keys).toBeNull();
-  expect(harness.latest().control.inputMode).toBeNull();
+  expect(harness.latest().control.inputMode?.mode).toBe("directTouch");
   // The stale row and switch are fenced by their presentation: nothing from
   // the old grant is sent, and nothing is asked again on its own.
   await act(async () => {
@@ -421,6 +419,7 @@ it("input requires the armed active grant and retires with it", async () => {
   await act(async () => {
     expect(await inputMode.select("touchpad")).toBeNull();
   });
+  expect(harness.latest().control.inputMode?.mode).toBe("directTouch");
   expect(harness.api.setRouteInputMode).not.toHaveBeenCalled();
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
   await harness.dispose();
