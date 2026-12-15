@@ -41,6 +41,7 @@ def sources = files(
       'MirrorTransformGenerationTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
+      'MirrorPinchTraceTest.kt',
       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
       'HomeTerminalInputBudgetTest.kt', 'HomeTerminalInputFenceTest.kt',
       'HomeTerminalViewerInputTest.kt', 'MirrorImeCompositionTest.kt', 'MirrorImeDeletionTest.kt',

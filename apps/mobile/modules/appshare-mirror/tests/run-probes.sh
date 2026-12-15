@@ -164,7 +164,7 @@ probe_sources() {
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
       ;;
-    MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe)
+    MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe|MirrorPinchTraceProbe)
       printf '%s\n' MirrorGeometry.swift MirrorPinch.swift
       ;;
     MirrorReconnectPolicyProbe)
