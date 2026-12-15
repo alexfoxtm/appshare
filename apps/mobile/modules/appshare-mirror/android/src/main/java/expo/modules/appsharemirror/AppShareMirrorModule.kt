@@ -1,0 +1,649 @@
+package expo.modules.appsharemirror
+
+import android.os.Handler
+import android.os.Looper
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.WindowFocusChangeListener
+import com.facebook.react.common.LifecycleState
+import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+
+/**
+ * `AppShareMirror`: functions and events for Macs, the connection and what
+ * is shared (§4.1–§4.3). Async calls return a Promise; a rejection carries a
+ * `MirrorError` (`code` + a line safe to show). Every event has a matching
+ * `get…()`, so a screen that mounts late never waits for an event.
+ */
+class AppShareMirrorModule : Module() {
+  private val owner = Any()
+  private val terminalDecorFocus = HomeTerminalDecorFocus(owner)
+  private var terminalFocusContext: ReactContext? = null
+  // RN's forwarded focus value may be delayed. It is only a chance to discover
+  // a newly created decor; the direct listener is the focus authority.
+  // RN declares WindowFocusChangeListener as a Kotlin interface, so no SAM lambda.
+  private val terminalFocus = object : WindowFocusChangeListener {
+    override fun onWindowFocusChange(hasFocus: Boolean) = refreshTerminalWindow()
+  }
+  private val lifetime get() = MirrorSessionStore.lifetime
+  private val session: MirrorSession
+    get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
+
+  private fun refreshTerminalWindow() {
+    val refresh = Runnable {
+      if (lifetime.isModule(owner)) terminalDecorFocus.observe(appContext.currentActivity)
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) refresh.run()
+    else Handler(Looper.getMainLooper()).post(refresh)
+  }
+
+  override fun definition() = ModuleDefinition {
+    Name("AppShareMirror")
+
+    OnCreate {
+      val react = appContext.reactContext as? ReactContext
+      val resumed = react?.lifecycleState == LifecycleState.RESUMED
+      lifetime.create(owner, resumed)
+      // Start from the real state: a module created in the background admits
+      // nothing, and a replacement retires the previous module's reservation.
+      HomeTerminalAdmission.bindModule(owner, resumed)
+      terminalFocusContext = react
+      react?.addWindowFocusChangeListener(terminalFocus)
+      refreshTerminalWindow()
+      val stale = HomeTerminalRegistry.bindModule(owner, resumed)
+      if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
+    }
+    OnActivityEntersForeground {
+      if (lifetime.isModule(owner)) {
+        lifetime.resume(owner)
+        refreshTerminalWindow()
+        HomeTerminalAdmission.setForeground(owner, true)
+        HomeTerminalRegistry.onForeground()
+      }
+    }
+    OnActivityEntersBackground {
+      if (lifetime.isModule(owner)) {
+        // Fence unopened admissions, then let an opened Terminal suspend its exact owner.
+        HomeTerminalAdmission.setForeground(owner, false)
+        lifetime.pause(owner)
+        HomeTerminalRegistry.onBackground()
+      }
+    }
+    OnDestroy {
+      terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
+      terminalFocusContext = null
+      Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }
+      if (lifetime.isModule(owner)) {
+        HomeTerminalAdmission.releaseModule(owner)
+        lifetime.destroy(owner)
+        // Captured now, on this exact module, and cleaned on main: a late
+        // destroy from a replaced module never touches the current one.
+        val captured = HomeTerminalRegistry.destroy(owner)
+        Handler(Looper.getMainLooper()).post {
+          captured.forEach { it.onHostDestroy() }
+          removeObservers()
+        }
+      } else {
+        Handler(Looper.getMainLooper()).post { removeObservers() }
+      }
+    }
+
+    Events(
+      "onMacsChanged",
+      "onConnectionStateChanged",
+      "onSourcesChanged",
+      "onShareStateChanged",
+      "onHostSettingsChanged",
+    )
+
+    // MARK: - Choose a Mac (§4.1)
+
+    AsyncFunction("startDiscovery") {
+      // Nearby browsing and the Network peer list land with the transport
+      // in a later round. Safe to call twice.
+    }
+
+    AsyncFunction("stopDiscovery") { }
+
+    AsyncFunction("getMacs") { emptyList<Map<String, Any>>() }
+
+    // MARK: - Connect (§4.2)
+
+    // The session observer below is the sole publisher of transitions: these
+    // calls only resolve or reject. The matching getters serve late screens.
+    // Every session call runs on the main queue: the session calls the view
+    // from there, and the view reads the session state there too.
+
+    AsyncFunction("isHomeMirrorAvailable").Coroutine { ->
+      MirrorSessionStore.awaitHomeSettled()
+      appContext.reactContext?.let { MirrorSessionStore.get(it).homeTransport != null } ?: false
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("prepareHomeRoute").Coroutine { macId: String, revision: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+      session.prepareRoute(macId, foreground, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("prepareRoute").Coroutine { macId: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      session.prepareRoute(macId, foreground)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("connectRoute").Coroutine { macId: String, attempt: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      session.connectRoute(macId, attempt, foreground)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("releaseRoute").Coroutine { attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.releaseRoute(attempt)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("disconnectRoute").Coroutine { token: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.disconnectRoute(token)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopSharingRoute").Coroutine { token: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.stopSharingRoute(token)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - Control (mirrorControlConsent)
+
+    // The token stays native: these calls carry only the route owner, focus
+    // and the local presentation revision. State follows the authoritative
+    // source event, never a resolved promise.
+    AsyncFunction("requestRouteControl").Coroutine { token: String, focusId: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.requestControlRoute(token, focus, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopRouteControl").Coroutine { token: String, focusId: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.stopControlRoute(token, focus, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("setRouteKeyboard").Coroutine { token: String, focusId: String, visible: Boolean, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.setControlKeyboardRoute(token, focus, visible, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.sendControlKeyRoute(token, focus, usage, modifiers, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("setRouteInputMode").Coroutine { token: String, focusId: String, mode: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.setInputModeRoute(token, focus, mode, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("connect").Coroutine { macId: String ->
+      val foreground = lifetime.foreground(owner)
+      ensureObservers()
+      // The saved name for this Mac resolves here (round 4); today the id
+      // stands in so the state machine is testable without the store.
+      session.connect(macId, macId, foreground)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("disconnect").Coroutine { ->
+      ensureObservers()
+      session.disconnect()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getConnectionState") {
+      ensureObservers()
+      connectionPayload()
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - Share a screen, share an app window (§4.3)
+
+    AsyncFunction("getSources") {
+      ensureObservers()
+      sourcesPayload()
+    }.runOnQueue(Queues.MAIN)
+
+    // Navigation blur must revoke the lease before returning to JavaScript.
+    Function("beginRouteFocus") { macId: String ->
+      lifetime.beginRouteFocus(owner, macId)?.also {
+        MirrorSessionStore.existing()?.routeFocusChanged()
+      }
+    }
+    Function("endRouteFocus") { focusId: String -> lifetime.endRouteFocus(owner, focusId) }
+
+    AsyncFunction("shareRoute").Coroutine { token: String, focusId: String, selection: Map<String, Any?> ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      MirrorSessionStore.awaitHomeSettled()
+      if (!focus.isCurrent) throw MirrorModuleError("cancelled", "Cancelled.")
+      ensureObservers()
+      when (selection["target"]) {
+        "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
+        "macWindow" -> {
+          if (selection.size != 1) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          session.shareMacWindowRoute(token, focus)
+        }
+        "windowId" -> {
+          val id = (selection["windowId"] as? Number)?.toDouble()
+          if (id == null || id % 1.0 != 0.0) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          session.rejectWindowShareRoute(token, focus)
+        }
+        "windowChoice" -> {
+          val offerId = selection["offerId"] as? String
+          val choiceId = selection["choiceId"] as? String
+          if (selection.size != 3 || offerId == null || choiceId == null) {
+            throw MirrorModuleError("offerExpired", "That list is no longer live.")
+          }
+          session.shareWindowChoiceRoute(token, focus, offerId, choiceId)
+        }
+        else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("shareScreen").Coroutine { options: Map<String, Any?>? ->
+      ensureObservers()
+      session.shareScreen(
+        options?.get("displayId") as? String,
+        options?.get("control") as? Boolean,
+      )
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
+      mapOf(
+        "offerId" to "",
+        "phase" to "denied",
+        "catalog" to (options?.get("catalog") as? String ?: "running"),
+        "choices" to emptyList<Map<String, Any>>(),
+        "page" to 0,
+        "pageCount" to 0,
+      )
+    }
+
+    AsyncFunction("shareWindowChoice").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
+      val offerId = options["offerId"] as? String
+      val choiceId = options["choiceId"] as? String
+      if (offerId == null || choiceId == null) {
+        throw MirrorModuleError("offerExpired", "That list is no longer live.")
+      }
+      session.shareWindow(offerId, choiceId)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("shareWindowId").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
+      val windowId = (options["windowId"] as? Number)?.toInt()
+      if (windowId == null) {
+        throw MirrorModuleError("notOffered", "Not connected to this Mac.")
+      }
+      session.shareWindowId(windowId)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopSharing").Coroutine { ->
+      ensureObservers()
+      session.stopSharing()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getShareState") {
+      ensureObservers()
+      sharePayload()
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - Stream quality (host settings, kinds 16/17)
+    //
+    // The Mac's own settings are the only quality state: these read them and
+    // change one field. No call here shares, resizes or reopens anything.
+
+    AsyncFunction("getHostSettings") {
+      ensureObservers()
+      hostSettingsPayload()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("changeQuality").Coroutine { bitrate: Double? ->
+      val exact = bitrate?.let {
+        if (!it.isFinite() || it % 1.0 != 0.0 || it <= 0 || it > Int.MAX_VALUE) {
+          throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+        }
+        it.toInt()
+      }
+      ensureObservers()
+      val answer = session.changeQuality(exact)
+      qualityAnswerPayload(answer)
+    }.runOnQueue(Queues.MAIN)
+
+    // One row's change: maxFPS, bitrate or captureScale; a null value returns
+    // it to Auto. The session checks the value against the Mac's own choices.
+    AsyncFunction("changeQualityField").Coroutine { field: String, value: Double? ->
+      val exact = when (field) {
+        "maxFPS" -> MirrorQualityField.MAX_FPS
+        "bitrate" -> MirrorQualityField.BITRATE
+        "captureScale" -> MirrorQualityField.CAPTURE_SCALE
+        else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      }
+      ensureObservers()
+      qualityAnswerPayload(session.changeQualityField(exact, value))
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - View (§4.4)
+
+    View(AppShareMirrorView::class) {
+      // JavaScript requests the view as `Mirror`, as on iOS.
+      Name("Mirror")
+
+      Events("onViewportChange", "onPictureReady")
+
+      Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
+        view.startAt = startAt ?: "fit"
+      }
+      Prop("pinchEnabled") { view: AppShareMirrorView, pinchEnabled: Boolean? ->
+        view.pinchEnabled = pinchEnabled ?: true
+      }
+      Prop("maxFrameRate") { view: AppShareMirrorView, maxFrameRate: Int? ->
+        view.maxFrameRate = maxFrameRate ?: 0
+      }
+
+      AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
+      AsyncFunction("fit") { view: AppShareMirrorView -> view.fit() }
+      AsyncFunction("setZoom") { view: AppShareMirrorView, zoom: Double, options: Map<String, Any?>? ->
+        view.setZoom(zoom, anchorOf(options))
+      }
+      AsyncFunction("fill") { view: AppShareMirrorView -> view.fill() }
+      AsyncFunction("zoomBy") { view: AppShareMirrorView, factor: Double, options: Map<String, Any?>? ->
+        view.zoomBy(factor, anchorOf(options))
+      }
+    }
+
+    // MARK: - Dedicated Terminal admission (§ terminal)
+    //
+    // Native admission for the named Terminal view: one exact reserved owner,
+    // a synchronous exit fence, and ordered fixed keys. No text crosses.
+
+    // Mandatory before the view renders; busy, invalid or retired owners refuse.
+    Function("reserveHomeTerminal") { owner: String, macId: String, revision: String ->
+      val reserved = HomeTerminalAdmission.reserve(
+        owner,
+        macId,
+        revision,
+        installed = lifetime.isModule(this@AppShareMirrorModule.owner) &&
+          MirrorSessionStore.homeSource() != null,
+        module = this@AppShareMirrorModule.owner,
+        window = terminalDecorFocus.windowFor(appContext.currentActivity),
+      )
+      // The synchronous admission fence re-runs the pending view's start checks.
+      if (reserved) {
+        Handler(Looper.getMainLooper()).post {
+          HomeTerminalRegistry.admissionChanged(this@AppShareMirrorModule.owner)
+        }
+      }
+      reserved
+    }
+
+    // Synchronous fence, then cleanup in the native UI context. The fence is
+    // final even for a reservation that was never attached; the posted cleanup
+    // finds only an exact pending or active owner of this module.
+    Function("cancelHomeTerminal") { owner: String ->
+      HomeTerminalAdmission.cancelClaim(owner, this@AppShareMirrorModule.owner)?.let { claim ->
+        Handler(Looper.getMainLooper()).post { HomeTerminalRegistry.cancel(claim) }
+      }
+      Unit
+    }
+
+    // The existing eight-key contract, extended to the Mac toolbar's keys.
+    AsyncFunction("sendHomeTerminalKey").Coroutine { owner: String, sequence: Double, key: String ->
+      val exact = exactSequence(sequence)
+      exact != null && HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendHomeTerminalKeyForPresentation").Coroutine {
+        owner: String, sequence: Double, key: String, generation: Double ->
+      val exact = exactSequence(sequence)
+      val observed = exactSequence(generation)
+      exact != null && observed != null &&
+        HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key, observed)
+    }.runOnQueue(Queues.MAIN)
+
+    // An owned confirmation (leave/end Alert) is an app window over the
+    // Terminal, not a leave: while it holds, the 120s foreground bound never
+    // runs under a pending answer. Each opening owns its token.
+    Function("holdHomeTerminalConfirmation") { owner: String, token: Double, held: Boolean ->
+      val exact = token.toLong()
+      Handler(Looper.getMainLooper()).post {
+        HomeTerminalRegistry.holdConfirmation(this@AppShareMirrorModule.owner, owner, exact, held)
+      }
+      Unit
+    }
+
+    // Read-only reconciliation when RN focus and native view events arrive
+    // in a different order. Never opens or resumes an attachment.
+    AsyncFunction("currentHomeTerminalInputPresentation") { terminalOwner: String ->
+      HomeTerminalRegistry.inputPresentation(owner, terminalOwner)
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - Dedicated Terminal (§ terminal)
+    //
+    // A second named view on the same module. The default `Mirror` view keeps
+    // resolving exactly as before. Only lifecycle, status and style cross to
+    // JS: the terminal's input, output, IME and capture stay native.
+    View(HomeTerminalView::class) {
+      Name("HomeTerminal")
+
+      Events("onStatus")
+
+      Prop("selection") { view: HomeTerminalView, selection: Map<String, Any?>? ->
+        view.setSelection(this@AppShareMirrorModule.owner, selection)
+      }
+      Prop("terminalStyle") { view: HomeTerminalView, style: Map<String, Any?>? ->
+        view.terminalStyle = style
+      }
+      Prop("viewerActive") { view: HomeTerminalView, viewerActive: Boolean ->
+        view.viewerActive = viewerActive
+      }
+
+      OnViewDestroys { view: HomeTerminalView ->
+        view.cleanup()
+      }
+    }
+
+  }
+
+  private var observed: MirrorSession? = null
+  private val connectionObserver: (MirrorSession.Connection) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onConnectionStateChanged", connectionPayload())
+  }
+  private val shareObserver: (MirrorSession.Share) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onShareStateChanged", sharePayload())
+  }
+  private val sourcesObserver: (MirrorSession.Sources) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onSourcesChanged", sourcesPayload())
+  }
+  private val hostSettingsObserver: (MirrorHostSettings) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onHostSettingsChanged", hostSettingsPayload())
+  }
+
+  /**
+   * Installs the session observers on first use. Every call below runs on
+   * the main queue, and every session transition originates from one of
+   * them (decoder callbacks only fire during a share), so registration —
+   * on the same thread that later reads the observers — always precedes
+   * the first state transition. Posting this through a plain Handler would
+   * let it wait behind a synchronization barrier while a connect coroutine,
+   * on Expo's asynchronous main queue, publishes `connecting` first.
+   */
+  private fun ensureObservers() {
+    if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
+    if (observed != null) return
+    val current = session
+    observed = current
+    current.onConnection = connectionObserver
+    current.onShare = shareObserver
+    current.onSources = sourcesObserver
+    current.onHostSettings = hostSettingsObserver
+  }
+
+  private fun removeObservers() {
+    val current = observed ?: return
+    if (current.onConnection === connectionObserver) current.onConnection = null
+    if (current.onShare === shareObserver) current.onShare = null
+    if (current.onSources === sourcesObserver) current.onSources = null
+    if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
+    observed = null
+  }
+
+  /** A finite positive whole number that still fits a Long, or null. */
+  private fun exactSequence(value: Double): Long? {
+    if (!value.isFinite() || value <= 0 || value % 1.0 != 0.0 || value > Long.MAX_VALUE.toDouble()) {
+      return null
+    }
+    return value.toLong()
+  }
+
+  private fun anchorOf(options: Map<String, Any?>?): MirrorGeometry.Point? {
+    val anchor = options?.get("anchor") as? Map<*, *> ?: return null
+    val x = anchor["x"] as? Number ?: return null
+    val y = anchor["y"] as? Number ?: return null
+    return MirrorGeometry.Point(x.toDouble(), y.toDouble())
+  }
+
+  // MARK: - Payloads (the §3 shapes, invariant across devices)
+
+  private fun connectionPayload(): Map<String, Any?> {
+    val currentSession = session
+    val payload = when (val current = currentSession.connection) {
+      is MirrorSession.Connection.Idle -> mapOf("phase" to "idle")
+      is MirrorSession.Connection.Connecting -> mapOf("phase" to "connecting", "macId" to current.macId)
+      is MirrorSession.Connection.Connected -> mapOf(
+        "phase" to "connected",
+        "macId" to current.macId,
+        "macName" to current.macName,
+        "route" to current.route,
+      )
+      is MirrorSession.Connection.Reconnecting -> mapOf(
+        "phase" to "reconnecting", "macId" to current.macId, "attempt" to current.attempt,
+      )
+      is MirrorSession.Connection.Closed -> mapOf(
+        "phase" to "closed",
+        "macId" to current.macId,
+        "reason" to current.reason,
+        "message" to current.message,
+        "willRetry" to current.willRetry,
+      )
+    }
+    return currentSession.ownerToken?.let { payload + ("owner" to it) } ?: payload
+  }
+
+  private fun qualityAnswerPayload(answer: MirrorSession.MirrorQualityAnswer): Map<String, Any?> =
+    mapOf(
+      "field" to answer.field.key,
+      "requested" to answer.requested,
+      "applied" to answer.applied,
+      "settings" to hostSettingsPayload(),
+    )
+
+  private fun hostSettingsPayload(): Map<String, Any?> {
+    val settings = session.hostSettings ?: return mapOf("supported" to false)
+    return mapOf(
+      "supported" to true,
+      "bitrate" to settings.bitrate,
+      "maxFPS" to settings.maxFPS,
+      "captureScale" to settings.captureScale,
+      "stream" to settings.stream?.let {
+        mapOf("width" to it.width, "height" to it.height, "fps" to it.fps, "mbps" to it.mbps)
+      },
+      "away" to settings.away?.let {
+        mapOf(
+          "homeBitrate" to it.homeBitrate,
+          "awayBitrate" to it.awayBitrate,
+          "thisConnectionAway" to it.thisConnectionAway,
+          "awayRunning" to it.awayRunning,
+        )
+      },
+      "pinnedBitrate" to session.qualityPinnedBitrate,
+      "pinnedMaxFPS" to session.qualityPinnedMaxFPS,
+      "pinnedCaptureScale" to session.qualityPinnedCaptureScale,
+      "pendingBitrate" to session.qualityPendingBitrate,
+      "pendingMaxFPS" to session.qualityPendingMaxFPS,
+      "pendingCaptureScale" to session.qualityPendingCaptureScale,
+      "presets" to settings.bitrateChoices(),
+      "maxFPSChoices" to settings.maxFPSChoices(),
+      "captureScaleChoices" to settings.captureScaleChoices(),
+    )
+  }
+
+  private fun sharePayload(): Map<String, Any?> = when (val current = session.share) {
+    is MirrorSession.Share.None -> mapOf("phase" to "none")
+    is MirrorSession.Share.Starting -> mapOf("phase" to "starting", "target" to current.target)
+    is MirrorSession.Share.SharingScreen -> buildMap<String, Any?> {
+      put("phase", "sharing")
+      put("target", "screen")
+      current.displayId?.let { put("displayId", it) }
+      put("picture", mapOf("width" to current.picture.width, "height" to current.picture.height))
+    }
+    is MirrorSession.Share.SharingWindow -> mapOf(
+      "phase" to "sharing",
+      "target" to "window",
+      "app" to current.app,
+      "title" to current.title,
+      "picture" to mapOf("width" to current.picture.width, "height" to current.picture.height),
+    )
+    is MirrorSession.Share.Switching -> mapOf("phase" to "switching")
+    is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason)
+  }
+
+  private fun sourcesPayload(): Map<String, Any?> {
+    val sources = session.sources
+    val screen = buildMap<String, Any?> {
+      put("offered", sources.screenOffered)
+      put("displays", sources.displays.map { mapOf("id" to it.id, "name" to it.name) })
+      put("canControl", sources.canControl)
+      sources.controlState?.let { state ->
+        put("controlState", state)
+        // A published state always has its sibling revision, never one alone.
+        sources.controlRevision?.let { revision -> put("controlRevision", revision) }
+      }
+      put("controlKeyboard", sources.controlKeyboard)
+      sources.displayId?.let { put("currentDisplayId", it) }
+    }
+    return buildMap {
+      put("screen", screen)
+      put(
+        "window",
+        buildMap<String, Any?> {
+          val offer = sources.windowOffer
+          put("offered", false)
+          if (offer != null && session.ownerToken != null) {
+            put(
+              "offer",
+              mapOf<String, Any>(
+                "offerId" to offer.offerId,
+                "phase" to "ready",
+                "catalog" to "running",
+                "page" to 0,
+                "pageCount" to 1,
+                "choices" to offer.choices.map {
+                  mapOf<String, Any>("id" to it.id, "app" to it.app, "title" to it.title, "kind" to "window")
+                },
+              ),
+            )
+          } else if (sources.devicePicker && session.ownerToken != null) {
+            put("devicePicker", true)
+          }
+        },
+      )
+      put("siblings", emptyList<Map<String, Any>>())
+      // Only a real advertised version crosses; absence stays absent.
+      sources.hostVersion?.let { put("hostVersion", it) }
+    }
+  }
+}

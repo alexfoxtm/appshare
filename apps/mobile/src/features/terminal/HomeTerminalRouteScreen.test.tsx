@@ -1,0 +1,1371 @@
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+// react-dom is the renderer in these tests; its act() gate must be on.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => {
+  const appStateListeners = new Set<{ type: string; handler: (state: string) => void }>();
+  // Navigation events are independent: a blur is not a dismiss.
+  const navListeners = new Map<string, Set<() => void>>();
+  const selection = Object.freeze({
+    macId: "0123456789ABCDEF",
+    revision: "rev_1",
+    owner: "terminal-owner-1",
+  });
+  const flags = {
+    appState: "active",
+    focused: true,
+    scopedInput: false,
+    focusRead: false,
+    bridge: true,
+  };
+  const focusListeners = new Set<() => void>();
+  // A real goBack is a removal request, so the native beforeRemove guard sees
+  // it before the route would pop. Tests can still observe the call itself.
+  const goBack = vi.fn(() => {
+    const event = { preventDefault: vi.fn(), data: { action: { type: "GO_BACK" } } };
+    for (const listener of navListeners.get("beforeRemove") ?? []) {
+      (listener as unknown as (event: unknown) => void)(event);
+    }
+  });
+  const navigate = vi.fn();
+  // What the top route currently carries, as navigate() replaces it.
+  const top = { selection } as { selection: unknown };
+  // setParams updates the route that owns it, exactly as React Navigation does.
+  const setParams = vi.fn((params: { selection?: unknown }) => {
+    if (params.selection !== undefined) top.selection = params.selection;
+  });
+  // One stable navigation: a new object per render would restart the screen's
+  // layout effect on every render.
+  const navigation = {
+    isFocused: () => flags.focused,
+    setParams,
+    dispatch: vi.fn(),
+    addListener: (event: string, listener: () => void) => {
+      const listeners = navListeners.get(event) ?? new Set();
+      listeners.add(listener);
+      navListeners.set(event, listeners);
+      return () => listeners.delete(listener);
+    },
+    getState: () => ({
+      index: 0,
+      routes: [{ key: "route-1", name: "HomeTerminal", params: { selection: top.selection } }],
+    }),
+    canGoBack: () => true,
+    goBack,
+    navigate,
+  };
+  return {
+    selection,
+    flags,
+    top,
+    focusListeners,
+    appStateListeners,
+    navListeners,
+    navigation,
+    goBack,
+    navigate,
+    setParams,
+    confirm: vi.fn(),
+    alert: vi.fn(),
+    hold: vi.fn(),
+    reserve: vi.fn(() => true),
+    cancel: vi.fn(),
+    sendKey: vi.fn(async () => true),
+    sendScopedKey: vi.fn(async () => true),
+    readInput: vi.fn<(_owner: string) => Promise<unknown>>(),
+    keepAwakeActivate: vi.fn(async (_tag: string) => {}),
+    keepAwakeDeactivate: vi.fn(async (_tag: string) => {}),
+    surface: undefined as undefined | { onStatus: (event: { nativeEvent: unknown }) => void },
+    surfaceProps: undefined as undefined | Record<string, unknown>,
+    measure: undefined as
+      | undefined
+      | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
+  };
+});
+
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: mocks.keepAwakeActivate,
+  deactivateKeepAwake: mocks.keepAwakeDeactivate,
+}));
+
+vi.mock("react-native", async () => {
+  const { createElement, forwardRef, useImperativeHandle } = await import("react");
+  // React Native style props are arrays of objects; react-dom needs one plain
+  // CSS object.
+  const css = (style: unknown) =>
+    Array.isArray(style)
+      ? Object.assign(
+          {},
+          ...style.flat(Infinity).filter((part) => part && typeof part === "object"),
+        )
+      : style;
+  return {
+    ActivityIndicator: () => null,
+    AppState: {
+      get currentState() {
+        return mocks.flags.appState;
+      },
+      addEventListener: (type: string, handler: (state: string) => void) => {
+        const entry = { type, handler };
+        mocks.appStateListeners.add(entry);
+        return { remove: () => mocks.appStateListeners.delete(entry) };
+      },
+    },
+    Platform: { OS: "android" },
+    Pressable: (props: {
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+      onPress?: () => void;
+      accessibilityLabel?: string;
+      disabled?: boolean;
+      style?: object | ((state: { pressed: boolean }) => object);
+    }) => {
+      const resolved =
+        typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+      return createElement(
+        "button",
+        {
+          "aria-label": props.accessibilityLabel,
+          disabled: props.disabled,
+          "data-width": (resolved as { width?: number })?.width,
+          "data-height": (resolved as { height?: number })?.height,
+          onClick: () => {
+            if (!props.disabled) props.onPress?.();
+          },
+        },
+        typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+      );
+    },
+    StyleSheet: { absoluteFill: {}, create: (styles: unknown) => styles },
+    ScrollView: (props: {
+      children?: unknown;
+      style?: unknown;
+      contentContainerStyle?: { alignItems?: string; gap?: number };
+    }) =>
+      createElement(
+        "div",
+        {
+          "data-scroll": "true",
+          "data-align": props.contentContainerStyle?.alignItems,
+          "data-gap": props.contentContainerStyle?.gap,
+          style: css(props.style) as never,
+        },
+        props.children as never,
+      ),
+    View: forwardRef(
+      (
+        props: {
+          children?: unknown;
+          style?: unknown;
+          testID?: string;
+          onStartShouldSetResponder?: () => boolean;
+        },
+        ref,
+      ) => {
+        // The route measures its content rect; the host only renders there.
+        useImperativeHandle(ref, () => ({
+          measureInWindow: (
+            callback: (x: number, y: number, width: number, height: number) => void,
+          ) => mocks.measure?.(callback),
+        }));
+        return createElement(
+          "div",
+          {
+            "data-testid": props.testID,
+            "data-cover": props.onStartShouldSetResponder ? "true" : undefined,
+            style: css(props.style) as never,
+          },
+          props.children as never,
+        );
+      },
+    ),
+  };
+});
+
+vi.mock("@react-navigation/native", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    // The real hook subscribes; a plain read would let React Compiler skip the
+    // child element and never observe a focus change.
+    useIsFocused: () =>
+      useSyncExternalStore(
+        (listener: () => void) => {
+          mocks.focusListeners.add(listener);
+          return () => {
+            mocks.focusListeners.delete(listener);
+          };
+        },
+        () => mocks.flags.focused,
+      ),
+    useNavigation: () => mocks.navigation,
+  };
+});
+
+// The IME as the keyboard controller reports it; `set` notifies subscribers.
+const ime = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = { isVisible: false, height: 0 };
+  return {
+    state,
+    listeners,
+    set(next: { isVisible: boolean; height: number }) {
+      Object.assign(state, next);
+      for (const listener of listeners) listener();
+    },
+  };
+});
+vi.mock("react-native-keyboard-controller", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useKeyboardState: (selector: (state: { isVisible: boolean; height: number }) => unknown) =>
+      useSyncExternalStore(
+        (listener) => {
+          ime.listeners.add(listener);
+          return () => ime.listeners.delete(listener);
+        },
+        () => selector(ime.state),
+      ),
+  };
+});
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+
+vi.mock("../../components/ui/Dialog", () => ({
+  confirm: mocks.confirm,
+  alert: mocks.alert,
+}));
+
+vi.mock("../../components/ui/AppText", async () => {
+  const { createElement } = await import("react");
+  return {
+    AppText: (props: { children?: unknown }) =>
+      createElement("span", null, props.children as never),
+  };
+});
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/useToolbarLayout", () => ({
+  useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0, height: 44 }),
+}));
+const fontMenu = vi.hoisted(() => ({ withItems: false }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: { accessibilityLabel?: string; children?: unknown }) => (
+    <button aria-label={props.accessibilityLabel} data-menu="true">
+      {props.children as never}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/menuActionItems", () => ({
+  findAppBarMenuItem: () => undefined,
+  menuActionsFromAppBarItems: () => [],
+}));
+vi.mock("../../components/ui/ScreenContent", () => ({
+  ScreenContent: (props: { children?: unknown }) => props.children,
+}));
+vi.mock("../../components/ui/IconButton", () => ({
+  IconButton: (props: { accessibilityLabel: string; onPress: () => void }) => (
+    <button aria-label={props.accessibilityLabel} onClick={props.onPress} />
+  ),
+}));
+
+// The react project compiles Platform.OS per test platform.
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
+const duo = vi.hoisted(() => ({ on: false }));
+// The real rail draws; only the Duo check is pinned per test.
+vi.mock("../../components/ui/DuoEdgeRail", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../components/ui/DuoEdgeRail")>();
+  return { ...actual, useDuoEdgeRail: () => duo.on };
+});
+vi.mock("../../components/ui/GlassSurface", async () => {
+  const { createElement } = await import("react");
+  return {
+    GlassSurface: (props: {
+      children?: unknown;
+      style?: unknown;
+      testID?: string;
+      className?: string;
+    }) =>
+      createElement(
+        "div",
+        { "data-testid": props.testID, "data-class": props.className, style: props.style as never },
+        props.children as never,
+      ),
+  };
+});
+
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    appearance: { terminalFontSize: 12 },
+    themeAppearance: "dark",
+    themeId: "default",
+    setTerminalFontSize: () => {},
+  }),
+}));
+
+vi.mock("./NativeTerminalSurface", async () => {
+  const { createElement } = await import("react");
+  return {
+    TerminalSurface: (props: {
+      selection: { owner: string };
+      viewerActive?: boolean;
+      onStatus: typeof mocks.surface;
+    }) => {
+      mocks.surface = props as never;
+      mocks.surfaceProps = props as never;
+      return createElement("div", { "data-terminal-surface": props.selection.owner });
+    },
+  };
+});
+
+vi.mock("./TerminalAccessory", () => ({
+  TerminalAccessory: () => null,
+  TERMINAL_ACCESSORY_HEIGHT: 44,
+  useTerminalFontMenu: () =>
+    fontMenu.withItems
+      ? {
+          title: "Text size",
+          items: [
+            { id: "font-decrease", title: "Smaller text", onPress: () => {} },
+            { id: "font-increase", title: "Larger text", onPress: () => {} },
+          ],
+        }
+      : {},
+}));
+
+vi.mock("./terminalTheme", () => ({
+  getMobileTerminalTheme: () => ({
+    background: "#000000",
+    foreground: "#ffffff",
+    mutedForeground: "#888888",
+    border: "#333333",
+  }),
+}));
+
+vi.mock("expo", () => ({
+  requireNativeView: () => null,
+  requireOptionalNativeModule: () => null,
+}));
+
+vi.mock("./homeTerminalView", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./homeTerminalView")>()),
+  resolveHomeTerminal: () =>
+    mocks.flags.bridge
+      ? {
+          module: {
+            reserveHomeTerminal: mocks.reserve,
+            cancelHomeTerminal: mocks.cancel,
+            sendHomeTerminalKey: mocks.sendKey,
+            ...(mocks.flags.scopedInput
+              ? { sendHomeTerminalKeyForPresentation: mocks.sendScopedKey }
+              : {}),
+            ...(mocks.flags.focusRead
+              ? { currentHomeTerminalInputPresentation: mocks.readInput }
+              : {}),
+            holdHomeTerminalConfirmation: mocks.hold,
+          },
+          View: () => null,
+        }
+      : null,
+}));
+
+vi.mock("../connection/terminalSelection", () => ({
+  consumeTerminal: () => true,
+}));
+
+import { TERMINAL_KEEP_AWAKE_TAG } from "./terminalKeepAwake";
+import { HomeTerminalHost } from "./HomeTerminalHost";
+import { HomeTerminalRouteScreen } from "./HomeTerminalRouteScreen";
+
+/** The owner the mounted native surface was last rendered with. */
+function surfaceOwner(): string | undefined {
+  return (mocks.surfaceProps?.selection as { owner: string } | undefined)?.owner;
+}
+
+/** Flushes the keep-awake transition queue and React's async work. */
+async function settle() {
+  await act(async () => {
+    for (let index = 0; index < 4; index += 1) await Promise.resolve();
+  });
+}
+
+function setup() {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const route = {
+    key: "route-1",
+    name: "HomeTerminal",
+    params: { selection: mocks.selection },
+  };
+  // The app root: the native Terminal host below the navigator, the route above.
+  const render = (next = route) =>
+    act(() =>
+      root.render(
+        <>
+          <HomeTerminalHost />
+          <HomeTerminalRouteScreen route={next as never} />
+        </>,
+      ),
+    );
+  render();
+  return {
+    container,
+    async start() {
+      await settle();
+    },
+    async emit(status: {
+      owner: string;
+      phase: string;
+      input?: { state: "active" | "suspended"; generation: number };
+    }) {
+      act(() => mocks.surface?.onStatus({ nativeEvent: status }));
+      await settle();
+    },
+    async appState(next: string) {
+      mocks.flags.appState = next;
+      act(() => {
+        for (const entry of mocks.appStateListeners) {
+          if (entry.type === "change") entry.handler(next);
+        }
+      });
+      await settle();
+    },
+    async windowFocus(focused: boolean) {
+      act(() => {
+        for (const entry of mocks.appStateListeners) {
+          if (entry.type === (focused ? "focus" : "blur")) entry.handler(mocks.flags.appState);
+        }
+      });
+      await settle();
+    },
+    /** The route is covered by another screen: it blurs but stays mounted. */
+    async blur() {
+      mocks.flags.focused = false;
+      act(() => {
+        for (const listener of mocks.focusListeners) listener();
+      });
+      await settle();
+    },
+    /** The covering screen is popped: the same route instance is focused again. */
+    async focus() {
+      mocks.flags.focused = true;
+      act(() => {
+        for (const listener of mocks.focusListeners) listener();
+      });
+      await settle();
+    },
+    /** Replaces the route params, as navigate() does for an existing route. */
+    async rerender(next: { key: string; name: string; params?: { selection: unknown } }) {
+      if (next.params) mocks.top.selection = next.params.selection;
+      render(next as never);
+      await settle();
+    },
+    async press(label: string, options: { readonly last?: boolean } = {}) {
+      const buttons = container.querySelectorAll(`[aria-label="${label}"]`);
+      const button = options.last ? buttons[buttons.length - 1] : buttons[0];
+      if (!(button instanceof HTMLElement)) throw new Error(`missing ${label}`);
+      act(() => button.click());
+      await settle();
+    },
+    async dispose() {
+      await act(async () => root.unmount());
+      await settle();
+    },
+  };
+}
+
+function reset() {
+  duo.on = false;
+  mocks.flags.appState = "active";
+  mocks.flags.focused = true;
+  mocks.flags.bridge = true;
+  mocks.top.selection = mocks.selection;
+  mocks.flags.scopedInput = false;
+  mocks.flags.focusRead = false;
+  mocks.reserve.mockClear();
+  mocks.cancel.mockClear();
+  mocks.goBack.mockClear();
+  mocks.navigate.mockClear();
+  mocks.setParams.mockClear();
+  mocks.confirm.mockClear();
+  mocks.alert.mockClear();
+  mocks.hold.mockClear();
+  mocks.navigation.dispatch.mockClear();
+  mocks.sendKey.mockReset().mockResolvedValue(true);
+  mocks.sendScopedKey.mockReset().mockResolvedValue(true);
+  mocks.readInput.mockReset().mockResolvedValue(null);
+  mocks.keepAwakeActivate.mockClear();
+  mocks.keepAwakeDeactivate.mockClear();
+  mocks.surface = undefined;
+  mocks.surfaceProps = undefined;
+  mocks.measure = (callback) => callback(6, 100, 320, 480);
+}
+
+type ConfirmRequest = {
+  readonly title: string;
+  readonly message?: string;
+  readonly confirmText: string;
+  readonly cancelText?: string;
+  readonly destructive?: boolean;
+  readonly onConfirm: () => void;
+  readonly onCancel?: () => void;
+};
+
+/** The native confirmation the screen last opened; real buttons are native. */
+function lastConfirm(): ConfirmRequest {
+  const request = mocks.confirm.mock.calls.at(-1)?.[0] as ConfirmRequest | undefined;
+  if (!request) throw new Error("no confirmation was opened");
+  return request;
+}
+
+async function confirmDialog(): Promise<void> {
+  const request = lastConfirm();
+  await act(async () => request.onConfirm());
+  await settle();
+}
+
+/** System Back and the in-screen Back both arrive as a navigation removal. */
+async function removeRoute() {
+  const listeners = [...(mocks.navListeners.get("beforeRemove") ?? [])];
+  const event = {
+    preventDefault: vi.fn(),
+    data: { action: { type: "GO_BACK" } },
+  };
+  act(() => {
+    for (const listener of listeners) (listener as (e: unknown) => void)(event);
+  });
+  await settle();
+  return event;
+}
+
+it("keeps the same owner across a short background and only covers it", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(screen.container.querySelector("[data-terminal-surface]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-cover]")).toBeNull();
+    expect(mocks.keepAwakeActivate).toHaveBeenLastCalledWith(TERMINAL_KEEP_AWAKE_TAG);
+
+    // Backgrounding is not an exit: no cancel, no navigation, the surface and
+    // its native attachment stay mounted, and the screen-on lock is released.
+    await screen.appState("background");
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(screen.container.querySelector("[data-terminal-surface]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+    expect(mocks.keepAwakeDeactivate).toHaveBeenCalledTimes(1);
+
+    // Returning revalidates the same owner: no new reservation, one acquire.
+    await screen.appState("active");
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+    expect(screen.container.querySelector("[data-cover]")).toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("keeps the same native picture instance across a short background, not just a picture", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const picture = screen.container.querySelector("[data-terminal-surface]");
+    expect(picture).not.toBeNull();
+
+    // The cover is a sibling: the native picture must not be remounted (a new
+    // instance would drop the attachment the shell lives in).
+    await screen.appState("background");
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBe(picture);
+    await screen.appState("active");
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBe(picture);
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("still retires a backgrounded session that has not opened yet", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    // No shell exists yet, so there is nothing to suspend: the reservation is
+    // cancelled exactly as native terminates the unopened owner.
+    await screen.appState("background");
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "covers and releases on Android window blur without retiring the ready owner",
+  async () => {
+    reset();
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+      // Android's notification shade blurs the window without changing AppState.
+      await screen.windowFocus(false);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.goBack).not.toHaveBeenCalled();
+      expect(mocks.keepAwakeDeactivate).toHaveBeenCalledOnce();
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+      await screen.windowFocus(true);
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+      expect(screen.container.querySelector("[data-cover]")).toBeNull();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it("ignores a late key refusal and ready event across an inactive episode", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const old = Promise.withResolvers<boolean>();
+    mocks.sendKey.mockReturnValueOnce(old.promise);
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    await screen.appState("background");
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.appState("active");
+    await act(async () => old.resolve(false));
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+    expect(screen.container.querySelector("[data-terminal-surface]")).not.toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "waits for native resume, fences a late key, and ignores old Android input presentations",
+  async () => {
+    reset();
+    mocks.flags.scopedInput = true;
+    const screen = setup();
+    try {
+      await screen.start();
+      const status = { owner: mocks.selection.owner, phase: "ready" };
+      const ready = { state: "active", generation: 1 } as const;
+      await screen.emit({ ...status, input: { state: "active", generation: 0 } });
+      expect(mocks.keepAwakeActivate).not.toHaveBeenCalled();
+      expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+      await screen.emit({ ...status, input: ready });
+      const old = Promise.withResolvers<boolean>();
+      mocks.sendScopedKey.mockReturnValueOnce(old.promise);
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 1, "keyboard", 1);
+
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      await screen.emit({ ...status, input: { state: "suspended", generation: 2 } });
+      await screen.emit({ ...status, input: ready });
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledOnce();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+
+      await screen.emit({ ...status, input: { state: "active", generation: 3 } });
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 2, "keyboard", 3);
+      await act(async () => old.resolve(false));
+      expect(mocks.sendKey).not.toHaveBeenCalled();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "reconciles a native resume ahead of delayed RN blur only using real focus readback",
+  async () => {
+    reset();
+    mocks.flags.scopedInput = true;
+    mocks.flags.focusRead = true;
+    const screen = setup();
+    try {
+      await screen.start();
+      const status = { owner: mocks.selection.owner, phase: "ready" };
+      const resumed = { ...status, input: { state: "active", generation: 3 } } as const;
+      await screen.emit({ ...status, input: { state: "active", generation: 1 } });
+      await screen.emit({ ...status, input: { state: "suspended", generation: 2 } });
+      await screen.emit(resumed);
+      const focus = Promise.withResolvers<unknown>();
+      mocks.readInput.mockReturnValueOnce(focus.promise);
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.readInput).toHaveBeenLastCalledWith(status.owner);
+      await act(async () => focus.resolve(resumed));
+      expect(screen.container.querySelector("[data-cover]")).toBeNull();
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 1, "keyboard", 3);
+
+      // An in-flight snapshot from the last focus cannot open the deck after
+      // yet another real blur, even when its read happened before that blur.
+      const stale = Promise.withResolvers<unknown>();
+      mocks.readInput.mockReturnValueOnce(stale.promise);
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      await screen.windowFocus(false);
+      await act(async () => stale.resolve(resumed));
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it("reconciles the exact native presentation when the viewer returns after a covered resume", async () => {
+  reset();
+  mocks.flags.scopedInput = true;
+  mocks.flags.focusRead = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    const status = { owner: mocks.selection.owner, phase: "ready" };
+    const active = { ...status, input: { state: "active", generation: 1 } } as const;
+    await screen.emit(active);
+
+    // Another route covers Terminal while the app backgrounds and resumes.
+    await screen.blur();
+    await screen.appState("background");
+    await screen.appState("active");
+    // The delayed Android blur lands after the native resume: it raises the
+    // minimum generation, and both focus reconciliations exit on the cover.
+    await screen.windowFocus(false);
+    await screen.windowFocus(true);
+    expect(mocks.readInput).not.toHaveBeenCalled();
+
+    // Returning restores the viewer. The stale minimum must be revalidated
+    // against the exact native presentation instead of covering input forever.
+    mocks.readInput.mockResolvedValueOnce(active);
+    await screen.focus();
+    expect(mocks.readInput).toHaveBeenCalledWith(status.owner);
+    expect(screen.container.querySelector("[data-cover]")).toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("ends honestly when native ends the kept owner and never reopens it", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.appState("background");
+    // A lock (or the suspension bound) ends the owner natively; the phone side
+    // must not pretend it survived or silently start another one.
+    await screen.emit({ owner: mocks.selection.owner, phase: "closed" });
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBeNull();
+    await screen.appState("active");
+    expect(screen.container.textContent).toContain("The terminal closed.");
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("asks before an explicit end, then cancels exactly once, navigates and releases", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.press("End terminal");
+    // Nothing is retired until the deliberate confirmation.
+    expect(lastConfirm()).toMatchObject({
+      title: "End terminal?",
+      confirmText: "End terminal",
+      destructive: true,
+    });
+    expect(mocks.hold).toHaveBeenCalledTimes(1);
+    expect(mocks.hold.mock.calls[0]?.[2]).toBe(true);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    await confirmDialog();
+    expect(mocks.hold).toHaveBeenLastCalledWith(
+      mocks.selection.owner,
+      mocks.hold.mock.calls[0]?.[1],
+      false,
+    );
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel).toHaveBeenCalledWith(mocks.selection.owner);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+    expect(mocks.keepAwakeDeactivate).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("cancels a terminal that has not opened without a confirmation", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    // Connecting is not usable yet: the control already says Cancel terminal.
+    await screen.press("Cancel terminal");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("explains that dismissing the route ends a ready terminal", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    const event = await removeRoute();
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(lastConfirm()).toMatchObject({
+      title: "Leave terminal?",
+      cancelText: "Stay",
+      confirmText: "Leave and end",
+      destructive: true,
+    });
+    expect(lastConfirm().message).toContain("ends this Terminal session");
+    expect(mocks.navigation.dispatch).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    await confirmDialog();
+    // The confirmed removal is dispatched exactly as the navigator sent it.
+    expect(mocks.navigation.dispatch).toHaveBeenCalledWith(event.data.action);
+    // Dispatching is not dismissing: the navigator has not removed the route,
+    // so its owner stays reserved and its surface stays mounted.
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("holds the foreground bound while a leave confirmation is pending, then releases it", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await removeRoute();
+    // The dialog is an app window, not a leave: native must not run the 120s
+    // bound under a pending answer.
+    expect(mocks.hold).toHaveBeenCalledTimes(1);
+    const call = mocks.hold.mock.calls[0] as [string, number, boolean] | undefined;
+    expect(call?.[0]).toBe(mocks.selection.owner);
+    expect(typeof call?.[1]).toBe("number");
+    expect(call?.[2]).toBe(true);
+    // Stay keeps the Terminal: the exact opening ends its own hold.
+    await act(async () => lastConfirm().onCancel?.());
+    await settle();
+    expect(mocks.hold).toHaveBeenLastCalledWith(call?.[0], call?.[1], false);
+    expect(mocks.hold).toHaveBeenCalledTimes(2);
+    expect(mocks.navigation.dispatch).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("unmount cancels the reservation and releases the screen-on lock", async () => {
+  reset();
+  const screen = setup();
+  await screen.start();
+  await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+  await screen.dispose();
+  expect(mocks.cancel).toHaveBeenCalledTimes(1);
+  expect(mocks.keepAwakeDeactivate).toHaveBeenCalledTimes(1);
+});
+
+it("a reopen acquires once more for its own owner", async () => {
+  reset();
+  const first = setup();
+  await first.start();
+  await first.emit({ owner: mocks.selection.owner, phase: "ready" });
+  await first.dispose();
+  expect(mocks.keepAwakeDeactivate).toHaveBeenCalledTimes(1);
+
+  const second = setup();
+  try {
+    await second.start();
+    expect(mocks.reserve).toHaveBeenCalledTimes(2);
+    // Nothing is kept awake before the session actually opens.
+    expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(1);
+    await second.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+  } finally {
+    await second.dispose();
+  }
+});
+
+it("keeps the same native attachment mounted while another screen covers the route", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    await screen.blur();
+    // A cover is not an exit: no cancel, no navigation, and the exact same
+    // native surface node survives (a remount is what would wipe it).
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    expect(mocks.surfaceProps?.selection).toBe(mocks.selection);
+    // No key path is exposed while the viewer is gated.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    expect(mocks.sendKey).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("returns to the same owner without reserving again", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.blur();
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    await screen.focus();
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    // The viewer gate is what changed; the owner never did.
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("resumes the same live owner when the route is handed the same Mac again", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.blur();
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      // A fresh press for the same Mac mints a new owner string; the live one
+      // is resumed instead of reserving a second admission.
+      params: { selection: { ...mocks.selection, owner: "terminal-owner-2" } },
+    });
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
+    // The route is still the owner's route even though its params object was
+    // replaced, so the toolbar keeps working after the return.
+    await screen.focus();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("refuses a different Mac while the first Terminal is hidden", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.blur();
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    // Never stolen: the first owner is untouched and no second one reserves.
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(screen.container.textContent).toContain("Another Terminal is still running.");
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).not.toBeNull();
+    // Back on the refusal restores the owner this route holds instead of
+    // popping the one running Terminal.
+    await screen.press("Back", { last: true });
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
+    // The held owner goes back into the route params, not just the picture:
+    // ownsRoute() reads them, so a locally dismissed refusal would still
+    // refuse every key and End for the rejected Mac.
+    expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      // What the navigator now delivers: the restored owner, if it was restored.
+      params: { selection: mocks.top.selection },
+    });
+    await screen.focus();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+    await screen.press("End terminal");
+    await confirmDialog();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("system Back on the held-owner refusal restores instead of popping", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // A ready session registers its own removal guard (it asks before
+    // ending); the refusal adds a second one only while it is shown.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(1);
+    await screen.blur();
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    expect(screen.container.textContent).toContain("Another Terminal is still running.");
+    const listeners = mocks.navListeners.get("beforeRemove");
+    expect(listeners?.size).toBe(1);
+    const event = { preventDefault: vi.fn(), data: { action: { type: "GO_BACK" } } };
+    act(() => {
+      for (const listener of listeners!) (listener as (e: unknown) => void)(event);
+    });
+    await settle();
+    // The route removal is blocked and the held owner is restored, exactly
+    // like the visible Back button: no pop, no cancel.
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.setParams).toHaveBeenCalledTimes(1);
+    expect(mocks.setParams).toHaveBeenCalledWith({ selection: mocks.selection });
+    expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: { selection: mocks.top.selection },
+    });
+    await screen.focus();
+    // The refusal is gone: only the session's own removal guard remains.
+    expect(mocks.navListeners.get("beforeRemove")?.size ?? 0).toBe(1);
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+    await screen.press("End terminal");
+    await confirmDialog();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("Back asks before ending a ready owner; a held dismiss retires nothing", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    await screen.press("Back");
+    // Back starts the dismissal; the removal guard holds it for an answer.
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+    expect(lastConfirm().title).toBe("Leave terminal?");
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    await confirmDialog();
+    expect(mocks.navigation.dispatch).toHaveBeenCalledTimes(1);
+    // The dispatch is the request, not the removal: while the navigator has
+    // not actually removed the route, the owner must survive untouched.
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("a held dismissal does not bypass the next Back", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
+    const held = await removeRoute();
+    expect(held.preventDefault).toHaveBeenCalledTimes(1);
+    await confirmDialog();
+    expect(mocks.navigation.dispatch).toHaveBeenCalledWith(held.data.action);
+    // The action was dispatched but the route was not removed, as when the
+    // navigator skips an already-visited route or another guard holds it.
+    // The confirmation must not stay armed for the next Back: that would
+    // leave and end the owner unasked.
+    const next = await removeRoute();
+    expect(next.preventDefault).toHaveBeenCalledTimes(1);
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(lastConfirm().title).toBe("Leave terminal?");
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).toBe(surface);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("a status that arrives while hidden still updates state", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.blur();
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).not.toBeNull();
+    await screen.focus();
+    // The ready phase survived the cover and re-enables the affordance.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("viewerActive false gates input without ending or wiping the attachment", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.blur();
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    expect(mocks.sendKey).not.toHaveBeenCalled();
+    // Gating is not a lifecycle event: nothing is cancelled or unmounted.
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
+    ).not.toBeNull();
+    await screen.focus();
+    expect(mocks.surfaceProps?.viewerActive).toBe(true);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar", async () => {
+  reset();
+  duo.on = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
+    expect(rail).not.toBeNull();
+    // Every control is on the rail, once: no top bar title and no corner button.
+    for (const label of ["Back", "End terminal", "Show keyboard"]) {
+      expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
+      expect(rail.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
+    }
+    expect(screen.container.textContent).not.toContain("Terminal");
+    // Every rail target is the Terminal variant: 48x48 in the 56 pt column,
+    // so 4 pt on each side. The native menu trigger draws its own 48 pt child.
+    const railWidth = Number.parseFloat((rail as HTMLElement).style.width);
+    expect(railWidth).toBe(56);
+    const targets = [...rail.querySelectorAll<HTMLElement>("button")];
+    expect(targets.length).toBeGreaterThan(0);
+    for (const target of targets) {
+      const rect =
+        target.getAttribute("data-menu") === "true"
+          ? (target.firstElementChild as HTMLElement).style
+          : { width: `${target.dataset.width}px`, height: `${target.dataset.height}px` };
+      expect([rect.width, rect.height], target.getAttribute("aria-label") ?? "menu").toEqual([
+        "48px",
+        "48px",
+      ]);
+    }
+    expect((railWidth - 48) / 2).toBe(4);
+    // Keyboard is pinned to the rail's foot.
+    const bottom = rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
+    expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    await screen.press("End terminal");
+    await confirmDialog();
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
+it("orders the Duo rail exactly, with the text size control between Back and End", async () => {
+  reset();
+  duo.on = true;
+  fontMenu.withItems = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
+    // The real rail: buttons in draw order, the group rule as its 24x1 View.
+    const order = [...rail.querySelectorAll<HTMLElement>("button, div")]
+      .filter((element) => element.tagName === "BUTTON" || element.style.height === "1px")
+      .map((element) =>
+        element.tagName === "BUTTON" ? element.getAttribute("aria-label") : "divider",
+      );
+    // iOS: one native Terminal options menu; Android: the two size buttons.
+    // The pinned group draws its own divider above Keyboard.
+    expect(order).toEqual(
+      isAndroid
+        ? [
+            "Back",
+            "divider",
+            "Smaller text",
+            "Larger text",
+            "End terminal",
+            "divider",
+            "Show keyboard",
+          ]
+        : ["Back", "divider", "Terminal options", "End terminal", "divider", "Show keyboard"],
+    );
+    if (!isAndroid) {
+      expect(rail.querySelector('[aria-label="Terminal options"]')!.getAttribute("data-menu")).toBe(
+        "true",
+      );
+    }
+  } finally {
+    await screen.dispose();
+    duo.on = false;
+    fontMenu.withItems = false;
+  }
+});
+
+it("names the Duo rail's Keyboard control for what it does in each keyboard state", async () => {
+  reset();
+  duo.on = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const keyboardLabel = () =>
+      screen.container
+        .querySelector(
+          '[data-testid="terminal-duo-rail"] [data-testid="duo-edge-rail-bottom"] button',
+        )!
+        .getAttribute("aria-label");
+    expect(keyboardLabel()).toBe("Show keyboard");
+    // Asked for keys with no IME (a hardware keyboard): the key row alone is up.
+    await screen.press("Show keyboard");
+    expect(keyboardLabel()).toBe("Close keys");
+    // The IME comes up: the control hides the keyboard.
+    await act(async () => ime.set({ isVisible: true, height: 300 }));
+    expect(keyboardLabel()).toBe("Hide keyboard");
+  } finally {
+    await act(async () => ime.set({ isVisible: false, height: 0 }));
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
+it("keeps the top bar and the corner Keyboard off the Duo", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(screen.container.querySelector('[data-testid="terminal-duo-rail"]')).toBeNull();
+    expect(screen.container.textContent).toContain("Terminal");
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("names this device as the cause when the terminal module is unavailable", async () => {
+  reset();
+  mocks.flags.bridge = false;
+  const screen = setup();
+  try {
+    await screen.start();
+    expect(screen.container.textContent).toContain("Terminal isn’t available on this version.");
+    // The missing native module is a fact about this device, not the Mac.
+    expect(screen.container.textContent).toContain("Update AppShare on this device and try again.");
+    expect(screen.container.textContent).not.toContain("both devices");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("does not blame the installed version when the native session reports unavailable", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "unavailable" });
+    expect(screen.container.textContent).toContain("Terminal isn’t available right now.");
+    expect(screen.container.textContent).toContain("Try again in a moment.");
+    // Route acquisition, renderer and host failures all report this phase:
+    // none of them is evidence that this build is missing the Terminal.
+    expect(screen.container.textContent).not.toContain("Update AppShare");
+    expect(screen.container.textContent).not.toContain("version");
+  } finally {
+    await screen.dispose();
+  }
+});
