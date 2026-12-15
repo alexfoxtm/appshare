@@ -19,6 +19,7 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   type Props = {
     readonly children?: React.ReactNode;
+    readonly accessible?: boolean;
     readonly accessibilityLabel?: string;
     readonly accessibilityRole?: string;
     readonly accessibilityValue?: { text?: string };
@@ -33,6 +34,11 @@ vi.mock("react-native", async () => {
           "aria-label": props.accessibilityLabel,
           role: props.accessibilityRole,
           "aria-valuetext": props.accessibilityValue?.text,
+          // React Native's `accessible` turns the View into one accessibility
+          // element and hides its descendants from the tree. Keep that fact in
+          // the DOM instead of dropping it, so a test can assert what a screen
+          // reader can actually reach rather than keying off aria-valuetext.
+          "data-rn-accessible": props.accessible ? "true" : undefined,
         },
         props.children,
       ),
@@ -64,6 +70,25 @@ const unknown: SetupChecklistFactsProps = {
   hasNetworkMac: false,
 };
 
+// The facts the Devices tab actually hands the checklist in
+// SavedMacMirrorSection: discovery stays null there (browsing from the empty
+// state could prompt for Local Network access), savedMacCount/hasNetworkMac
+// are derived from an empty list, and a denied permission is what makes the
+// recovery checklist show at all.
+const devicesDiscoveryNull: SetupChecklistFactsProps = {
+  discovery: null,
+  localAccess: "denied",
+  pairingAvailable: true,
+  savedState: "ready",
+  savedMacCount: 0,
+  hasNetworkMac: false,
+};
+
+/** The nearest RN accessibility element that would swallow `node`, if any. */
+function accessibleAncestor(node: Element | null | undefined): Element | null {
+  return node?.closest("[data-rn-accessible='true']") ?? null;
+}
+
 function setup(
   overrides: Partial<SetupChecklistFactsProps> & { onOpenNetworkSettings?: () => void } = {},
 ) {
@@ -87,14 +112,21 @@ function setup(
     [...container.querySelectorAll("[aria-valuetext]")].map(
       (row) => row.getAttribute("aria-label") ?? "",
     );
+  const buttons = () =>
+    [...container.querySelectorAll("button")].map(
+      (button) => button.getAttribute("aria-label") ?? "",
+    );
   return {
     container,
     rows,
     text: () => container.textContent ?? "",
-    buttons: () =>
-      [...container.querySelectorAll("button")].map(
-        (button) => button.getAttribute("aria-label") ?? "",
-      ),
+    buttons,
+    // What a screen reader can reach: a Pressable inside an accessible View
+    // is not independently focusable on a device.
+    reachableButtons: () =>
+      [...container.querySelectorAll("button")]
+        .filter((button) => accessibleAncestor(button) === null)
+        .map((button) => button.getAttribute("aria-label") ?? ""),
     press: (label: string) => {
       const button = [...container.querySelectorAll("button")].find(
         (candidate) => candidate.getAttribute("aria-label") === label,
@@ -188,22 +220,31 @@ it("shows no settings link when the parent provides no affordance", () => {
   expect(section.text()).toContain("Connect AppShare Network in Settings.");
 });
 
-it("keeps the recovery button outside the accessible text group", () => {
+it("keeps discovery-dependent steps waiting on the Devices discovery=null fixture", () => {
+  // Devices never browses, so discovery is null: nothing may claim a step is
+  // done or blocked from a search that never ran. With an unknown permission
+  // there is no blocked step, so no recovery action is offered either.
+  using section = setup({ ...devicesDiscoveryNull, localAccess: "unknown" });
+  expect(section.rows()).toHaveLength(4);
+  expect(section.rows().every((row) => row.startsWith("Waiting."))).toBe(true);
+  expect(section.buttons()).toEqual([]);
+});
+
+it("keeps the recovery button outside every accessible ancestor", () => {
   const onOpenNetworkSettings = vi.fn();
-  using section = setup({
-    discovery: { phase: "unavailable", names: [], unnamedCount: 0 },
-    localAccess: "denied",
-    onOpenNetworkSettings,
-  });
+  using section = setup({ ...devicesDiscoveryNull, onOpenNetworkSettings });
+  // The denied permission is the blocked step that earns the checklist here.
+  expect(section.rows().filter((row) => row.startsWith("Needs action."))).toHaveLength(1);
   const button = [...section.container.querySelectorAll("button")].find(
     (candidate) => candidate.getAttribute("aria-label") === "AppShare Network",
   );
   expect(button).not.toBeUndefined();
   // Independently focusable: a real button element, not hidden inside text.
   expect(button?.tagName).toBe("BUTTON");
-  // Not grouped inside the accessible status/explanation text, so VoiceOver
-  // can activate it independently of the parent.
-  expect(button?.closest("[aria-valuetext]")).toBeNull();
+  // No accessible View groups it, so VoiceOver/TalkBack can activate it
+  // independently of the status/explanation text.
+  expect(accessibleAncestor(button)).toBeNull();
+  expect(section.reachableButtons()).toEqual(["AppShare Network"]);
   section.press("AppShare Network");
   expect(onOpenNetworkSettings).toHaveBeenCalledTimes(1);
 });
