@@ -36,6 +36,8 @@ const harness = vi.hoisted(() => ({
   savePreferences: vi.fn(),
   toggleFavorite: vi.fn(),
   focus: vi.fn(),
+  /** Every View tag currently mounted, so a focus handoff can be checked to land on a live node. */
+  mounted: new Set<number>(),
   symbols: [] as Array<unknown>,
   onLayout: null as null | ((event: {
     readonly nativeEvent: { readonly layout: { readonly width: number; readonly height: number } };
@@ -133,6 +135,7 @@ vi.mock("react-native", async () => {
       const node = React.useMemo(() => ({ tag: ++nodeTag }), []);
       // Refs attach during commit, before the parent's layout effects.
       React.useLayoutEffect(() => {
+        harness.mounted.add(node.tag);
         const target = props.ref as
           | ((value: { readonly tag: number } | null) => void)
           | { current: { readonly tag: number } | null }
@@ -141,12 +144,13 @@ vi.mock("react-native", async () => {
         if (typeof target === "function") target(node);
         else if (target) target.current = node;
         return () => {
+          harness.mounted.delete(node.tag);
           if (typeof target === "function") target(null);
           else if (target) target.current = null;
         };
       }, [node, props.ref]);
       if (props.onLayout) harness.onLayout = props.onLayout;
-      return React.createElement("div", null, props.children);
+      return React.createElement("div", { "data-tag": String(node.tag) }, props.children);
     },
   };
 });
@@ -338,6 +342,7 @@ afterEach(() => {
   harness.savePreferences.mockReset();
   harness.toggleFavorite.mockClear();
   harness.focus.mockClear();
+  harness.mounted.clear();
   harness.symbols = [];
   harness.onLayout = null;
   harness.panHandlers = {};
@@ -857,6 +862,269 @@ it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal",
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: longB.macId }),
   });
+});
+
+// ── Focused proof: focus return, Forget cancellation, swipe + inline actions ──
+
+function tagOf(element: Element | null | undefined): number {
+  const tag = element?.getAttribute("data-tag");
+  expect(tag).toBeDefined();
+  return Number(tag);
+}
+
+/** A row's root View is the nearest ancestor that also owns its swiped-open Forget action. */
+function rowRoot(button: HTMLElement): HTMLElement {
+  let element: HTMLElement | null = button;
+  while (element) {
+    const ownsTrash = [...element.querySelectorAll("button")].some((candidate) =>
+      candidate.getAttribute("aria-label")?.startsWith("Forget ·"),
+    );
+    if (ownsTrash) return element;
+    element = element.parentElement;
+  }
+  throw new Error("row root not found");
+}
+
+function focusedTag(): number {
+  expect(harness.focus).toHaveBeenCalledOnce();
+  return harness.focus.mock.calls[0]![0] as number;
+}
+
+type ConfirmRequest = {
+  readonly title: string;
+  readonly message: string;
+  readonly onCancel?: () => void;
+  readonly onConfirm: () => void | Promise<void>;
+};
+
+function confirmRequest(index = 0): ConfirmRequest {
+  return vi.mocked(confirm).mock.calls[index]?.[0] as ConfirmRequest;
+}
+
+function panHandlers() {
+  return harness.panHandlers as unknown as Record<string, ((event?: unknown) => void) | undefined>;
+}
+
+/** A third distinct pairing, so three Favorites rows never share a key. */
+const macPro = {
+  macId: "1111111111111111",
+  name: "Mac Pro",
+  source: "wifi",
+  state: "saved",
+  revision: "r3",
+} as const;
+
+/** Begin, drag and release one row's pan, as the gesture handler reports it. */
+async function swipe(translationX: number) {
+  await act(async () => {
+    panHandlers().onBegin?.();
+    panHandlers().onStart?.();
+    panHandlers().onUpdate?.({ translationX });
+    panHandlers().onFinalize?.();
+  });
+}
+
+it("returns focus to the next Favorites row when the unfavorited row disappears", async () => {
+  harness.rows = [studio, mini, macPro];
+  using section = await setup({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([studio, mini, macPro].map(deviceFavoriteKey)),
+  });
+  const nextRow = rowRoot(section.labelled("Start screen mirror · Mac mini")!);
+  await act(async () => section.labelled("Remove from Favorites · Mac Studio")!.click());
+  expect(harness.toggleFavorite).toHaveBeenCalledWith(studio);
+  await section.rerender({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(mini), deviceFavoriteKey(macPro)]),
+  });
+  const tag = focusedTag();
+  expect(tag).toBe(tagOf(nextRow));
+  expect(harness.mounted.has(tag)).toBe(true);
+});
+
+it("returns focus to the previous Favorites row when the last one disappears", async () => {
+  harness.rows = [studio, mini];
+  using section = await setup({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio), deviceFavoriteKey(mini)]),
+  });
+  const previousRow = rowRoot(section.labelled("Start screen mirror · Mac Studio")!);
+  await act(async () => section.labelled("Remove from Favorites · Mac mini")!.click());
+  await section.rerender({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  const tag = focusedTag();
+  expect(tag).toBe(tagOf(previousRow));
+  expect(harness.mounted.has(tag)).toBe(true);
+});
+
+it("moves focus to the empty Favorites message when the only favorite disappears", async () => {
+  harness.rows = [studio];
+  using section = await setup({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  await act(async () => section.labelled("Remove from Favorites · Mac Studio")!.click());
+  await section.rerender({ layout: "list", tab: "favorites", favorites: new Set() });
+  expect(section.text()).toContain("No favorite Macs yet.");
+  const message = [...section.container.querySelectorAll("span")].find(
+    (span) => span.textContent === "No favorite Macs yet.",
+  );
+  const tag = focusedTag();
+  expect(tag).toBe(tagOf(message?.closest("[data-tag]")));
+  expect(harness.mounted.has(tag)).toBe(true);
+});
+
+it("leaves focus alone when the star does not remove the row", async () => {
+  harness.rows = [studio];
+  using section = await setup({
+    layout: "list",
+    tab: "devices",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  await act(async () => section.labelled("Remove from Favorites · Mac Studio")!.click());
+  await section.rerender({ layout: "list", tab: "devices", favorites: new Set() });
+  expect(harness.toggleFavorite).toHaveBeenCalledWith(studio);
+  expect(harness.focus).not.toHaveBeenCalled();
+  // Favoriting is equally quiet: the row was already there.
+  await act(async () => section.labelled("Add to Favorites · Mac Studio")!.click());
+  await section.rerender({
+    layout: "list",
+    tab: "devices",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  expect(harness.focus).not.toHaveBeenCalled();
+});
+
+it("keeps the Mac and reopens the way when a Forget confirmation is cancelled", async () => {
+  harness.rows = [studio];
+  using section = await setup();
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(confirmRequest().title).toBe("Forget on this device?");
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await act(async () => confirmRequest().onCancel?.());
+  expect(section.text()).toContain("Mac Studio");
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  // The hold is released, so the same action asks again.
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
+it("cannot forget through a cancelled prompt when the dialog answers late", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValue({ status: "forgotten" });
+  vi.mocked(harness.savePreferences).mockResolvedValue(AsyncResult.success({}));
+  using section = await setup();
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  const cancelled = confirmRequest(0);
+  await act(async () => cancelled.onCancel?.());
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  const current = confirmRequest(1);
+  await act(async () => {
+    await cancelled.onConfirm();
+  });
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await act(async () => {
+    await current.onConfirm();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
+});
+
+it("keeps an open Forget confirmation through an unchanged discovery refresh", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValue({ status: "forgotten" });
+  vi.mocked(harness.savePreferences).mockResolvedValue(AsyncResult.success({}));
+  using section = await setup({ refreshVersion: 1 });
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  const request = confirmRequest(0);
+  harness.reads = 0;
+  await section.rerender({ refreshVersion: 2 });
+  expect(harness.reads).toBeGreaterThan(0);
+  await act(async () => {
+    await request.onConfirm();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledOnce();
+});
+
+it("retires a Forget confirmation when the Saved Macs list really changed", async () => {
+  harness.rows = [studio];
+  using section = await setup({ refreshVersion: 1 });
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  const request = confirmRequest(0);
+  harness.rows = [studio, mini];
+  await section.rerender({ refreshVersion: 2 });
+  await act(async () => {
+    await request.onConfirm();
+  });
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+});
+
+it("asks before forgetting a swiped-open row and keeps it on cancel", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+  await swipe(-60);
+  await act(async () => section.labelled("Forget · Mac Studio")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(confirmRequest().message).toContain("Mac Studio");
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await act(async () => confirmRequest().onCancel?.());
+  expect(section.text()).toContain("Mac Studio");
+  // Cancelling closes the row, so its hidden Forget action is inert again.
+  await act(async () => section.labelled("Forget · Mac Studio")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+});
+
+it("settles a short swipe closed so the row's actions act immediately", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+  await swipe(-20);
+  // A new touch clears the swipe guard, as the pan gesture does on device.
+  await act(async () => panHandlers().onBegin?.());
+  await act(async () => section.labelled("Forget · Mac Studio")!.click());
+  expect(confirm).not.toHaveBeenCalled();
+  await act(async () => section.labelled("Open Terminal · Mac Studio")!.click());
+  expect(harness.launchTerminal).toHaveBeenCalledOnce();
+});
+
+it("dismisses a swiped-open row before its inline actions and row press act", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+  await swipe(-60);
+  await act(async () => panHandlers().onBegin?.());
+  await act(async () => section.labelled("Add to Favorites · Mac Studio")!.click());
+  expect(harness.toggleFavorite).not.toHaveBeenCalled();
+  await act(async () => panHandlers().onBegin?.());
+  await act(async () => section.labelled("Add to Favorites · Mac Studio")!.click());
+  expect(harness.toggleFavorite).toHaveBeenCalledOnce();
+
+  await swipe(-60);
+  await act(async () => panHandlers().onBegin?.());
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  await act(async () => panHandlers().onBegin?.());
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenCalledOnce();
+});
+
+it("holds the swipe while a Forget confirmation is open", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+  await act(async () => section.labelled("Start screen mirror · Mac Studio delete")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  await swipe(-60);
+  await act(async () => section.labelled("Forget · Mac Studio")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  await act(async () => confirmRequest().onCancel?.());
+  await swipe(-60);
+  await act(async () => section.labelled("Forget · Mac Studio")!.click());
+  expect(confirm).toHaveBeenCalledTimes(2);
 });
 
 it("fences old presses after a revision change or blur and lets a revealed Forget dismiss first", async () => {
