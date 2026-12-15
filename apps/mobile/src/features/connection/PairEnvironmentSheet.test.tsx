@@ -422,7 +422,10 @@ networkTest(
         anchorTag: 42,
         mountToken: expect.any(String),
         requestId: expect.any(String),
-        copy: expect.objectContaining({ screenTitle: "Pair a Mac" }),
+        copy: expect.objectContaining({
+          screenTitle: "Pair a Mac",
+          failedBody: "Pairing didn't finish. Tap Done and reopen the scanner.",
+        }),
       },
     ]);
     // The token the command names is the one the mounted view carries.

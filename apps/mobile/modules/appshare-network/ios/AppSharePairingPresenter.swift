@@ -418,6 +418,8 @@ extension PairingScreenCopy {
             case "notDeterminedBody": notDeterminedBody = value
             case "deniedTitle": deniedTitle = value
             case "deniedBody": deniedBody = value
+            case "restrictedTitle": restrictedTitle = value
+            case "restrictedBody": restrictedBody = value
             case "unsupportedTitle": unsupportedTitle = value
             case "unsupportedBody": unsupportedBody = value
             case "unavailableTitle": unavailableTitle = value

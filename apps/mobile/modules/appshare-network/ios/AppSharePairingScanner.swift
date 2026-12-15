@@ -66,6 +66,8 @@ struct PairingScreenCopy {
     var notDeterminedBody = "The camera stays off until you allow it. Nothing is scanned or sent before then."
     var deniedTitle = "Allow Camera for AppShare in Settings to scan the pairing code."
     var deniedBody = "Camera access was refused, so nothing can be scanned. You can still cancel."
+    var restrictedTitle = "Camera is restricted on this device."
+    var restrictedBody = "Camera access is restricted (for example by Screen Time or a device policy), so scanning isn’t available. You can still cancel."
     var unsupportedTitle = "Scanning isn’t available on this device."
     var unsupportedBody = "This device can’t scan QR codes. Pairing from a scan needs a device with a camera."
     var unavailableTitle = "Pairing isn’t available."
@@ -88,7 +90,7 @@ struct PairingScreenCopy {
     var dontMatch = "Don’t Match"
     var waitingForMac = "Waiting for your Mac…"
     var failedTitle = "Pairing failed."
-    var failedBody = "Pairing didn’t finish. Try again, or cancel."
+    var failedBody = "Pairing didn’t finish. Tap Done and reopen the scanner."
     var failedReason: (String) -> String = { "Reason: \($0)." }
     var spokenCode: (String) -> String = { "Code \($0)" }
     var succeededTitle = "Paired."
@@ -222,7 +224,7 @@ struct AppSharePairingScannerScreen: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .fixedSize(horizontal: false, vertical: true)
-            case .denied, .unsupported, .notDetermined, .unavailableSwitch,
+            case .denied, .restricted, .unsupported, .notDetermined, .unavailableSwitch,
                  .unconfigured, .unavailableHardware, .startFailed:
                 gateMessage
             }
@@ -435,6 +437,7 @@ enum CameraGate: Equatable {
     case live
     case notDetermined
     case denied
+    case restricted
     case unsupported
     /// The Route A off switch is absent/false: no camera, ever.
     case unavailableSwitch
@@ -455,7 +458,8 @@ enum CameraGate: Equatable {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return .live
         case .notDetermined: return .notDetermined
-        case .denied, .restricted: return .denied
+        case .denied: return .denied
+        case .restricted: return .restricted
         @unknown default: return .denied
         }
     }
@@ -464,6 +468,7 @@ enum CameraGate: Equatable {
         switch self {
         case .notDetermined: return copy.notDeterminedTitle
         case .denied: return copy.deniedTitle
+        case .restricted: return copy.restrictedTitle
         case .unsupported, .placeholder: return copy.unsupportedTitle
         case .unavailableSwitch: return copy.unavailableTitle
         case .unconfigured: return copy.unconfiguredTitle
@@ -477,6 +482,7 @@ enum CameraGate: Equatable {
         switch self {
         case .notDetermined: return copy.notDeterminedBody
         case .denied: return copy.deniedBody
+        case .restricted: return copy.restrictedBody
         case .unsupported, .placeholder: return copy.unsupportedBody
         case .unavailableSwitch: return copy.unavailableBody
         case .unconfigured: return copy.unconfiguredBody
