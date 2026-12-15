@@ -198,6 +198,29 @@ private struct MirrorPinchTraceProbe {
     return String(rest[..<next])
   }
 
+  /// The text between the braces of the first declaration containing
+  /// `signature`: exact for a member whose body is all this probe cares about.
+  private static func bracedBody(_ source: String, _ signature: String) -> String {
+    guard let start = source.range(of: signature),
+          let open = source[start.upperBound...].firstIndex(of: "{")
+    else {
+      preconditionFailure("missing declaration: \(signature)")
+    }
+    var depth = 0
+    var index = open
+    while index < source.endIndex {
+      switch source[index] {
+      case "{": depth += 1
+      case "}":
+        depth -= 1
+        if depth == 0 { return String(source[source.index(after: open)..<index]) }
+      default: break
+      }
+      index = source.index(after: index)
+    }
+    preconditionFailure("unbalanced body: \(signature)")
+  }
+
   private static func theViewGatesTheSurfaceAndBuildsNoArrayPerSample() {
     let view = source("ios/AppShareMirrorView.swift")
     let sync = memberBody(view, "func syncLivePictureGeometry()")
@@ -218,7 +241,19 @@ private struct MirrorPinchTraceProbe {
       expect(body.contains("twoFingerGeometry()"), "\(signature) reads the two touches in one pass")
       expect(!body.contains("activeTouches.values.map"), "\(signature) builds no array")
     }
-    let moved = memberBody(view, "override func touchesMoved(")
+    // The helper is the per-sample path itself: an array built inside it would
+    // pass every caller check above, so inspect its body directly and require
+    // the one-pass loop with no allocating combinator.
+    let helper = bracedBody(view, "private func twoFingerGeometry()")
+    expect(
+      helper.contains("for at in activeTouches.values"),
+      "twoFingerGeometry iterates the touches in one pass")
+    for allocating in [".map(", ".compactMap(", ".filter(", ".sorted(", "Array("] {
+      expect(
+        !helper.contains(allocating),
+        "twoFingerGeometry must not build an array or sequence (\(allocating))")
+    }
+    let moved = bracedBody(view, "override func touchesMoved(")
     expect(!moved.contains("activeTouches.values.map"), "touchesMoved builds no array")
     expect(moved.contains("twoFingerGeometry()"), "touchesMoved reads the two touches in one pass")
   }

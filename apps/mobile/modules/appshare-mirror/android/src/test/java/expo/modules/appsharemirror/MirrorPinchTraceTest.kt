@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
 
 /**
  * The gesture-to-render trace for one pinch, composed from the real pure
@@ -276,18 +277,49 @@ class MirrorPinchTraceTest {
     var spacing = 100.0
     var crossed = false
     var frames = 0
+    // The fingers drift while they spread, so the pan is live and the anchor
+    // is a real coordinate, not the pane centre by construction. For this
+    // wide picture the x axis opens at once and the y axis only past the
+    // cover, where the drawn picture first fills the pane.
+    var finger = mid
+    var lastFraction: MirrorGeometry.Point? = null
+    var lastUnclampedX = false
+    var lastUnclampedY = false
+    var keptAfterCover = 0
     repeat(120) {
       spacing *= 1.03
-      if (trace.sample(spacing)) {
-        // The anchor under the midpoint holds while unclamped; the crossing
-        // is not a special state, just the moment one pan axis opens.
+      finger = MirrorGeometry.Point(finger.x + 1.0, finger.y + 1.0)
+      if (trace.sample(spacing, finger)) {
         assertTrue(trace.frame())
         frames += 1
+        val limits = MirrorGeometry.panLimits(pane, fitted, trace.appliedZoom)
+        val pan = MirrorGeometry.Point(trace.appliedPanX, trace.appliedPanY)
+        val fraction = MirrorGeometry.frameFraction(finger, pane, picture, trace.appliedZoom, pan)!!
+        // At a limit the anchor cannot hold: the picture edge is already at
+        // the pane edge. Everywhere else the point under the fingers is the
+        // one that was under them on the previous sample.
+        val unclampedX = abs(pan.x) < limits.x - 1e-9
+        val unclampedY = abs(pan.y) < limits.y - 1e-9
+        val before = lastFraction
+        if (before != null) {
+          if (lastUnclampedX && unclampedX) {
+            assertEquals("anchor x under the fingers", before.x, fraction.x, 1e-12)
+          }
+          if (lastUnclampedY && unclampedY) {
+            assertEquals("anchor y under the fingers", before.y, fraction.y, 1e-12)
+            if (trace.appliedZoom > cover) keptAfterCover += 1
+          }
+        }
+        lastFraction = fraction
+        lastUnclampedX = unclampedX
+        lastUnclampedY = unclampedY
       }
-      if (trace.stroke.zoom >= cover && !crossed) crossed = true
+      if (trace.stroke.zoom >= cover) crossed = true
     }
     assertTrue("the walk must cross the cover", crossed)
     assertTrue(trace.stroke.zoom > cover)
+    // The cover is where the y axis opens: past it the finger point is kept.
+    assertTrue("the opened y axis must keep the anchor", keptAfterCover > 10)
     // Exactly one draw per distinct applied state: the crossing adds none.
     assertEquals(frames, trace.target.draws)
     assertEquals(trace.target.draws, trace.target.invalidates)
