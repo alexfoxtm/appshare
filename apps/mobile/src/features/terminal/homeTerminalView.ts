@@ -44,6 +44,12 @@ interface HomeTerminalModule {
     generation: number,
   ): Promise<boolean>;
   currentHomeTerminalInputPresentation?(owner: string): Promise<unknown>;
+  /**
+   * Holds the native 120s foreground bound while an owned confirmation dialog
+   * owns window focus. Each opening passes its own token; native ignores a
+   * release from any other opening.
+   */
+  holdHomeTerminalConfirmation?(owner: string, token: number, held: boolean): void;
 }
 
 export interface HomeTerminalViewProps extends ViewProps {
