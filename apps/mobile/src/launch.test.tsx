@@ -175,6 +175,50 @@ it("shows and logs the error details in development", async () => {
   expect(errors.mock.calls).toEqual([["[launch] the app failed to load", "error", failure]]);
 });
 
+it("keeps recovery visible when a preloaded app throws on render", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  let crashes = 0;
+  function CrashingApp(): never {
+    crashes += 1;
+    throw new Error("warm render exploded");
+  }
+  const loader = createAppLoader(() => CrashingApp);
+  // Warm-start: the entry point preloads the module while the splash is up.
+  await loader.load();
+  expect(loader.loaded).toBe(CrashingApp);
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(screen.text()).toContain("warm render exploded");
+  expect(screen.button("Try again")).not.toBeNull();
+  // React re-invokes a throwing child in development while reporting the error, so only
+  // committed crash cycles are meaningful: a stale load resolution that remounted the app
+  // would crash again and dismiss the splash a second time.
+  expect(crashes).toBeGreaterThan(0);
+  const settled = crashes;
+  await act(async () => {});
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(crashes).toBe(settled);
+  expect(mocks.hideSplash).toHaveBeenCalledOnce();
+});
+
+it("shows the recovery UI when the loaded app throws during render", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  function CrashingApp(): never {
+    throw new Error("render exploded");
+  }
+  const loader = createAppLoader(() => CrashingApp);
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(screen.text()).toContain("render exploded");
+  expect(mocks.hideSplash).toHaveBeenCalled();
+  expect(screen.button("Try again")).not.toBeNull();
+
+  await screen.press("Try again");
+  expect(mocks.updateReload).toHaveBeenCalledOnce();
+});
+
 it("reloads the runtime on retry instead of requiring the failed module again", async () => {
   using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
   let attempts = 0;
