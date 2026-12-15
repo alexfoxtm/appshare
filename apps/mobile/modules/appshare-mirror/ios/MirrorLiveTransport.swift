@@ -76,6 +76,7 @@ final class MirrorLiveTransport: MirrorTransport {
   private let pictureSink: MirrorLivePictureSink?
   private let openTimeout: Duration
   private let writeTimeout: Duration
+  private let livenessTiming: MirrorRemoteLiveness.Timing
   /// One dedicated Terminal link: only its catalog, goodbye and kind 210
   /// frames are delivered. Ordinary Mirror links keep picture filtering.
   private let terminalMode: Bool
@@ -84,7 +85,8 @@ final class MirrorLiveTransport: MirrorTransport {
     dial: @escaping MirrorLocalDialer, hello: MirrorNegotiatedHello,
     pictureSink: MirrorLivePictureSink? = nil, isCurrentOwner: @escaping @Sendable (Int) -> Bool = { _ in true },
     terminalMode: Bool = false,
-    openTimeout: Duration = .seconds(8), writeTimeout: Duration = .seconds(3)
+    openTimeout: Duration = .seconds(8), writeTimeout: Duration = .seconds(3),
+    livenessTiming: MirrorRemoteLiveness.Timing = .init()
   ) {
     self.dial = dial
     self.hello = hello
@@ -93,6 +95,7 @@ final class MirrorLiveTransport: MirrorTransport {
     self.terminalMode = terminalMode
     self.openTimeout = openTimeout
     self.writeTimeout = writeTimeout
+    self.livenessTiming = livenessTiming
   }
 
   func open(
@@ -125,6 +128,7 @@ final class MirrorLiveTransport: MirrorTransport {
     }
     let link = MirrorLiveSocket(
       connection: connection, owner: owner, writeTimeout: writeTimeout,
+      livenessTiming: livenessTiming,
       pictureSink: pictureSink, terminalMode: terminalMode, onMessage: onMessage, onClose: onClose)
     do {
       let commit: MirrorWriteCommit = helloCommit ?? { write in
@@ -217,6 +221,7 @@ private final class MirrorLiveSocket: MirrorLink {
   private var connection: NWConnection { authenticated.connection }
   private let owner: Int
   private let writeTimeout: Duration
+  private let livenessTiming: MirrorRemoteLiveness.Timing
   private let pictureSink: MirrorLivePictureSink?
   private let terminalMode: Bool
   private let onMessage: @MainActor (MirrorInbound) -> Void
@@ -224,11 +229,14 @@ private final class MirrorLiveSocket: MirrorLink {
   private var active: Write?
   private var queued: Write?
   private var timer: Task<Void, Never>?
+  private var probeTask: Task<Void, Never>?
+  private var liveness: MirrorRemoteLiveness
   private var reading = false
   private var closed = false
 
   init(
     connection: MirrorAuthenticatedConnection, owner: Int, writeTimeout: Duration,
+    livenessTiming: MirrorRemoteLiveness.Timing,
     pictureSink: MirrorLivePictureSink?, terminalMode: Bool,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
@@ -236,6 +244,8 @@ private final class MirrorLiveSocket: MirrorLink {
     self.authenticated = connection
     self.owner = owner
     self.writeTimeout = writeTimeout
+    self.livenessTiming = livenessTiming
+    self.liveness = MirrorRemoteLiveness(now: Self.monotonicNow, timing: livenessTiming)
     self.pictureSink = pictureSink
     self.terminalMode = terminalMode
     self.onMessage = onMessage
@@ -251,6 +261,41 @@ private final class MirrorLiveSocket: MirrorLink {
   func startReading() {
     reading = true
     readHeader()
+    // Dedicated Terminal hosts revoke the connection on any ping.
+    if !terminalMode { startProbing() }
+  }
+
+  private static var monotonicNow: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+  private func startProbing() {
+    probeTask?.cancel()
+    probeTask = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let interval = self?.livenessTiming.pingInterval else { return }
+        do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+        guard let self, !Task.isCancelled else { return }
+        await self.probe()
+      }
+    }
+  }
+
+  private func probe() async {
+    guard reading, !closed else { return }
+    let now = Self.monotonicNow
+    guard !liveness.isLost(at: now) else {
+      fail(MirrorLiveTransportError.timeout)
+      return
+    }
+    // A ping is best effort and never displaces an app write.
+    guard active == nil, queued == nil else { return }
+    let payload = liveness.ping(at: now)
+    try? await write(
+      kind: .ping, payload: payload, deadline: .now.advanced(by: writeTimeout)
+    ) { [weak self] write in
+      guard let self, self.authenticated.isCurrent(), !self.closed else { return false }
+      write()
+      return true
+    }
   }
 
   func send(kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit)
@@ -380,6 +425,8 @@ private final class MirrorLiveSocket: MirrorLink {
     authenticated.close()
     timer?.cancel()
     timer = nil
+    probeTask?.cancel()
+    probeTask = nil
     active?.completion.resume(throwing: error)
     queued?.completion.resume(throwing: error)
     active = nil
@@ -393,6 +440,26 @@ private final class MirrorLiveSocket: MirrorLink {
       let bytes = [UInt8](data)
       let kind = MirrorWireKind(rawValue: Int(bytes[0]))
       let length = bytes[10..<14].reduce(0) { ($0 << 8) | Int($1) }
+      if !terminalMode, kind == .pong {
+        guard length <= 64, !end || length == 0 else {
+          self.fail(MirrorLiveTransportError.invalidPacket)
+          return
+        }
+        if length == 0 {
+          self.readHeader()
+          return
+        }
+        self.read(length) { [weak self] payload, ended in
+          guard let self else { return }
+          self.liveness.pong(payload, at: Self.monotonicNow)
+          if ended {
+            self.fail()
+          } else {
+            self.readHeader()
+          }
+        }
+        return
+      }
       let cap: Int
       switch bytes[0] {
       case 1: cap = 32 << 20
@@ -432,24 +499,42 @@ private final class MirrorLiveSocket: MirrorLink {
     }
   }
 
+  /// Reads exactly `count` bytes in bounded pieces. Every piece stamps
+  /// liveness: one large frame on a slow path is progress, not silence, and
+  /// a receive that only returns on the whole frame would hide that.
   private func read(
     _ count: Int, atBoundary: Bool = false, completion: @escaping @MainActor (Data, Bool) -> Void
   ) {
+    read(count, into: MirrorReadBuffer(capacity: count), atBoundary: atBoundary, completion: completion)
+  }
+
+  private func read(
+    _ count: Int, into buffer: MirrorReadBuffer, atBoundary: Bool,
+    completion: @escaping @MainActor (Data, Bool) -> Void
+  ) {
     guard !closed else { return }
-    // A TCP receive with min == max only returns short on completion or error.
-    connection.receive(minimumIncompleteLength: count, maximumLength: count) { [weak self] data, _, end, error in
+    let want = min(count - buffer.count, 64 << 10)
+    connection.receive(minimumIncompleteLength: 1, maximumLength: want) { [weak self] data, _, end, error in
       Task { @MainActor in
         guard let self, !self.closed else { return }
         if let error {
           self.fail(error)
           return
         }
-        guard let data, data.count == count else {
-          self.fail(end && (data?.isEmpty ?? true) && atBoundary
+        if let data, !data.isEmpty {
+          self.liveness.received(at: Self.monotonicNow)
+          buffer.append(data)
+        }
+        if buffer.count == count {
+          completion(buffer.data, end)
+          return
+        }
+        guard !end else {
+          self.fail(buffer.isEmpty && atBoundary
             ? MirrorLiveTransportError.closed : MirrorLiveTransportError.invalidPacket)
           return
         }
-        completion(data, end)
+        self.read(count, into: buffer, atBoundary: atBoundary, completion: completion)
       }
     }
   }
@@ -486,5 +571,27 @@ private final class MirrorLiveSocket: MirrorLink {
     }
     if end { fail() }
     else { readHeader() }
+  }
+}
+
+/// One frame's payload with a single owner. `Data` copies its whole storage on
+/// mutation while any other reference is alive, and the receive chain kept the
+/// partial buffer as a parameter while appending to a copy of it: 32 MiB in
+/// 64 KiB pieces copied ~8 GiB. Reserving once and appending in place keeps one
+/// storage buffer, so the same frame costs one linear pass.
+@MainActor
+private final class MirrorReadBuffer {
+  private(set) var data: Data
+
+  init(capacity: Int) {
+    data = Data()
+    data.reserveCapacity(capacity)
+  }
+
+  var count: Int { data.count }
+  var isEmpty: Bool { data.isEmpty }
+
+  func append(_ piece: Data) {
+    data.append(piece)
   }
 }

@@ -10,6 +10,8 @@ enum MirrorWireKind: Int {
   case selectSource = 6 // out: what to stream
   case input = 8 // out: pointer, scroll, text or key aimed at the stream
   case viewport = 9 // out: the pane size and wanted rate — §6 rules it
+  case ping = 10 // out: link probe; Mirror only
+  case pong = 11 // in: the host's echo of one ping payload
   case cursorShape = 14 // in: the Mac's current cursor image
   case windowCommand = 15 // never sent by this contract
   case hostSettings = 16 // in: settings state
