@@ -435,7 +435,12 @@ class MirrorSession internal constructor(
    * outlives its grant.
    */
   @Volatile private var inputMode: String = MirrorInputMode.DIRECT_TOUCH
-  @Volatile private var controlMoveInFlight = false
+  private class PendingControlMove(
+    val lease: MirrorControlLease,
+    var pointer: MirrorControlEvent.Pointer,
+    var payload: ByteArray,
+  )
+  private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
@@ -1742,6 +1747,7 @@ class MirrorSession internal constructor(
     controlGrant = null
     controlAckRevision = Long.MAX_VALUE
     controlRevision += 1
+    pendingControlMove = null
     publishedLease = null
     retireFocusKeyboard()
     hideControlKeyboardLocked()
@@ -2174,6 +2180,7 @@ class MirrorSession internal constructor(
         .put("display", lease.display).put("scope", lease.scope).put("onlyDisplay", enabled)
         .toString().toByteArray(Charsets.UTF_8)
       lease.pendingFieldTap = null
+      pendingControlMove = null
       val queued = enqueueWriteLocked(
         MirrorWireKind.VIEWER_MODE_REQUEST, payload, route = route,
         authorize = {
@@ -2394,6 +2401,7 @@ class MirrorSession internal constructor(
    * reached the wire is released exactly once under the lease that pressed it.
    */
   private fun fenceInputLocked() {
+    pendingControlMove = null
     publishedLease?.pendingFieldTap = null
     val owed = inputFence.modeChanged()
     if (owed.isEmpty()) return
@@ -2641,7 +2649,7 @@ class MirrorSession internal constructor(
 
   // MARK: - Authorized input (kind 8, stamped with the live control scope)
 
-  /** Main thread only. A move coalesces while one is in flight; press edges never drop. */
+  /** Main thread only. Only adjacent moves waiting for their wire turn coalesce. */
   internal fun sendControlPointer(
     action: String, fraction: MirrorGeometry.Point, lease: MirrorControlLease, tap: Boolean = false,
   ) {
@@ -2733,6 +2741,7 @@ class MirrorSession internal constructor(
       revokeControl(lease)
       return
     }
+    pendingControlMove = null
     controlWrites += count
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
@@ -2806,14 +2815,24 @@ class MirrorSession internal constructor(
       if (release) revokeControl(lease)
       return
     }
-    val move = event is MirrorControlEvent.Pointer && event.action == "move"
-    if (move && controlMoveInFlight) return
-    if (!move && controlWrites >= MAX_CONTROL_WRITES) {
+    val pointer = event as? MirrorControlEvent.Pointer
+    val move = if (pointer?.action == "move") {
+      if (publishedLease !== lease) return
+      val pending = pendingControlMove
+      if (pending != null && pending.lease === lease) {
+        pending.pointer = pointer
+        pending.payload = payload
+        return
+      }
+      PendingControlMove(lease, pointer, payload)
+    } else null
+    if (controlWrites >= MAX_CONTROL_WRITES) {
       // Never queue without bound: revoke rather than lose a key pair or text.
       revokeControl(lease)
       return
     }
-    val pointer = event as? MirrorControlEvent.Pointer
+    // A press, release, scroll or key seals the preceding position in wire order.
+    pendingControlMove = move
     val press = when (pointer?.action) {
       "leftDown" -> PointerPress(lease, "leftUp")
       "rightDown" -> PointerPress(lease, "rightUp")
@@ -2830,13 +2849,15 @@ class MirrorSession internal constructor(
     val modeDependent = event is MirrorControlEvent.Pointer || event is MirrorControlEvent.Scroll
     val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press, modeDependent)
     var fenceRefused = false
-    if (move) controlMoveInFlight = true
+    fun finishWrite() {
+      controlWrites -= 1
+      if (move != null && pendingControlMove === move) pendingControlMove = null
+    }
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (!leaseCurrentLocked(lease) || link == null) {
-          controlWrites -= 1
-          if (move) controlMoveInFlight = false
+          finishWrite()
           if (release && publishedLease === lease) {
             closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
           }
@@ -2844,8 +2865,7 @@ class MirrorSession internal constructor(
         }
         if (gated && !current()) {
           // The editor is gone: drop its queued edge without retiring the link.
-          controlWrites -= 1
-          if (move) controlMoveInFlight = false
+          finishWrite()
           return@withLock
         }
         val queued = enqueueWriteLocked(
@@ -2866,7 +2886,7 @@ class MirrorSession internal constructor(
                   if (event.down) lease.heldKeys.add(event.hidUsage) else lease.heldKeys.remove(event.hidUsage)
                 }
                 if (press != null) lease.heldEdges += if (release) -1 else 1
-                pointer?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
+                (move?.pointer ?: pointer)?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
               }
               true
             }
@@ -2877,14 +2897,11 @@ class MirrorSession internal constructor(
               closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
             }
           },
-          onFinished = {
-            controlWrites -= 1
-            if (move) controlMoveInFlight = false
-          },
+          onFinished = ::finishWrite,
+          move = move,
         )
         if (!queued) {
-          controlWrites -= 1
-          if (move) controlMoveInFlight = false
+          finishWrite()
           if (release && publishedLease === lease) {
             closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
           }
@@ -3290,6 +3307,7 @@ class MirrorSession internal constructor(
     onFinished: (() -> Unit)? = null,
     onSkipped: (() -> Unit)? = null,
     sampleTime: Double? = null,
+    move: PendingControlMove? = null,
   ): Boolean {
     val owned = link ?: return false
     val owner = connectEpoch
@@ -3307,6 +3325,9 @@ class MirrorSession internal constructor(
       try {
         previous?.join()
         val ready = shareMutex.withLock {
+          // After handoff this write and its balancing point must stay immutable,
+          // even if the transport suspends before committing it.
+          if (move != null && pendingControlMove === move) pendingControlMove = null
           val allowed = authorizeWrite(false)
           if (!allowed) {
             settleRevokedRouteFocusLocked(route?.focus)
@@ -3325,7 +3346,7 @@ class MirrorSession internal constructor(
           }
           if (kind == MirrorWireKind.MICROPHONE) {
             owned.sendMic(requireNotNull(payload), sampleTime ?: (System.currentTimeMillis() / 1000.0), commit)
-          } else owned.send(kind, payload, commit)
+          } else owned.send(kind, move?.payload ?: payload, commit)
         } catch (failure: Exception) {
           shareMutex.withLock {
             // This exception precedes the socket write. A retired editor's
@@ -3372,6 +3393,7 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
+    pendingControlMove = null
     inputFence.reset()
     lastPointerPoint = null
     routeOwner = null

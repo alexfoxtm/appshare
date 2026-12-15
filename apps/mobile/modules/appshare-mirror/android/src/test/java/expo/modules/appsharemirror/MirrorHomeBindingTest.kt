@@ -1221,6 +1221,48 @@ class MirrorHomeBindingTest {
   }
 
   @Test
+  fun queuedMotionKeepsTheLatestPositionOnEachSideOfEveryButtonEdge() = onMain {
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = viewer.armWindowControl(peer, windowPackets.first())
+        fun pointer(action: String, x: Double) {
+          session.sendControlPointer(action, MirrorGeometry.Point(x, 0.5), lease)
+        }
+        // One Main turn, before any of the queued writes can start.
+        repeat(50) { pointer("move", (it + 1) / 100.0) }
+        pointer("leftDown", 0.5)
+        pointer("move", 0.6)
+        pointer("move", 0.7)
+        pointer("leftUp", 0.7)
+        pointer("move", 0.8)
+        session.sendControlKeyTap(4, lease)
+        pointer("move", 0.9)
+        suspend fun next(): JSONObject = withContext(Dispatchers.IO) { peer.read(8) }.also {
+          assertEquals(lease.scope, it.getString("scopedWindowSwitch"))
+        }
+        suspend fun expect(action: String, x: Double) {
+          val event = next().getJSONObject("pointer")
+          assertEquals(action, event.getString("_0"))
+          assertEquals(x, event.getDouble("x"), 0.0)
+        }
+        expect("move", 0.5)
+        expect("leftDown", 0.5)
+        expect("move", 0.7)
+        expect("leftUp", 0.7)
+        expect("move", 0.8)
+        assertTrue(next().getJSONObject("key").getBoolean("down"))
+        assertFalse(next().getJSONObject("key").getBoolean("down"))
+        expect("move", 0.9)
+        assertFalse(lease.owesRelease)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  @Test
   fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
@@ -1346,8 +1388,13 @@ class MirrorHomeBindingTest {
         hint(8, "text", token)
         render(1920.0)
         assertTrue(viewer.keyboard.tryReceive().isFailure)
+        // An obsolete lease with the same wire scope cannot replace a queued live position.
+        session.sendControlPointer("move", MirrorGeometry.Point(0.2, 0.5), renewed)
+        session.sendControlPointer("move", MirrorGeometry.Point(0.8, 0.5), initial)
         session.sendControlText("old", initial)
         session.sendControlText("fresh", renewed)
+        val moved = withContext(Dispatchers.IO) { peer.read(8) }.getJSONObject("pointer")
+        assertEquals(0.2, moved.getDouble("x"), 0.0)
         val input = withContext(Dispatchers.IO) { peer.read(8) }
         assertEquals("fresh", input.getJSONObject("text").getString("_0"))
         assertEquals(initial.scope, input.getString("scopedWindowSwitch"))

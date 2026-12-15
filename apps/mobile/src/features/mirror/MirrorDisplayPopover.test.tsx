@@ -101,6 +101,7 @@ const domStyles = vi.hoisted(() => {
 });
 
 const native = vi.hoisted(() => ({
+  setMirrorAudio: vi.fn(async () => {}),
   getConnectionState: vi.fn(),
   getSources: vi.fn<() => Promise<Sources>>(),
   getShareState: vi.fn<() => Promise<ShareState>>(),
@@ -4372,3 +4373,32 @@ it.skipIf(!isAndroid)(
     }
   },
 );
+
+it("routes audio and control requests through More without opening Display", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  const revision = "22222222-2222-4222-8222-222222222222";
+  await act(async () =>
+    ui.emit({
+      ...activeControl,
+      screen: { ...activeControl.screen, mirrorAudio: { revision, sound: "off", mic: "off" } },
+    }),
+  );
+  await ui.press("More options");
+  await ui.press("Mac audio");
+  await ui.press("Phone mic for Codex");
+  expect(native.setMirrorAudio.mock.calls).toEqual([
+    [owner, "fixture-focus", revision, "sound", true],
+    [owner, "fixture-focus", revision, "mic", true],
+  ]);
+  await act(async () =>
+    ui.emit({
+      ...activeControl,
+      screen: { ...activeControl.screen, controlState: "available", controlRevision: revision },
+    }),
+  );
+  native.requestRouteControl.mockClear();
+  await ui.press("Request control");
+  expect(native.requestRouteControl).toHaveBeenCalledWith(owner, "fixture-focus", revision);
+});

@@ -1703,6 +1703,21 @@ export function MirrorStage(props: {
     setPicker(null);
   }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
+  const menuOwner = useRef<symbol | null>(null);
+  const menuToken = overflowOpen ? session.captureToken() : null;
+  const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
+  useLayoutEffect(() => {
+    menuOwner.current = menuRender;
+    return () => {
+      menuOwner.current = null;
+    };
+  }, [menuRender]);
+  const canDispatchMenu = () =>
+    menuRender !== null &&
+    menuOwner.current === menuRender &&
+    menuToken !== null &&
+    props.isRouteActive() &&
+    sameToken(sessionRef.current.captureToken(), menuToken);
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
     getCurrent: () => openingRef.current,
@@ -1855,7 +1870,7 @@ export function MirrorStage(props: {
               onRequestControl={
                 session.canRequestMirrorControl
                   ? () => {
-                      if (!canDispatch()) return;
+                      if (!canDispatchMenu()) return;
                       setOverflowOpen(false);
                       void session.requestMirrorControl().then((error) => {
                         if (error && sessionRef.current.sources === session.sources)
@@ -1934,7 +1949,7 @@ export function MirrorStage(props: {
                         const revision = session.sources.screen.mirrorAudio?.revision;
                         const current = () =>
                           sessionRef.current.sources.screen.mirrorAudio?.revision === revision;
-                        if (!revision || !current() || !canDispatch()) return;
+                        if (!revision || !current() || !canDispatchMenu()) return;
                         setNotice(null);
                         void session.setMirrorAudio(feature, enabled).then((error) => {
                           if (error && current()) setNotice(error);
