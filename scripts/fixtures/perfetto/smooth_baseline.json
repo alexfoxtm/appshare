@@ -1,0 +1,11 @@
+{
+  "metrics": {
+    "frames": 20,
+    "flagged": 0,
+    "flagged_pct": 0.0,
+    "p50_ms": 8.265,
+    "p95_ms": 8.33,
+    "max_ms": 8.33,
+    "dropped": null
+  }
+}

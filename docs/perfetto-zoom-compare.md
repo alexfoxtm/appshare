@@ -21,6 +21,8 @@ written on-device.
 | `scripts/galaxy-perfetto.cfg` | Vendored copy of the zoom-compare `perfetto.cfg` (FrameTimeline + SF frame/layers + ftrace gfx/view/input/wm); the script rewrites only `duration_ms` |
 | `scripts/perfetto-analyze.py` | Analysis: per-app frame stats (jank count, p50/p95/max duration, dropped frames, top jank types) from a CSV export, or directly from a `.pftrace` when `trace_processor_shell` is installed |
 | `scripts/test-perfetto-analyze.py` | Unit tests (`python3 scripts/test-perfetto-analyze.py`) |
+| `scripts/jank-gate.py` | CI gate: applies the jank budgets (p95 < 8.4 ms, flagged < 5%, max ≤ 16.7 ms, dropped-frame budget) to a frame-timeline CSV or framestats dump, prints a PASS/FAIL table, exits 0/1; `--baseline` fails on regressions past tolerance |
+| `scripts/test-jank-gate.py` | Unit tests (`python3 scripts/test-jank-gate.py`) |
 | `scripts/fixtures/perfetto/` | Synthetic `appshare_pinch.csv` / `twindesk_pinch.csv` (+ `appshare_expected.csv`, `empty.csv`) with hand-verified stats |
 
 Packages: AppShare `dev.appshare.android.debug`, TwinDesk
@@ -93,6 +95,23 @@ python3 scripts/perfetto-analyze.py scripts/fixtures/perfetto/appshare_pinch.csv
 Per app it prints: frame count, jank count (%), p50/p95/max frame duration,
 dropped frames (expected − actual; needs `--expected-csv`), and top jank types.
 Percentiles use linear interpolation, same as the gfxinfo analyzer.
+
+## Jank gate (CI)
+
+`scripts/jank-gate.py` applies the budgets from
+`docs/operations/appshare-pinch-capture.md` ("What proves the fix") to either
+input: p95 < 8.4 ms, flagged share (jank rows, or framestats `Flags != 0`) <
+5%, no frame > 16.7 ms, and dropped frames ≤ `--max-dropped` (default 0, needs
+`--expected-csv`). It prints a PASS/FAIL table and exits 0/1 (2 on bad input).
+`--baseline` (a metrics JSON from `--save-baseline`) additionally fails the
+run when p95 / flagged share / max regress past the baseline by more than the
+`--tolerance-*` deltas, even if the absolute budgets still pass.
+
+```zsh
+python3 scripts/jank-gate.py frames.csv --expected-csv expected.csv
+python3 scripts/jank-gate.py framestats.txt --baseline good.json
+python3 scripts/jank-gate.py smooth.csv --save-baseline good.json
+```
 
 ## Results template
 
