@@ -76,3 +76,29 @@ it("keeps the empty list and applies search and favorites unchanged", () => {
     }),
   ).toEqual([studio, mini]);
 });
+
+it("hides a saved nonfavorite from a favorites search miss", () => {
+  // Searching Favorites for a saved nonfavorite is an empty favorites result,
+  // not a missing saved Mac: the devices tab still finds it by the same query.
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "mini",
+      tab: "favorites",
+      favorites: new Set([deviceFavoriteKey(studio)]),
+    }),
+  ).toEqual([]);
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "mini",
+      tab: "devices",
+      favorites: new Set([deviceFavoriteKey(studio)]),
+    }),
+  ).toEqual([mini]);
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "studio",
+      tab: "favorites",
+      favorites: new Set([deviceFavoriteKey(studio)]),
+    }),
+  ).toEqual([studio]);
+});
