@@ -1,0 +1,5 @@
+Sources/StreamProtocol/*.swift
+Sources/SillHost/MacTerminalShell.swift
+Sources/SillMenuBar/PermissionChecklist.swift
+Sources/SillMenuBar/RemovableVolumesAccess.swift
+flags: -package-name sill

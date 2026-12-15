@@ -1,0 +1,4 @@
+captured: 2026-11-22T02:46:22Z
+device: Android 16 Fold emulator-5554, 2076x2152 expanded
+build: dev.appshare.android.debug 0.0.1 (101), APK SHA-256 b93d68f1be0b2445b7dc14fe79a73ba66e7c5ab0a2716975156d05087f22371c
+source: debug ChooserCaptureActivity rendering the production ChooserScreen with a synthetic signed-in model

@@ -1,0 +1,12 @@
+# Compiled as one module by ../module.py, each file's `import StreamProtocol` dropped, with main.swift (DarkenPolicy's
+# `package` access needs the package name). HostConfig for the scope, PrivacyPolicy for the lock's constants and readings,
+# LockPolicy.swift for its Reading (PrivacyPolicy.mac). VirtualDesktopSize.swift is not in this fork: desktop publishing
+# stays out of this port.
+flags: -package-name sill
+Sources/StreamProtocol/*.swift
+Sources/SillHost/HostConfig.swift
+Sources/SillHost/LockPolicy.swift
+Sources/SillHost/PrivacyPolicy.swift
+Sources/SillHost/DarkenFacts.swift
+Sources/SillHost/DarkenPolicy.swift
+Sources/SillHost/ScreenSignInService.swift
