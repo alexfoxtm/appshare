@@ -182,29 +182,61 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  // The stage owns the open page now: the harness echoes onPage back as a
-  // prop, exactly as MirrorStage does.
+  // The stage owns the open menu and its page, so the harness does too: the
+  // callbacks below update real state and every interaction re-renders from
+  // it, exactly as MirrorStage does. A dismissal must take the panel away,
+  // not just fire a mock.
+  let open = true;
   let page: ComponentProps<typeof MirrorOverflowMenu>["page"] = "root";
   let last: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {};
   const render = async (overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {}) => {
     last = overrides;
     await act(async () =>
       root.render(
-        <MirrorOverflowMenu
-          {...fullProps({
-            page,
-            onPage: (next) => {
-              page = next;
-            },
-            ...overrides,
-          })}
-        />,
+        open ? (
+          <MirrorOverflowMenu
+            {...fullProps({
+              page,
+              ...overrides,
+              onPage: (next) => {
+                page = next;
+              },
+              onClose: () => {
+                open = false;
+              },
+              onEscape: () => {
+                if (page !== "root") page = "root";
+                else open = false;
+              },
+            })}
+          />
+        ) : null,
       ),
     );
   };
   return {
     container,
     render,
+    open: () => open,
+    /** Reopens the menu on the root page, as a fresh press on the trigger would. */
+    async reopen() {
+      open = true;
+      page = "root";
+      await render(last);
+    },
+    /** The VoiceOver escape gesture on the panel; the stage decides its effect. */
+    async escape() {
+      const menu = container.querySelector('[role="menu"]')!;
+      await act(async () => {
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await render(last);
+    },
+    /** The header's labeled Close, for readers who cannot perform the gesture. */
+    async close() {
+      await act(async () => this.row("Close")!.click());
+      await render(last);
+    },
     rows() {
       return [
         ...container.querySelectorAll<HTMLButtonElement>('button[aria-label]:not([role="radio"])'),
@@ -340,9 +372,8 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
 
 it("drills into a submenu in place and Back pops exactly one level", async () => {
   const ui = setup();
-  const onClose = vi.fn();
   try {
-    await ui.render({ onClose });
+    await ui.render();
     await ui.press("Scaling");
     // The same panel now holds the child page behind its back header.
     expect(ui.labels()).toEqual(["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"]);
@@ -357,20 +388,26 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
 
 it("leaves the menu without a pick: the labeled Close and the escape gesture", async () => {
   const ui = setup();
-  const onClose = vi.fn();
-  const onEscape = vi.fn();
   try {
-    await ui.render({ onClose, onEscape });
+    await ui.render();
     const menu = ui.container.querySelector('[role="menu"]')!;
     // The panel is modal, so it must answer the reader's escape gesture…
     expect(menu.getAttribute("aria-modal")).toBe("true");
-    await act(async () => {
-      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onEscape).toHaveBeenCalledOnce();
-    // …and the header keeps a labeled close for readers who cannot perform it.
-    await act(async () => ui.row("Close")!.click());
-    expect(onClose).toHaveBeenCalledOnce();
+    await ui.press("Scaling");
+    expect(ui.row("Display")).toBeNull();
+    await ui.escape();
+    // …popping the open submenu before it closes anything…
+    expect(ui.open()).toBe(true);
+    expect(ui.row("Display")).not.toBeNull();
+    await ui.escape();
+    // …and dismissing the panel at the root.
+    expect(ui.open()).toBe(false);
+    expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+    // The header keeps a labeled close for readers who cannot perform it.
+    await ui.reopen();
+    await ui.close();
+    expect(ui.open()).toBe(false);
+    expect(ui.container.querySelector('[role="menu"]')).toBeNull();
   } finally {
     await ui.dispose();
   }
