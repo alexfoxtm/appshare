@@ -1335,6 +1335,20 @@ it("keeps settings and windows out of the Display picker: the overflow owns them
   expect(ui.button("Studio")).not.toBeNull();
 });
 
+it("shares a window from the overflow's Window page", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await showPicture(ui);
+  await ui.press("More options");
+  await ui.press("Window");
+  // The Ferry picker is screens-only, so the overflow's Window page is the
+  // reachable home for window sharing: the Mac's siblings share by id.
+  await ui.press("Share Editor, Stale entry");
+  expect(native.shareRoute).toHaveBeenCalledWith("fixture-owner", "fixture-focus", {
+    target: "windowId",
+    windowId: 12,
+  });
+});
+
 it("dismisses the Display picker on an outside tap", async () => {
   await using ui = await openPopover();
   // No head close: the scrim behind the card is the outside tap, and the

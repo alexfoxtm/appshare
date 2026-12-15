@@ -541,6 +541,8 @@ export function MirrorMenuPanel(props: {
 export function MirrorMenuRow(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
+  /** The spoken label when the visible title alone is ambiguous. */
+  readonly label?: string;
   readonly value?: string;
   readonly checked?: boolean;
   /** Navigates to a submenu page in place; other chevron rows open a surface. */
@@ -554,7 +556,7 @@ export function MirrorMenuRow(props: {
   return (
     <Pressable
       accessibilityRole="menuitem"
-      accessibilityLabel={props.title}
+      accessibilityLabel={props.label ?? props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
       accessibilityHint={props.submenu === true ? gt`Opens submenu` : undefined}
       accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}

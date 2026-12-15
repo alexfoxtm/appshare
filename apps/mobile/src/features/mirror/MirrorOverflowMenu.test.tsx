@@ -370,6 +370,52 @@ it("disables a row that cannot act and ignores its press", async () => {
   }
 });
 
+it("drills into the Window page only when the window list is passed", async () => {
+  const ui = setup();
+  const onShareWindowId = vi.fn();
+  try {
+    await ui.render();
+    expect(ui.row("Window")).toBeNull();
+    await ui.render({
+      window: {
+        sources: {
+          screen: { offered: true, canControl: false, displays: [] },
+          window: { offered: true },
+          siblings: [{ windowId: 12, app: "Editor", title: "Draft" }],
+        },
+        currentLabel: "Editor — Draft",
+        liveOffer: undefined,
+        disabled: false,
+        canRequest: false,
+        windowEpoch: 0,
+        getWindowEpoch: () => 0,
+        isLive: () => true,
+        onRequest: vi.fn(),
+        onShareWindowId,
+        onShareWindowChoice: vi.fn(),
+        requestChoices: async () => ({
+          offerId: "empty",
+          phase: "denied",
+          catalog: "running",
+          choices: [],
+          page: 0,
+          pageCount: 0,
+        }),
+      },
+    });
+    expect(ui.row("Window")?.getAttribute("aria-valuetext")).toBe("Editor — Draft");
+    await ui.press("Window");
+    // The page is the window list: the current window and a sibling row.
+    expect(ui.text()).toContain("Sharing now");
+    await ui.press("Share Editor, Draft");
+    expect(onShareWindowId).toHaveBeenCalledExactlyOnceWith(12);
+    await ui.press("Back");
+    expect(ui.row("Window")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("draws no row twice on any page and no entry to an empty page", async () => {
   const ui = setup();
   try {

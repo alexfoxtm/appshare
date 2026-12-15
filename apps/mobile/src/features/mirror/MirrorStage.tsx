@@ -658,6 +658,62 @@ export function MirrorStage(props: {
       resolve(msg("Mac window"))
     : null;
   const shareTitle = session.shownScreen?.label;
+  /**
+   * The window list lives in the overflow menu's Window page: the Ferry
+   * Display picker is screens-only, so this is the one reachable place for
+   * window sharing. The row exists only when there is something to do.
+   */
+  const windowMenuAvailable =
+    session.sources.window.offered ||
+    session.sources.window.offer !== undefined ||
+    session.sources.siblings.length > 0 ||
+    currentWindowLabel !== null ||
+    session.canRequestWindow;
+  const windowMenu = windowMenuAvailable
+    ? {
+        sources: session.sources,
+        currentLabel: currentWindowLabel,
+        liveOffer: session.sources.window.offer,
+        disabled: session.acting || session.disconnecting,
+        canRequest: session.canRequestWindow,
+        windowEpoch: session.windowEpoch,
+        getWindowEpoch: session.getWindowEpoch,
+        isLive: () => props.isRouteActive() && mountPicture,
+        onRequest: () => {
+          if (session.acting || session.disconnecting || !props.isRouteActive()) return;
+          if (session.windowEpoch !== session.getWindowEpoch()) return;
+          setNotice(null);
+          // The waiting overlay owns the picture; the menu would cover it.
+          setOverflowOpen(false);
+          setMenuPage("root");
+          void session.shareRoute({ target: "macWindow" }).then((result) => {
+            if (result && !result.ok && session.isCurrentShareResult(result)) {
+              setNotice(result.message);
+            }
+          });
+        },
+        onShareWindowId: (windowId: number) => {
+          if (session.acting || session.disconnecting || !props.isRouteActive()) return;
+          void session.shareRoute({ target: "windowId", windowId }).then((result) => {
+            if (!result || !session.isCurrentShareResult(result)) return;
+            if (!result.ok) setNotice(result.message);
+          });
+        },
+        onShareWindowChoice: ({ offerId, choiceId }: { offerId: string; choiceId: string }) => {
+          if (session.acting || session.disconnecting || !props.isRouteActive()) return;
+          void session.shareRoute({ target: "windowChoice", offerId, choiceId }).then((result) => {
+            if (!result || !session.isCurrentShareResult(result)) return;
+            if (!result.ok) {
+              setNotice(result.message);
+              return;
+            }
+            setOverflowOpen(false);
+            setMenuPage("root");
+          });
+        },
+        requestChoices: session.requestWindowChoices,
+      }
+    : null;
   // The remembered pick is a preselection for starting a share; once one is
   // in flight, native's current display is the identity the picker marks.
   const rememberedDisplayId =
@@ -1395,6 +1451,7 @@ export function MirrorStage(props: {
               }
               split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
               help={helpButtonVisible ? null : () => setHelpOpen(true)}
+              window={windowMenu}
             />
           </>
         ) : null}

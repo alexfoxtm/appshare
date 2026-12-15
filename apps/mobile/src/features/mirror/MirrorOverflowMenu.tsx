@@ -12,14 +12,36 @@ import type {
   HostSettings,
   MirrorInputMode,
   QualityField,
+  Sources,
+  WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
+import { MirrorWindowList } from "./MirrorWindowList";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { qualitySummary } from "./mirrorQuality.ts";
 
-export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
+export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces" | "windows";
+
+/** The window list's inputs, kept off the root menu until a page opens it. */
+export type MirrorMenuWindow = {
+  readonly sources: Sources;
+  readonly currentLabel: string | null;
+  readonly liveOffer?: WindowOffer;
+  readonly disabled: boolean;
+  readonly canRequest: boolean;
+  readonly windowEpoch: number;
+  readonly getWindowEpoch: () => number;
+  readonly isLive: () => boolean;
+  readonly onRequest: () => void;
+  readonly onShareWindowId: (windowId: number) => void;
+  readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
+  readonly requestChoices: (opts?: {
+    catalog?: "running" | "installed";
+    page?: number;
+  }) => Promise<WindowOffer>;
+};
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -65,6 +87,8 @@ export function MirrorOverflowMenu(props: {
   readonly spaces?: { readonly value: string; readonly row: ReactNode } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
   readonly help?: (() => void) | null;
+  /** The window list; a root row exists only when this is present. */
+  readonly window?: MirrorMenuWindow | null;
 }) {
   const gt = useGT();
   const setPage = props.onPage;
@@ -74,6 +98,7 @@ export function MirrorOverflowMenu(props: {
     scaling: gt`Scaling`,
     quality: gt`Quality`,
     spaces: gt`Spaces`,
+    windows: gt`Window`,
   };
   const frameRates = ["auto", 30, 60, 120] as const;
   const frameRateName = (value: (typeof frameRates)[number]) =>
@@ -114,6 +139,16 @@ export function MirrorOverflowMenu(props: {
               props.display.onOpen();
             }}
           />
+          {props.window ? (
+            <MirrorMenuRow
+              icon="macwindow"
+              title={gt`Window`}
+              {...(props.window.currentLabel !== null ? { value: props.window.currentLabel } : {})}
+              submenu
+              chevron
+              onPress={() => setPage("windows")}
+            />
+          ) : null}
           {props.input ? (
             <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
@@ -255,6 +290,23 @@ export function MirrorOverflowMenu(props: {
 
       {page === "spaces" && spacesRow !== null ? (
         <View className="px-3 py-2">{spacesRow}</View>
+      ) : null}
+
+      {page === "windows" && props.window ? (
+        <MirrorWindowList
+          sources={props.window.sources}
+          currentWindowLabel={props.window.currentLabel}
+          liveOffer={props.window.liveOffer}
+          disabled={props.window.disabled}
+          canRequestWindow={props.window.canRequest}
+          windowEpoch={props.window.windowEpoch}
+          getWindowEpoch={props.window.getWindowEpoch}
+          isLive={props.window.isLive}
+          onRequestWindow={props.window.onRequest}
+          onShareWindowId={props.window.onShareWindowId}
+          onShareWindowChoice={props.window.onShareWindowChoice}
+          requestWindowChoices={props.window.requestChoices}
+        />
       ) : null}
     </MirrorMenuPanel>
   );
