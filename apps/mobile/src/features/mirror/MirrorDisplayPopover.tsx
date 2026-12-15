@@ -190,6 +190,9 @@ export function MirrorDisplayPopover(props: {
       if (chooserHandledRef.current === chooser) return;
       chooserHandledRef.current = chooser;
       if (!openingLive()) return;
+      // A dismissal can replace a still-pending one: cancel first, or the
+      // older callback survives and clears the newer id when it fires.
+      if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current);
       focusFrameRef.current = requestAnimationFrame(() => {
         focusFrameRef.current = null;
         if (!canMeasure()) return;
