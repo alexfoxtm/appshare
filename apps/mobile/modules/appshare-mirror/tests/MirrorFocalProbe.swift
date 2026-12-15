@@ -17,8 +17,8 @@ import Foundation
 // - the zoom floor is 1 (the Fill stroke floors at the cover) and the
 //   ceiling is five covers;
 // - the first step back from a limit leaves at once (no dead zone);
-// - degenerate zoom/factor inputs sanitize, degenerate drawings refuse a
-//   fraction;
+// - degenerate zoom/factor/anchor inputs sanitize, degenerate drawings refuse
+//   a fraction;
 // - unclamped steps compose to one step from the baseline.
 
 @main
@@ -293,7 +293,7 @@ private struct MirrorFocalProbe {
       let after = step(zoom: 2.0, pan: .zero, from: centre, to: centre, factor: bad)
       expectClose(after.zoom, 1.0, 0, "factor \(bad)")
     }
-    var after = step(
+    let after = step(
       zoom: 2.0, pan: .zero, from: centre, to: centre, factor: ceiling / 2)
     expectClose(after.zoom, ceiling, 0, "a factor landing exactly hits the ceiling")
     // A degenerate drawing refuses a fraction rather than inventing one.
@@ -310,13 +310,34 @@ private struct MirrorFocalProbe {
         point: MirrorGeometry.Point(x: .nan, y: 0), pane: pane, picture: picture,
         zoom: 2, pan: .zero) == nil,
       "a NaN point refuses the inverse")
-    // A NaN focal never crashes the step and the zoom stays valid.
-    after = step(
-      zoom: 2.0, pan: .zero, from: MirrorGeometry.Point(x: .nan, y: centre.y),
-      to: centre, factor: 1.5)
-    expect(
-      after.zoom.isFinite && after.zoom >= 1 && after.zoom <= ceiling,
-      "the zoom stays valid under a NaN focal")
+    // A non-finite anchor (focal, pan or start offset) never crashes the
+    // step: the zoom stays valid and the pan centres exactly instead of
+    // leaking NaN. A poisoned anchor must never be laundered into a pan
+    // that merely looks valid.
+    for bad in [Double.nan, .infinity, -.infinity] {
+      let poisoned: [(String, (zoom: Double, pan: MirrorGeometry.Point))] = [
+        ("focal", step(
+          zoom: 2.0, pan: .zero, from: MirrorGeometry.Point(x: bad, y: centre.y),
+          to: centre, factor: 1.5)),
+        ("pan", step(
+          zoom: 2.0, pan: .zero, from: centre,
+          to: MirrorGeometry.Point(x: centre.x + bad, y: centre.y), factor: 1.5)),
+        ("start offset", step(
+          zoom: 2.0, pan: MirrorGeometry.Point(x: bad, y: 0), from: centre,
+          to: centre, factor: 1.5)),
+      ]
+      for (anchor, result) in poisoned {
+        expect(
+          result.zoom.isFinite && result.zoom >= 1 && result.zoom <= ceiling,
+          "the zoom stays valid under a non-finite \(anchor)")
+        let limit = limits(result.zoom)
+        expect(result.pan.x == 0, "a non-finite \(anchor) centres x")
+        expect(result.pan.y == 0, "a non-finite \(anchor) centres y")
+        expect(
+          abs(result.pan.x) <= limit.x && abs(result.pan.y) <= limit.y,
+          "the centred pan stays inside the limits")
+      }
+    }
   }
 
   // MARK: - Composition equals one step
