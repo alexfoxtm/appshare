@@ -7,6 +7,7 @@ import {
   DuoEdgeRailButton,
   DuoEdgeRailDivider,
 } from "../../components/ui/DuoEdgeRail";
+import { DUO_RAIL_GAP } from "../../lib/duoRail";
 import type { ConnectionsTab } from "./DeviceNavigation";
 
 /**
@@ -51,7 +52,7 @@ export function ConnectionsDuoRail(props: {
           <DuoEdgeRailDivider />
         </>
       ) : null}
-      <View accessibilityRole="tablist" style={{ alignItems: "center", gap: 4 }}>
+      <View accessibilityRole="tablist" style={{ alignItems: "center", gap: DUO_RAIL_GAP }}>
         {tabs.map((item) => (
           <DuoEdgeRailButton
             key={item.id}

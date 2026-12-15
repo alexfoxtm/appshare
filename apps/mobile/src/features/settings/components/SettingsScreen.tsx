@@ -4,9 +4,8 @@ import { useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import type { AppBarProps } from "../../../components/ui/AppBar.types";
 import { AppBar } from "../../../components/ui/AppBar";
-import type { AppBarSearch } from "../../../components/ui/AppBar.types";
+import type { AppBarProps, AppBarSearch } from "../../../components/ui/AppBar.types";
 import { AppText as Text } from "../../../components/ui/AppText";
 import {
   DuoEdgeRail,
@@ -16,6 +15,7 @@ import {
   useDuoEdgeRailInset,
 } from "../../../components/ui/DuoEdgeRail";
 import { ScreenContent as SettingsScreenContent } from "../../../components/ui/ScreenContent";
+import { DUO_RAIL_GAP } from "../../../lib/duoRail";
 import { useWorkspaceTabControls } from "../../layout/workspace/WorkspaceTabsContext";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../../layout/workspace/useSystemWorkspaceTabBar";
@@ -49,15 +49,17 @@ export function SettingsScreen(
   const duoRail = useDuoEdgeRail();
   const onBack = workspaceRoot ? undefined : back;
 
-  // On the Duo every control sits on the edge rail. Pages with a refresh,
-  // menus or trailing items keep the system header until the rail has them.
-  if (duoRail && !props.refresh && !props.menus?.length && !props.trailing) {
+  // On the Duo every control sits on the edge rail instead of a system header.
+  // Menus still need their native header host, so only they keep the bar.
+  if (duoRail && !props.menus?.length) {
     return (
       <SettingsDuoPage
         title={props.title}
         onBack={onBack}
         search={props.search}
         actions={props.actions}
+        refresh={props.refresh}
+        trailing={props.trailing}
         surfaceClassName={surfaceClassName}
       >
         {props.children}
@@ -93,6 +95,8 @@ function SettingsDuoPage(props: {
   readonly onBack: (() => void) | undefined;
   readonly search: AppBarSearch | undefined;
   readonly actions: AppBarProps["actions"];
+  readonly refresh: AppBarProps["refresh"];
+  readonly trailing: AppBarProps["trailing"];
   readonly surfaceClassName: string;
   readonly children: ReactNode;
 }) {
@@ -109,6 +113,12 @@ function SettingsDuoPage(props: {
     }
     setSearchOpen(!searchOpen);
   };
+  const hasRailAction =
+    search !== undefined ||
+    (props.actions?.length ?? 0) > 0 ||
+    props.refresh !== undefined ||
+    props.trailing !== undefined;
+  const railItems = props.onBack !== undefined || hasRailAction;
   return (
     <View collapsable={false} className={`flex-1 ${props.surfaceClassName}`}>
       <View
@@ -150,32 +160,45 @@ function SettingsDuoPage(props: {
           </ScreenScrollViewSurface>
         </ScreenScrollViewBottomInset>
       </View>
-      <DuoEdgeRail testID="settings-duo-rail">
-        {props.onBack ? (
-          <DuoEdgeRailButton label={gt`Back`} icon="chevron.left" onPress={props.onBack} />
-        ) : null}
-        {props.onBack && (search || props.actions?.length) ? <DuoEdgeRailDivider /> : null}
-        {search ? (
-          <DuoEdgeRailButton
-            label={
-              searchOpen
-                ? (search.clearAccessibilityLabel ?? gt`Clear search`)
-                : (search.accessibilityLabel ?? search.placeholder)
-            }
-            icon={searchOpen ? "xmark" : "magnifyingglass"}
-            onPress={toggleSearch}
-          />
-        ) : null}
-        {props.actions?.map((action) => (
-          <DuoEdgeRailButton
-            key={action.accessibilityLabel}
-            label={action.accessibilityLabel}
-            icon={action.icon}
-            disabled={action.disabled || action.loading}
-            onPress={action.onPress}
-          />
-        ))}
-      </DuoEdgeRail>
+      {railItems ? (
+        <DuoEdgeRail testID="settings-duo-rail">
+          {props.onBack ? (
+            <DuoEdgeRailButton label={gt`Back`} icon="chevron.left" onPress={props.onBack} />
+          ) : null}
+          {props.onBack && hasRailAction ? <DuoEdgeRailDivider /> : null}
+          {search ? (
+            <DuoEdgeRailButton
+              label={
+                searchOpen
+                  ? (search.clearAccessibilityLabel ?? gt`Clear search`)
+                  : (search.accessibilityLabel ?? search.placeholder)
+              }
+              icon={searchOpen ? "xmark" : "magnifyingglass"}
+              onPress={toggleSearch}
+            />
+          ) : null}
+          {props.actions?.map((action) => (
+            <DuoEdgeRailButton
+              key={action.accessibilityLabel}
+              label={action.accessibilityLabel}
+              icon={action.icon}
+              disabled={action.disabled || action.loading}
+              onPress={action.onPress}
+            />
+          ))}
+          {props.refresh ? (
+            <DuoEdgeRailButton
+              label={props.refresh.accessibilityLabel}
+              icon="arrow.clockwise"
+              disabled={props.refresh.disabled}
+              onPress={props.refresh.onPress}
+            />
+          ) : null}
+          {props.trailing !== undefined ? (
+            <View style={{ alignItems: "center", gap: DUO_RAIL_GAP }}>{props.trailing}</View>
+          ) : null}
+        </DuoEdgeRail>
+      ) : null}
     </View>
   );
 }

@@ -40,6 +40,7 @@ import {
   useDuoEdgeRail,
 } from "../../components/ui/DuoEdgeRail";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
+import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   clearHomeTerminalHost,
@@ -196,6 +197,7 @@ export function HomeTerminalRouteScreen({
   // Back button. While the held-owner refusal is shown, popping would
   // unmount the owning route and retire the live reservation. Intercept the
   // removal and run the same restoration instead; a normal viewer pops.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native beforeRemove interception in step with the live route while the refusal is shown
   useEffect(() => {
     if (!refused || !holdsLive) return;
     const unsubscribe = navigation.addListener("beforeRemove", (e) => {
@@ -256,8 +258,8 @@ function TerminalBarButton(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       style={({ pressed }) => ({
-        width: 48,
-        height: 48,
+        width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+        height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
         alignItems: "center",
         justifyContent: "center",
         opacity: props.disabled ? 0.36 : pressed ? 0.58 : 1,
@@ -286,7 +288,12 @@ function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminal
         >
           <View
             pointerEvents="none"
-            style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center" }}
+            style={{
+              width: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+              height: DUO_RAIL_TERMINAL_BUTTON_SIZE,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
           >
             <SymbolView name="terminal" size={24} tintColorClassName="accent-foreground" />
           </View>

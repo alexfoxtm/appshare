@@ -1,12 +1,19 @@
 /**
  * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands
- * first, the mirror picture strictly inside what remains. Galaxy (Android)
- * and iPad get the top bar plus corner buttons; the iPhone Duo gets the right
- * rail in every posture, with every control in it, and the picture takes all
- * the rest of the screen. No device names are read.
+ * first, the picture strictly inside what remains. Galaxy and iPad get the top
+ * bar plus corner buttons; the iPhone Duo gets the right rail in every posture.
  */
 
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
+import {
+  DUO_RAIL_BUTTON_SIZE,
+  DUO_RAIL_COLUMN_WIDTH,
+  DUO_RAIL_DIVIDER_HEIGHT,
+  DUO_RAIL_GAP,
+  duoRailColumnX,
+  duoRailItemsBottom,
+  duoRailItemsTop,
+} from "../../lib/duoRail.ts";
 
 /** The three chrome classes the spec resolves from platform + hinge. */
 export type MirrorChromeDevice = "galaxy" | "ipad" | "duo";
@@ -77,12 +84,7 @@ export type MirrorChrome = {
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
-/** A rail button's square target and the column's gap between items. */
-const DUO_RAIL_BUTTON = 44;
-const DUO_RAIL_GAP = 4;
 const BANNER_GAP = 8;
-const DUO_STATUS_PILL_ROW = 32;
-const DUO_RAIL_WIDTH = 56;
 
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -99,11 +101,10 @@ export function mirrorChromeDevice(input: {
 }
 
 /**
- * The reserved bands and the picture slot: top bar, banner under it, bottom
- * reservation (IME accessory row, keys strip or corner band), tabletop hinge,
- * then what is left. The Duo reserves only the right rail and the key strip:
- * the picture fills everything else, across the crease, so the Mac screen
- * runs full height and full width up to the rail.
+ * The reserved bands and the picture slot: top bar, banner, bottom
+ * reservation (IME row, keys strip or corner band), tabletop hinge, then the
+ * rest. The Duo reserves only the right rail and the key strip, so the picture
+ * fills everything else across the crease.
  */
 export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const { window: size, safeArea: safe, hinge } = input;
@@ -119,10 +120,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // The rail is a flush edge panel: no inset from the right edge, no
     // floating pill. Its buttons sit in the 56 pt column left of the right
     // safe inset; the panel itself runs under that inset to the edge.
-    const railX = Math.max(safe.left, w - safe.right - DUO_RAIL_WIDTH);
+    const railX = Math.max(safe.left, duoRailColumnX(w, safe.right));
     const railBottom = keyboard > 0 ? Math.max(0, h - keyboard) : h;
-    const itemsTop = safe.top + DUO_STATUS_PILL_ROW + 8;
-    const itemsBottom = keyboard > 0 ? railBottom - 8 : h - Math.max(safe.bottom, 8);
+    const itemsTop = duoRailItemsTop(safe.top);
+    const itemsBottom = duoRailItemsBottom(h, safe.bottom, keyboard);
     // Everything left of the rail is the picture's: no top bar, no corner
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
@@ -178,7 +179,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       duoRailItems: {
         x: railX,
         y: itemsTop,
-        width: DUO_RAIL_WIDTH,
+        width: DUO_RAIL_COLUMN_WIDTH,
         height: Math.max(0, itemsBottom - itemsTop),
       },
       content: {
@@ -340,27 +341,29 @@ export function duoRailSlots(
   options: { readonly inputMode: boolean; readonly help: boolean; readonly keyboard: boolean },
   scroll = 0,
 ): MirrorDuoRailSlots {
-  const step = DUO_RAIL_BUTTON + DUO_RAIL_GAP;
+  const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
   const keyboard = options.keyboard
     ? {
-        x: items.x + (items.width - DUO_RAIL_BUTTON) / 2,
-        y: items.y + items.height - DUO_RAIL_BUTTON,
-        width: DUO_RAIL_BUTTON,
-        height: DUO_RAIL_BUTTON,
+        x: items.x + (items.width - DUO_RAIL_BUTTON_SIZE) / 2,
+        y: items.y + items.height - DUO_RAIL_BUTTON_SIZE,
+        width: DUO_RAIL_BUTTON_SIZE,
+        height: DUO_RAIL_BUTTON_SIZE,
       }
     : null;
   // The upper column ends above the pinned group's gap and divider.
   const upperBottom =
-    keyboard !== null ? keyboard.y - DUO_RAIL_GAP - 1 - DUO_RAIL_GAP : items.y + items.height;
+    keyboard !== null
+      ? keyboard.y - DUO_RAIL_GAP - DUO_RAIL_DIVIDER_HEIGHT - DUO_RAIL_GAP
+      : items.y + items.height;
   const offset = Math.max(0, Number.isFinite(scroll) ? scroll : 0);
   const slot = (y: number): MirrorRect => ({
-    x: items.x + (items.width - DUO_RAIL_BUTTON) / 2,
-    y: Math.max(items.y, Math.min(y - offset, upperBottom - DUO_RAIL_BUTTON)),
-    width: DUO_RAIL_BUTTON,
-    height: DUO_RAIL_BUTTON,
+    x: items.x + (items.width - DUO_RAIL_BUTTON_SIZE) / 2,
+    y: Math.max(items.y, Math.min(y - offset, upperBottom - DUO_RAIL_BUTTON_SIZE)),
+    width: DUO_RAIL_BUTTON_SIZE,
+    height: DUO_RAIL_BUTTON_SIZE,
   });
   // Disconnect, then the 1 pt divider with a gap on each side.
-  let y = items.y + step + 1 + DUO_RAIL_GAP;
+  let y = items.y + step + DUO_RAIL_DIVIDER_HEIGHT + DUO_RAIL_GAP;
   const display = slot(y);
   y += step;
   const inputMode = options.inputMode ? slot(y) : null;
@@ -378,6 +381,8 @@ export function duoRailStackHeight(options: {
   readonly keyboard: boolean;
 }): number {
   const buttons = 3 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
-  const top = buttons * DUO_RAIL_BUTTON + buttons * DUO_RAIL_GAP + 1;
-  return options.keyboard ? top + DUO_RAIL_GAP + 1 + DUO_RAIL_GAP + DUO_RAIL_BUTTON : top;
+  const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP + DUO_RAIL_DIVIDER_HEIGHT;
+  return options.keyboard
+    ? top + DUO_RAIL_GAP + DUO_RAIL_DIVIDER_HEIGHT + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE
+    : top;
 }

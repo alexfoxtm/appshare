@@ -44,15 +44,25 @@ vi.mock("react-native", () => ({
     children,
     accessibilityLabel,
     onPress,
+    style,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
     onPress?: () => void;
-  }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
-      {children}
-    </button>
-  ),
+    style?: object | ((state: { pressed: boolean }) => object);
+  }) => {
+    const resolved = typeof style === "function" ? style({ pressed: false }) : style;
+    return (
+      <button
+        aria-label={accessibilityLabel}
+        data-width={(resolved as { width?: number })?.width}
+        data-height={(resolved as { height?: number })?.height}
+        onClick={onPress}
+      >
+        {children}
+      </button>
+    );
+  },
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: 0 }),
@@ -101,8 +111,18 @@ vi.mock("../../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
 }));
 vi.mock("../../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={testID}>{children}</div>
+  GlassSurface: ({
+    children,
+    testID,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    style?: object;
+  }) => (
+    <div data-testid={testID} style={style}>
+      {children}
+    </div>
   ),
 }));
 
@@ -195,6 +215,53 @@ test("a searchable page puts Search on the rail and opens the field under the he
     await act(async () => ui.button("Clear package search")!.click());
     expect(onChangeText).toHaveBeenLastCalledWith("");
     expect(ui.container.querySelector("input")).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("the Duo rail is one flush 56 pt column with the spec's rects, actions in order", async () => {
+  if (isAndroid) return;
+  const onRefresh = vi.fn();
+  const ui = await render(
+    <SettingsScreen
+      title="Appearance"
+      search={{ value: "", onChangeText: () => {}, placeholder: "Search" }}
+      actions={[{ accessibilityLabel: "Save", icon: "checkmark", onPress: () => {} }]}
+      refresh={{ accessibilityLabel: "Refresh", onPress: onRefresh }}
+      trailing={<button aria-label="Trailing" />}
+    >
+      <p>Body</p>
+    </SettingsScreen>,
+  );
+  try {
+    const rail = ui.rail()!;
+    expect(rail.style.position).toBe("absolute");
+    expect(rail.style.top).toBe("0px");
+    expect(rail.style.right).toBe("0px");
+    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.width).toBe("56px");
+    expect(rail.style.borderRadius).toBe("0px");
+    expect(rail.style.paddingTop).toBe("72px");
+    expect(rail.style.paddingBottom).toBe("20px");
+    expect(rail.style.paddingRight).toBe("0px");
+    const buttons = [...rail.querySelectorAll("button")];
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Back",
+      "Search",
+      "Save",
+      "Refresh",
+      "Trailing",
+    ]);
+    for (const button of buttons.slice(0, 4)) {
+      expect([button.dataset.width, button.dataset.height]).toEqual(["44", "44"]);
+    }
+    const divider = [...rail.querySelectorAll<HTMLElement>("div")].find(
+      (element) => element.style.height === "1px",
+    )!;
+    expect(divider.style.width).toBe("24px");
+    act(() => ui.button("Refresh")!.click());
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   } finally {
     await ui.dispose();
   }

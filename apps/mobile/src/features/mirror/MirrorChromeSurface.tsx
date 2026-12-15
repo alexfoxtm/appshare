@@ -11,6 +11,7 @@ import { Platform, Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { DUO_RAIL_DIVIDER_HEIGHT, DUO_RAIL_DIVIDER_WIDTH, DUO_RAIL_GAP } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
@@ -297,7 +298,8 @@ export function MirrorDuoRail(
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      className="h-px w-6 self-center bg-border"
+      className="self-center bg-border"
+      style={{ width: DUO_RAIL_DIVIDER_WIDTH, height: DUO_RAIL_DIVIDER_HEIGHT }}
     />
   );
   const padTop = Math.max(0, props.items.y - props.rect.y);
@@ -333,7 +335,7 @@ export function MirrorDuoRail(
           bounces={false}
           showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}
-          contentContainerStyle={{ alignItems: "center", gap: 4 }}
+          contentContainerStyle={{ alignItems: "center", gap: DUO_RAIL_GAP }}
           scrollEventThrottle={16}
           onScroll={
             onScrollOffset
@@ -376,7 +378,10 @@ export function MirrorDuoRail(
           />
         </ScrollView>
         {props.keyboard !== null ? (
-          <View testID="mirror-rail-bottom" className="items-center gap-1 pt-1">
+          <View
+            testID="mirror-rail-bottom"
+            style={{ alignItems: "center", gap: DUO_RAIL_GAP, paddingTop: DUO_RAIL_GAP }}
+          >
             {divider}
             <RoundButton
               label={
