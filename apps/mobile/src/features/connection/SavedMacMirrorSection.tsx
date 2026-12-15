@@ -32,20 +32,18 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { Menu } from "../../components/ui/Menu";
 import {
   home,
+  PairingAnchor,
   readLocalNetworkAccess,
   type Row,
   type Snapshot,
 } from "../../connection/homePairing";
+import { isAppSharePairingAvailable } from "../../connection/pairing-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
 import { SetupChecklistSection } from "./SetupChecklistSection";
-import {
-  beginView,
-  deviceFavoriteKey,
-  filterSavedMacRows,
-  type SavedMacsLayout,
-  type SavedMacsTab,
-} from "./savedMacs";
+import { beginView, deviceFavoriteKey, filterSavedMacRows } from "./savedMacs";
+import type { SavedMacsLayout, SavedMacsTab } from "./savedMacs";
+import { deriveSetupChecklist } from "./setupChecklist";
 import { readSavedMacs } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
 import {
@@ -796,6 +794,21 @@ export function SavedMacMirrorSection({
   }, [active]);
 
   const rows = snapshot?.status === "ready" ? snapshot.rows : [];
+  // Pairing is available through either route: local Wi-Fi or the AppShare
+  // Network scanner. The empty state otherwise leads with one instruction
+  // and Add Mac; the checklist is recovery and shows only when a step
+  // actually needs action.
+  const pairingAvailable =
+    home.isHomePairingAvailable() ||
+    (Platform.OS === "ios" && PairingAnchor !== null && isAppSharePairingAvailable());
+  const showRecoveryChecklist = deriveSetupChecklist({
+    discovery: null,
+    localAccess: readLocalNetworkAccess(),
+    pairingAvailable,
+    savedState: snapshot?.status ?? "unreadable",
+    savedMacCount: 0,
+    hasNetworkMac: false,
+  }).steps.some((step) => step.state === "blocked");
   const filteredRows = filterSavedMacRows(rows, { query, tab, favorites });
   const visibleSignature = collapsed ? "" : filteredRows.map(rowKey).join("|");
 
@@ -977,15 +990,16 @@ export function SavedMacMirrorSection({
               {gt`Saved Macs`}
             </Text>
           </View>
-          {/* Setup guidance only: this screen does not browse Bonjour itself,
-            since starting discovery here could prompt for Local Network
-            access. Discovery-dependent steps stay pending until pairing
-            observes them; the saved-Mac steps below are already known. */}
-          {tab === "devices" && !query.trim() ? (
+          {/* Recovery only: the empty state otherwise leads with one
+            instruction and Add Mac (the parent's emptyAction). Starting
+            discovery here could prompt for Local Network access, so
+            discovery-dependent steps stay pending until pairing observes
+            them; only a blocked step earns this checklist. */}
+          {tab === "devices" && !query.trim() && showRecoveryChecklist ? (
             <SetupChecklistSection
               discovery={null}
               localAccess={readLocalNetworkAccess()}
-              pairingAvailable={home.isHomePairingAvailable()}
+              pairingAvailable={pairingAvailable}
               savedState={snapshot.status}
               savedMacCount={rows.length}
               hasNetworkMac={rows.some((row) => row.source === "network")}
@@ -1050,16 +1064,7 @@ export function SavedMacMirrorSection({
           actionLabel={gt`Retry`}
           onAction={refresh}
         />
-      ) : (
-        <View
-          style={{ borderRadius: 14, borderWidth: 1, paddingHorizontal: 16, paddingVertical: 14 }}
-          className="border-border-subtle bg-grouped-card"
-        >
-          <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-            {gt`No Macs saved on this device.`}
-          </Text>
-        </View>
-      )}
+      ) : null}
       {tab === "devices" &&
       emptyAction &&
       !collapsed &&

@@ -31,6 +31,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native", () => ({
   View: () => null,
   ActivityIndicator: () => null,
+  Platform: { OS: "ios" },
   AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   AccessibilityInfo: {
     addEventListener: () => ({ remove: () => {} }),
