@@ -95,7 +95,7 @@ internal class MirrorPictureBinding(
       }
     },
     sendKeyframeRequest = { grant ->
-      presentation?.let { session.requestPictureKeyframe(grant, it) }
+      presentation?.let { session.requestPictureKeyframe(grant, it, MirrorKeyframeReason.RECOVERY) }
     },
     onTerminalError = { grant ->
       presentation?.let { session.failPicture(grant, it) }
