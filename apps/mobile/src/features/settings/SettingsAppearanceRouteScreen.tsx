@@ -1,15 +1,18 @@
 import { useGT } from "gt-react-native";
 import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
-import { Platform } from "react-native";
+import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 import { useCSSVariable } from "uniwind";
 
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
 import { MirrorAppearanceSection } from "./appearance/sections/MirrorAppearanceSection";
 import { TerminalAppearanceSection } from "./appearance/sections/TerminalAppearanceSection";
@@ -18,6 +21,27 @@ import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSec
 
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
+  const {
+    isReady,
+    preferencesLoadState,
+    retryPreferencesLoad,
+    preferencesSaveState,
+    retryPreferencesSave,
+  } = useAppearancePreferences();
+  const failure =
+    preferencesSaveState.status === "failed"
+      ? {
+          message: gt`Couldn't save settings.`,
+          label: gt`Try again`,
+          retry: preferencesSaveState.canRetry ? retryPreferencesSave : null,
+        }
+      : !isReady && preferencesLoadState.status === "failed"
+        ? {
+            message: gt`Couldn't load settings.`,
+            label: gt`Reload settings`,
+            retry: preferencesLoadState.canRetry ? retryPreferencesLoad : null,
+          }
+        : null;
   const insets = useSafeAreaInsets();
   const navigationClearance = useNavigationContentClearance();
   const [rowHover, groupedCard] = useCSSVariable(["--color-row-hover", "--color-grouped-card"]);
@@ -29,6 +53,7 @@ export function SettingsAppearanceRouteScreen() {
       <AppearanceScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
+        stickyHeaderIndices={failure ? [0] : undefined}
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{
@@ -38,6 +63,32 @@ export function SettingsAppearanceRouteScreen() {
             navigationClearance > 0 ? navigationClearance + 18 : Math.max(insets.bottom, 18) + 18,
         }}
       >
+        {failure ? (
+          <SettingsSection>
+            <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <AppText
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                textRole="body"
+                className="shrink text-danger-foreground"
+              >
+                {failure.message}
+              </AppText>
+              {failure.retry ? (
+                <Button
+                  label={failure.label}
+                  icon="arrow.clockwise"
+                  tone="secondary"
+                  onPress={failure.retry}
+                />
+              ) : null}
+            </View>
+          </SettingsSection>
+        ) : !isReady ? (
+          <SettingsSection>
+            <ListRowLayout label={gt`Loading settings…`} labelAccessibilityLiveRegion="polite" />
+          </SettingsSection>
+        ) : null}
         <ThemeAppearanceSection />
         {Platform.OS === "android" ? <AndroidNavigationAppearanceSection /> : null}
         <TextAppearanceSection />

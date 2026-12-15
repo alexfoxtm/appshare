@@ -29,7 +29,16 @@ import {
 } from "../../../lib/fontFamilies";
 import { normalizeMirrorFrameRate, type MirrorFrameRate } from "../../../lib/mirrorFrameRate";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
+import {
+  mobilePreferencesAtom,
+  mobilePreferencesLoadStateAtom,
+  mobilePreferencesSaveStateAtom,
+  retryMobilePreferences,
+  retryMobilePreferencesLoad,
+  saveMobilePreferences,
+  type MobilePreferencesLoadState,
+  type MobilePreferencesSaveState,
+} from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import {
@@ -74,6 +83,12 @@ interface AppearancePreferencesContextValue {
   >;
   readonly systemColorPalettes: ReturnType<typeof readSystemColorPalettes>;
   readonly isReady: boolean;
+  /** The initial preference read's outcome, so a failed read can be offered again. */
+  readonly preferencesLoadState: MobilePreferencesLoadState;
+  readonly retryPreferencesLoad: () => void;
+  /** The last preference write's outcome, so a failed save can be offered again. */
+  readonly preferencesSaveState: MobilePreferencesSaveState;
+  readonly retryPreferencesSave: () => void;
   readonly setThemeIdForAppearance: (
     appearance: MobileThemeAppearance,
     value: MobileThemeId,
@@ -211,7 +226,11 @@ export function installAppearanceRuntime(): () => void {
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesLoadState = useAtomValue(mobilePreferencesLoadStateAtom);
+  const preferencesSaveState = useAtomValue(mobilePreferencesSaveStateAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
+  const retryPreferences = useAtomCommand(retryMobilePreferences);
+  const retryPreferencesLoadCommand = useAtomCommand(retryMobilePreferencesLoad);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
@@ -255,6 +274,14 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
 
   const updateThemePreferences = (patch: Partial<Preferences>) => {
     void savePreferences(patch);
+  };
+
+  const retryPreferencesSave = () => {
+    void retryPreferences(undefined);
+  };
+
+  const retryPreferencesLoad = () => {
+    void retryPreferencesLoadCommand(undefined);
   };
 
   const setThemeIdForAppearance = (appearance: MobileThemeAppearance, value: MobileThemeId) => {
@@ -352,6 +379,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
+      preferencesLoadState,
+      retryPreferencesLoad,
+      preferencesSaveState,
+      retryPreferencesSave,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,
@@ -383,6 +414,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
+      preferencesLoadState,
+      retryPreferencesLoad,
+      preferencesSaveState,
+      retryPreferencesSave,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,
