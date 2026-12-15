@@ -470,6 +470,7 @@ type TerminalActions = {
   close(): void;
   sendKey(key: TerminalKey): void;
   status(status: TerminalStatus): void;
+  reconcileFocus(): void;
 };
 
 function HomeTerminalSession({
@@ -751,7 +752,7 @@ function HomeTerminalSession({
             reconcileFocus();
           })
         : undefined;
-    actions.current = { selection, close, status, sendKey };
+    actions.current = { selection, close, status, sendKey, reconcileFocus };
 
     // Claim synchronously once per instance. Deferring only the reservation lets
     // StrictMode discard its probe without ever creating a native attachment.
@@ -837,6 +838,16 @@ function HomeTerminalSession({
     if (!viewer) return;
     measureArea();
   }, [measureArea, viewer]);
+
+  // A covering route keeps the session but drops focus reconciliation, and
+  // returning is not an AppState event: a minimum generation raised while
+  // hidden would otherwise cover input forever. Retry the exact native read.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retries native focus reconciliation when this route is the viewer again
+  useEffect(() => {
+    if (!isFocused || !viewerActive) return;
+    const current = actions.current;
+    if (current && current.selection === selection) current.reconcileFocus();
+  }, [isFocused, selection, viewerActive]);
 
   // The one native view is rendered by HomeTerminalHost below the navigator.
   // The machine stays here: this only mirrors its admitted selection, viewer
