@@ -274,6 +274,42 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
   }
 });
 
+it("admits the Quality page only for supported Mac settings, never as a bare heading", async () => {
+  const ui = setup();
+  try {
+    // No Mac settings at all: no Quality entry, while the local frame rate stays.
+    await ui.render({ quality: null });
+    expect(ui.row("Quality")).toBeNull();
+    expect(ui.choice("Frame rate")!.picked).toEqual(["60 fps"]);
+
+    // Settings from a Mac that does not support quality: same, no entry.
+    const settings: HostSettings = { supported: false };
+    const unsupported = {
+      settings,
+      busy: false,
+      disabled: false,
+      note: null,
+      onChange: () => {},
+    };
+    await ui.render({ quality: unsupported });
+    expect(ui.row("Quality")).toBeNull();
+    expect(ui.choice("Frame rate")).not.toBeNull();
+
+    // Supported: the row exists and its page carries the Resolution rows.
+    await ui.render();
+    await act(async () => ui.row("Quality")!.click());
+    expect(ui.container.textContent).toContain("Resolution");
+    expect(ui.container.querySelector('button[aria-label="Balanced, 15 Mbps"]')).not.toBeNull();
+
+    // Support gone while the page is open: its rows go too, nothing empty.
+    await ui.render({ quality: unsupported });
+    expect(ui.container.textContent).not.toContain("Resolution");
+    expect(ui.container.querySelector('button[aria-label="Balanced, 15 Mbps"]')).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("marks direct toggles and submenu picks with the native checkmark state", async () => {
   const ui = setup();
   try {

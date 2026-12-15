@@ -83,8 +83,11 @@ export function MirrorOverflowMenu(props: {
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
   const qualitySettings = props.quality?.settings ?? null;
+  // A row exists only when its submenu has something to show: the section
+  // draws nothing for a Mac that does not support quality, so the page would
+  // be just its heading.
+  const qualitySection = qualitySettings?.supported === true;
   const qualityValue = qualitySettings !== null ? qualitySummary(qualitySettings)?.current : null;
-  const showQuality = qualitySettings !== null;
 
   return (
     <MirrorMenuPanel
@@ -104,7 +107,7 @@ export function MirrorOverflowMenu(props: {
               props.display.onOpen();
             }}
           />
-          {showQuality ? (
+          {qualitySection ? (
             <MirrorMenuRow
               icon="slider.horizontal.3"
               title={gt`Quality`}
@@ -188,17 +191,17 @@ export function MirrorOverflowMenu(props: {
 
       {page === "quality" ? (
         <View className="px-1 py-2">
-          {props.quality?.settings ? (
+          {qualitySection && qualitySettings ? (
             <View className="gap-1">
               <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                 {gt`Resolution`}
               </AppText>
               <MirrorQualitySection
-                settings={props.quality.settings}
-                busy={props.quality.busy}
-                disabled={props.quality.disabled}
-                note={props.quality.note}
-                onChange={props.quality.onChange}
+                settings={qualitySettings}
+                busy={props.quality?.busy ?? false}
+                disabled={props.quality?.disabled ?? false}
+                note={props.quality?.note ?? null}
+                onChange={(bitrate) => props.quality?.onChange(bitrate)}
               />
             </View>
           ) : null}
