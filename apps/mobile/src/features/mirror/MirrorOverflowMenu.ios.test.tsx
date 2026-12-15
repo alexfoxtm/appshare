@@ -180,28 +180,62 @@ function setup() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  // The stage owns the open page: the harness echoes onPage back as a prop.
+  // The stage owns the open menu and its page, so the harness does too: the
+  // callbacks below update real state and every interaction re-renders from
+  // it, exactly as MirrorStage does. A dismissal must take the panel away,
+  // not just fire a mock.
+  let open = true;
   let page: MenuProps["page"] = "root";
   let last: Partial<MenuProps> = {};
   const render = async (props: Partial<MenuProps> = {}) => {
     last = props;
     await act(async () =>
       root.render(
-        <MirrorOverflowMenu
-          {...baseProps({
-            page,
-            onPage: (next) => {
-              page = next;
-            },
-            ...props,
-          })}
-        />,
+        open ? (
+          <MirrorOverflowMenu
+            {...baseProps({
+              page,
+              ...props,
+              onPage: (next) => {
+                page = next;
+              },
+              onClose: () => {
+                open = false;
+              },
+              onEscape: () => {
+                if (page !== "root") page = "root";
+                else open = false;
+              },
+            })}
+          />
+        ) : null,
       ),
     );
   };
   return {
     container,
     render,
+    open: () => open,
+    /** Reopens the menu on the root page, as a fresh press on the trigger would. */
+    async reopen() {
+      open = true;
+      page = "root";
+      await render(last);
+    },
+    /** The VoiceOver escape gesture on the panel; the stage decides its effect. */
+    async escape() {
+      const menu = this.menu()!;
+      await act(async () => {
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await render(last);
+    },
+    /** The header's labeled Close, for readers who cannot perform the gesture. */
+    async close() {
+      const close = this.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+      await act(async () => close.click());
+      await render(last);
+    },
     menu: () => container.querySelector('[role="menu"]') as HTMLElement | null,
     rows: () => [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
     row: (label: string) =>
@@ -368,19 +402,19 @@ it("marks direct toggles with the native checkmark state", async () => {
 it("keeps Scaling on the root after a pick and ignores the selected segment", async () => {
   const ui = setup();
   const onSelect = vi.fn();
-  const onClose = vi.fn();
   try {
     const scaling = { ...baseProps().scaling, onSelect };
-    await ui.render({ onClose, scaling });
+    await ui.render({ scaling });
     await ui.press("Fill screen");
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("fill");
-    await ui.render({ onClose, scaling: { ...scaling, mode: "fill" } });
+    await ui.render({ scaling: { ...scaling, mode: "fill" } });
     expect(ui.choice("Scaling")!.picked).toEqual(["Fill screen"]);
     await ui.press("Fill screen");
     expect(onSelect).toHaveBeenCalledOnce();
     await ui.press("Fit screen");
     expect(onSelect).toHaveBeenLastCalledWith("fit");
-    expect(onClose).not.toHaveBeenCalled();
+    // A pick is not a dismissal: the menu stays open on its root page.
+    expect(ui.open()).toBe(true);
   } finally {
     await ui.dispose();
   }
@@ -407,22 +441,25 @@ it("presents the menu as an anchored panel, never a centered modal", async () =>
 
 it("dismisses the root menu with the escape gesture or the labeled Close", async () => {
   const ui = setup();
-  const onClose = vi.fn();
-  const onEscape = vi.fn();
   try {
-    await ui.render({ onClose, onEscape });
-    const menu = ui.menu()!;
+    await ui.render();
     // A modal panel must answer VoiceOver's escape gesture…
-    expect(menu.getAttribute("aria-modal")).toBe("true");
-    await act(async () => {
-      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onEscape).toHaveBeenCalledOnce();
+    expect(ui.menu()!.getAttribute("aria-modal")).toBe("true");
+    await ui.press("Spaces");
+    expect(ui.row("Spaces")).toBeNull();
+    await ui.escape();
+    // …popping the open submenu before it closes anything…
+    expect(ui.open()).toBe(true);
+    expect(ui.row("Spaces")).not.toBeNull();
+    await ui.escape();
+    // …and dismissing the panel at the root.
+    expect(ui.open()).toBe(false);
+    expect(ui.menu()).toBeNull();
     // …and keep a labeled close button for readers who cannot perform it.
-    const close = ui.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
-    expect(close).not.toBeNull();
-    await act(async () => close!.click());
-    expect(onClose).toHaveBeenCalledOnce();
+    await ui.reopen();
+    await ui.close();
+    expect(ui.open()).toBe(false);
+    expect(ui.menu()).toBeNull();
   } finally {
     await ui.dispose();
   }
