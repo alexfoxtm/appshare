@@ -2889,6 +2889,7 @@ class MirrorSession internal constructor(
           } else if (pendingRegrant?.id == id) {
             settleRegrantLocked(error("cancelled"))
           } else if (queuedSelection?.id == id) {
+            if (reservedGeneration == queuedSelection?.request?.generation) reservedGeneration = null
             queuedSelection = null
             deferred.completeExceptionally(error("cancelled"))
           }

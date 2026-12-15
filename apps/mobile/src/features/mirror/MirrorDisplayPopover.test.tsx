@@ -1320,6 +1320,7 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   await act(async () => frame.resolve());
   expect(ui.button("Open display options")?.getAttribute("aria-valuetext")).toBe("1. Desk");
   expect(picture()).toBe("Mac screen, 1. Desk");
+  await ui.press("Open display options");
   expect(ui.button("Renamed, selected")?.getAttribute("aria-selected")).toBe("true");
   expect(ui.container.textContent).not.toContain("Switching to");
 });
@@ -1537,6 +1538,70 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   ]);
 });
 
+it("withdraws the active grant before switching displays after a stream resize", async () => {
+  const window = { width: 951, height: 669 };
+  const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+  await using ui = await openPopover({
+    window,
+    insets,
+    isPad: false,
+    openDisplay: false,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "compact",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [],
+    },
+  });
+  const screen = {
+    ...activeControl.screen,
+    currentDisplayId: "a",
+    displays: [
+      { id: "a", name: "Studio" },
+      { id: "match", name: "Match this device" },
+    ],
+  };
+  await act(async () => ui.emit(screens));
+  await ui.press("Open display options");
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  native.shareRoute.mockClear();
+  await act(async () => ui.share({ ...sharing, picture: { width: 1280, height: 720 } }));
+  await act(async () => ui.emit({ ...activeControl, screen }));
+  await act(async () => ui.share({ ...sharing, picture: { width: 5120, height: 2880 } }));
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+  const controls = chromeRect(ui.controls()!);
+  const withdrawal = Promise.withResolvers<void>();
+  native.stopRouteControl.mockReturnValueOnce(withdrawal.promise);
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  expect(native.stopRouteControl).toHaveBeenCalledExactlyOnceWith(
+    "fixture-owner",
+    "fixture-focus",
+    screen.controlRevision,
+  );
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  await act(async () => {
+    ui.emit({
+      ...activeControl,
+      screen: {
+        ...screen,
+        controlState: "available",
+        controlRevision: "22222222-2222-4222-8222-222222222222",
+      },
+    });
+    withdrawal.resolve();
+  });
+  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+    target: "screen",
+    displayId: "match",
+  });
+  expect(ui.card()).toBeNull();
+  expect(chromeRect(ui.controls()!)).toEqual(controls);
+});
+
 it("keeps the prior picture on rejection and admits a fresh selection", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));
@@ -1544,10 +1609,12 @@ it("keeps the prior picture on rejection and admits a fresh selection", async ()
   await act(async () => ui.share(sharing));
   native.shareRoute.mockRejectedValueOnce({ code: "notOffered", message: "raw" });
   await ui.press("2. Desk");
-  expect(ui.container.textContent).toContain("The Mac is not offering a mirror right now.");
+  expect(ui.card()!.textContent).toContain("The Mac is not offering a mirror right now.");
   expect(ui.container.textContent).not.toContain("raw");
   expect(ui.button("Studio, selected")?.disabled).toBe(false);
   await ui.press("1. Desk");
+  expect(ui.card()).toBeNull();
+  await ui.press("Open display options");
   expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
 });
 

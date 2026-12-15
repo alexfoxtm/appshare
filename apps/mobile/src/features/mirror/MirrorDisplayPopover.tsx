@@ -77,6 +77,7 @@ export function MirrorDisplayPopover(props: {
   readonly rememberedDisplayId?: string;
   readonly currentWindowLabel: string | null;
   readonly unavailableNotice: string | null;
+  readonly displayNotice?: string | null;
   /** While an action is in flight the rows refuse new taps (no stacking). */
   readonly disabled: boolean;
   /**
@@ -370,6 +371,11 @@ export function MirrorDisplayPopover(props: {
           style={{ flexShrink: 1 }}
           contentContainerStyle={{ paddingVertical: 4 }}
         >
+          {screensOnly && props.displayNotice && !props.unavailableNotice ? (
+            <AppText accessibilityRole="alert" className="px-3 py-2 text-sm text-white">
+              {props.displayNotice}
+            </AppText>
+          ) : null}
           {props.unavailableNotice ? (
             <AppText className="px-3 py-2 text-sm text-white/75">{props.unavailableNotice}</AppText>
           ) : screensOnly ? (

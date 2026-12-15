@@ -419,8 +419,10 @@ function shareKeyOf(share: ShareState | null): string {
   if (share === null) return "none";
   if (share.phase === "starting") return `starting:${share.target}`;
   if (share.phase !== "sharing") return share.phase;
+  // A stream resize keeps the same native grant. Switching displays must
+  // still withdraw it before the next share can start.
   return share.target === "screen"
-    ? `screen:${share.displayId ?? ""}:${share.picture.width}x${share.picture.height}`
+    ? `screen:${share.displayId ?? ""}`
     : `window:${share.app}\u0000${share.title}:${share.picture.width}x${share.picture.height}`;
 }
 
@@ -1170,7 +1172,8 @@ export function useMirrorSession(
         const replacedPresentation =
           previousShare?.phase === "sharing" &&
           sharingScreen &&
-          shareKeyOf(previousShare) !== shareKeyOf(share);
+          (shareKeyOf(previousShare) !== shareKeyOf(share) ||
+            !(share.picture.width > 0 && share.picture.height > 0));
         const sharingWindow =
           share.phase === "sharing" && share.target === "window" && macWindowRef.current !== null;
         if (sharingScreen || sharingWindow) {

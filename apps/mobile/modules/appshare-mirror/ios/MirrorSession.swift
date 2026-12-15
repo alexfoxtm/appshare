@@ -1224,7 +1224,6 @@ final class MirrorSession {
       {
         guard pendingShare == nil, pendingRegrant == nil else { throw MirrorModuleError.notOffered }
         let payload = try JSONEncoder().encode(request)
-        reservedGeneration = request.generation
         beginRegrant(id, request: request, picture: picture, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       } else {
@@ -1237,7 +1236,6 @@ final class MirrorSession {
           }
         }
         let payload = try JSONEncoder().encode(request)
-        reservedGeneration = request.generation
         beginShare(id, request: request, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       }
@@ -1256,8 +1254,6 @@ final class MirrorSession {
       let request = MirrorViewerModeRequest(
         generation: generation, mode: "windows", singleWindow: singleWindowVersion)
       let payload = try JSONEncoder().encode(request)
-      windowFocus = focus
-      reservedGeneration = generation
       beginShare(id, request: request, payload: payload, focus: focus, isAppActive: isAppActive,
         continuation: continuation)
     }
@@ -1402,9 +1398,11 @@ final class MirrorSession {
     }
     settleRegrant(.superseded)
     settleShare(.superseded)
+    reservedGeneration = request.generation
     shareGeneration += 1
     let owner = connectEpoch
     let window = request.singleWindow != nil
+    if window { windowFocus = focus }
     let deadline = window ? offerNow() + .seconds(65) : ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
@@ -1448,6 +1446,7 @@ final class MirrorSession {
       continuation.resume(throwing: MirrorModuleError.notOffered)
       return
     }
+    reservedGeneration = request.generation
     let deadline = ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }

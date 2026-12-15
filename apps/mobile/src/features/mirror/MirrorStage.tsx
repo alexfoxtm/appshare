@@ -592,9 +592,8 @@ export function MirrorStage(props: {
     keyboardReservedHeight === 0 &&
     !keyboardVisible &&
     !keysOpen &&
-    bannerText === null &&
     width - insets.left - insets.right >= toolbarWidth + 24 &&
-    toolbarY - insets.top >= 256 &&
+    toolbarY - reservedChrome.content.y >= 256 &&
     !metrics.reservedRegions.some(
       (region) =>
         region.kind === "occlusion" &&
@@ -1923,6 +1922,7 @@ export function MirrorStage(props: {
               rememberedDisplayId={rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
+              displayNotice={bannerText}
               disabled={
                 session.acting ||
                 session.disconnecting ||
@@ -1938,6 +1938,7 @@ export function MirrorStage(props: {
                   if (held !== null) closePopover(held);
                   return;
                 }
+                setNotice(null);
                 void session.selectDisplay(displayId, label, isOpeningLive).then((result) => {
                   if (!result || !session.isCurrentShareResult(result)) return;
                   // A completion from an older opening must not surface in a
@@ -1950,6 +1951,7 @@ export function MirrorStage(props: {
                   // Mac: preselection only, never an automatic share.
                   if (result.ok && displayId !== undefined) {
                     props.onRememberDisplay?.(props.macId, displayId);
+                    if (held !== null && session.share?.phase === "sharing") closePopover(held);
                   }
                 });
               }}
