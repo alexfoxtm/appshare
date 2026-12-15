@@ -49,7 +49,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
@@ -69,7 +68,6 @@ import {
   MIRROR_DOCKED_TOP_PAD,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
-import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { useMirrorKeyboard } from "./useMirrorKeyboard";
@@ -249,19 +247,6 @@ export function MirrorStage(props: {
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
-  /**
-   * Laid-out capsule height: the popover anchor follows the real capsule,
-   * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
-   */
-  const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  // Measured separately from the row: a column stacks the chips, and sharing
-  // one measurement made the right slot oscillate right -> tuck -> right.
-  const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  /** The compact sheet opened from a handle that has no room for a column. */
-  const [compactOpen, setCompactOpen] = useState(false);
-  /** The compact exit surface opened by a long press on the tucked handle. */
-  const [exitOpen, setExitOpen] = useState(false);
-  const exitActionRef = useRef<ElementRef<typeof Pressable> | null>(null);
   const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
@@ -342,10 +327,8 @@ export function MirrorStage(props: {
         screenReader,
         keyboardHeight,
         splitAtFold,
-        // The deck plans around the capsule's real measured height, so a
-        // wrapped capsule at accessibility sizes keeps its controls and the
-        // panel clear of the hinge and the keyboard.
-        dockedCapsule: { height: capsuleHeight, pad: MIRROR_DOCKED_TOP_PAD },
+        // The deck plans around the capsule's nominal height.
+        dockedCapsule: { height: MIRROR_CAPSULE_HEIGHT, pad: MIRROR_DOCKED_TOP_PAD },
         inputDeck: trackpadDeck,
       }),
     [
@@ -356,7 +339,6 @@ export function MirrorStage(props: {
       screenReader,
       keyboardHeight,
       splitAtFold,
-      capsuleHeight,
       trackpadDeck,
     ],
   );
@@ -454,8 +436,6 @@ export function MirrorStage(props: {
     setOverflowOpen(false);
     setMenuPage("root");
     setHelpOpen(false);
-    setExitOpen(false);
-    setCompactOpen(false);
     retireOpening();
   }, [mountPicture, retireOpening]);
   /* oxlint-enable react/set-state-in-effect */
@@ -661,15 +641,6 @@ export function MirrorStage(props: {
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = popoverOpen || overflowOpen || helpOpen;
   const controlsColumn = railChrome.vertical;
-  const backLabel = gt`Back`;
-  const disconnectLabel = resolve(msg("Disconnect"));
-
-  /**
-   * One gate for the switch's enabled state and every press: a picture that
-   * can act and a linked native view. The switch itself stays drawn while the
-   * capsule slot is free, disabled when this is false.
-   */
-  const zoomDrawable = showPicture && MirrorView !== null && zoom.mounted;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -843,7 +814,7 @@ export function MirrorStage(props: {
   useEffect(() => {
     const env = chromeEnvRef.current;
     dispatchChrome({
-      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow || exitOpen },
+      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow },
       env,
       now: Date.now(),
     });
@@ -857,7 +828,7 @@ export function MirrorStage(props: {
       env,
       now: Date.now(),
     });
-  }, [popoverOpen, waitingForWindow, exitOpen, screenReader, session.disconnecting]);
+  }, [popoverOpen, waitingForWindow, screenReader, session.disconnecting]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
@@ -1057,9 +1028,6 @@ export function MirrorStage(props: {
     props.onClose();
   };
 
-  /** One close path for the surface's Back, its scrim and hardware Back. */
-  const closeExit = useCallback(() => setExitOpen(false), []);
-
   /**
    * The exit's Disconnect keeps the capsule's one confirmation: the token is
    * captured at open and re-checked at confirm, so a replacement fails closed.
@@ -1093,39 +1061,8 @@ export function MirrorStage(props: {
     });
   };
 
-  // A long press removes the focused handle from the tree: move focus to the
-  // surface's first action so assistive users are not dropped on the picture.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focus follows the surface opening, an external accessibility system
-  useEffect(() => {
-    if (!exitOpen) return;
-    const frame = requestAnimationFrame(() => {
-      const tag = findNodeHandle(exitActionRef.current);
-      if (tag != null) AccessibilityInfo.setAccessibilityFocus(tag);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [exitOpen]);
-
-  // Android hardware Back closes the exit surface first; the route itself is
-  // guarded by beforeRemove, exactly as it is behind the Display card.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hardware Back listener dismisses the surface while it owns the screen
-  useEffect(() => {
-    if (!exitOpen || !showChrome) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      closeExit();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [exitOpen, showChrome, closeExit]);
-
   const showSplitToggle =
     Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
-
-  /** Keep the popover anchor on the capsule's real height, not its minimum. */
-  const onCapsuleHeight = (next: number) => {
-    if (!Number.isFinite(next) || next <= 0) return;
-    const set = controlsColumn ? setColumnHeight : setCapsuleHeight;
-    set((current) => (Math.abs(current - next) < 0.5 ? current : next));
-  };
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
     if (deckDocked && layout.deck !== null) {
@@ -1274,61 +1211,6 @@ export function MirrorStage(props: {
     interact();
     void zoom.run(mode);
   };
-
-  /**
-   * One definition for both capsule placements: the Fit/Fill switch folds
-   * into the capsule row, so there is no second zoom surface to place. It is
-   * always in the row while the slot is free, disabled when it cannot act;
-   * the Display card owns the same slot, so it yields while open.
-   */
-  const zoomSwitch = capsuleSlotFree ? (
-    <MirrorZoomSwitch
-      mode={zoom.mode}
-      fitLabel={zoom.fitLabel}
-      fitHint={zoom.fitHint}
-      fillHint={zoom.fillHint}
-      disabled={session.acting || session.disconnecting || !zoomDrawable || !zoom.available}
-      fillDisabled={zoom.mode !== "fill" && (!zoomDrawable || !zoom.fillAvailable)}
-      chrome={{
-        hold: (key, on, owner) =>
-          dispatchChrome({
-            event: { type: "hold", key, on, owner },
-            env: chromeEnvRef.current,
-            now: Date.now(),
-          }),
-      }}
-      onSelect={selectZoomMode}
-    />
-  ) : null;
-
-  /** The surface's two actions, drawn by the hugging row or the scroll strip. */
-  const exitActions = (
-    <>
-      <Pressable
-        ref={exitActionRef}
-        accessibilityRole="button"
-        accessibilityLabel={disconnectLabel}
-        onPress={disconnectFromExit}
-        disabled={session.disconnecting}
-        className={`items-center justify-center rounded-full bg-danger px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
-      >
-        <AppText className="text-sm font-t3-bold text-danger-foreground">{disconnectLabel}</AppText>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={backLabel}
-        onPress={closeExit}
-        className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
-      >
-        <SymbolView
-          name="chevron.left"
-          size={14}
-          tintColorClassName="accent-secondary-foreground"
-        />
-        <AppText className="text-sm font-t3-medium text-secondary-foreground">{backLabel}</AppText>
-      </Pressable>
-    </>
-  );
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
@@ -1736,7 +1618,7 @@ export function MirrorStage(props: {
               paddingTop: insets.top + 12,
               paddingBottom:
                 layout.capsule.mode === "floating"
-                  ? layout.capsule.bottom + capsuleHeight + 12
+                  ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
             }}
           >
@@ -1948,44 +1830,3 @@ function InactiveMirrorPanel(props: {
   );
 }
 
-/**
- * The tucked handle: the capsule handle's look plus the exit long-press, so a
- * collapsed stage can always reach Disconnect. The press is also an
- * accessibility action for assistive users.
- */
-function ExitHandle(props: { readonly onShow: () => void; readonly onExit: () => void }) {
-  const gt = useGT();
-  const label = gt`Show controls`;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityHint={gt`More actions`}
-      accessibilityActions={[{ name: "longpress", label: gt`More actions` }]}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "longpress") props.onExit();
-      }}
-      onPress={props.onShow}
-      onLongPress={props.onExit}
-      delayLongPress={500}
-      className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center"
-    >
-      <GlassSurface
-        glassEffectStyle="regular"
-        style={{ borderRadius: MOBILE_SHAPE.glass }}
-        className="max-w-56 flex-row items-center p-1"
-      >
-        <View className="shrink flex-row items-center gap-2 rounded-full bg-secondary px-3 py-1.5">
-          <View className="h-1 w-5 shrink-0 rounded-full bg-secondary-foreground/80" />
-          <AppText
-            numberOfLines={1}
-            ellipsizeMode="middle"
-            className="shrink text-sm font-t3-medium text-secondary-foreground"
-          >
-            {label}
-          </AppText>
-        </View>
-      </GlassSurface>
-    </Pressable>
-  );
-}
