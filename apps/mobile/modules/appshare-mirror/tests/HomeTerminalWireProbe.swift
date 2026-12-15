@@ -21,9 +21,10 @@ private struct HomeTerminalWireProbe {
     waitingLists()
     delivery()
     resizeOrdering()
+    inputQueue()
     frames()
     filter()
-    print("PASS terminal hello, strict catalog phases, waiting lists, delivery policy, kind 210 bounds, output filter")
+    print("PASS terminal hello, strict catalog phases, waiting lists, delivery policy, pending input queue, kind 210 bounds, output filter")
   }
 
   private static func data(_ text: String) -> Data { Data(text.utf8) }
@@ -153,6 +154,59 @@ private struct HomeTerminalWireProbe {
     // The same pending grid is not queued twice.
     precondition(HomeTerminalResize.decide(committed: a, pending: b, inFlight: nil, update: b) == .unchanged)
     precondition(HomeTerminalResize.decide(committed: a, pending: nil, inFlight: nil, update: b) == .pending(b))
+  }
+
+  private static func inputQueue() {
+    var empty = HomeTerminalPendingInput()
+    precondition(empty.isEmpty && empty.count == 0 && empty.bytes == 0)
+    precondition(empty.popFirst() == nil)
+
+    // Mixed-size FIFO order with exact byte accounting on every pop.
+    var queue = HomeTerminalPendingInput()
+    let first = Data([0x41])
+    let second = Data([0x42, 0x43])
+    let third = Data([0x44, 0x45, 0x46])
+    queue.append(first)
+    queue.append(second)
+    queue.append(third)
+    precondition(queue.count == 3 && queue.bytes == 6)
+    precondition(queue.popFirst() == first && queue.bytes == 5)
+    precondition(queue.popFirst() == second && queue.bytes == 3)
+    precondition(queue.popFirst() == third && queue.bytes == 0)
+    precondition(queue.isEmpty && queue.count == 0)
+    precondition(queue.popFirst() == nil)
+
+    // A stalled-connection shape: thousands of tiny entries force repeated
+    // compaction mid-drain. Order and byte counts must stay exact across it,
+    // and the dead prefix must stay bounded instead of growing with pops.
+    var stall = HomeTerminalPendingInput()
+    let total = 5000
+    for i in 0..<total { stall.append(Data([UInt8(i & 0xFF)])) }
+    precondition(stall.bytes == total && stall.count == total)
+    var expected = 0
+    for _ in 0..<3000 {
+      precondition(stall.popFirst() == Data([UInt8(expected & 0xFF)]))
+      expected += 1
+    }
+    precondition(stall.bytes == total - 3000 && stall.count == total - 3000)
+    precondition(stall.head < 1000, "compaction must bound the dead prefix")
+    for i in 0..<3000 { stall.append(Data([UInt8((total + i) & 0xFF)])) }
+    precondition(stall.count == total && stall.bytes == total)
+    while expected < total + 3000 {
+      precondition(stall.popFirst() == Data([UInt8(expected & 0xFF)]))
+      expected += 1
+    }
+    precondition(stall.isEmpty && stall.bytes == 0 && stall.count == 0)
+    precondition(stall.popFirst() == nil)
+
+    // removeAll resets ordering and accounting exactly.
+    var reset = HomeTerminalPendingInput()
+    reset.append(Data(repeating: 0x61, count: 4096))
+    reset.append(Data([0x62]))
+    precondition(reset.bytes == 4097 && reset.count == 2)
+    reset.removeAll()
+    precondition(reset.isEmpty && reset.bytes == 0 && reset.count == 0 && reset.head == 0)
+    precondition(reset.popFirst() == nil)
   }
 
   private static func frames() {
