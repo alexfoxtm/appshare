@@ -61,6 +61,40 @@ class T3TerminalViewSourceTest {
   }
 
   @Test
+  fun suspendedTerminalStillForwardsRepliesButRefusesKeyboardInput() {
+    val view = viewSource()
+
+    // A renderer reply is protocol traffic: suspension disables the keyboard,
+    // never the reply path. The sink keeps its own session authorization.
+    val response = body(view, "private fun emitResponse(")
+    val nativeReply = response.substringAfter("if (nativeMode)").substringBefore("} else if")
+    assertTrue(nativeReply.contains("nativeSink?.onReply(response)"))
+    assertFalse(
+      "replies must not depend on keyboard enablement",
+      nativeReply.contains("nativeInputEnabled"),
+    )
+    assertTrue(
+      "JS input stays read-only gated",
+      response.substringAfter("} else if").contains("!readOnly"),
+    )
+
+    // Keyboard input is still refused while disabled: toolbar sends and every
+    // callback of the native editor.
+    assertTrue(body(view, "fun nativeSendText(").contains("!nativeInputEnabled"))
+    val nativeMode = body(view, "fun enterNativeMode(")
+    for (callback in listOf(
+      "nativeInputView.onText =",
+      "nativeInputView.onDelete =",
+      "nativeInputView.onForwardDelete =",
+    )) {
+      assertTrue(
+        "$callback must stay gated while suspended",
+        body(nativeMode, callback).contains("nativeInputEnabled"),
+      )
+    }
+  }
+
+  @Test
   fun oneChoreographerFrameDecodesOnceAndTeardownSettlesIt() {
     val view = viewSource()
     val frame = body(view, "private val applySnapshotFrame = Choreographer.FrameCallback ")
