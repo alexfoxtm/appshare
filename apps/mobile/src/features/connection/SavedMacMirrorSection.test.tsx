@@ -9,6 +9,18 @@ import { deviceFavoriteKey } from "./savedMacs";
 import { home } from "../../connection/homePairing";
 import { confirm } from "../../components/ui/Dialog";
 
+/** The Pressable mock keeps each render's exact onPress closure on the node. */
+type CapturedButton = HTMLButtonElement & { readonly press?: () => void };
+
+/** What Pressability passes to onPress: a touch release or a bare activation. */
+type PressEvent = {
+  readonly nativeEvent: {
+    readonly changedTouches?: ReadonlyArray<{ readonly identifier: number }>;
+    readonly identifier?: number;
+    readonly touches?: ReadonlyArray<{ readonly identifier: number }>;
+  };
+};
+
 const harness = vi.hoisted(() => ({
   rows: [] as Array<{
     macId: string;
@@ -26,9 +38,26 @@ const harness = vi.hoisted(() => ({
   /** The first read never answers: the section is in its missing state. */
   holdRead: false,
   dimensions: { width: 375, height: 667, fontScale: 1, scale: 2 },
-  navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
+  rtl: false,
+  translations: [] as number[],
+  focused: true,
+  navigation: { isFocused: () => harness.focused, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
+  mirrorAvailable: true,
   savePreferences: vi.fn(),
+  toggleFavorite: vi.fn(),
+  focus: vi.fn(),
+  symbols: [] as Array<unknown>,
+  onLayout: null as
+    | null
+    | ((event: {
+        readonly nativeEvent: {
+          readonly layout: { readonly width: number; readonly height: number };
+        };
+      }) => void),
+  panHandlers: {} as Record<string, (...args: never[]) => void>,
+  /** A finger is down: the next click is a touch release, not an activation. */
+  touchHeld: false,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -49,25 +78,46 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native", async () => {
   const React = await import("react");
   class Value {
-    setValue() {}
+    setValue(value?: number) {
+      if (typeof value === "number") harness.translations.push(value);
+    }
     stopAnimation() {}
   }
+  let nodeTag = 0;
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     AccessibilityInfo: {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
+      setAccessibilityFocus: harness.focus,
+    },
+    // A row's root View is a distinct native node, so a focus handoff can be
+    // traced to the row it lands on.
+    findNodeHandle: (node?: { readonly tag?: number } | null) =>
+      node == null ? null : (node.tag ?? 42),
+    // Read live so a test can flip direction before the next render.
+    I18nManager: {
+      get isRTL() {
+        return harness.rtl;
+      },
     },
     Animated: {
       Value,
       View: (props: { readonly children?: React.ReactNode }) =>
         React.createElement("div", null, props.children),
-      spring: () => ({ start: () => {} }),
+      spring: (_value: unknown, config: { readonly toValue?: number }) => ({
+        start: () => {
+          // Record the settle target so a test sees the direction the row opens.
+          if (typeof config.toValue === "number") harness.translations.push(config.toValue);
+        },
+      }),
     },
     Pressable: (props: {
       readonly children?: React.ReactNode;
       readonly accessibilityLabel?: string;
-      readonly onPress?: () => void;
+      readonly accessibilityState?: { readonly selected?: boolean };
+      readonly onPressIn?: () => void;
+      readonly onPress?: (event?: PressEvent) => void;
       readonly accessibilityActions?: ReadonlyArray<{ readonly name: string }>;
       readonly onAccessibilityAction?: (event: {
         readonly nativeEvent: { readonly actionName: string };
@@ -80,12 +130,44 @@ vi.mock("react-native", async () => {
             onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
           })
         : null;
+      // Pressability hands onPress the gesture event of a touch release; its
+      // onClick path for keyboard and screen-reader activation carries no
+      // touch. The touch outlives any one node's render, so it lives on the
+      // harness: a release after a rerender is still the same finger.
+      const release = () => {
+        const fromTouch = harness.touchHeld;
+        harness.touchHeld = false;
+        props.onPress?.(
+          fromTouch
+            ? { nativeEvent: { changedTouches: [{ identifier: 1 }], identifier: 1, touches: [] } }
+            : { nativeEvent: {} },
+        );
+      };
       return React.createElement(
         React.Fragment,
         null,
         React.createElement(
           "button",
-          { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+          {
+            "aria-label": props.accessibilityLabel,
+            "aria-pressed": props.accessibilityState?.selected,
+            onClick: release,
+            // The press lifecycle starts before the release, as on device.
+            onMouseDown: () => {
+              harness.touchHeld = true;
+              props.onPressIn?.();
+            },
+            // The finger can lift without a press being delivered (a drag took
+            // the responder); the touch still ends.
+            onMouseUp: () => {
+              harness.touchHeld = false;
+            },
+            // Captures the exact closure of this render, so a test can invoke
+            // an old press after the card under it changed.
+            ref: (node: HTMLButtonElement | null) => {
+              if (node) (node as HTMLButtonElement & { press?: () => void }).press = props.onPress;
+            },
+          },
           props.children,
         ),
         deleteAction,
@@ -93,13 +175,38 @@ vi.mock("react-native", async () => {
     },
     Platform: { OS: "ios" },
     useWindowDimensions: () => harness.dimensions,
-    View: (props: { readonly children?: React.ReactNode }) =>
-      React.createElement("div", null, props.children),
+    View: (props: {
+      readonly children?: React.ReactNode;
+      readonly ref?: unknown;
+      readonly onLayout?: (event: {
+        readonly nativeEvent: {
+          readonly layout: { readonly width: number; readonly height: number };
+        };
+      }) => void;
+    }) => {
+      const node = React.useMemo(() => ({ tag: ++nodeTag }), []);
+      // Refs attach during commit, before the parent's layout effects.
+      React.useLayoutEffect(() => {
+        const target = props.ref as
+          | ((value: { readonly tag: number } | null) => void)
+          | { current: { readonly tag: number } | null }
+          | null
+          | undefined;
+        if (typeof target === "function") target(node);
+        else if (target) target.current = node;
+        return () => {
+          if (typeof target === "function") target(null);
+          else if (target) target.current = null;
+        };
+      }, [node, props.ref]);
+      if (props.onLayout) harness.onLayout = props.onLayout;
+      return React.createElement("div", null, props.children);
+    },
   };
 });
 
 vi.mock("react-native-gesture-handler", () => {
-  const pan: Record<string, () => unknown> = {};
+  const pan: Record<string, (value?: unknown) => unknown> = {};
   for (const method of [
     "enabled",
     "activeOffsetX",
@@ -110,7 +217,10 @@ vi.mock("react-native-gesture-handler", () => {
     "onUpdate",
     "onFinalize",
   ]) {
-    pan[method] = () => pan;
+    pan[method] = (value) => {
+      if (typeof value === "function") harness.panHandlers[method] = value as never;
+      return pan;
+    };
   }
   return {
     Gesture: { Pan: () => pan },
@@ -118,7 +228,12 @@ vi.mock("react-native-gesture-handler", () => {
   };
 });
 
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { readonly name: unknown }) => {
+    harness.symbols.push(props.name);
+    return null;
+  },
+}));
 vi.mock("../../components/ui/AppText", async () => {
   const React = await import("react");
   return {
@@ -127,39 +242,6 @@ vi.mock("../../components/ui/AppText", async () => {
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
-const menuHandlers = vi.hoisted(
-  () => new Map<string, (event: { nativeEvent: { event: string } }) => void>(),
-);
-vi.mock("../../components/ui/Menu", async () => {
-  const React = await import("react");
-  // The native menu, drawn as its trigger plus one button per item. The
-  // latest handler is kept per menu so a test can deliver an item the
-  // native menu still showed after the row under it changed.
-  return {
-    Menu: (props: {
-      readonly accessibilityLabel?: string;
-      readonly actions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
-      readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
-    }) => {
-      menuHandlers.set(props.accessibilityLabel ?? "", props.onPressAction);
-      return React.createElement(
-        "div",
-        { role: "menu", "aria-label": props.accessibilityLabel },
-        props.actions.map((action) =>
-          React.createElement(
-            "button",
-            {
-              key: action.id,
-              "aria-label": "menu: " + action.title,
-              onClick: () => props.onPressAction({ nativeEvent: { event: action.id } }),
-            },
-            action.title,
-          ),
-        ),
-      );
-    },
-  };
-});
 vi.mock("../../components/ui/Button", async () => {
   const React = await import("react");
   return {
@@ -179,7 +261,7 @@ vi.mock("../../connection/pairing-command", () => ({
   isAppSharePairingAvailable: () => harness.scan,
 }));
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
-  isHomeMirrorAvailable: async () => true,
+  isHomeMirrorAvailable: async () => harness.mirrorAvailable,
 }));
 vi.mock("./savedMacsNative", () => ({
   readSavedMacs: async () => {
@@ -254,20 +336,30 @@ async function setup(
     readonly query?: string;
     readonly tab?: "favorites" | "devices" | "windows";
     readonly favorites?: ReadonlySet<string>;
+    readonly refreshVersion?: number;
     readonly onClearQuery?: () => void;
   } = {},
 ) {
+  harness.symbols = [];
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
+  const render = (next: typeof props) =>
+    root.render(
+      <SavedMacMirrorSection
+        emptyAction={EMPTY_ACTION}
+        onToggleFavorite={harness.toggleFavorite}
+        {...next}
+      />,
+    );
   await act(async () => {
-    root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...props} />);
+    render(props);
   });
   return {
     container,
     rerender: (next: typeof props) =>
       act(async () => {
-        root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...next} />);
+        render(next);
       }),
     text: () => container.textContent ?? "",
     button: (label: string) =>
@@ -293,9 +385,19 @@ afterEach(() => {
   harness.dimensions.height = 667;
   harness.dimensions.fontScale = 1;
   harness.dimensions.scale = 2;
+  harness.rtl = false;
+  harness.translations = [];
+  harness.focused = true;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
+  harness.mirrorAvailable = true;
   harness.savePreferences.mockReset();
+  harness.toggleFavorite.mockClear();
+  harness.focus.mockClear();
+  harness.symbols = [];
+  harness.onLayout = null;
+  harness.panHandlers = {};
+  harness.touchHeld = false;
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
 });
@@ -390,70 +492,181 @@ it("keeps a saved Mac visible by its own name and keeps search and favorites unc
   expect(favorites.text()).not.toContain("Mac mini");
 });
 
-it("opens Mirror on a card tap and keeps Window and Terminal in its More menu", async () => {
-  harness.rows = [studio];
-  using section = await setup();
-  // No row of buttons: the card itself is the Mirror button.
-  expect(section.labelled("Open Terminal · Mac Studio")).toBeNull();
-  expect(section.labelled("Choose a window · Mac Studio")).toBeNull();
-  const more = section.container.querySelector(
-    '[role="menu"][aria-label="More ways to open · Mac Studio"]',
-  );
-  expect(more).not.toBeNull();
-  expect([...more!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-    "Choose a window",
-    "Open Terminal",
-  ]);
+it("runs each inline action on its own in both layouts and every tab", async () => {
+  const rowKey = deviceFavoriteKey(studio);
+  for (const layout of ["list", "grid"] as const) {
+    for (const tab of ["devices", "favorites", "windows"] as const) {
+      const rowLabel = tab === "windows" ? "Choose a window" : "Start screen mirror";
+      const displayLabel = tab === "windows" ? "Mirror whole screen" : "Choose a window";
+      const rowIntent = tab === "windows" ? "window" : "screen";
+      const displayIntent = tab === "windows" ? "screen" : "window";
+      // Favorites only lists Macs that are already favorited.
+      const tabFavorites = tab === "favorites" ? new Set([rowKey]) : undefined;
 
-  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
-  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
-  });
+      harness.rows = [studio];
+      using row = await setup({ layout, tab, favorites: tabFavorites });
+      // The native glyph for the display action follows the tab.
+      expect(harness.symbols).toContainEqual(
+        tab === "windows"
+          ? { ios: "desktopcomputer", android: "desktop_windows" }
+          : { ios: "macwindow", android: "window" },
+      );
+      // No More trigger: each action is its own sibling button after the row.
+      expect(row.container.querySelector('[role="menu"]')).toBeNull();
+      expect(row.labelled("More ways to open · Mac Studio")).toBeNull();
+      const starLabel = tab === "favorites" ? "Remove from Favorites" : "Add to Favorites";
+      expect(row.labelled("Open Terminal · Mac Studio")).not.toBeNull();
+      expect(row.labelled(`${starLabel} · Mac Studio`)).not.toBeNull();
+      expect(row.labelled(`${starLabel} · Mac Studio`)!.getAttribute("aria-pressed")).toBe(
+        String(tab === "favorites"),
+      );
+      expect(row.labelled("Choose a window · Mac Studio")!.getAttribute("aria-pressed")).toBeNull();
+      if (layout === "list" && tab === "devices") {
+        // A narrow usable width drops the decorative artwork first, then still
+        // keeps every action reachable when the group has to move below.
+        expect(row.container.querySelectorAll("[data-artwork]")).toHaveLength(1);
+        await act(async () => {
+          harness.onLayout?.({ nativeEvent: { layout: { width: 320, height: 640 } } });
+        });
+        expect(row.container.querySelectorAll("[data-artwork]")).toHaveLength(0);
+        await act(async () => {
+          harness.onLayout?.({ nativeEvent: { layout: { width: 200, height: 640 } } });
+        });
+        expect(row.labelled("Choose a window · Mac Studio")).not.toBeNull();
+        expect(row.labelled("Open Terminal · Mac Studio")).not.toBeNull();
+        expect(row.labelled(`${starLabel} · Mac Studio`)).not.toBeNull();
+      }
+      await act(async () => row.labelled(`${rowLabel} · Mac Studio`)!.click());
+      expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+      expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+        selection: expect.objectContaining({
+          macId: studio.macId,
+          revision: studio.revision,
+          intent: rowIntent,
+        }),
+      });
+      harness.navigation.navigate.mockClear();
 
-  harness.rows = [studio];
-  using window = await setup();
-  await act(async () => window.labelled("menu: Choose a window")!.click());
-  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
-  });
+      harness.rows = [studio];
+      using display = await setup({ layout, tab, favorites: tabFavorites });
+      await act(async () => display.labelled(`${displayLabel} · Mac Studio`)!.click());
+      // Exactly one launch: the action does not bubble into the row press.
+      expect(harness.navigation.navigate).toHaveBeenCalledTimes(1);
+      expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+        selection: expect.objectContaining({
+          macId: studio.macId,
+          revision: studio.revision,
+          intent: displayIntent,
+        }),
+      });
+      harness.navigation.navigate.mockClear();
 
-  harness.rows = [studio];
-  using terminal = await setup();
-  await act(async () => terminal.labelled("menu: Open Terminal")!.click());
-  expect(harness.launchTerminal).toHaveBeenCalledOnce();
+      harness.rows = [studio];
+      using terminal = await setup({ layout, tab, favorites: tabFavorites });
+      expect(harness.symbols).toContainEqual({ ios: "terminal", android: "terminal" });
+      await act(async () => terminal.labelled("Open Terminal · Mac Studio")!.click());
+      expect(harness.launchTerminal).toHaveBeenCalledOnce();
+      expect(harness.navigation.navigate).not.toHaveBeenCalled();
+      harness.launchTerminal.mockClear();
+
+      // The star is independent of the launch actions and reverses.
+      const startsFavorite = tab === "favorites";
+      harness.rows = [studio];
+      using star = await setup({ layout, tab, favorites: tabFavorites });
+      expect(harness.symbols).toContainEqual(
+        startsFavorite
+          ? { ios: "star.fill", android: "star" }
+          : { ios: "star", android: "star_border" },
+      );
+      await act(async () =>
+        star
+          .labelled(
+            `${startsFavorite ? "Remove from Favorites" : "Add to Favorites"} · Mac Studio`,
+          )!
+          .click(),
+      );
+      expect(harness.toggleFavorite).toHaveBeenLastCalledWith(studio);
+      // Favoriting keeps the row; unfavoriting the last Favorites row replaces
+      // it with the empty state and hands focus there.
+      await star.rerender({
+        layout,
+        tab,
+        favorites: startsFavorite ? new Set() : new Set([rowKey]),
+      });
+      if (startsFavorite) {
+        expect(star.text()).toContain("No favorite Macs yet.");
+        expect(harness.focus).toHaveBeenCalledOnce();
+      } else {
+        expect(star.labelled("Remove from Favorites · Mac Studio")).not.toBeNull();
+        expect(harness.symbols).toContainEqual({ ios: "star.fill", android: "star" });
+        expect(
+          star.labelled("Remove from Favorites · Mac Studio")!.getAttribute("aria-pressed"),
+        ).toBe("true");
+        await act(async () => star.labelled("Remove from Favorites · Mac Studio")!.click());
+        expect(harness.toggleFavorite).toHaveBeenCalledTimes(2);
+      }
+      harness.toggleFavorite.mockClear();
+      harness.focus.mockClear();
+    }
+  }
 });
 
-it("swaps the More menu's first item for whole-screen Mirror on the Windows tab", async () => {
-  harness.rows = [studio];
-  using section = await setup({ tab: "windows" });
-  await act(async () => section.labelled("Choose a window · Mac Studio")!.click());
-  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-    selection: expect.objectContaining({ intent: "window" }),
-  });
-
-  harness.rows = [studio];
-  using screen = await setup({ tab: "windows" });
-  await act(async () => screen.labelled("menu: Mirror whole screen")!.click());
-  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
-    selection: expect.objectContaining({ intent: "screen" }),
-  });
-});
-
-it("ignores a menu item that went away when the card under the menu changed", async () => {
+it("ignores an inline action that went away when the card under it changed", async () => {
   harness.rows = [studio];
   using section = await setup({ tab: "devices" });
-  expect(section.labelled("menu: Choose a window")).not.toBeNull();
-  // The card changes under a still-open native menu: on the Windows tab its
-  // first item is whole-screen Mirror, so Choose a window is gone.
+  const staleWindowPress = (section.labelled("Choose a window · Mac Studio") as CapturedButton)
+    .press;
+  expect(staleWindowPress).toBeDefined();
+  // The card changes under a press that already captured its handler: on the
+  // Windows tab the row itself chooses a window and the display button is
+  // whole-screen Mirror.
   await section.rerender({ tab: "windows" });
-  expect(section.labelled("menu: Choose a window")).toBeNull();
-  const deliver = menuHandlers.get("More ways to open · Mac Studio")!;
-  await act(async () => deliver({ nativeEvent: { event: "window" } }));
+  expect(section.labelled("Mirror whole screen · Mac Studio")).not.toBeNull();
+  await act(async () => staleWindowPress!());
   expect(harness.navigation.navigate).not.toHaveBeenCalled();
-  // An item the card still offers acts on the card as it is now.
-  await act(async () => deliver({ nativeEvent: { event: "screen" } }));
+  // The current button acts on the card as it is now.
+  await act(async () => section.labelled("Mirror whole screen · Mac Studio")!.click());
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+});
+
+it("drops a held press when the tab or intent under it changes", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list", tab: "devices" });
+  const hold = async (label: string) => {
+    const node = section.labelled(label);
+    expect(node).not.toBeNull();
+    await act(async () => {
+      node!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+  };
+  const release = async (label: string) => {
+    const node = section.labelled(label);
+    expect(node).not.toBeNull();
+    await act(async () => node!.click());
+  };
+
+  // A held display action is the same Pressable after the tab switches, so
+  // React Native would deliver its whole-screen handler on release.
+  await hold("Choose a window · Mac Studio");
+  await section.rerender({ layout: "list", tab: "windows" });
+  expect(section.labelled("Mirror whole screen · Mac Studio")).not.toBeNull();
+  await release("Mirror whole screen · Mac Studio");
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+
+  // The row press is fenced the same way: Choose a window became Start screen mirror.
+  await hold("Choose a window · Mac Studio");
+  await section.rerender({ layout: "list", tab: "devices" });
+  await release("Start screen mirror · Mac Studio");
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+
+  // A press that begins and ends on one action still runs that action.
+  await hold("Choose a window · Mac Studio");
+  await release("Choose a window · Mac Studio");
+  expect(harness.navigation.navigate).toHaveBeenCalledOnce();
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
   });
 });
 
@@ -463,13 +676,30 @@ it("shows what is wrong on a card that cannot open, with no actions", async () =
   expect(network.text()).toContain("Pair again to view.");
   expect(network.text()).toContain("Manage this Mac in AppShare Network.");
   expect(network.labelled("Start screen mirror · Mac Studio")).toBeNull();
-  expect(network.labelled("menu: Open Terminal")).toBeNull();
+  expect(network.labelled("Choose a window · Mac Studio")).toBeNull();
+  expect(network.labelled("Open Terminal · Mac Studio")).toBeNull();
+  expect(network.labelled("Add to Favorites · Mac Studio")).toBeNull();
 
+  // A legacy pairing is viewable but has no terminal transport; the star is a
+  // display preference and does not depend on either launch action.
   harness.rows = [{ ...mini, source: "legacy" }];
   using legacy = await setup();
   expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
-  expect(legacy.labelled("menu: Choose a window")).not.toBeNull();
-  expect(legacy.labelled("menu: Open Terminal")).toBeNull();
+  expect(legacy.labelled("Choose a window · Mac mini")).not.toBeNull();
+  expect(legacy.labelled("Open Terminal · Mac mini")).toBeNull();
+  expect(legacy.labelled("Add to Favorites · Mac mini")).not.toBeNull();
+
+  // Viewing unavailable in this build: no launch buttons, but the saved Mac
+  // still explains itself and can still be favorited.
+  harness.mirrorAvailable = false;
+  harness.rows = [studio];
+  using unavailable = await setup();
+  expect(unavailable.text()).toContain("Mac Studio");
+  expect(unavailable.labelled("Start screen mirror · Mac Studio")).toBeNull();
+  expect(unavailable.labelled("Choose a window · Mac Studio")).toBeNull();
+  expect(unavailable.labelled("Open Terminal · Mac Studio")).toBeNull();
+  expect(unavailable.labelled("Add to Favorites · Mac Studio")).not.toBeNull();
+  expect(unavailable.text()).toContain("Viewing is unavailable in this build.");
 });
 
 it("draws nothing before the first read answers, and explains an unavailable read", async () => {
@@ -702,11 +932,12 @@ it("keeps duplicate Mac ordinals visible and stable across layout, tabs and type
   });
 });
 
-it("keeps a filtered duplicate's stale menu fenced and the survivor's ordinal", async () => {
+it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal", async () => {
   harness.rows = [longA, longB];
   using section = await setup({ layout: "list" });
-  const deliver = menuHandlers.get(`More ways to open · ${longName} · 1`);
-  expect(deliver).toBeDefined();
+  const staleWindowPress = (section.labelled(`Choose a window · ${longName} · 1`) as CapturedButton)
+    .press;
+  expect(staleWindowPress).toBeDefined();
   await section.rerender({
     layout: "list",
     tab: "favorites",
@@ -715,12 +946,141 @@ it("keeps a filtered duplicate's stale menu fenced and the survivor's ordinal", 
   // The surviving row keeps the ordinal it had before filtering.
   expect(spanTexts(section.container)).toContain("· 2");
   expect(spanTexts(section.container)).not.toContain("· 1");
-  // A native menu item still on screen from the hidden row cannot open it.
-  await act(async () => deliver!({ nativeEvent: { event: "window" } }));
+  // A press captured from the hidden row cannot open it.
+  await act(async () => staleWindowPress!());
   expect(harness.navigation.navigate).not.toHaveBeenCalled();
   // The visible row still opens its own Mac.
   await act(async () => section.labelled(`Start screen mirror · ${longName} · 2`)!.click());
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: longB.macId }),
   });
+});
+
+it("fences old presses after a revision change or blur and lets a revealed Forget dismiss first", async () => {
+  // A replaced pairing revision retires every press captured from the old row.
+  harness.rows = [studio];
+  using section = await setup({ layout: "list", refreshVersion: 1 });
+  const staleTerminalPress = (section.labelled("Open Terminal · Mac Studio") as CapturedButton)
+    .press;
+  const staleWindowPress = (section.labelled("Choose a window · Mac Studio") as CapturedButton)
+    .press;
+  expect(staleTerminalPress).toBeDefined();
+  expect(staleWindowPress).toBeDefined();
+  harness.rows = [{ ...studio, revision: "r9" }];
+  await section.rerender({ layout: "list", refreshVersion: 2 });
+  await act(async () => staleTerminalPress!());
+  await act(async () => staleWindowPress!());
+  expect(harness.launchTerminal).not.toHaveBeenCalled();
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+
+  // Losing focus also fences a press that is already in flight.
+  const whileFocused = section.labelled("Choose a window · Mac Studio")!;
+  harness.focused = false;
+  await act(async () => whileFocused.click());
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  harness.focused = true;
+  harness.navigation.navigate.mockClear();
+
+  // Swipe the row open: the first action tap only dismisses Forget.
+  const pan = harness.panHandlers as unknown as Record<
+    string,
+    ((event?: unknown) => void) | undefined
+  >;
+  await act(async () => {
+    pan.onBegin?.();
+    pan.onStart?.();
+    pan.onUpdate?.({ translationX: -60 });
+    pan.onFinalize?.();
+  });
+  // A new touch clears the swipe guard, as the pan gesture does on device.
+  await act(async () => pan.onBegin?.());
+  const firstTap = section.labelled("Open Terminal · Mac Studio")!;
+  await act(async () => firstTap.click());
+  expect(harness.launchTerminal).not.toHaveBeenCalled();
+  const secondTap = section.labelled("Open Terminal · Mac Studio")!;
+  await act(async () => secondTap.click());
+  expect(harness.launchTerminal).toHaveBeenCalledOnce();
+});
+
+async function swipeRow(translationX: number) {
+  const pan = harness.panHandlers as unknown as Record<
+    string,
+    ((event?: unknown) => void) | undefined
+  >;
+  await act(async () => {
+    pan.onBegin?.();
+    pan.onStart?.();
+    pan.onUpdate?.({ translationX });
+    pan.onFinalize?.();
+  });
+}
+
+it("mirrors the swipe direction and translation in RTL for list and grid", async () => {
+  harness.rows = [studio];
+  for (const layout of ["list", "grid"] as const) {
+    for (const rtl of [true, false]) {
+      harness.rtl = rtl;
+      harness.translations = [];
+      const section = await setup({ layout });
+      // A rightward drag opens in RTL; a leftward drag opens in LTR.
+      await swipeRow(rtl ? 60 : -60);
+      // 80 is the Forget panel width, so open settles +80 in RTL, -80 in LTR.
+      expect(harness.translations.at(-1)).toBe(rtl ? 80 : -80);
+      await section[Symbol.dispose]();
+    }
+  }
+});
+
+it("keeps the row closed and never forgets when the drag opposes the reading direction", async () => {
+  harness.rows = [studio];
+  harness.rtl = true;
+  harness.translations = [];
+  const section = await setup({ layout: "list" });
+  // In RTL a leftward drag points away from the trailing Forget panel.
+  await swipeRow(-60);
+  expect(harness.translations.at(-1)).toBe(0);
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await section[Symbol.dispose]();
+});
+
+it("cancels a Network row's press on a short drag and keeps a later non-touch activation", async () => {
+  // A Network Mac cannot swipe (no Forget), but its Terminal action must still
+  // lose to a drag: 16 pt is past the 10 pt activation, so this is not a tap.
+  // The action is the same Pressable in both layouts.
+  for (const layout of ["list", "grid"] as const) {
+    harness.rows = [{ ...studio, source: "network" }];
+    harness.launchTerminal.mockClear();
+    const section = await setup({ layout });
+    const pan = harness.panHandlers as unknown as Record<
+      string,
+      ((event?: unknown) => void) | undefined
+    >;
+    const drag = async () => {
+      await act(async () => {
+        pan.onBegin?.();
+        pan.onStart?.();
+        pan.onUpdate?.({ translationX: -16 });
+        pan.onFinalize?.();
+      });
+    };
+    const terminal = () => section.labelled("Open Terminal · Mac Studio")!;
+
+    // If the terminated touch's release is delivered late, it is still the same
+    // finger and must lose to the drag.
+    await act(async () => terminal().dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await drag();
+    await act(async () => terminal().click());
+    expect(harness.launchTerminal).not.toHaveBeenCalled();
+
+    // The drag took the responder, so a touch that delivers no onPress at all
+    // leaves its press intent and the swipe guard held when the finger lifts.
+    await act(async () => terminal().dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await drag();
+    await act(async () => terminal().dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+    // The first non-touch click has no finger behind it: it retires the held
+    // intent and the guard, and reaches Terminal.
+    await act(async () => terminal().click());
+    expect(harness.launchTerminal).toHaveBeenCalledOnce();
+    await section[Symbol.dispose]();
+  }
 });
