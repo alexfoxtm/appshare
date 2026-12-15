@@ -31,6 +31,7 @@ import {
   AppState,
   BackHandler,
   findNodeHandle,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -1717,7 +1718,7 @@ export function MirrorStage(props: {
   );
 }
 
-function InactiveMirrorPanel(props: {
+export function InactiveMirrorPanel(props: {
   readonly title: string;
   /** Action line under the title for foreign routes and guided closes. */
   readonly guidance: string | null;
@@ -1824,6 +1825,14 @@ function InactiveMirrorPanel(props: {
               icon="desktopcomputer"
               tone="secondary"
               onPress={props.onOpenDisplay}
+            />
+          ) : null}
+          {problem?.action === "openPermissions" ? (
+            <Button
+              label={gt`Open Settings`}
+              icon="gearshape"
+              tone="secondary"
+              onPress={() => void Linking.openSettings()}
             />
           ) : null}
           <Button
