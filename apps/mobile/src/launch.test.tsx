@@ -1,12 +1,19 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { createAppLoader, LaunchRoot, type AppLoader } from "./launch";
 
-const splash = vi.hoisted(() => ({ hide: vi.fn(async () => {}) }));
+const mocks = vi.hoisted(() => ({
+  hideSplash: vi.fn(async () => {}),
+  devReload: vi.fn(),
+  updateReload: vi.fn(async () => {}),
+  resetEarlyStartup: vi.fn(),
+}));
 
-vi.mock("expo-splash-screen", () => ({ hideAsync: splash.hide }));
+vi.mock("expo-splash-screen", () => ({ hideAsync: mocks.hideSplash }));
+vi.mock("expo-updates", () => ({ reloadAsync: mocks.updateReload }));
+vi.mock("./startup", () => ({ resetEarlyStartup: mocks.resetEarlyStartup }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -25,9 +32,14 @@ vi.mock("react-native", async () => {
         { disabled: props.disabled, onClick: props.onPress },
         props.children,
       ),
+    DevSettings: { reload: mocks.devReload },
     useColorScheme: () => "light",
     StyleSheet: { create: <T,>(styles: T) => styles },
   };
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
 });
 
 function RecoveredApp() {
@@ -74,22 +86,45 @@ it("forgets a failed load so the next call tries again", async () => {
   expect(attempts).toBe(2);
 });
 
-it("dismisses the splash, shows the error and reloads on retry", async () => {
+it("dismisses the splash and shows the error when loading fails", async () => {
   using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  let attempts = 0;
   const loader = createAppLoader(() => {
-    attempts += 1;
-    if (attempts === 1) throw new Error("bundle failed");
-    return RecoveredApp;
+    throw new Error("bundle failed");
   });
 
   await using screen = await renderLaunch(loader);
   expect(screen.text()).toContain("The app couldn't start");
   expect(screen.text()).toContain("bundle failed");
-  expect(splash.hide).toHaveBeenCalled();
-  expect(attempts).toBe(1);
+  expect(mocks.hideSplash).toHaveBeenCalled();
+});
 
+it("reloads the runtime on retry instead of requiring the failed module again", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  let attempts = 0;
+  const loader = createAppLoader(() => {
+    attempts += 1;
+    throw new Error("bundle failed");
+  });
+
+  await using screen = await renderLaunch(loader);
   await screen.press("Try again");
-  expect(screen.text()).toContain("recovered app");
-  expect(attempts).toBe(2);
+  expect(mocks.resetEarlyStartup).toHaveBeenCalledOnce();
+  expect(mocks.updateReload).toHaveBeenCalledOnce();
+  // Metro rethrows the cached evaluation failure, so retry must not go through require again.
+  expect(attempts).toBe(1);
+});
+
+it("says to reopen the app when a shipped build cannot reload", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.updateReload.mockRejectedValueOnce(new Error("updates disabled"));
+  const loader = createAppLoader(() => {
+    throw new Error("bundle failed");
+  });
+
+  await using screen = await renderLaunch(loader);
+  await screen.press("Try again");
+  expect(mocks.updateReload).toHaveBeenCalledOnce();
+  expect(screen.text()).toContain("The app couldn't reload. Close and reopen it to try again.");
+  expect(screen.text()).toContain("bundle failed");
+  expect(screen.button("Try again")).not.toBeNull();
 });

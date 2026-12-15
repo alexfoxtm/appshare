@@ -33,6 +33,11 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 
 let earlyStartupReady: Promise<void> | null = null;
 
+/** Drops the retained promise so the next wait runs startup again, after a failed app load. */
+export function resetEarlyStartup(): void {
+  earlyStartupReady = null;
+}
+
 /**
  * Resolves once the connection catalog is hydrated and enabled environments have had a brief
  * window to start native storage and network I/O before App evaluates, or after a short cap so
