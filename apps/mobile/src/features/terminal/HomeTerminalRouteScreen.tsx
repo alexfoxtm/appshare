@@ -41,6 +41,7 @@ import {
 } from "../../components/ui/DuoEdgeRail";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { DUO_RAIL_TERMINAL_BUTTON_SIZE } from "../../lib/duoRail";
+import * as Dialog from "../../components/ui/Dialog";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   clearHomeTerminalHost,
@@ -819,11 +820,6 @@ function HomeTerminalSession({
     if (current && current.selection === selection) current.sendKey(key);
   }
 
-  function close() {
-    const current = actions.current;
-    if (current && current.selection === selection) current.close();
-  }
-
   const admitted = state.kind === "live" ? state : null;
   const phase: TerminalPhase | null = admitted?.phase ?? null;
   const ready = phase === "ready";
@@ -876,6 +872,60 @@ function HomeTerminalSession({
     });
     return () => clearHomeTerminalHost(admitted.selection.owner);
   }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
+
+  const leaveConfirmed = useRef(false);
+
+  // Ending is deliberate: a ready Terminal asks before its native owner is
+  // retired. A session that has not opened yet is only cancelled, which its
+  // "Cancel terminal" label already says.
+  function close() {
+    const current = actions.current;
+    if (!current || current.selection !== selection) return;
+    if (!ready) {
+      current.close();
+      return;
+    }
+    Dialog.confirm({
+      title: gt`End terminal?`,
+      message: gt`This ends the Terminal session, so anything running in it on your Mac stops.`,
+      confirmText: gt`End terminal`,
+      destructive: true,
+      onConfirm: () => {
+        // The confirmed end navigates next; its removal must not ask again.
+        leaveConfirmed.current = true;
+        current.close();
+      },
+    });
+  }
+
+  // Dismissing the route is an ending too: unmount retires the native owner.
+  // Back therefore explains that before it leaves a ready shell, while a
+  // session that has not opened yet stays a quiet cancellation (like its
+  // "Cancel terminal" control). Swipe-back is disabled for this route, and a
+  // refusal overlay handles its own removal.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native removal guard on the live session
+  useEffect(() => {
+    if (!viewerActive || !ready) return;
+    const unsubscribe = navigation.addListener("beforeRemove", (event) => {
+      if (leaveConfirmed.current) {
+        leaveConfirmed.current = false;
+        return;
+      }
+      event.preventDefault();
+      Dialog.confirm({
+        title: gt`Leave terminal?`,
+        message: gt`Leaving ends this Terminal session too, so anything running in it on your Mac stops.`,
+        cancelText: gt`Stay`,
+        confirmText: gt`Leave and end`,
+        destructive: true,
+        onConfirm: () => {
+          leaveConfirmed.current = true;
+          navigation.dispatch(event.data.action);
+        },
+      });
+    });
+    return unsubscribe;
+  }, [gt, navigation, ready, viewerActive]);
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -931,8 +981,8 @@ function HomeTerminalSession({
   const duoRail = useDuoEdgeRail();
   const showAccessory = interactive && ready && (keyboardVisible || requestedKeys);
   const leave = () => {
-    // Leaving is not ending: the effect cleanup retires the owner only
-    // when the route is really dismissed.
+    // A ready session is guarded by beforeRemove: this only starts the
+    // dismissal, and the dialog decides whether it ends the Terminal.
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate("Connections");
   };

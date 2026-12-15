@@ -74,6 +74,7 @@ import {
   nextOpenTerminalId,
   previousLiveTerminalId,
   resolveTerminalSessionLabel,
+  terminalCloseMenuItem,
   type TerminalMenuSession,
 } from "./terminalMenu";
 import {
@@ -105,6 +106,14 @@ function TerminalHeader(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const fontMenu = useTerminalFontMenu(props);
+  const closeMenuItem = terminalCloseMenuItem(
+    {
+      offered: Platform.OS === "ios",
+      canOperate: props.canOperateTerminal,
+      onPress: props.onCloseTerminal,
+    },
+    resolveMessage,
+  );
   return (
     <AppBar
       title={gt({ context: "screen title" })`Terminal`}
@@ -167,6 +176,7 @@ function TerminalHeader(props: {
                       : gt`Start another shell in this workspace`,
                     onPress: props.onOpenNewTerminal,
                   },
+                  ...(closeMenuItem ? [closeMenuItem] : []),
                 ],
               },
             ]
@@ -673,7 +683,7 @@ function ThreadTerminal(props: {
     Dialog.confirm({
       title: gt`Close terminal "${{ label: resolveTerminalSessionLabel(terminalId, terminal.summary) }}"?`,
       message: gt`This stops the running process and clears its history.`,
-      confirmText: gt`Confirm`,
+      confirmText: gt`Close terminal`,
       destructive: true,
       onConfirm: async () => {
         if (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)) return;
