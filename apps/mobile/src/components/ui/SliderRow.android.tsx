@@ -53,7 +53,10 @@ export function SliderRow(props: SliderRowProps) {
             value={props.value}
             enabled={!props.disabled}
             modifiers={[
-              semantics({ contentDescription: props.accessibilityLabel ?? props.label }),
+              semantics({
+                contentDescription: props.accessibilityLabel ?? props.label,
+                stateDescription: props.valueLabel,
+              }),
             ]}
             onValueChange={(value) => {
               draft.current = !props.disabled && Number.isFinite(value) ? value : null;
