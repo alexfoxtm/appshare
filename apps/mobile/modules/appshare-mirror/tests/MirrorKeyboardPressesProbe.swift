@@ -4,10 +4,10 @@ import Foundation
 // MirrorKeyboardPresses.swift: one recognized special key must never swallow
 // the rest of its press set. A mixed set (one special + one ordinary) sends
 // the special exactly once through `keyHandler` while the ordinary press is
-// still forwarded to UIKit, for began, ended and cancelled alike. A held
-// special key's auto-repeat is not a second edge: it sends nothing and keeps
-// the first down's modifiers until the single release. No view, responder or
-// session:
+// still forwarded to UIKit, for began, ended and cancelled alike. A second
+// recognized down for a held special key is not a second edge: it sends
+// nothing and keeps the first down's modifiers until the single release. No
+// view, responder or session:
 //   swiftc apps/mobile/modules/appshare-mirror/ios/MirrorControlConsent.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorPicturePolicy.swift \
@@ -16,14 +16,12 @@ import Foundation
 //     apps/mobile/modules/appshare-mirror/tests/MirrorKeyboardPressesProbe.swift \
 //     -o /tmp/MirrorKeyboardPressesProbe && /tmp/MirrorKeyboardPressesProbe
 
-private func special(
-  _ usage: UInt32, modifiers: UInt32 = 0, isARepeat: Bool = false
-) -> MirrorHardwarePress {
-  MirrorHardwarePress(usage: usage, modifiers: modifiers, isARepeat: isARepeat)
+private func special(_ usage: UInt32, modifiers: UInt32 = 0) -> MirrorHardwarePress {
+  MirrorHardwarePress(usage: usage, modifiers: modifiers)
 }
 
-private func ordinary(isARepeat: Bool = false) -> MirrorHardwarePress {
-  MirrorHardwarePress(usage: nil, modifiers: 0, isARepeat: isARepeat)
+private func ordinary() -> MirrorHardwarePress {
+  MirrorHardwarePress(usage: nil, modifiers: 0)
 }
 
 private final class Probe {
@@ -45,12 +43,9 @@ private final class Probe {
     upCarriesDownModifiers()
     releaseBalancesHeld()
     forwardDeletePartitionsAsSpecial()
-    repeatDownIsNotASecondEdge()
-    repeatDownInOneSetKeepsFirstModifiers()
-    duplicateDownWithoutRepeatKeepsFirstModifiers()
-    repeatWithoutHeldDownIsSwallowed()
-    ordinaryRepeatStillReachesUIKit()
-    releaseAfterRepeatCarriesOriginalModifiers()
+    duplicateDownIsNotASecondEdge()
+    duplicateDownsInOneSetKeepFirstModifiers()
+    releaseAfterDuplicateCarriesOriginalModifiers()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
   }
 
@@ -155,11 +150,12 @@ private final class Probe {
     check(endForward == [1], "the ordinary release still reaches super: \(endForward)")
   }
 
-  /// The reported bug: a held special key's auto-repeat was sent as another
-  /// down and rewrote the ledger with the repeat's modifiers, so the one up
-  /// carried the wrong ones. A repeat is the same HID edge: nothing is sent
-  /// and the first down's modifiers survive until the release.
-  private func repeatDownIsNotASecondEdge() {
+  /// The reported bug: a held special key's second down (the hardware
+  /// auto-repeat) was sent as another down and rewrote the ledger with the
+  /// later modifiers, so the one up carried the wrong ones. A duplicate down
+  /// is the same HID edge: nothing is sent and the first down's modifiers
+  /// survive until the release.
+  private func duplicateDownIsNotASecondEdge() {
     var partition = MirrorKeyboardPressPartition()
     let (downs, forward) = partition.began([
       special(MirrorHID.escape, modifiers: MirrorHID.command),
@@ -167,26 +163,26 @@ private final class Probe {
     check(downs == [.init(usage: MirrorHID.escape, modifiers: MirrorHID.command)])
     check(forward.isEmpty)
 
-    let (repeatDowns, repeatForward) = partition.began([
-      special(MirrorHID.escape, modifiers: MirrorHID.shift, isARepeat: true),
+    let (duplicateDowns, duplicateForward) = partition.began([
+      special(MirrorHID.escape, modifiers: MirrorHID.shift),
     ])
-    check(repeatDowns.isEmpty, "a repeat is not a new down: \(repeatDowns)")
-    check(repeatForward.isEmpty, "a recognized repeat stays consumed: \(repeatForward)")
+    check(duplicateDowns.isEmpty, "a duplicate down is not a new edge: \(duplicateDowns)")
+    check(duplicateForward.isEmpty, "a recognized duplicate stays consumed: \(duplicateForward)")
 
     let (ups, endForward) = partition.ended([special(MirrorHID.escape)])
     check(
       ups == [.init(usage: MirrorHID.escape, modifiers: MirrorHID.command)],
-      "the up carries the held-down modifiers, not the repeat's: \(ups)")
+      "the up carries the held-down modifiers, not the duplicate's: \(ups)")
     check(endForward.isEmpty)
   }
 
-  /// Two recognized downs for one usage in one set are still one edge even
-  /// without the repeat flag: the first modifiers win and one up follows.
-  private func repeatDownInOneSetKeepsFirstModifiers() {
+  /// Two recognized downs for one usage in one set are still one edge: the
+  /// first modifiers win and one up follows.
+  private func duplicateDownsInOneSetKeepFirstModifiers() {
     var partition = MirrorKeyboardPressPartition()
     let (downs, forward) = partition.began([
       special(MirrorHID.tab, modifiers: 0),
-      special(MirrorHID.tab, modifiers: MirrorHID.command, isARepeat: true),
+      special(MirrorHID.tab, modifiers: MirrorHID.command),
     ])
     check(downs == [.init(usage: MirrorHID.tab, modifiers: 0)])
     check(forward.isEmpty)
@@ -198,53 +194,12 @@ private final class Probe {
     check(endForward.isEmpty)
   }
 
-  private func duplicateDownWithoutRepeatKeepsFirstModifiers() {
-    var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([special(MirrorHID.downArrow, modifiers: MirrorHID.option)])
-    let (downs, forward) = partition.began([
-      special(MirrorHID.downArrow, modifiers: MirrorHID.control),
-    ])
-    check(downs.isEmpty, "a second down for a held usage is not a new edge: \(downs)")
-    check(forward.isEmpty)
-
-    let (ups, endForward) = partition.ended([special(MirrorHID.downArrow)])
-    check(
-      ups == [.init(usage: MirrorHID.downArrow, modifiers: MirrorHID.option)],
-      "the original down's modifiers are preserved: \(ups)")
-    check(endForward.isEmpty)
-  }
-
-  /// A repeat with no held down belongs to a keyboard lifetime that is gone:
-  /// like a stray up, it is swallowed and never re-sent.
-  private func repeatWithoutHeldDownIsSwallowed() {
-    var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([
-      special(MirrorHID.leftArrow, isARepeat: true),
-    ])
-    check(downs.isEmpty, "a repeat without our down sends nothing: \(downs)")
-    check(forward.isEmpty, "a recognized repeat is consumed, not forwarded")
-
-    let (ups, endForward) = partition.ended([special(MirrorHID.leftArrow)])
-    check(ups.isEmpty, "no down means no up to send")
-    check(endForward.isEmpty)
-  }
-
-  /// Ordinary keys are UIKit's, repeats included: the IME owns their repeat.
-  private func ordinaryRepeatStillReachesUIKit() {
-    var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([ordinary(isARepeat: true)])
-    check(downs.isEmpty)
-    check(forward == [0], "an ordinary repeat still reaches super: \(forward)")
-  }
-
-  /// A release after repeats carries the modifiers the first down carried, so
-  /// the session can balance it against the one down it recorded.
-  private func releaseAfterRepeatCarriesOriginalModifiers() {
+  /// A release after duplicates carries the modifiers the first down carried,
+  /// so the session can balance it against the one down it recorded.
+  private func releaseAfterDuplicateCarriesOriginalModifiers() {
     var partition = MirrorKeyboardPressPartition()
     _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.option)])
-    _ = partition.began([
-      special(MirrorHID.upArrow, modifiers: MirrorHID.shift, isARepeat: true),
-    ])
+    _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.shift)])
     _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.control)])
     let released = partition.releaseHeldKeys()
     check(
