@@ -1498,7 +1498,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!liftAsk.take(SystemClock.uptimeMillis())) return
     val presentation = controlPresentation() ?: return
     val grant = session.pictureAccess.let { it.ingress ?: it.display } ?: return
-    session.requestPictureKeyframe(grant, presentation)
+    session.requestPictureKeyframe(grant, presentation, MirrorKeyframeReason.LIFT)
   }
 
   private fun cancelLiftAsk() {

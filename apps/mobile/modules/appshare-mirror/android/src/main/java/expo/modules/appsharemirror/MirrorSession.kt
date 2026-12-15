@@ -277,6 +277,11 @@ class MirrorSession internal constructor(
   private var transportTurn: Deferred<Result<Map<String, String>>>? = null
   private var pendingHome: MirrorHomeOpen? = null
   private var wireTurn: Job? = null
+  /** The one kind-44 floor shared by decoder recovery and the pinch lift. */
+  private val keyframeThrottle = MirrorKeyframeThrottle()
+  private var keyframeFlush: Job? = null
+  private var keyframeFlushAt: Long? = null
+  private var keyframeFlushPresentation: MirrorPresentation? = null
   private var shareGeneration = 0
   private var frameId = 0
   private var pendingShare: PendingShare? = null
@@ -782,6 +787,8 @@ class MirrorSession internal constructor(
     val owned = link
     link = null
     wireTurn = null
+    cancelKeyframeFlushLocked()
+    keyframeThrottle.retire()
     windowList = null
     reservedGeneration = null
     val hadPicture = lastFrame != null
@@ -2255,6 +2262,11 @@ class MirrorSession internal constructor(
   internal fun surfacePresentationChanged(presentation: MirrorPresentation?) {
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
+        // A rehost is a new surface for the floor: its waiting ask does not survive it.
+        if (keyframeFlushPresentation !== presentation) {
+          cancelKeyframeFlushLocked()
+          keyframeThrottle.retire()
+        }
         if (presentation !== readyPresentation) clearReadyLocked()
         val lease = publishedLease
         if (lease != null && lease.picture.window != null && lease.presentation !== presentation) {
@@ -3180,14 +3192,77 @@ class MirrorSession internal constructor(
     }
   }
 
-  internal fun requestPictureKeyframe(grant: PictureGrant, presentation: MirrorPresentation) {
+  /**
+   * One kind-44 ask through the shared floor. Recovery and lift arrive with
+   * their own throttles already spent, so this writer decides for the current
+   * picture grant: one write a second, a lift never taken over a recovery, and
+   * a recovery that waits for the next opening instead of being lost.
+   */
+  internal fun requestPictureKeyframe(
+    grant: PictureGrant,
+    presentation: MirrorPresentation,
+    reason: MirrorKeyframeReason,
+  ) {
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
-        enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST, null, authorize = {
-          pictureGrantLocked(grant.owner) == grant && pictureBinding?.presentation === presentation
-        })
+        if (pictureGrantLocked(grant.owner) != grant || pictureBinding?.presentation !== presentation) return@withLock
+        when (val decision = keyframeThrottle.offer(grant, reason, nanoTime())) {
+          MirrorKeyframeThrottle.Decision.Write -> {
+            cancelKeyframeFlushLocked()
+            writePictureKeyframeLocked(grant, presentation)
+          }
+          is MirrorKeyframeThrottle.Decision.Wait ->
+            armKeyframeFlushLocked(grant, presentation, decision.at)
+          MirrorKeyframeThrottle.Decision.Drop -> Unit
+        }
       }
     }
+  }
+
+  /** The one kind-44 write; the grant check at send time retires a moved picture. */
+  private fun writePictureKeyframeLocked(grant: PictureGrant, presentation: MirrorPresentation) {
+    enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST, null, authorize = {
+      pictureGrantLocked(grant.owner) == grant && pictureBinding?.presentation === presentation
+    })
+  }
+
+  /**
+   * The recovery ask the floor deferred, delivered at its next opening. One
+   * flush per opening: a lift that arrives meanwhile neither replaces it nor
+   * posts a second one.
+   */
+  private fun armKeyframeFlushLocked(grant: PictureGrant, presentation: MirrorPresentation, at: Long) {
+    if (keyframeFlushAt == at && keyframeFlush?.isActive == true) return
+    cancelKeyframeFlushLocked()
+    keyframeFlushAt = at
+    keyframeFlushPresentation = presentation
+    keyframeFlush = scope.launch(Dispatchers.Main) {
+      delay((at - nanoTime()).coerceAtLeast(0L).nanoseconds)
+      shareMutex.withLock {
+        keyframeFlush = null
+        keyframeFlushAt = null
+        keyframeFlushPresentation = null
+        if (pictureGrantLocked(grant.owner) != grant || pictureBinding?.presentation !== presentation) {
+          keyframeThrottle.retire()
+          return@withLock
+        }
+        // The delay clock and [nanoTime] are separate monotonic sources: a
+        // wake that is early by either one keeps waiting instead of skipping.
+        when (val decision = keyframeThrottle.offer(grant, MirrorKeyframeReason.RECOVERY, nanoTime())) {
+          MirrorKeyframeThrottle.Decision.Write -> writePictureKeyframeLocked(grant, presentation)
+          is MirrorKeyframeThrottle.Decision.Wait ->
+            armKeyframeFlushLocked(grant, presentation, decision.at)
+          MirrorKeyframeThrottle.Decision.Drop -> Unit
+        }
+      }
+    }
+  }
+
+  private fun cancelKeyframeFlushLocked() {
+    keyframeFlush?.cancel()
+    keyframeFlush = null
+    keyframeFlushAt = null
+    keyframeFlushPresentation = null
   }
 
   internal fun failPicture(grant: PictureGrant, presentation: MirrorPresentation) {

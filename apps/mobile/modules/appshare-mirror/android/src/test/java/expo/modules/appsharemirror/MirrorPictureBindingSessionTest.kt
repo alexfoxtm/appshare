@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -320,6 +321,85 @@ class MirrorPictureBindingSessionTest {
       assertFalse(rig.sink.render(size))
       runCurrent()
       assertEquals(1, replacement.delivered.size)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun keyframeAsksShareOneFloorPerPictureAndAThrottledOneStillArrives() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      var now = 0L
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
+      val link = rig.connect()
+      rig.mount("A", MirrorGeometry.Size.ZERO)
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+
+      // The decoder's recovery ask goes out at once.
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
+
+      // A second ask in the same second is kept, not dropped.
+      now = 250_000_000L
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
+
+      // It arrives when the shared floor expires.
+      now = 1_000_000_000L
+      advanceTimeBy(800_000_000L)
+      runCurrent()
+      assertEquals(2, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aPendingKeyframeAskRetiresWithItsPicture() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      var now = 0L
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
+      val link = rig.connect()
+      val first = rig.mount("A", MirrorGeometry.Size.ZERO)
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      now = 250_000_000L
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
+
+      // A rehost retires the old picture's pending ask and its floor.
+      rig.mount("B", MirrorGeometry.Size.ZERO)
+      rig.binding.unmount(first.mount)
+      runCurrent()
+      now = 2_000_000_000L
+      advanceTimeBy(2_000_000_000L)
+      runCurrent()
+      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
+
+      rig.sink.onKeyframeRequest!!.invoke()
+      runCurrent()
+      assertEquals(2, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
       rig.session.disconnect()
     } finally {
       Dispatchers.resetMain()

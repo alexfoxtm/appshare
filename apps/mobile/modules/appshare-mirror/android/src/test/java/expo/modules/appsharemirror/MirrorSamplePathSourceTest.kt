@@ -225,6 +225,38 @@ class MirrorSamplePathSourceTest {
     assertFollows(view, "MotionEvent.ACTION_CANCEL ->", "cancelLiftAsk()", from = trackpad)
   }
 
+  /**
+   * The kind-44 floor belongs to the writer, not to either asker: one gated
+   * write in the session, and both the decoder's recovery and the pinch lift
+   * name themselves when they ask.
+   */
+  @Test
+  fun theKind44WriterIsOneFloorSharedByRecoveryAndLift() {
+    val session = source("android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt")
+    assertEquals(
+      "one kind-44 write in the session",
+      1, Regex("MirrorWireKind\\.KEYFRAME_REQUEST").findAll(session).count(),
+    )
+    val request = body(session, "internal fun requestPictureKeyframe(")
+    assertTrue("the ask must go through the shared floor", request.contains("keyframeThrottle.offer("))
+    assertFalse("the ask path never writes kind 44 directly", request.contains("enqueueWriteLocked"))
+    val write = body(session, "private fun writePictureKeyframeLocked(")
+    assertTrue(write.contains("enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST"))
+
+    val binding = source("android/src/main/java/expo/modules/appsharemirror/MirrorPictureBinding.kt")
+    assertTrue(
+      "decoder recovery must ask as recovery",
+      binding.contains("session.requestPictureKeyframe(grant, it, MirrorKeyframeReason.RECOVERY)"),
+    )
+    val view = source(androidView)
+    assertTrue(
+      "the pinch lift must ask as lift",
+      body(view, "private fun runLiftAsk(").contains(
+        "session.requestPictureKeyframe(grant, presentation, MirrorKeyframeReason.LIFT)",
+      ),
+    )
+  }
+
   /** The braced block starting at the first `{` at or after [from]. */
   private fun blockAt(source: String, from: Int): String {
     val open = source.indexOf('{', from)
