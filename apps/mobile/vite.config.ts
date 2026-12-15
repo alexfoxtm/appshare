@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/launch.test.tsx",
+  "src/launch.startup-failure.test.tsx",
   "src/components/ui/EmptyState.test.tsx",
   "src/components/ui/SliderRow.test.tsx",
   "src/features/mirror/MirrorChromeSurface.test.tsx",

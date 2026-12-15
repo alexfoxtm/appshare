@@ -3,7 +3,6 @@ import { createElement, useEffect, useState, type ComponentType } from "react";
 import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
 
 import { reloadApp } from "./reload";
-import { resetEarlyStartup } from "./startup";
 
 /** The app module, loaded once; a failed attempt is forgotten so the next call retries. */
 export interface AppLoader {
@@ -69,8 +68,12 @@ function reportLaunchFailure(error: unknown) {
   void SplashScreen.hideAsync().catch(() => {});
 }
 
-/** Renders the app once its module loads, or a recoverable error screen when loading fails. */
-export function LaunchRoot(props: { readonly loader: AppLoader }) {
+/**
+ * Renders the app once its module loads, or a recoverable error screen when loading fails.
+ * `onRetry` lets the entry point drop startup state before the runtime reloads; this component
+ * stays independent of startup so it can render when startup itself failed to evaluate.
+ */
+export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry?: () => void }) {
   const { loader } = props;
   const [state, setState] = useState<LaunchState>(() =>
     loader.loaded === null ? LOADING_STATE : loadedState(loader.loaded),
@@ -108,7 +111,7 @@ export function LaunchRoot(props: { readonly loader: AppLoader }) {
               ? { ...current, retrying: true, reloadError: null }
               : current,
           );
-          resetEarlyStartup();
+          props.onRetry?.();
           reloadApp().catch((error: unknown) => {
             console.error("[launch] the app could not reload", error);
             setState((current) =>
