@@ -894,13 +894,6 @@ struct ContentView: View {
         mirrorFramingName = mirrorFraming.toggled.rawValue
     }
 
-    private func mirrorFramingButton(metrics: BarMetrics) -> some View {
-        let fill = mirrorFraming == .fill
-        return mirrorToolbarButton(open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
-                                   accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
-                                   metrics: metrics, action: toggleMirrorFraming)
-    }
-
     private func changeMirrorZoom(_ factor: CGFloat) {
         var zoom = mirrorZoom.zoom
         let middle = CGPoint(x: zoom.pane.width / 2, y: zoom.pane.height / 2)
@@ -1289,34 +1282,32 @@ struct ContentView: View {
                 // when there is one, plus Disconnect while busy. Views and the view-only badge are before it.
                 let buttons = 3 + (client.mirrorInputScope != nil ? 1 : 0) + (mirrorBarBusy ? 1 : 0)
                 let (bar, _) = metrics.clearing(workspace.fold, width: room.width, buttons: buttons)
-                VStack(spacing: 0) {
-                    HStack(spacing: bar.gap) {
-                        mirrorToolbarButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
-                                            accessibilityLabel: "Change view", metrics: bar) { choosingMode = true }
+                // The row at this width: the labelled one while it fits, else symbols with one menu
+                // (MirrorTopStrip). Resizing only changes which row is drawn; the picture and the
+                // session stay mounted.
+                let strip = MirrorTopStrip.layout(
+                    width: room.width, input: client.mirrorInputScope != nil, viewOnly: mirrorViewOnly,
+                    busy: mirrorBarBusy,
+                    metrics: .init(buttonWidth: bar.buttonWidth, buttonHeight: bar.buttonHeight,
+                                   gap: bar.gap, padding: bar.padding))
+                let row = mirrorStripItems.filter { strip.shows($0.id) }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: strip.metrics.gap) {
+                        if let views = row.first { mirrorStripButton(views, strip: strip, bar: bar) }
                         // The bar's identity slot: the mode word while the Mirror has no control (S10).
-                        if mirrorViewOnly { Self.viewOnlyBadge }
+                        if strip.badgeInline { Self.viewOnlyBadgeInRow }
                         // The desktops moved to the Dock over the picture (MirrorDock.swift).
                         Spacer(minLength: 0)
-                        mirrorFramingButton(metrics: bar)
-                        // View only (S10): the keyboard is hidden, not shown disabled.
-                        if client.mirrorInputScope != nil {
-                            mirrorToolbarButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
-                                                accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard",
-                                                metrics: bar, action: toggleMirrorKeyboard)
+                        ForEach(row.dropFirst()) { item in
+                            mirrorStripButton(item, strip: strip, bar: bar)
                         }
-                        mirrorDesktopButton(metrics: bar)
-                        // Settings stays enabled during an unlocked mode change; Disconnect is its own control beside it.
-                        mirrorToolbarButton(open: showingMirrorControls, symbol: "gearshape", label: "Settings",
-                                            accessibilityLabel: "Mirror controls", metrics: bar,
-                                            availableWhileBusy: true, action: openMirrorControls)
-                            .disabled(mirrorControlsLocked)
-                        if mirrorBarBusy {
-                            mirrorToolbarButton(open: false, symbol: "xmark.circle", label: "Disconnect",
-                                                accessibilityLabel: "Disconnect", metrics: bar,
-                                                availableWhileBusy: true, action: client.disconnect)
-                        }
+                        if !strip.menu.isEmpty { mirrorStripMenu(strip) }
                     }
-                    .frame(height: bar.height)
+                    .frame(height: strip.labelled ? bar.height : MirrorTopStrip.symbolTarget)
+                    // A word does not fit beside the symbol row: it goes under it.
+                    if strip.badgeOnItsOwnLine {
+                        Self.viewOnlyBadge.padding(.top, AppShareDesign.Space.xs)
+                    }
                 }
                 .frame(width: max(0, room.width - 2 * bar.padding), height: height)
                 .padding(.horizontal, bar.padding)
@@ -1341,6 +1332,96 @@ struct ContentView: View {
 
     }
 
+    /// One of the Mirror top strip's actions: what the row's control and its one menu draw.
+    private struct MirrorStripItem: Identifiable {
+        let id: MirrorTopStrip.Action
+        let open: Bool
+        let symbol: String
+        let label: String
+        let accessibilityLabel: String
+        let availableWhileBusy: Bool
+        let opensDock: Bool
+        let disabled: Bool
+        let run: () -> Void
+    }
+
+    /// The top strip's actions in MirrorTopStrip.Action's order: Views, Fit or Fill, the Keyboard when the
+    /// Mirror has one, Display, Settings, and Disconnect while busy. The plan says which the row keeps and
+    /// which its menu holds.
+    private var mirrorStripItems: [MirrorStripItem] {
+        let fill = mirrorFraming == .fill
+        var items: [MirrorStripItem] = [
+            MirrorStripItem(id: .views, open: choosingMode, symbol: "rectangle.3.group", label: "Views",
+                            accessibilityLabel: "Change view", availableWhileBusy: false, opensDock: false,
+                            disabled: false) { choosingMode = true },
+            MirrorStripItem(id: .framing, open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
+                            accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
+                            availableWhileBusy: false, opensDock: false, disabled: false, run: toggleMirrorFraming),
+        ]
+        // View only (S10): the keyboard is hidden, not shown disabled.
+        if client.mirrorInputScope != nil {
+            items.append(MirrorStripItem(id: .keyboard, open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
+                                         accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard",
+                                         availableWhileBusy: false, opensDock: false, disabled: false,
+                                         run: toggleMirrorKeyboard))
+        }
+        items.append(MirrorStripItem(id: .display, open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
+                                     accessibilityLabel: mirrorDisplayAccessibilityLabel, availableWhileBusy: false,
+                                     opensDock: true, disabled: !mirrorDockOffered, run: toggleMirrorDockFromToolbar))
+        // Settings stays enabled during an unlocked mode change; Disconnect is its own control beside it.
+        items.append(MirrorStripItem(id: .settings, open: showingMirrorControls, symbol: "gearshape", label: "Settings",
+                                     accessibilityLabel: "Mirror controls", availableWhileBusy: true,
+                                     opensDock: false, disabled: mirrorControlsLocked, run: openMirrorControls))
+        if mirrorBarBusy {
+            items.append(MirrorStripItem(id: .disconnect, open: false, symbol: "xmark.circle", label: "Disconnect",
+                                         accessibilityLabel: "Disconnect", availableWhileBusy: true,
+                                         opensDock: false, disabled: false, run: client.disconnect))
+        }
+        return items
+    }
+
+    /// A strip control: the labelled button or its symbol alone, at the row's metrics, with the same
+    /// disabled state and Dock rule the row always had.
+    @ViewBuilder private func mirrorStripButton(_ item: MirrorStripItem, strip: MirrorTopStrip,
+                                                bar: BarMetrics) -> some View {
+        let button = mirrorToolbarButton(open: item.open, symbol: item.symbol, label: item.label,
+                                         accessibilityLabel: item.accessibilityLabel, metrics: bar,
+                                         labelled: strip.labelled, availableWhileBusy: item.availableWhileBusy,
+                                         opensDock: item.opensDock, action: item.run)
+            .disabled(item.disabled)
+        if item.id == .display {
+            button.desktopStops(mirrorDisplayFace, inset: bar.buttonHeight >= 60 ? 5 : 3.5)
+        } else {
+            button
+        }
+    }
+
+    /// The one menu for the actions the row could not hold: the same controls, labels and disabled states.
+    private func mirrorStripMenu(_ strip: MirrorTopStrip) -> some View {
+        let items = mirrorStripItems.filter { strip.menu.contains($0.id) }
+        return Menu {
+            ForEach(items) { item in
+                Button {
+                    if !item.opensDock { mirrorTappedOutsideDock() }
+                    item.run()
+                } label: {
+                    Label(item.label, systemImage: item.symbol)
+                }
+                .accessibilityLabel(item.accessibilityLabel)
+                .disabled(item.disabled)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20))
+                .foregroundStyle(Palette.text)
+                .frame(width: MirrorTopStrip.symbolTarget, height: MirrorTopStrip.symbolTarget)
+                .background(RoundedRectangle(cornerRadius: AppShareDesign.Radius.lg, style: .continuous)
+                    .fill(Palette.control))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More controls")
+    }
+
     /// The Mirror shows its display without control (no input scope): the bar says "View only" and offers
     /// no keyboard or trackpad (design-tokens S10).
     private var mirrorViewOnly: Bool {
@@ -1350,6 +1431,12 @@ struct ContentView: View {
     /// The mode word (C7 gray icon badge). Never empty.
     static var viewOnlyBadge: some View {
         AppShareBadge("View only", kind: .icon("eye")).fixedSize()
+    }
+
+    /// The row's view-only badge: one line, and shortenable rather than pushing the controls off a
+    /// narrow pane. Under the row it keeps its whole word (`viewOnlyBadge`).
+    static var viewOnlyBadgeInRow: some View {
+        AppShareBadge("View only", kind: .icon("eye")).lineLimit(1)
     }
 
     private var mirrorBarBusy: Bool {
@@ -1370,20 +1457,24 @@ struct ContentView: View {
         mirrorDockNow = now
     }
 
-    /// `opensDock`: the desktop control, which opens and closes the Dock itself.
+    /// `opensDock`: the desktop control, which opens and closes the Dock itself. `labelled`: the row has
+    /// room for each control's word; the symbol row draws the symbol alone, in a finger's target.
     private func mirrorToolbarButton(open: Bool, symbol: String, label: String, accessibilityLabel: String,
-                                     metrics: BarMetrics, availableWhileBusy: Bool = false, opensDock: Bool = false,
-                                     action: @escaping () -> Void) -> some View {
-        BarButton(open: open, width: metrics.buttonWidth, height: metrics.buttonHeight,
+                                     metrics: BarMetrics, labelled: Bool = true, availableWhileBusy: Bool = false,
+                                     opensDock: Bool = false, action: @escaping () -> Void) -> some View {
+        BarButton(open: open, width: labelled ? metrics.buttonWidth : MirrorTopStrip.symbolTarget,
+                  height: labelled ? metrics.buttonHeight : MirrorTopStrip.symbolTarget,
                   accessibilityLabel: accessibilityLabel, action: {
                       if !opensDock { mirrorTappedOutsideDock() }
                       action()
                   }) {
-            VStack(spacing: metrics.buttonSpacing) {
+            VStack(spacing: labelled ? metrics.buttonSpacing : 0) {
                 Image(systemName: symbol).font(.system(size: 22))
                     .foregroundStyle(open ? Palette.accent : Palette.text)
-                Text(label).font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(open ? Palette.accent : Palette.barLabel)
+                if labelled {
+                    Text(label).font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(open ? Palette.accent : Palette.barLabel)
+                }
             }
         }
         .disabled(mirrorBarBusy && !availableWhileBusy)
@@ -1414,14 +1505,6 @@ struct ContentView: View {
         guard mirrorDockOffered else { return }
         mirrorDock.toggle(at: DockClock.now)
         mirrorDockNow = DockClock.now
-    }
-
-    private func mirrorDesktopButton(metrics: BarMetrics) -> some View {
-        mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
-                            accessibilityLabel: mirrorDisplayAccessibilityLabel,
-                            metrics: metrics, opensDock: true, action: toggleMirrorDockFromToolbar)
-        .disabled(!mirrorDockOffered)
-        .desktopStops(mirrorDisplayFace, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
     }
 
     private func otherConnectedModeBar(_ mode: ViewerMode) -> some View {
@@ -2841,6 +2924,14 @@ struct ConnectScreen: View {
     /// The least room between the column and the footer.
     private static let footerGap: CGFloat = 24
 
+    /// A field has the keyboard on a phone: the chooser gives the keyboard its room and the footer
+    /// steps aside, so the card's Pair action, its validation and Cancel scroll above the glass (a
+    /// phone's number pad has no Return key). The Duo's half-fold keeps its column on the upper
+    /// page: the keyboard takes the page below the fold, which the column never used.
+    private var givesKeyboardRoom: Bool {
+        PairingKeyboardRoom.givesRoom(isPhone: isPhone, editing: editing)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let posture = DuoPosture.read(geo, duoEnvironment)
@@ -2853,13 +2944,12 @@ struct ConnectScreen: View {
                 ScrollView(.vertical) {
                     ColumnOverFooter(
                         // The Duo half-folded: centred above the fold, at most 500 pt tall, so nothing
-                        // crosses it and the keyboard has the lower half (the footer stays along the
-                        // bottom, under the keyboard while it is up); where the device reports the
+                        // crosses it and the keyboard has the lower half; where the device reports the
                         // fold (iOS 27.1) the room above it is the scroll view's, so a long list
                         // scrolls there rather than run onto it.
                         centreHeight: layout.topRoom.map { min($0, 500) } ?? geo.size.height,
                         visibleHeight: geo.size.height, scrollHeight: layout.roomAboveFold,
-                        gap: Self.footerGap, atTop: toTop) {
+                        gap: Self.footerGap, atTop: toTop, reservesFooter: !givesKeyboardRoom) {
                         column(layout)
                             .frame(width: scannerCarded && layout.fitsScannerBesideText && !typeSize.isAccessibilitySize && !typed
                                    ? layout.sideBySideWidth : layout.columnWidth,
@@ -2891,14 +2981,18 @@ struct ConnectScreen: View {
                 // The laptop pose: the room above the fold, and nothing between it and the footer.
                 .frame(height: layout.roomAboveFold)
                 if layout.roomAboveFold != nil { Spacer(minLength: 0) }
-                footer(layout)
+                if !givesKeyboardRoom { footer(layout) }
             }
             .duoLog(posture, size: geo.size, screen: "connect screen")
         }
         .background(WorkspacePalette.canvas.ignoresSafeArea())
         .tint(WorkspacePalette.accent)
         .environment(\.workspaceAppearance, true)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // While a phone's card is being typed in, the keyboard is the screen's bottom edge and the
+        // card scrolls above it. Otherwise (no keyboard, a hardware keyboard, an iPad) the layout
+        // keeps the whole screen it had; the Duo's half-fold still centres its column on the page
+        // above the fold.
+        .ignoresSafeArea(.keyboard, edges: givesKeyboardRoom ? [] : .bottom)
         // After a session ended while this window recorded (#284): where the movie went, for a moment.
         .overlay(alignment: .top) {
             if let note = client.recordingNote {
@@ -3558,8 +3652,10 @@ extension VersionLabel {
 /// jumps: it rises until it is 16 pt from the top, and from there it scrolls.
 ///
 /// The second subview is the footer again, hidden, which only gives the footer's height: the scroll
-/// view is `visibleHeight` less that, and its content never learns its container's height. In the
-/// Duo's laptop pose the scroll view is the room above the fold instead (`scrollHeight`).
+/// view is `visibleHeight` less that, and its content never learns its container's height. When the
+/// footer is left out for the keyboard (`reservesFooter`), the scroll view is the whole
+/// `visibleHeight`. In the Duo's laptop pose the scroll view is the room above the fold instead
+/// (`scrollHeight`).
 private struct ColumnOverFooter: Layout {
     /// The height the column is centred in, from the top.
     let centreHeight: CGFloat
@@ -3571,13 +3667,23 @@ private struct ColumnOverFooter: Layout {
     let gap: CGFloat
     /// A field has the keyboard: the column at the top.
     let atTop: Bool
+    /// The footer is shown under the scroll view, so its height comes out of the room. Left out for
+    /// the keyboard, the scroll view has all of `visibleHeight`.
+    var reservesFooter = true
     /// The least room above the column, however it sits: risen, at the top or scrolling.
     private let topRoom: CGFloat = 16
+
+    /// The scroll view's height: the room above the fold, or what the footer leaves (all of it when
+    /// the footer is left out).
+    private func scrollRoom(footer: CGSize) -> CGFloat {
+        scrollHeight ?? PairingKeyboardRoom.cardRoom(visibleHeight: visibleHeight, footer: footer.height,
+                                                     reservesFooter: reservesFooter)
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let (column, footer) = sizes(width: proposal.width, subviews) else { return .zero }
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? max(column.width, footer.width)
-        let room = scrollHeight ?? (visibleHeight - footer.height)
+        let room = scrollRoom(footer: footer)
         // A point short of the scroll view while it fits, so no rounding ever lets it scroll.
         return CGSize(width: width, height: fits(column: column.height, room: room) ? max(0, room - 1)
                                                                                    : topRoom + column.height + gap)
@@ -3585,7 +3691,7 @@ private struct ColumnOverFooter: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let (column, footer) = sizes(width: bounds.width, subviews) else { return }
-        let room = scrollHeight ?? (visibleHeight - footer.height)
+        let room = scrollRoom(footer: footer)
         let y: CGFloat
         if !fits(column: column.height, room: room) || atTop {
             y = topRoom

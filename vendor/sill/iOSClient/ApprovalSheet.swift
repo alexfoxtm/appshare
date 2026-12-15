@@ -10,6 +10,16 @@ struct ApprovalSheet: View {
     let onDecline: () -> Void
 
     var body: some View {
+        // As tall as the prompt needs while it fits; when it cannot (landscape, large text) the
+        // whole prompt scrolls, so the comparison and both choices are still reached in order.
+        ViewThatFits(in: .vertical) {
+            prompt
+            ScrollView(.vertical) { prompt }
+        }
+        .background(Color(hex: AppShareDesign.Neutral.canvas))
+    }
+
+    private var prompt: some View {
         VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
             Text("Approve sudo")
                 .font(.title2.weight(.semibold))
@@ -28,6 +38,5 @@ struct ApprovalSheet: View {
                 .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios)
         }
         .padding(AppShareDesign.Space.xl)
-        .background(Color(hex: AppShareDesign.Neutral.canvas))
     }
 }

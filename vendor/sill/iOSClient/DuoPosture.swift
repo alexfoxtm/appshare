@@ -309,6 +309,102 @@ enum MirrorBarPlacement: Equatable {
     }
 }
 
+/// The standalone Mirror's top strip at a width (ContentView's `mirrorModeBar`): the labelled row it
+/// always had while everything fits; otherwise symbol controls, at least a finger's target, with the
+/// actions that still do not fit in one menu and the view-only word under the row.
+///
+/// The strip's room is `DuoPosture.toolbar`'s page; `metrics` is the labelled row's, after
+/// `BarMetrics.clearing` has handled the fold. Nothing here runs off the top strip: the system's
+/// vertical bar lays its own items out.
+struct MirrorTopStrip: Equatable {
+    enum Action: String, CaseIterable, Equatable {
+        case views, framing, keyboard, display, settings, disconnect
+    }
+
+    struct Metrics: Equatable {
+        var buttonWidth: CGFloat
+        var buttonHeight: CGFloat
+        var gap: CGFloat
+        var padding: CGFloat
+    }
+
+    /// The row's own metrics: the labelled ones it was given, or the symbol row's.
+    var metrics: Metrics
+    /// The row draws each control's word under its symbol.
+    var labelled: Bool
+    /// In the row, in bar order.
+    var shown: [Action]
+    /// In the row's one menu, in bar order.
+    var menu: [Action]
+    /// The view-only badge is in the row, after Views.
+    var badgeInline: Bool
+    /// The view-only badge is under the row: the symbol row has no room to spare for a word.
+    var badgeOnItsOwnLine: Bool
+
+    /// The least a control may be, a finger's target (AppShareDesign.MinTarget.ios).
+    static let symbolTarget: CGFloat = 44
+    /// The symbol row's gap.
+    static let symbolGap: CGFloat = 8
+    /// The view-only badge at the default type: its word, glyph and padding.
+    static let badgeWidth: CGFloat = 88
+
+    func shows(_ action: Action) -> Bool { shown.contains(action) }
+
+    /// The row's width: every shown control, the menu (a control too) and the badge beside them.
+    var width: CGFloat {
+        let controls = CGFloat(shown.count + (menu.isEmpty ? 0 : 1))
+        var width = metrics.padding * 2 + controls * metrics.buttonWidth + max(0, controls - 1) * metrics.gap
+        if badgeInline { width += metrics.gap + Self.badgeWidth }
+        return width
+    }
+
+    /// - Parameters:
+    ///   - width: the strip's room.
+    ///   - input: the Mirror has an input scope, so it has a Keyboard control.
+    ///   - viewOnly: the badge shows.
+    ///   - busy: a mode change or a lock is pending, so Disconnect shows.
+    ///   - metrics: the labelled row's metrics.
+    static func layout(width: CGFloat, input: Bool, viewOnly: Bool, busy: Bool, metrics: Metrics) -> MirrorTopStrip {
+        var wanted: [Action] = [.views, .framing]
+        if input { wanted.append(.keyboard) }
+        wanted.append(contentsOf: [.display, .settings])
+        if busy { wanted.append(.disconnect) }
+
+        func rowWidth(_ controls: Int, _ button: CGFloat, _ gap: CGFloat) -> CGFloat {
+            metrics.padding * 2 + CGFloat(controls) * button + CGFloat(max(0, controls - 1)) * gap
+        }
+
+        let labelledWidth = rowWidth(wanted.count, metrics.buttonWidth, metrics.gap)
+            + (viewOnly ? metrics.gap + badgeWidth : 0)
+        if labelledWidth <= width {
+            return MirrorTopStrip(metrics: metrics, labelled: true, shown: wanted, menu: [],
+                                  badgeInline: viewOnly, badgeOnItsOwnLine: false)
+        }
+
+        let symbol = Metrics(buttonWidth: symbolTarget, buttonHeight: symbolTarget, gap: symbolGap,
+                             padding: metrics.padding)
+        // The most controls the symbol row can hold.
+        let capacity = max(0, Int(((width - 2 * symbol.padding + symbol.gap) / (symbol.buttonWidth + symbol.gap))
+            .rounded(.down)))
+        let mandatory: [Action] = [.views, .settings] + (busy ? [.disconnect] : [])
+        var shown = mandatory
+        var menu: [Action] = []
+        if wanted.count > capacity {
+            // One of the controls is the menu itself, so it takes a place: fill the rest first.
+            for action in [Action.framing, .keyboard, .display]
+            where wanted.contains(action) && shown.count + 2 <= capacity {
+                shown.append(action)
+            }
+            menu = wanted.filter { !shown.contains($0) }
+        } else {
+            shown = wanted
+        }
+        shown = Action.allCases.filter { shown.contains($0) }
+        return MirrorTopStrip(metrics: symbol, labelled: false, shown: shown, menu: menu,
+                              badgeInline: false, badgeOnItsOwnLine: viewOnly)
+    }
+}
+
 /// The picker measures its rail after navigation chrome, safe areas and the active fold.
 struct ConnectedPickerLayout {
     let width: CGFloat

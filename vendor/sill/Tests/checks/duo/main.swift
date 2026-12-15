@@ -1076,6 +1076,53 @@ for (bar, hinge, screen, want, what) in mirrorBarCases {
     check(got == want, "mirror controls: \(what): \(got)")
 }
 
+// MARK: - The standalone Mirror's top strip fits its pane (finding 3)
+// The strip's metrics follow ContentView: BarMetrics.compact under 600 pt, regular from it (an iPad).
+// The room is the screen's, no hinge: the case of a narrow iPad window (375 pt is a half split).
+let stripCompact = MirrorTopStrip.Metrics(buttonWidth: 64, buttonHeight: 58, gap: 12, padding: 14)
+let stripRegular = MirrorTopStrip.Metrics(buttonWidth: 66, buttonHeight: 66, gap: 12, padding: 22)
+let stripWidths: [(CGFloat, MirrorTopStrip.Metrics)] = [
+    (320, stripCompact), (375, stripCompact), (400, stripCompact), (507, stripCompact), (600, stripRegular),
+    (1032, stripRegular), (1376, stripRegular),      // the 13-inch Pro, upright and sideways
+]
+var stripProblems: [String] = []
+for (width, metrics) in stripWidths {
+    let room = DuoPosture.unknown.toolbar(in: rect(0, 0, width, metrics.buttonHeight + 20)).room
+    for input in [true, false] {
+        for viewOnly in [true, false] {
+            for busy in [true, false] {
+                let strip = MirrorTopStrip.layout(width: room.width, input: input, viewOnly: viewOnly,
+                                                  busy: busy, metrics: metrics)
+                let wanted = MirrorTopStrip.Action.allCases.filter {
+                    ($0 != .keyboard || input) && ($0 != .disconnect || busy)
+                }
+                let all = strip.shown + strip.menu
+                let where_ = "\(Int(width)) pt input \(input) view-only \(viewOnly) busy \(busy): \(strip)"
+                if strip.width > room.width { stripProblems.append("\(where_) overflows by \(strip.width - room.width)") }
+                if Set(all) != Set(wanted) || all.count != wanted.count { stripProblems.append("\(where_) actions \(all)") }
+                if !strip.shows(.views) || !strip.shows(.settings) || busy != strip.shows(.disconnect) {
+                    stripProblems.append("\(where_) loses a kept control")
+                }
+                if !strip.labelled && strip.metrics.buttonWidth < 44 { stripProblems.append("\(where_) below 44 pt") }
+                if viewOnly != (strip.badgeInline || strip.badgeOnItsOwnLine) { stripProblems.append("\(where_) badge") }
+                if strip.labelled && (!strip.menu.isEmpty || strip.badgeOnItsOwnLine) {
+                    stripProblems.append("\(where_) labelled row with a menu or a badge line")
+                }
+            }
+        }
+    }
+}
+check(stripProblems.isEmpty, "mirror top strip: \(stripProblems.count) problems, first \(stripProblems.prefix(3))")
+
+// The narrowest case: 320 pt with input and a pending change cannot hold six 44 pt controls, so
+// the one menu stands in for two of them - never for Views, Settings or the busy Disconnect.
+let stripNarrow = MirrorTopStrip.layout(width: 320, input: true, viewOnly: false, busy: true, metrics: stripCompact)
+let stripWide = MirrorTopStrip.layout(width: 375, input: true, viewOnly: false, busy: true, metrics: stripCompact)
+check(!stripNarrow.labelled && stripNarrow.menu == [.keyboard, .display] &&
+      stripNarrow.shown == [.views, .framing, .settings, .disconnect] && stripNarrow.width <= 320 &&
+      stripWide.menu.isEmpty && stripWide.shown == MirrorTopStrip.Action.allCases && stripWide.width <= 375,
+      "at 320 pt the busy strip keeps Views, Settings and Disconnect with Keyboard and Display in its menu; at 375 pt all six fit: \(stripNarrow) / \(stripWide)")
+
 // MARK: - Choose a view: the host once, the safe room, two columns on a tall portrait
 
 check(ViewerHostLine.subtitle("AppShare on Mac Studio") == "AppShare on Mac Studio",
