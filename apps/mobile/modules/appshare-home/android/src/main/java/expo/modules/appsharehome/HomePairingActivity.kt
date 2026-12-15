@@ -31,6 +31,7 @@ class HomePairingActivity : ComponentActivity() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var presentation: HomePresentation? = null
   private var browse: LanEnrollment? = null
+  private var choices = emptyList<LanEnrollment.Service>()
   private var selected: LanEnrollment.Service? = null
   private var transaction: HomePairing? = null
   private var camera: HomePairingCamera? = null
@@ -88,7 +89,7 @@ class HomePairingActivity : ComponentActivity() {
       while (request.open) {
         val remaining = deadline - System.nanoTime()
         if (remaining <= 0) {
-          fail(if (uncertain) "unconfirmed" else if (selected == null) "none" else "expired")
+          fail(chooseWindowFailure(uncertain, selected != null, choices.size))
           return@launch
         }
         if (!request.current()) return@launch request.finish(cancelled)
@@ -163,13 +164,12 @@ class HomePairingActivity : ComponentActivity() {
     browse = browser
     scope.launch {
       val start = SystemClock.elapsedRealtime()
-      var shown = emptyList<LanEnrollment.Service>()
       while (current() && selected == null) {
         browser.failureCode?.let { return@launch fail(it) }
         val services = browser.services()
         if (services.isEmpty() && SystemClock.elapsedRealtime() - start > 15_000) return@launch fail("none")
-        if (shown != services) {
-          shown = services
+        if (choices != services) {
+          choices = services
           val names = services.map { it.label.replace(unsafeText, " ").trim().take(64) }
           if (names.any(String::isBlank) || names.map { it.lowercase() }.distinct().size != names.size)
             return@launch fail("ambiguous")
