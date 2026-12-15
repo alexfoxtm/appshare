@@ -199,6 +199,9 @@ internal class TerminalCanvasView(context: Context) : View(context) {
 
   fun usableHeight(): Float = max(height - contentPadding * 2f, 1f)
 
+  /** The cell the renderer really draws, in dp: font scale and density included. */
+  fun cellSizeDp(): Pair<Float, Float> = (cellWidthPx / density) to (cellHeightPx / density)
+
   @Suppress("NestedBlockDepth", "ComplexCondition")
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)

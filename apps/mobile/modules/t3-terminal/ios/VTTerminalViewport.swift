@@ -41,6 +41,10 @@ final class VTTerminalViewport: UIView {
 
   var hasTerminal: Bool { terminal != nil }
 
+  /// The renderer's measured cell in points, once a real resize has run: the
+  /// host's row budget uses it instead of a font-size estimate.
+  var cellSizeInPoints: CGSize? { gridScale > 0 ? cellSize : nil }
+
   deinit {
     reset()
   }

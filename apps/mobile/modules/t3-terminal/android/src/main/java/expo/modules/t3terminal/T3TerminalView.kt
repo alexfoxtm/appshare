@@ -105,6 +105,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var nativeMode = false
   private var nativeInputEnabled = false
   private var nativeReported: Pair<Int, Int>? = null
+  private var nativeReportedCell: Pair<Int, Int>? = null
   private var nativeCreateFailed = false
 
   var terminalKey: String = ""
@@ -301,6 +302,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     nativeSink = sink
     nativeInputEnabled = false
     nativeReported = null
+    nativeReportedCell = null
     nativeCreateFailed = false
     // The paired owner has no clipboard export; selection itself stays local.
     terminalCanvas.copyEnabled = false
@@ -345,13 +347,15 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     if (inputView.parent == null) container.addView(inputView, FrameLayout.LayoutParams(1, 1))
   }
 
-  fun setNativeInputEnabled(enabled: Boolean) {
+  fun setNativeInputEnabled(enabled: Boolean, showKeyboard: Boolean = true) {
     if (!nativeMode || nativeInputEnabled == enabled) return
     nativeInputEnabled = enabled
     nativeInputView.enabledForInput = enabled
     if (enabled) {
-      // First ready focus is T3's own behavior; never before approval.
-      requestKeyboardFocus()
+      // First ready focus is T3's own behavior; never before approval. A
+      // viewer return passes showKeyboard=false so the IME a mask hid cannot
+      // reopen on the same mask clearing.
+      if (showKeyboard) requestKeyboardFocus()
     } else {
       nativeInputView.clearComposition()
       nativeInputView.clearFocus()
@@ -386,6 +390,10 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
   fun nativeGrid(): Pair<Int, Int>? =
     if (nativeMode && terminalHandle != 0L && cols > 0 && rows > 0) cols to rows else null
+
+  /** The renderer's real cell height in dp, or null outside native mode. */
+  fun nativeCellHeightDp(): Float? =
+    if (nativeMode) terminalCanvas.cellSizeDp().second else null
 
   fun nativeFeed(bytes: ByteArray) {
     if (!nativeMode || bytes.isEmpty()) return
@@ -435,6 +443,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     destroyTerminal()
     terminalCanvas.clearFrame()
     nativeReported = null
+    nativeReportedCell = null
     nativeCreateFailed = false
   }
 
@@ -554,8 +563,11 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     // Report only a grid the renderer really created, and only when it changed.
     if (nativeMode && terminalHandle != 0L) {
       val reported = cols to rows
-      if (reported != nativeReported) {
+      // A font change moves the real cell even when the clamped grid does not
+      // move; the owner budgets rows from that cell, so it hears the change too.
+      if (reported != nativeReported || cellSize != nativeReportedCell) {
         nativeReported = reported
+        nativeReportedCell = cellSize
         nativeSink?.onResize(reported.first, reported.second)
       }
     }
@@ -689,6 +701,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     setNativeInputEnabled(false)
     destroyTerminal()
     nativeReported = null
+    nativeReportedCell = null
     nativeCreateFailed = true
     terminalCanvas.clearFrame()
     nativeSink?.onUnavailable()

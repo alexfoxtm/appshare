@@ -135,6 +135,14 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   private var nativeMode: NativeMode?
   private var nativeSuspended = false
   public var isNativeMode: Bool { nativeMode != nil }
+
+  /// The renderer's measured cell height in points, or nil outside native
+  /// mode or before a real resize. The host's row budget uses it instead of a
+  /// font-size estimate.
+  public var nativeCellHeight: CGFloat? {
+    guard nativeMode != nil else { return nil }
+    return terminalViewport.cellSizeInPoints?.height
+  }
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"

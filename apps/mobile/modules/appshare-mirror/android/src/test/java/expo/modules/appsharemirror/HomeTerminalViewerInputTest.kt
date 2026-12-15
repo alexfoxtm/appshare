@@ -108,6 +108,28 @@ class HomeTerminalViewerInputTest {
   }
 
   @Test
+  fun aViewerReturnNeverRaisesTheKeyboard() {
+    val apply = body(source(androidView), "private fun applyViewerActive(")
+    assertFalse(
+      "a viewer return must not request the IME: the mask that hid it clears on the hide",
+      apply.contains("requestKeyboardFocus") || apply.contains("showSoftInput"),
+    )
+    assertTrue(
+      "a viewer return still restores the editor, without focusing it",
+      apply.contains("setNativeInputEnabled(readyNow, showKeyboard = false)"),
+    )
+  }
+
+  @Test
+  fun theReadyPresentationCarriesTheRenderersCellHeight() {
+    val status = body(source(androidView), "private fun readyStatus(")
+    assertTrue(
+      "the mask must budget with the renderer's real cell, not a 1.35 em estimate",
+      status.contains("nativeCellHeightDp()"),
+    )
+  }
+
+  @Test
   fun theInteractivePredicateIncludesTheViewer() {
     val start = body(source(androidView), "private fun maybeStart(")
     assertTrue(

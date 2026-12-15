@@ -59,6 +59,9 @@ final class HomeTerminalView: ExpoView {
   /// The viewport's latest fit, usable or not. A transient one-row layout must
   /// not inherit the last valid grid's admission.
   private var currentFit: (cols: Int, rows: Int)?
+  /// The cell height last published to JS; a resize that does not move it
+  /// stays quiet.
+  private var lastCellHeight: CGFloat?
   private var observers: [NSObjectProtocol] = []
   private weak var boundWindow: UIWindow?
   // A short foreground loss suspends an opened owner; it never restarts it.
@@ -389,6 +392,10 @@ final class HomeTerminalView: ExpoView {
     // Every report is the current fit, even a transient one-row layout. It
     // never admits and never replaces the grid of an already running session.
     currentFit = (cols: cols, rows: rows)
+    // The real cell is a fact of every report, usable or not: a font change
+    // that drops the fit below the floor must still reach the mask, or it
+    // budgets rows for the old cell and leaves input open.
+    publishCellHeightIfChanged()
     guard cols >= HomeTerminalLimits.minColumns, rows >= HomeTerminalLimits.minRows else {
       return
     }
@@ -404,6 +411,15 @@ final class HomeTerminalView: ExpoView {
     // Retry a first mount deferred by an unusable fit; a started or ended
     // view returns immediately.
     mountIfPossible()
+  }
+
+  /// Publishes the renderer's new cell height once, so the mask budgets with
+  /// the real cell after a font, scale or fold change.
+  private func publishCellHeightIfChanged() {
+    let height = terminal.nativeCellHeight
+    guard height != lastCellHeight else { return }
+    lastCellHeight = height
+    publishModifier()
   }
 
   private func rendererFailed() {
@@ -593,7 +609,9 @@ final class HomeTerminalView: ExpoView {
         ready && started && !suspension.isSuspended && session?.resumeInput() == true
       inputResponder.acceptsInput = accepting
       if accepting {
-        focusInput()
+        // Never raise the IME here. A mask hides it by gating the viewer, and
+        // the hide clears that mask: refocusing would reopen the keyboard and
+        // mask again, forever. The keyboard key is the explicit way back.
         // A covering route retired the input episode; this validated return
         // republishes it, with a fresh generation for the toolbar.
         publishModifier()
@@ -619,13 +637,18 @@ final class HomeTerminalView: ExpoView {
   private func publishModifier() {
     guard ready, let owner = admitted?.owner, let input = session?.inputState() else { return }
     let modifier = Self.keyState[owner]?.modifier ?? "none"
-    onStatus([
+    var payload: [String: Any] = [
       "owner": owner, "phase": "ready", "modifier": modifier,
       "input": [
         "state": input.active ? "active" : "suspended",
         "generation": Int(input.generation),
       ],
-    ])
+    ]
+    if let cellHeight = terminal.nativeCellHeight {
+      payload["cellHeight"] = Double(cellHeight)
+      lastCellHeight = cellHeight
+    }
+    onStatus(payload)
   }
 
   /// The unmodified sequence for one fixed toolbar key.

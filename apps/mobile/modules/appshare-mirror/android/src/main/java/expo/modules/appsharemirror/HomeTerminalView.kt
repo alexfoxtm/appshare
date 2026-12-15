@@ -46,6 +46,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var module: Any? = null
   private var grid: Pair<Int, Int>? = null
   private var lastSequence: Long? = null
+  /// The cell height last published to JS; a resize that does not move it
+  /// stays quiet.
+  private var lastCellHeight: Float? = null
   private var attachedOnce = false
   private var everFocused = false
   @Volatile private var phase: String? = null
@@ -107,7 +110,11 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       val readyNow = phase == "ready" && !suspension.isSuspended
       terminal.descendantFocusability =
         if (readyNow) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
-      terminal.setNativeInputEnabled(readyNow)
+      // A viewer return restores the editor but never raises the IME: a mask
+      // hides it by gating the viewer, and that hide clears the mask, so
+      // refocusing would reopen the keyboard and mask again forever. The
+      // keyboard key is the explicit way back.
+      terminal.setNativeInputEnabled(readyNow, showKeyboard = false)
       if (readyNow) {
         // A covering route retired the input episode; only this validated
         // return republishes it, with a fresh generation for the toolbar.
@@ -147,6 +154,8 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         } else {
           session.resize(columns, rows)
         }
+        // A font or display change moves the real cell; the row budget hears it.
+        publishCellHeightIfChanged()
       }
 
       override fun onReply(bytes: ByteArray) {
@@ -686,7 +695,16 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     val input = active?.inputState() ?: return
     if (phase != "ready" || !HomeTerminalAdmission.isHeld(activeClaim)) return
     if (input.active && !HomeTerminalAdmission.isLive(activeClaim)) return
+    lastCellHeight = terminal.nativeCellHeightDp()
     this@HomeTerminalView.onStatus(readyStatus(owner, input))
+  }
+
+  /** Publishes the renderer's new cell height once, so the mask budgets with the real cell. */
+  private fun publishCellHeightIfChanged() {
+    val height = terminal.nativeCellHeightDp()
+    if (height == lastCellHeight) return
+    lastCellHeight = height
+    publishModifier()
   }
 
   fun inputPresentation(owner: String): Map<String, Any>? {
@@ -697,8 +715,8 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     return readyStatus(owner, input)
   }
 
-  private fun readyStatus(owner: String, input: HomeTerminalInputFence.State): Map<String, Any> =
-    mapOf(
+  private fun readyStatus(owner: String, input: HomeTerminalInputFence.State): Map<String, Any> {
+    val status = mutableMapOf<String, Any>(
       "owner" to owner,
       "phase" to "ready",
       "input" to mapOf(
@@ -711,6 +729,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         Modifier.META -> "meta"
       },
     )
+    terminal.nativeCellHeightDp()?.let { status["cellHeight"] = it }
+    return status
+  }
 
   /**
    * The one place a pending modifier is applied. Toolbar keys pass their raw
