@@ -790,9 +790,9 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     @discardableResult
-    func mirrorFocusNote(_ message: String?, under candidate: Selection) -> Bool {
+    func mirrorFocusNote(_ message: String?, under candidate: Selection, replacing expected: String? = nil) -> Bool {
         lock.withLock {
-            guard selection == candidate, active == .mirror else { return false }
+            guard selection == candidate, active == .mirror, expected == nil || note == expected else { return false }
             let bounded = message.map { String($0.prefix(WindowPickerState.maxNote)) }
             guard note != bounded else { return false }
             note = bounded

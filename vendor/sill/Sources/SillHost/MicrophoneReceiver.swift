@@ -55,6 +55,8 @@ final class MicrophoneReceiver: @unchecked Sendable {
     /// 0) when it changes, and the device whose sound is Sill Microphone's (nil: none). Called on `sill.mic`; the
     /// coordinator hops to the main actor.
     var onStates: (([ObjectIdentifier: MicrophoneState?]) -> Void)?
+    var onMirrorStates: (([ObjectIdentifier: MicrophoneState?], String) -> Void)?
+    private var mirrorRequest: String?
     var onAdvertised: ((Int) -> Void)?
     var onInUse: ((String?) -> Void)?
 
@@ -159,8 +161,11 @@ final class MicrophoneReceiver: @unchecked Sendable {
     /// Whose reads of AppShare Microphone count as demand and hear the feed (MicrophoneReaders): the granted app
     /// of a share with the microphone, `.none` between shares. Only AppShare Microphone's output is bound; a test
     /// host's output keeps its files' word.
-    func bind(_ binding: MicrophoneReaders.Binding) {
-        queue.async { [self] in (output as? HALMicrophoneOutput)?.bind(binding) }
+    func bind(_ binding: MicrophoneReaders.Binding, mirrorRequest: String? = nil) {
+        queue.async { [self] in
+            self.mirrorRequest = mirrorRequest
+            (output as? HALMicrophoneOutput)?.bind(binding)
+        }
     }
 
     /// This user on the console with its screen unlocked (LockPolicy's reading, as the coordinator acts on it).
@@ -294,7 +299,10 @@ final class MicrophoneReceiver: @unchecked Sendable {
                 Stats.shared.bump(k)
             }
         }
-        if !states.isEmpty { onStates?(states) }
+        if !states.isEmpty {
+            if let mirrorRequest { onMirrorStates?(states, mirrorRequest) }
+            else { onStates?(states) }
+        }
         let a = policy.advertised
         if a != advertised { advertised = a; onAdvertised?(a) }
         let user = policy.inUse(at: now)

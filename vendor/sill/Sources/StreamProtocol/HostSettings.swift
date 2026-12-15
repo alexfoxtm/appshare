@@ -272,6 +272,8 @@ public struct HostSettingsState: Codable, Hashable, Sendable {
     /// nil from every other and while the list leaves `microphone` out. The connection's own, like
     /// `sessionPaired`. Set after the initializer, whose parameters stay as they were.
     public var microphone: MicrophoneState?
+    /// The active Mirror microphone request. An earlier request's inUse must never start a new recording.
+    public var scopedMic: String?
 
     public init(settings: StreamSettings, persistent: Bool, virtualDisplayAvailable: Bool,
                 virtualDisplayNote: String? = nil, softwareEncoder: Bool, stream: RunningStream? = nil,

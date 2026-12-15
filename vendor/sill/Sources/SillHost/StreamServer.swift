@@ -2583,6 +2583,10 @@ final class StreamServer {
             } else if let generation {
                 guard !currentLock.reading.locked,
                       scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
+                if message.kind == .hostSettings, let grant = scopedPublication.grant, grant.mirrorDisplay != nil {
+                    guard let state = Wire.decode(HostSettingsState.self, from: message.payload),
+                          state.scopedMic == grant.mirrorMic else { return }
+                }
                 if message.kind == .scopedFieldFocus, scopedPublication.grant?.mirrorDisplay != nil {
                     guard let hint = ScopedFieldFocus.decode(message.payload),
                           scopedPublication.mirrorInputScope(for: id, generation: generation) == hint.scope,
@@ -2764,7 +2768,7 @@ final class StreamServer {
                 : header.kind == .scopedSelectDrag ? ScopedSelectDrag.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
                 : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
-                : header.kind == .viewerMode ? 256
+                : header.kind == .viewerMode || header.kind == .mirrorAudio ? 256
                 : header.kind == .approval ? 12288
                 : header.kind == .macDock ? MacDock.maxRequestBytes
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes
@@ -3116,6 +3120,8 @@ final class StreamServer {
                     } else if let grant = publication.grant, !arrived.locked,
                        client.viewerModes == nil || client.viewerModes?.activeMode == (grant.mirrorDisplay == nil ? .windows : .mirror),
                        grant.permits(header.kind, from: id) ||
+                       (header.kind == .mirrorAudio && grant.recipient == id && grant.mirrorDisplay != nil
+                        && client.viewerModes?.mirrorControlConsent == true && client.firstPictureQueued) ||
                        (grant.mirrorDisplay != nil && header.kind == .input
                         && payload.count <= 65_536
                         && publication.mirrorInputScope(for: id, generation: grant.generation).map({
@@ -3134,7 +3140,7 @@ final class StreamServer {
                             return
                         }
                         if let display = grant.mirrorDisplay,
-                           header.kind == .input || header.kind == .scopedAudioListen {
+                           header.kind == .input || header.kind == .scopedAudioListen || header.kind == .mirrorAudio {
                             if payload.count <= 65_536, client.scopedPictureGeneration == grant.generation,
                                CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0,
                                client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,
@@ -3142,7 +3148,21 @@ final class StreamServer {
                                 self.onMirrorMessage?(message, c, lockAtArrival, grant.generation, foreground)
                             }
                         } else if header.kind == .microphone {
-                            self.onMicrophoneMessage?(message, c, arrived, { publication.grant == grant })
+                            if grant.mirrorDisplay != nil {
+                                if let request = grant.mirrorMic, let foreground = client.pickerForeground(),
+                                   client.scopedPictureGeneration == grant.generation,
+                                   client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,
+                                   payload.count <= 36 + MicrophoneMessage.maxPacketsPayload, payload.starts(with: request.utf8) {
+                                    var mic = message
+                                    mic.payload = Data(payload.dropFirst(36))
+                                    self.onMicrophoneMessage?(mic, c, arrived, {
+                                        guard foreground(), let live = publication.grant else { return false }
+                                        return live.generation == grant.generation && live.recipient == id && live.mirrorMic == request
+                                    })
+                                }
+                            } else {
+                                self.onMicrophoneMessage?(message, c, arrived, { publication.grant == grant })
+                            }
                         } else if header.kind == .input, grant.verifiedSurface, let onVerifiedInput = self.onVerifiedInput {
                             // The capture, window and frame proof are read here, on the queue that admitted the
                             // event. A retarget that runs before the main actor takes it does not lend it the new
@@ -3888,7 +3908,8 @@ final class StreamServer {
                   live.generation == grant, live.appAudio,
                   scopedPublication.allows(.audio, to: live.recipient, generation: grant),
                   let client = clients[live.recipient], !client.revoked, client.connection.state == .ready,
-                  client.audioCodec == AudioCodec.aacELD, client.scopedAudio >= AudioFormat.scopedGeneration,
+                  (client.audioCodec == AudioCodec.aacELD && client.scopedAudio >= AudioFormat.scopedGeneration)
+                    || (live.mirrorDisplay != nil && live.mirrorSound == stamp.subscription.uuidString.lowercased()),
                   scopedPublication.subscription(for: grant) == stamp.subscription else {
                 Stats.shared.bump("aud.scopedFenced")
                 return

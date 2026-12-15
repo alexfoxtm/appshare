@@ -149,6 +149,7 @@ package final class StreamCoordinator {
     }
     private var gatheredDesktop: (owner: ObjectIdentifier, layout: MirrorDesktopLayout, monitor: MonitorInput)?
     private var pendingDesktopRestore: [ObjectIdentifier: MirrorDesktopLayout] = [:]
+    private var desktopExitDeadline: ContinuousClock.Instant?
 
     @discardableResult
     private func restoreDesktop(for id: ObjectIdentifier) -> Bool {
@@ -156,13 +157,58 @@ package final class StreamCoordinator {
             group.monitor.stop()
             gatheredDesktop = nil
             pendingDesktopRestore[id] = group.layout
-            // A waiting phone may have lost its Mirror offer while the desktop was exclusive.
-            Task { @MainActor [weak self] in self?.republishPickers() }
         }
         guard let layout = pendingDesktopRestore[id] else { return true }
-        guard layout.restore() else { return false }
-        pendingDesktopRestore[id] = nil
-        return true
+        if layout.restore(until: desktopExitDeadline) {
+            pendingDesktopRestore[id] = nil
+            Task { @MainActor [weak self] in self?.republishPickers() }
+            return true
+        }
+        if desktopExitDeadline == nil { retryDesktopRestore(id, layout: layout) }
+        return false
+    }
+
+    // Quit and signals exit synchronously. WindowServer can finish a Space move while
+    // the main actor waits, but the regular retry task cannot run until we return.
+    private func drainDesktopRestore(until deadline: ContinuousClock.Instant) {
+        while !pendingDesktopRestore.isEmpty, ContinuousClock.now < deadline {
+            pendingDesktopRestore = pendingDesktopRestore.filter { !$0.value.restore(until: deadline) }
+            if !pendingDesktopRestore.isEmpty, ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: 0.035)
+            }
+        }
+    }
+
+    // A Space move can settle after the frame write. Only the original layout may retry it.
+    private static let restoringNote = "Restoring Mac windows…"
+    private var restorationAttempt: UUID?
+    private func retryDesktopRestore(_ id: ObjectIdentifier, layout: MirrorDesktopLayout) {
+        let token = UUID()
+        restorationAttempt = token
+        let selection = viewerModes[id]?.selected
+        Task { @MainActor [weak self] in
+            for delay in [100, 300, 900, 1500] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard let self, self.restorationAttempt == token,
+                      self.pendingDesktopRestore[id] === layout else { return }
+                if layout.restore() {
+                    self.pendingDesktopRestore[id] = nil
+                    if let selection {
+                        _ = self.viewerModes[id]?.mirrorFocusNote(nil, under: selection, replacing: Self.restoringNote)
+                    }
+                    self.republishPickers()
+                    return
+                }
+            }
+            guard let self, self.restorationAttempt == token,
+                  self.pendingDesktopRestore[id] === layout else { return }
+            if let selection {
+                _ = self.viewerModes[id]?.mirrorFocusNote("Some windows could not be restored. Disconnect to retry.",
+                    under: selection, replacing: Self.restoringNote)
+            }
+            if self.matchingDisplays[id] == nil { self.pendingDesktopRestore[id] = nil }
+            self.republishPickers()
+        }
     }
     private var matchingDisplays: [ObjectIdentifier: MirrorVirtualDisplay] = [:]
 
@@ -182,6 +228,10 @@ package final class StreamCoordinator {
 
     private var independentMirrors: [ObjectIdentifier: IndependentMirror] = [:]
     private var mirrorCapture: MirrorCapture?
+    private var mirrorAudio: MirrorAudioState?
+    private var mirrorAudioPrompt: MirrorAudioPrompt?
+    private var mirrorAudioRequests: Set<String> = []
+    private var mirrorMicApp: NSRunningApplication?
     private var mirrorRetargetFailed = false
     private var mirrorActivation: (epoch: UUID, publishFirstFrame: () -> Void)?
     private var mirrorWatch: Task<Void, Never>?
@@ -1690,6 +1740,9 @@ package final class StreamCoordinator {
                 microphone.received(message, from: connection, arrived: arrived, admitted: admitted)
             }
             microphone.onStates = { [weak self] states in Task { @MainActor in self?.micStatesChanged(states) } }
+            microphone.onMirrorStates = { [weak self] states, request in
+                Task { @MainActor in self?.micStatesChanged(states, request: request) }
+            }
             microphone.onAdvertised = { [weak self] value in Task { @MainActor in self?.micAdvertisedChanged(value) } }
             microphone.start(switchOn: config.deviceMicrophone)
         }
@@ -6185,6 +6238,9 @@ package final class StreamCoordinator {
     /// by liveness.
     package func shutdownForExit() {
         server.closeUploadAdmission()
+        // Leave headroom for the last AX call under HostShutdown's three-second watchdog.
+        let deadline = ContinuousClock.now + .milliseconds(2400)
+        desktopExitDeadline = deadline
         fileTransfer.shutdown()
         fileReceiver.interrupt()
         macTerminalEpoch.withLock { $0 &+= 1 }
@@ -6205,6 +6261,7 @@ package final class StreamCoordinator {
         headlessClaim = nil
         headlessOwnedStage = false
         stage.release()
+        drainDesktopRestore(until: deadline)
         catalog.stopWatchingVolumes()
     }
 
@@ -7231,6 +7288,7 @@ package final class StreamCoordinator {
         // device's there (setTarget drops it in scoped mode), and the microphone is only the
         // grant's. Both the publish and the answer read this.
         if scopedWindowMode {
+            if let grant = publication.grant, grant.recipient == id { state.scopedMic = grant.mirrorMic }
             state = ScopedSettings.state(state, virtualDisplay: config.virtualDisplay,
                                          microphoneGranted: publication.grant?.microphone == true)
         }
@@ -7238,7 +7296,8 @@ package final class StreamCoordinator {
     }
 
     /// The receiver's kind 16 microphone for the connections whose microphone changed.
-    private func micStatesChanged(_ states: [ObjectIdentifier: MicrophoneState?]) {
+    private func micStatesChanged(_ states: [ObjectIdentifier: MicrophoneState?], request: String? = nil) {
+        guard publication.grant?.mirrorMic == request else { return }
         for (id, s) in states { micStates[id] = s }
         publishSettings()
     }
@@ -7247,6 +7306,7 @@ package final class StreamCoordinator {
     private func micAdvertisedChanged(_ value: Int) {
         guard micAdvertised != value else { return }
         micAdvertised = value
+        if value == 0, let mirror = mirrorCapture, mirrorMicApp != nil { stopMirrorAudio(.mic, mirror: mirror) }
         broadcastList()
         publishSettings()
     }
@@ -10329,8 +10389,17 @@ extension StreamCoordinator {
             if let mirror {
                 list.active = .desktop
                 if mirror.controlScope != nil { list.keyRepeat = KeyRepeat.generation }
-                if let grant = publication.grant, grant.recipient == id, grant.appAudio {
-                    list.scopedAudio = grant.generation.uuidString.lowercased()
+                if let grant = publication.grant, grant.recipient == id, grant.mirrorDisplay != nil {
+                    if grant.appAudio { list.scopedAudio = grant.generation.uuidString.lowercased() }
+                    if session.mirrorControlConsent, let audio = mirrorAudio, audio.scope == mirror.pictureScope {
+                        var status = audio
+                        if !scopedMicrophoneAvailable { status.mic = .unavailable; status.micRequest = nil }
+                        list.mirrorAudio = status
+                        if status.mic == .on, let request = grant.mirrorMic, request == status.micRequest {
+                            list.microphone = MicrophoneCodec.generation
+                            list.scopedMic = request
+                        }
+                    }
                 }
             }
         }
@@ -12648,6 +12717,7 @@ extension StreamCoordinator {
             return offersTerminal ? [.terminal] : []
         }
         if let group = gatheredDesktop, group.owner != id { return [] }
+        if !pendingDesktopRestore.isEmpty && pendingDesktopRestore[id] == nil { return [] }
         if independentMirrors[id] != nil { return [.mirror] }
         guard viewerModeOwner == nil || viewerModeOwner == id || mirrorOwnerElsewhere,
               scopedShare == nil || scopedShare?.connection === connection,
@@ -12714,15 +12784,6 @@ extension StreamCoordinator {
         defer {
             restoreDesktop(for: id)
             matched?.stop()
-            if let pending = pendingDesktopRestore.removeValue(forKey: id) {
-                Task { @MainActor [weak self] in
-                    for delay in [100, 300, 900] {
-                        try? await Task.sleep(for: .milliseconds(delay))
-                        guard let self, self.gatheredDesktop == nil else { return }
-                        if pending.restore() { return }
-                    }
-                }
-            }
         }
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
@@ -12736,6 +12797,10 @@ extension StreamCoordinator {
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
         retireMirrorControl(capture: mirror)
         publication.revoke(mirror.generation)
+        mirrorAudio = nil
+        mirrorAudioRequests.removeAll()
+        mirrorAudioPrompt?.resolve(false)
+        if mirrorMicApp != nil { clearMirrorMic(mirror.recipient) }
         injector.stopRepeating()
         injector.releaseKeys(of: id, revoked: true)
         capture.revokeStarts()
@@ -13154,17 +13219,17 @@ extension StreamCoordinator {
             guard authorized() else { return }
             if !enabled {
                 let restored = restoreDesktop(for: id)
-                _ = session.mirrorFocusNote(restored ? nil : "Some windows could not be restored. Disconnect to retry.", under: selection)
+                _ = session.mirrorFocusNote(restored ? nil : Self.restoringNote, under: selection)
                 republishPickers()
                 return
             }
             guard gatheredDesktop == nil else { publishPicker(id); return }
             guard pendingDesktopRestore[id] == nil || restoreDesktop(for: id) else {
-                _ = session.mirrorFocusNote("Some windows still need to be restored. Disconnect to retry.", under: selection)
+                _ = session.mirrorFocusNote(Self.restoringNote, under: selection)
                 publishPicker(id)
                 return
             }
-            guard independentMirrors.isEmpty,
+            guard pendingDesktopRestore.isEmpty, independentMirrors.isEmpty,
                   !viewerModes.contains(where: { $0.key != id && $0.value.selected?.mode == .mirror }) else {
                 _ = session.mirrorFocusNote("Disconnect the other Mirror viewer first.", under: selection)
                 publishPicker(id)
@@ -13176,7 +13241,7 @@ extension StreamCoordinator {
                 guard !own, let self, let layout, self.gatheredDesktop?.layout === layout else { return }
                 let restored = self.restoreDesktop(for: id)
                 _ = session.mirrorFocusNote(restored ? "Mac windows restored after local input." :
-                    "Some windows could not be restored. Disconnect to retry.", under: selection)
+                    Self.restoringNote, under: selection)
                 self.republishPickers()
             }
             guard monitor.observing else {
@@ -13415,14 +13480,14 @@ extension StreamCoordinator {
     /// is, no Mirror control consent is offered or kept: its owner calls `beginLocalPrompt` before
     /// showing the UI and `endLocalPrompt` when it closes. `.terminal` is kept for source
     /// compatibility; a dedicated Terminal request no longer shows a Mac prompt.
-    package enum LocalPrompt: Hashable { case pairing, desktopMode, terminal }
+    package enum LocalPrompt: Hashable { case pairing, desktopMode, terminal, mirrorAudio }
     private var localPromptShowing: Bool { !localPrompts.isEmpty }
 
     package func beginLocalPrompt(_ prompt: LocalPrompt) {
         let wasEmpty = localPrompts.isEmpty
         localPrompts.insert(prompt)
         guard wasEmpty, let mirror = mirrorCapture else { return }
-        retireMirrorControlIfNeeded(capture: mirror)
+        retireMirrorControlIfNeeded(capture: mirror, keepDesktop: prompt == .mirrorAudio)
         publishPicker(mirror.recipient)
     }
 
@@ -13435,7 +13500,7 @@ extension StreamCoordinator {
     /// The one retirement path for Stop Control, pause, Space, display, permission, prompt and
     /// loss: the question and its timer end, C is cleared before held input is let go, the consent
     /// is dropped (rotating the offer), and focus and scroll are reset. The caller republishes.
-    private func retireMirrorControl(capture mirror: MirrorCapture) {
+    private func retireMirrorControl(capture mirror: MirrorCapture, keepDesktop: Bool = false) {
         cancelMirrorControl(for: mirror.recipient)
         // C goes first: nothing held may still be authorized by the scope we are ending.
         _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)
@@ -13447,17 +13512,17 @@ extension StreamCoordinator {
         mirrorControlSpace = nil
         mirrorControlSpaceTransitions = nil
         viewerModes[mirror.recipient]?.revokeMirrorControl()
-        restoreDesktop(for: mirror.recipient)
+        if !keepDesktop { restoreDesktop(for: mirror.recipient) }
     }
 
     /// Retires only when there is something to retire, for the periodic and prompt paths.
     /// True when it did, so the caller can republish exactly once.
     @discardableResult
-    private func retireMirrorControlIfNeeded(capture mirror: MirrorCapture) -> Bool {
+    private func retireMirrorControlIfNeeded(capture mirror: MirrorCapture, keepDesktop: Bool = false) -> Bool {
         guard viewerModes[mirror.recipient]?.mirrorControlState != nil
             || publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) != nil
             || mirrorControlPending?.recipient == mirror.recipient else { return false }
-        retireMirrorControl(capture: mirror)
+        retireMirrorControl(capture: mirror, keepDesktop: keepDesktop)
         return true
     }
 
@@ -13916,6 +13981,9 @@ extension StreamCoordinator {
             return
         }
         mirrorCapture = picture
+        if session.mirrorControlConsent, NSApp != nil, !synthetic {
+            mirrorAudio = MirrorAudioState(scope: generation.uuidString.lowercased())
+        }
         mirrorSpaceTransitions = 0
         watchMirrorSpaces(epoch: epoch)
         publication.prepare(grant)
@@ -13961,10 +14029,15 @@ extension StreamCoordinator {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
-                    guard stillOnDisplay(), scopedCaptureStillAllowed(), publication.grant == grant else {
+                    guard stillOnDisplay(), scopedCaptureStillAllowed(),
+                          publication.allowsMirror(display: displayID, generation: generation, epoch: epoch, to: id) else {
                         fail("live capture", "The Mac display stopped sharing. Choose Full Screen Mirror again.")
                         return
                     }
+                    if let app = mirrorMicApp, app.isTerminated || !scopedMicrophoneAvailable {
+                        stopMirrorAudio(.mic, mirror: picture)
+                    }
+                    if let prompt = mirrorAudioPrompt, prompt.expired { prompt.resolve(false) }
                     let accessibility = AXIsProcessTrusted()
                     let lostControl = !accessibility && (publication.mirrorInputScope(for: id, generation: generation) != nil
                         || session.mirrorControlState != nil)
@@ -14194,11 +14267,19 @@ extension StreamCoordinator {
                   CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
             return true
         }
+        if message.kind == .mirrorAudio {
+            guard current(), viewerModeOwner == id, viewerModes[id]?.mirrorControlConsent == true,
+                  let request = Wire.decode(MirrorAudioRequest.self, from: message.payload),
+                  request.scope == mirrorAudio?.scope, request.scope == generation.uuidString.lowercased(),
+                  WindowPickerMessage.isLowercaseUUID(request.request) else { return }
+            requestMirrorAudio(request, mirror: mirror, current: current)
+            return
+        }
         if message.kind == .scopedAudioListen {
             guard current(), message.payload.count <= ScopedAudioListen.maxPayloadBytes,
                   let request = Wire.decode(ScopedAudioListen.self, from: message.payload), request.grant == generation.uuidString.lowercased(),
                   WindowPickerMessage.isLowercaseUUID(request.subscription), let subscription = UUID(uuidString: request.subscription),
-                  scopedAudioHellos[id] === connection,
+                  scopedAudioHellos[id] === connection || publication.grant?.mirrorSound == request.subscription,
                   publication.setListening(request.listen, generation: generation, subscription: subscription) else { return }
             audioFollow()
             return
@@ -14220,6 +14301,7 @@ extension StreamCoordinator {
                                                   fresh: self.mirrorSpaceNow(display: mirror.display))
                 && !self.localPromptShowing && !self.mirrorInputPaused && self.captureAllowed()
         }
+        let input = message.kind == .input ? Wire.decode(InputEvent.self, from: message.payload) : nil
         guard authorized() else {
             // A live grant whose live predicate just failed is a loss, not a pause: retire it.
             if viewerModes[id]?.mirrorControlGranted == true {
@@ -14232,22 +14314,24 @@ extension StreamCoordinator {
         // Auxiliary Mirror gestures (window focus, Space/workspace switching, chords) are a
         // different authority, which this consent never mints.
         guard message.kind != .gesture else { return }
-        guard !mirrorInputPaused, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+        guard !mirrorInputPaused, let event = input else { return }
         if injector.releasesWhatItHolds(event, from: id) {
             // Balance the held press even if the optional tap token or hit test fails.
             injector.apply(event, in: .null, from: id)
+            if case .pointer(.leftUp, _, _, _) = event { sessionLog.debug("Mirror focus release") }
             guard case .pointer(.leftUp, let x, let y, _) = event, mirrorFieldTaps(id, connection),
                   case .accepted(let token) = ScopedFieldTap.decision(in: message.payload, expectedScope: scope),
                   let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds),
                   mirror.bounds.contains(point) else { return }
+            sessionLog.debug("Mirror focus tagged")
             refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
                                     fieldTap: token, authorized: authorized)
             return
         }
-        let pointerAllowed: (CGPoint) -> Bool = { point in
-            authorized() && mirror.bounds.contains(point)
-                && mirror.admitsInput(to: Self.frontWindow(at: point)?.pid)
+        let admittedTarget: (CGPoint) -> Bool = { point in
+            mirror.bounds.contains(point) && mirror.admitsInput(to: Self.frontWindow(at: point)?.pid)
         }
+        let pointerAllowed: (CGPoint) -> Bool = { point in authorized() && admittedTarget(point) }
         let keyboardAllowed = {
             guard authorized(), let app = NSWorkspace.shared.frontmostApplication,
                   MirrorControlPolicy.spaceHolds(pinned: self.mirrorControlSpace,
@@ -14270,7 +14354,13 @@ extension StreamCoordinator {
         }
         switch event {
         case .pointer(_, let x, let y, _), .scroll(let x, let y, _, _):
-            guard let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds), pointerAllowed(point) else { return }
+            guard let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds) else { return }
+            // Plain hover was just authorized after decoding, with no suspension or intervening action.
+            if case .pointer(.move, _, _, nil) = event, !injector.isDragging {
+                guard admittedTarget(point) else { return }
+            } else {
+                guard pointerAllowed(point) else { return }
+            }
         case .key, .text:
             guard keyboardAllowed() else { return }
         default:
@@ -14378,6 +14468,7 @@ extension StreamCoordinator {
                     && WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
                                                           bounds: bounds, allowsAction: current)
             }) else { return nil }
+            self.sessionLog.debug("Mirror focus window verified")
             return (element, mirror.bounds)
         }
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
@@ -14416,6 +14507,7 @@ extension StreamCoordinator {
         guard current(), !mirrorInputPaused,
               mirrorFieldTaps(mirror.recipient, connection),
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
+        sessionLog.debug("Mirror focus reply matched: \(fieldTap != nil, privacy: .public)")
         mirrorFieldFocusSequence += 1
         let echo = state == .text ? fieldTap : nil
         let geometry = viewerModes[mirror.recipient]?.mirrorControlConsent == true ? nil : frame
@@ -18169,5 +18261,142 @@ extension StreamCoordinator {
             }
         }
         macDockWindowLookup = (attempt, task)
+    }
+}
+
+extension StreamCoordinator {
+    private func mirrorCodex() -> NSRunningApplication? {
+        guard scopedMicrophoneAvailable else { return nil }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+        guard apps.count == 1, let app = apps.first, !app.isTerminated, app.launchDate != nil,
+              app.bundleURL != nil, SystemProcessFacts().teamID(app.processIdentifier) == "2DC432GLL2" else { return nil }
+        return app
+    }
+
+    private func requestMirrorAudio(_ ask: MirrorAudioRequest, mirror: MirrorCapture,
+                                    current: @escaping () -> Bool) {
+        let mic = ask.feature == .mic
+        let token = mic ? mirrorAudio?.micRequest : mirrorAudio?.soundRequest
+        if !ask.enabled {
+            guard token == ask.request else { return }
+            stopMirrorAudio(ask.feature, mirror: mirror)
+            return
+        }
+        let phase = mic ? mirrorAudio?.mic : mirrorAudio?.sound
+        guard phase == .off || phase == .denied, mirrorAudioRequests.count < 64,
+              mirrorAudioRequests.insert(ask.request).inserted else { return }
+        let id = mirror.recipient
+        let app = mic ? mirrorCodex() : nil
+        if mic { mirrorAudio?.micRequest = ask.request; mirrorAudio?.mic = .denied }
+        else { mirrorAudio?.soundRequest = ask.request; mirrorAudio?.sound = .denied }
+        guard !localPromptShowing, !shuttingDown, !mic || app != nil, let name = routes[id]?.pairedName else {
+            publishPicker(id)
+            return
+        }
+        if mic { mirrorAudio?.mic = .pending } else { mirrorAudio?.sound = .pending }
+        beginLocalPrompt(.mirrorAudio)
+        let prompt = MirrorAudioPrompt(mic: mic, device: SafeText.label(name, limit: 64)) { [weak self] allow in
+            guard let self else { return }
+            self.mirrorAudioPrompt = nil
+            self.gatheredDesktop?.monitor.approvalWindow = nil
+            defer {
+                self.endLocalPrompt(.mirrorAudio)
+                if mic { self.publishSettings() }
+            }
+            guard self.mirrorAudio?.scope == ask.scope,
+                  (mic ? self.mirrorAudio?.micRequest : self.mirrorAudio?.soundRequest) == ask.request else { return }
+            if mic { self.mirrorAudio?.mic = .denied } else { self.mirrorAudio?.sound = .denied }
+            guard allow, current(), self.localPrompts == [.mirrorAudio], !self.shuttingDown,
+                  self.viewerModeOwner == id, self.scopedCaptureStillAllowed() else { return }
+            if mic {
+                guard let app, !app.isTerminated, let path = app.bundleURL?.path,
+                      let live = self.mirrorCodex(), live.processIdentifier == app.processIdentifier,
+                      live.launchDate == app.launchDate,
+                      self.publication.setMirrorAudio(mic: true, request: ask.request, generation: mirror.generation,
+                                                      epoch: mirror.epoch) else { return }
+                self.micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
+                self.mirrorMicApp = app
+                self.microphone?.bind(.app(.init(pid: app.processIdentifier, bundleID: app.bundleIdentifier,
+                                                 bundlePath: path)), mirrorRequest: ask.request)
+                self.mirrorAudio?.mic = .on
+            } else if self.publication.setMirrorAudio(mic: false, request: ask.request, generation: mirror.generation,
+                                                       epoch: mirror.epoch) {
+                self.mirrorAudio?.sound = .on
+            }
+        }
+        mirrorAudioPrompt = prompt
+        gatheredDesktop?.monitor.approvalWindow = prompt.window
+        prompt.show()
+    }
+
+    private func clearMirrorMic(_ id: ObjectIdentifier) {
+        mirrorMicApp = nil
+        micStates[id] = nil
+        microphone?.fence()
+        microphone?.bind(.none)
+        if let connection = connections[id] { microphone?.revoked(connection) }
+    }
+
+    private func stopMirrorAudio(_ feature: MirrorAudioRequest.Feature, mirror: MirrorCapture) {
+        let mic = feature == .mic
+        let pending = (mic ? mirrorAudio?.mic : mirrorAudio?.sound) == .pending
+        publication.setMirrorAudio(mic: mic, request: nil, generation: mirror.generation, epoch: mirror.epoch)
+        if mic {
+            mirrorAudio?.mic = .off
+            mirrorAudio?.micRequest = nil
+            if mirrorMicApp != nil { clearMirrorMic(mirror.recipient) }
+            publishSettings()
+        } else {
+            mirrorAudio?.sound = .off
+            mirrorAudio?.soundRequest = nil
+            audioFollow()
+        }
+        if pending { mirrorAudioPrompt?.resolve(false) }
+        publishPicker(mirror.recipient)
+    }
+}
+
+/// A nonmodal local question. The transport and revocation paths must keep running while it is open.
+@MainActor
+private final class MirrorAudioPrompt: NSObject {
+    private let alert = NSAlert()
+    var window: NSWindow { alert.window }
+    private let deadline = ContinuousClock.now + .seconds(30)
+    private var answer: ((Bool) -> Void)?
+    var expired: Bool { ContinuousClock.now >= deadline }
+
+    init(mic: Bool, device: String, answer: @escaping (Bool) -> Void) {
+        self.answer = answer
+        super.init()
+        alert.messageText = mic ? "Use the microphone on \(device) in Codex?" : "Share Mac audio with \(device)?"
+        alert.informativeText = mic
+            ? "Only Codex can hear this microphone during this Mirror session. Choose AppShare Microphone in Codex to use it. Your Mac’s default input stays the same."
+            : "This device will hear sound from apps across the Mac during this Mirror session, including apps outside the mirrored display."
+        let deny = alert.addButton(withTitle: "Don’t Allow")
+        let allow = alert.addButton(withTitle: mic ? "Allow for Codex" : "Share Audio")
+        alert.layout()
+        deny.target = self
+        deny.action = #selector(decline)
+        allow.target = self
+        allow.action = #selector(approve)
+        alert.window.defaultButtonCell = deny.cell as? NSButtonCell
+        alert.window.sharingType = .none
+        alert.window.level = .floating
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func approve() { resolve(true) }
+    @objc private func decline() { resolve(false) }
+
+    func resolve(_ approved: Bool) {
+        let callback = answer
+        answer = nil
+        alert.window.orderOut(nil)
+        callback?(approved && !expired)
     }
 }

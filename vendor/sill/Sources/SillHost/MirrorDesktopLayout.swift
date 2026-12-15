@@ -25,6 +25,7 @@ final class MirrorDesktopLayout {
         let pid: pid_t
         let frame: CGRect
         let visible: Bool
+        let shareable: Bool
 
         init?(_ row: [String: Any]) {
             guard let id = row[kCGWindowNumber as String] as? UInt32, id != 0,
@@ -38,18 +39,31 @@ final class MirrorDesktopLayout {
             self.frame = frame
             let sharing = row[kCGWindowSharingState as String] as? UInt32
             visible = row[kCGWindowIsOnscreen as String] as? Bool == true
-                && (row[kCGWindowAlpha as String] as? Double ?? 0) > 0
+            shareable = (row[kCGWindowAlpha as String] as? Double ?? 0) > 0
                 && (sharing == CGWindowSharingType.readOnly.rawValue || sharing == CGWindowSharingType.readWrite.rawValue)
         }
     }
 
-    private struct Home {
+    private final class Home {
         let placement: WindowSizer.Placement
         let launch: WindowOwnerLaunch
         let source: Screen
+        let space: UInt64
+        let target: Screen
+        let targetSpace: UInt64
+        var pending: (space: UInt64, until: ContinuousClock.Instant)?
+
+        init(_ placement: WindowSizer.Placement, launch: WindowOwnerLaunch, source: Screen, space: UInt64,
+             target: Screen, targetSpace: UInt64) {
+            self.placement = placement
+            self.launch = launch
+            self.source = source
+            self.space = space
+            self.target = target
+            self.targetSpace = targetSpace
+        }
     }
 
-    private let sizer = WindowSizer()
     private var homes: [Home] = []
     private var started = false
     private var stopped = false
@@ -62,7 +76,12 @@ final class MirrorDesktopLayout {
               CGDisplayVendorNumber(id) == DesktopDisplays.sillVendor,
               CGDisplayModelNumber(id) == DesktopDisplays.desktopProduct, let target = Screen(id),
               let area = VirtualStage.usableArea(of: id), !area.isEmpty, bounds.contains(area),
+              let topology = MirrorSpaces.snapshot(display: id, composed: false),
+              let targetSpace = UInt64(topology.selected.current), MirrorWindowSpaces.userSpace(targetSpace),
+              MirrorWindowSpaces.canMove,
               let windows = Self.windows() else { return false }
+        let index = MirrorWindowSpaces.Index()
+        let hidden = Dictionary(grouping: windows.filter { !$0.visible && $0.shareable }, by: \.pid)
         started = true
         let sources = DisplayHardware.readOnline().compactMap(Screen.init).filter { $0.id != id }
         let otherDisplays = active.subtracting(sources.map(\.id)).subtracting([id])
@@ -71,14 +90,18 @@ final class MirrorDesktopLayout {
         func current() -> Bool {
             !stopped && !Task.isCancelled && AXIsProcessTrusted() && !IsSecureEventInputEnabled()
                 && Screen(id) == target && VirtualDesktopMode.activeDisplays() == active
+                && MirrorSpaces.snapshot(display: id, composed: false) == topology
         }
-        for window in windows.reversed() where window.visible && window.pid != WindowCatalog.ownPID {
+        for window in windows.reversed() where window.shareable && window.pid != WindowCatalog.ownPID {
             await Task.yield()
             guard current() else { restore(); return false }
             let pid = window.pid
             guard !excluded.contains(pid), allowed(pid),
                   let source = sources.first(where: { $0.bounds.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) }),
                   !WindowRestore.coversDisplay(window.frame, [source.bounds]),
+                  let desk = topology.others.first(where: { $0.display == source.id }),
+                  let origin = MirrorWindowSpaces.space(of: window.id), desk.ids.contains(String(origin)),
+                  window.visible == (String(origin) == desk.current),
                   let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
                   !app.isHidden, let bundle = app.bundleIdentifier, let launch = WindowOwnerLaunch(app: app) else { continue }
             func permitted() -> Bool {
@@ -88,9 +111,9 @@ final class MirrorDesktopLayout {
                 }
                 return true
             }
-            guard let element = WindowSizer.mirrorElement(windowID: window.id, pid: pid, bounds: window.frame,
-                                                          allowsAction: permitted) else { continue }
-            let access = ScopedAXAccess()
+            guard let element = await index.element(id: window.id, pid: pid,
+                hidden: Set(hidden[pid, default: []].map(\.id)), allowed: permitted) else { continue }
+            var access = ScopedAXAccess()
             guard let frame = Self.normalFrame(element, pid: pid, access: access),
                   WindowSizer.mirrorFramesMatch(frame, window.frame),
                   ScopedAXAccess.settable(element, kAXPositionAttribute, prepare: access.prepare) == true else { continue }
@@ -103,47 +126,67 @@ final class MirrorDesktopLayout {
                 && ScopedAXAccess.settable(element, kAXSizeAttribute, prepare: access.prepare) == true) else { continue }
             let placement = WindowSizer.Placement(windowID: window.id, pid: pid, element: element,
                                                   originalFrame: frame, appName: "", title: "", exactIdentity: true)
-            let home = Home(placement: placement, launch: launch, source: source)
+            let home = Home(placement, launch: launch, source: source, space: origin,
+                            target: target, targetSpace: targetSpace)
             var recorded = false
             func canWrite() -> Bool {
-                guard permitted(), let live = Self.liveWindow(placement), live.visible,
+                guard permitted(), let live = Self.liveWindow(placement), live.shareable,
+                      let space = MirrorWindowSpaces.space(of: window.id),
+                      space == origin || (recorded && space == targetSpace),
                       let now = Self.normalFrame(element, pid: pid, access: access),
-                      recorded || (now == frame && WindowSizer.mirrorFramesMatch(live.frame, frame)),
-                      permitted(), access.prepare(element) else { return false }
+                      recorded || (live.visible == window.visible && now == frame &&
+                                   WindowSizer.mirrorFramesMatch(live.frame, frame)),
+                      permitted(), access.prepare(element),
+                      MirrorWindowSpaces.matches(element, id: window.id, pid: pid) else { return false }
                 if !recorded {
                     homes.append(home)
                     recorded = true
                 }
                 return true
             }
-            // WindowSizer writes position first. Shrink at home if the intermediate frame
-            // could otherwise overlap another viewer's display.
-            let intermediate = CGRect(origin: destination.origin, size: frame.size)
-            let prefit = otherDisplays.contains { CGDisplayBounds($0).intersects(intermediate) }
-            let result: AXError
-            if prefit {
+
+            // Bring an inactive desktop's window directly to the selected Space, without
+            // showing the desktop. Shrink first so it cannot spill onto an adjacent display.
+            var ready = true
+            if !window.visible {
                 let smaller = CGRect(origin: frame.origin, size: destination.size)
-                if sizer.move(placement, to: smaller, allowsWrite: canWrite) == .success,
-                   access.frame(of: element)?.size == destination.size {
-                    result = sizer.move(placement, to: destination, positionOnly: true, allowsWrite: canWrite)
-                } else {
-                    result = .cannotComplete
+                ready = (positionOnly || Self.place(element, from: frame, to: smaller, access: access, allowed: canWrite))
+                    && MirrorWindowSpaces.submit(window.id, from: origin, to: targetSpace, allowed: canWrite)
+                if ready {
+                    let deadline = ContinuousClock.now + .milliseconds(1500)
+                    home.pending = (targetSpace, deadline)
+                    while current(), ContinuousClock.now < deadline {
+                        if MirrorWindowSpaces.space(of: window.id) == targetSpace {
+                            home.pending = nil
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(35))
+                    }
+                    guard current() else { restore(); return false }
+                    ready = home.pending == nil
+                    access = ScopedAXAccess()
                 }
+            }
+            let result: Bool
+            if ready, let actual = access.frame(of: element) {
+                result = Self.place(element, from: actual, to: destination, access: access, allowed: canWrite)
             } else {
-                result = sizer.move(placement, to: destination, positionOnly: positionOnly, allowsWrite: canWrite)
+                result = false
             }
             guard recorded else { continue }
             // The AX change can precede the window server's update. Count only visible transfers.
             func arrived() -> Bool {
-                guard let live = Self.liveWindow(placement), live.visible, bounds.contains(live.frame),
+                guard let live = Self.liveWindow(placement), live.visible, live.shareable, bounds.contains(live.frame),
+                      MirrorWindowSpaces.space(of: window.id) == targetSpace,
+                      MirrorWindowSpaces.matches(element, id: window.id, pid: pid),
                       let placed = access.frame(of: element) else { return false }
                 return WindowSizer.mirrorFramesMatch(live.frame, placed)
             }
-            if result == .success, permitted(), !arrived() {
+            if result, permitted(), !arrived() {
                 try? await Task.sleep(for: .milliseconds(40))
             }
             guard current() else { restore(); return false }
-            if result == .success, permitted(), arrived() {
+            if result, permitted(), arrived() {
                 movedCount += 1
             } else if restore(home) {
                 homes.removeLast()
@@ -154,9 +197,12 @@ final class MirrorDesktopLayout {
     }
 
     @discardableResult
-    func restore() -> Bool {
+    func restore(until deadline: ContinuousClock.Instant? = nil) -> Bool {
         stopped = true
-        homes = homes.filter { !restore($0) }
+        homes = homes.filter { home in
+            if let deadline, ContinuousClock.now >= deadline { return true }
+            return !restore(home)
+        }
         movedCount = 0
         return homes.isEmpty
     }
@@ -166,19 +212,74 @@ final class MirrorDesktopLayout {
         guard let originalApp = NSRunningApplication(processIdentifier: placement.pid),
               home.launch.matches(originalApp) else { return true }
         let access = ScopedAXAccess(deadline: ProcessInfo.processInfo.systemUptime + 0.2)
+        let element = placement.element
+        var role: CFTypeRef?
+        guard AXIsProcessTrusted(), access.prepare(element) else { return false }
+        let status = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        if status == .invalidUIElement { return true }
+        guard status == .success, let topology = MirrorSpaces.snapshot(display: home.source.id, composed: false),
+              topology.selected.ids.contains(String(home.space)), MirrorWindowSpaces.userSpace(home.space),
+              let space = MirrorWindowSpaces.space(of: placement.windowID) else { return false }
+        // Stop can race a submitted move. A read of the old Space before settlement is
+        // insufficient to forget the home. Keep it for the coordinator's pending retry.
+        if let pending = home.pending, pending.space != space, ContinuousClock.now < pending.until { return false }
+        home.pending = nil
         func survives() -> Bool {
             guard AXIsProcessTrusted(), Screen(home.source.id) == home.source,
                   let app = NSRunningApplication(processIdentifier: placement.pid), home.launch.matches(app),
-                  Self.liveWindow(placement) != nil else { return false }
-            return access.prepare(placement.element)
+                  Self.liveWindow(placement) != nil, access.prepare(element),
+                  MirrorWindowSpaces.matches(element, id: placement.windowID, pid: placement.pid),
+                  let now = MirrorSpaces.snapshot(display: home.source.id, composed: false),
+                  now.selected.ids.contains(String(home.space)), MirrorWindowSpaces.userSpace(home.space),
+                  let membership = MirrorWindowSpaces.space(of: placement.windowID) else { return false }
+            if membership == home.space { return true }
+            if membership == home.targetSpace {
+                return Screen(home.target.id) == home.target &&
+                    now.others.contains { $0.display == home.target.id && $0.ids.contains(String(membership)) }
+            }
+            // The OS can return a window to the source's current Space on virtual display loss.
+            return now.selected.current == String(membership) && Screen(home.target.id) == nil
         }
-        // Cleanup outlives control. Never look up a replacement by name, title or frame.
-        guard survives(), let frame = Self.normalFrame(placement.element, pid: placement.pid, access: access, restoring: true)
+        guard survives(), let frame = Self.normalFrame(element, pid: placement.pid, access: access, restoring: true)
         else { return false }
+        if space != home.space {
+            guard MirrorWindowSpaces.submit(placement.windowID, from: space, to: home.space, allowed: survives)
+            else { return false }
+            home.pending = (home.space, ContinuousClock.now + .milliseconds(1500))
+            return false
+        }
         let original = placement.originalFrame
-        if frame == original { return true }
-        return sizer.move(placement, to: original, positionOnly: frame.size == original.size,
-                          allowsWrite: survives) == .success && access.frame(of: placement.element) == original
+        func atHome() -> Bool {
+            survives() && MirrorWindowSpaces.space(of: placement.windowID) == home.space && access.prepare(element)
+        }
+        guard frame == original || Self.place(element, from: frame, to: original, access: access, allowed: atHome),
+              atHome(), let live = Self.liveWindow(placement), WindowSizer.mirrorFramesMatch(live.frame, original),
+              access.frame(of: element) == original else { return false }
+        return true
+    }
+
+    // Adapted from Rememoru 0.2.0 AXWindow.setFrame (Unlicense, revision
+    // 2d3ca08cb2164d20a42ebbef7d2d925ef207ca0b). Repeat position after any app size clamp.
+    private static func place(_ element: AXUIElement, from: CGRect, to: CGRect, access: ScopedAXAccess,
+                              allowed: () -> Bool) -> Bool {
+        func write(_ attribute: String, _ value: AXValue?) -> Bool {
+            guard let value, allowed(), access.prepare(element) else { return false }
+            return AXUIElementSetAttributeValue(element, attribute as CFString, value) == .success
+        }
+        var size = to.size
+        var point = to.origin
+        let dimensions = AXValueCreate(.cgSize, &size)
+        let position = AXValueCreate(.cgPoint, &point)
+        if from.size != to.size {
+            guard write(kAXSizeAttribute, dimensions), let sized = access.frame(of: element),
+                  sized.width <= to.width, sized.height <= to.height else { return false }
+        }
+        guard write(kAXPositionAttribute, position) else { return false }
+        if from.size != to.size {
+            guard write(kAXSizeAttribute, dimensions), write(kAXPositionAttribute, position) else { return false }
+        }
+        guard let actual = access.frame(of: element) else { return false }
+        return WindowSizer.mirrorFramesMatch(to, actual)
     }
 
     private static func normalFrame(_ element: AXUIElement, pid: pid_t, access: ScopedAXAccess, restoring: Bool = false) -> CGRect? {

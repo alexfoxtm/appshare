@@ -843,6 +843,7 @@ public struct WindowList: Codable {
     /// recipient whose hello said `scopedAudio` 1, only while the grant includes the app's sound and the Mac is
     /// unlocked. Absent or changed: the device stops and flushes what it holds at once.
     public var scopedAudio: String?
+    public var mirrorAudio: MirrorAudioState?
     /// AppShare: 1 when this host fits the shared window to a device's usable content area (`Viewport.fitSharedWindow`),
     /// in logical points, per paired connection, putting the window back on stop or switch. Sent on every scoped list
     /// to a paired session (waiting or active) while unlocked; a device sets `fitSharedWindow` only after reading it.
@@ -1427,4 +1428,25 @@ public struct PickerPreview: Sendable {
 extension WindowPickerState {
     /// A note bounded like a label.
     public static func boundedNote(_ text: String) -> String { text.pickerBounded(maxNote) }
+}
+
+/// Negotiated in the live primary display list, without widening the marked Hello.
+public struct MirrorAudioState: Codable, Sendable {
+    public enum Phase: String, Codable, Sendable { case off, pending, on, denied, unavailable }
+    public var version = 1
+    public var scope: String
+    public var sound: Phase = .off
+    public var mic: Phase = .off
+    public var soundRequest: String?
+    public var micRequest: String?
+
+    public init(scope: String) { self.scope = scope }
+}
+
+public struct MirrorAudioRequest: Decodable, Sendable {
+    public enum Feature: String, Decodable, Sendable { case sound, mic }
+    public let scope: String
+    public let request: String
+    public let feature: Feature
+    public let enabled: Bool
 }

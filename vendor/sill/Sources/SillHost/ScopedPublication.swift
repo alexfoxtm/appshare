@@ -8,7 +8,9 @@ final class ScopedPublication: @unchecked Sendable {
         let generation: UUID
         let recipient: ObjectIdentifier
         let clipboard: Bool
-        let microphone: Bool
+        var microphone: Bool
+        var mirrorMic: String?
+        var mirrorSound: String?
         var control: Bool = false
         /// The approved app's sound (kind 43) to the recipient, while it advertised `Hello.scopedAudio`.
         var appAudio: Bool = false
@@ -32,6 +34,7 @@ final class ScopedPublication: @unchecked Sendable {
             if kind == .changeSettings { return true }
             if mirrorDisplay != nil {
                 return kind == .keyframeRequest || (appAudio && kind == .scopedAudioListen)
+                    || (kind == .microphone && microphone && mirrorMic != nil)
             }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag, .scopedSlider,
@@ -77,6 +80,23 @@ final class ScopedPublication: @unchecked Sendable {
     private var listening: (generation: UUID, subscription: UUID)?
 
     var grant: Grant? { lock.withLock { live ? value : nil } }
+
+    /// A local approval changes only the named feature for this exact primary capture.
+    @discardableResult
+    func setMirrorAudio(mic: Bool, request: String?, generation: UUID, epoch: UUID) -> Bool {
+        lock.withLock {
+            guard live, value?.mirrorDisplay != nil, value?.generation == generation, captureEpoch == epoch else { return false }
+            if mic {
+                value?.microphone = request != nil
+                value?.mirrorMic = request
+            } else {
+                listening = nil
+                value?.appAudio = request != nil
+                value?.mirrorSound = request
+            }
+            return true
+        }
+    }
 
     func prepare(_ grant: Grant) {
         lock.withLock {
@@ -256,6 +276,7 @@ final class ScopedPublication: @unchecked Sendable {
     func setListening(_ on: Bool, generation: UUID, subscription: UUID) -> Bool {
         lock.withLock {
             guard let grant = value, grant.appAudio, grant.generation == generation else { return false }
+            if let request = grant.mirrorSound, request != subscription.uuidString.lowercased() { return false }
             if on {
                 guard live, listening?.subscription != subscription else { return false }
                 listening = (generation, subscription)

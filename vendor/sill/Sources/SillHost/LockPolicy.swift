@@ -538,6 +538,9 @@ enum LockPolicy {
         l.hostFileReceive = nil
         l.uploadGrant = nil
         l.microphone = nil
+        l.scopedMic = nil
+        l.mirrorAudio = nil
+        l.scopedAudio = nil
         l.desktopDisplays = nil
         l.desktopDisplay = nil
         l.desktopDisplayNames = nil
