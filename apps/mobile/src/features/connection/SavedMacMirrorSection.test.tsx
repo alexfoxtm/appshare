@@ -1,0 +1,726 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+
+import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
+import { deviceFavoriteKey } from "./savedMacs";
+import { home } from "../../connection/homePairing";
+import { confirm } from "../../components/ui/Dialog";
+
+const harness = vi.hoisted(() => ({
+  rows: [] as Array<{
+    macId: string;
+    name: string;
+    source: "wifi" | "network" | "legacy";
+    state: "saved" | "re-pair-required";
+    revision: string;
+  }>,
+  snapshot: null as null | { status: "locked" | "unreadable" | "unavailable" },
+  reads: 0,
+  access: "unknown" as "granted" | "denied" | "unknown",
+  pairing: true,
+  scan: false,
+  anchor: null as unknown,
+  /** The first read never answers: the section is in its missing state. */
+  holdRead: false,
+  dimensions: { width: 375, height: 667, fontScale: 1, scale: 2 },
+  navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
+  launchTerminal: vi.fn(),
+  savePreferences: vi.fn(),
+}));
+
+vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => harness.savePreferences,
+}));
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => null,
+  requireNativeView: () => null,
+}));
+
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => harness.navigation,
+}));
+
+vi.mock("react-native", async () => {
+  const React = await import("react");
+  class Value {
+    setValue() {}
+    stopAnimation() {}
+  }
+  return {
+    AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+    AccessibilityInfo: {
+      addEventListener: () => ({ remove: () => {} }),
+      isReduceMotionEnabled: async () => false,
+    },
+    Animated: {
+      Value,
+      View: (props: { readonly children?: React.ReactNode }) =>
+        React.createElement("div", null, props.children),
+      spring: () => ({ start: () => {} }),
+    },
+    Pressable: (props: {
+      readonly children?: React.ReactNode;
+      readonly accessibilityLabel?: string;
+      readonly onPress?: () => void;
+      readonly accessibilityActions?: ReadonlyArray<{ readonly name: string }>;
+      readonly onAccessibilityAction?: (event: {
+        readonly nativeEvent: { readonly actionName: string };
+      }) => void;
+    }) => {
+      if (!props.accessibilityLabel) return React.createElement("div", null, props.children);
+      const deleteAction = props.accessibilityActions?.some((action) => action.name === "delete")
+        ? React.createElement("button", {
+            "aria-label": props.accessibilityLabel + " delete",
+            onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
+          })
+        : null;
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          "button",
+          { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+          props.children,
+        ),
+        deleteAction,
+      );
+    },
+    Platform: { OS: "ios" },
+    useWindowDimensions: () => harness.dimensions,
+    View: (props: { readonly children?: React.ReactNode }) =>
+      React.createElement("div", null, props.children),
+  };
+});
+
+vi.mock("react-native-gesture-handler", () => {
+  const pan: Record<string, () => unknown> = {};
+  for (const method of [
+    "enabled",
+    "activeOffsetX",
+    "failOffsetY",
+    "runOnJS",
+    "onBegin",
+    "onStart",
+    "onUpdate",
+    "onFinalize",
+  ]) {
+    pan[method] = () => pan;
+  }
+  return {
+    Gesture: { Pan: () => pan },
+    GestureDetector: (props: { readonly children?: React.ReactNode }) => props.children,
+  };
+});
+
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", async () => {
+  const React = await import("react");
+  return {
+    AppText: (props: { readonly children?: React.ReactNode }) =>
+      React.createElement("span", null, props.children),
+  };
+});
+vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+const menuHandlers = vi.hoisted(
+  () => new Map<string, (event: { nativeEvent: { event: string } }) => void>(),
+);
+vi.mock("../../components/ui/Menu", async () => {
+  const React = await import("react");
+  // The native menu, drawn as its trigger plus one button per item. The
+  // latest handler is kept per menu so a test can deliver an item the
+  // native menu still showed after the row under it changed.
+  return {
+    Menu: (props: {
+      readonly accessibilityLabel?: string;
+      readonly actions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+      readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    }) => {
+      menuHandlers.set(props.accessibilityLabel ?? "", props.onPressAction);
+      return React.createElement(
+        "div",
+        { role: "menu", "aria-label": props.accessibilityLabel },
+        props.actions.map((action) =>
+          React.createElement(
+            "button",
+            {
+              key: action.id,
+              "aria-label": "menu: " + action.title,
+              onClick: () => props.onPressAction({ nativeEvent: { event: action.id } }),
+            },
+            action.title,
+          ),
+        ),
+      );
+    },
+  };
+});
+vi.mock("../../components/ui/Button", async () => {
+  const React = await import("react");
+  return {
+    Button: (props: { readonly label: string; readonly onPress: () => void }) =>
+      React.createElement("button", { onClick: props.onPress }, props.label),
+  };
+});
+vi.mock("../../connection/homePairing", () => ({
+  home: { forgetHomeMac: vi.fn(), isHomePairingAvailable: () => harness.pairing },
+  // Read live: the availability probe below depends on the current anchor.
+  get PairingAnchor() {
+    return harness.anchor;
+  },
+  readLocalNetworkAccess: () => harness.access,
+}));
+vi.mock("../../connection/pairing-command", () => ({
+  isAppSharePairingAvailable: () => harness.scan,
+}));
+vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
+  isHomeMirrorAvailable: async () => true,
+}));
+vi.mock("./savedMacsNative", () => ({
+  readSavedMacs: async () => {
+    harness.reads += 1;
+    if (harness.holdRead) return new Promise(() => {});
+    if (harness.snapshot) return harness.snapshot;
+    return harness.rows.length === 0
+      ? { status: "ready", rows: [] }
+      : { status: "ready", rows: harness.rows };
+  },
+}));
+vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
+vi.mock("./DeviceArtwork", async () => {
+  const React = await import("react");
+  return { DeviceArtwork: () => React.createElement("div", { "data-artwork": "true" }) };
+});
+vi.mock("./SetupChecklistSection", async () => {
+  const React = await import("react");
+  return {
+    SetupChecklistSection: (props: {
+      readonly savedState?: string;
+      readonly pairingAvailable?: boolean;
+      readonly onOpenNetworkSettings?: () => void;
+    }) =>
+      React.createElement(
+        "div",
+        null,
+        `Setup checklist (${props.savedState ?? "unknown"}, pairing:${String(props.pairingAvailable)})`,
+        props.onOpenNetworkSettings
+          ? React.createElement(
+              "button",
+              { onClick: props.onOpenNetworkSettings },
+              "AppShare Network",
+            )
+          : null,
+      ),
+  };
+});
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "dark" }),
+}));
+
+const studio = {
+  macId: "0123456789ABCDEF",
+  name: "Mac Studio",
+  source: "wifi",
+  state: "saved",
+  revision: "r1",
+} as const;
+const mini = {
+  macId: "ABCDEFGHJKMNPQRS",
+  name: "Mac mini",
+  source: "wifi",
+  state: "saved",
+  revision: "r2",
+} as const;
+
+const INSTRUCTION = "On your Mac, open AppShare → Pair Device… No account needed.";
+
+// The section renders whatever empty action its parent supplies; the pairing
+// decision that shapes it lives in ConnectionsRouteScreen and is tested there.
+const EMPTY_ACTION = (
+  <div>
+    <button>Add Mac</button>
+    <span>{INSTRUCTION}</span>
+  </div>
+);
+
+async function setup(
+  props: {
+    readonly layout?: "grid" | "list";
+    readonly query?: string;
+    readonly tab?: "favorites" | "devices" | "windows";
+    readonly favorites?: ReadonlySet<string>;
+    readonly onClearQuery?: () => void;
+  } = {},
+) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...props} />);
+  });
+  return {
+    container,
+    rerender: (next: typeof props) =>
+      act(async () => {
+        root.render(<SavedMacMirrorSection emptyAction={EMPTY_ACTION} {...next} />);
+      }),
+    text: () => container.textContent ?? "",
+    button: (label: string) =>
+      [...container.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === label,
+      ) ?? null,
+    labelled: (label: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
+    [Symbol.dispose]: () => act(() => root.unmount()),
+  };
+}
+
+afterEach(() => {
+  harness.rows = [];
+  harness.snapshot = null;
+  harness.reads = 0;
+  harness.access = "unknown";
+  harness.pairing = true;
+  harness.scan = false;
+  harness.anchor = null;
+  harness.holdRead = false;
+  harness.dimensions.width = 375;
+  harness.dimensions.height = 667;
+  harness.dimensions.fontScale = 1;
+  harness.dimensions.scale = 2;
+  harness.navigation.navigate.mockClear();
+  harness.launchTerminal.mockClear();
+  harness.savePreferences.mockReset();
+  vi.mocked(home.forgetHomeMac).mockReset();
+  vi.mocked(confirm).mockReset();
+});
+
+it("shows one instruction and Add Mac immediately below Saved Macs when nothing is saved", async () => {
+  using section = await setup();
+  expect(section.text()).toContain("Saved Macs");
+  // No status box and no recovery checklist ahead of the action.
+  expect(section.text()).not.toContain("Setup checklist");
+  expect(section.text()).not.toContain("No Macs saved on this device.");
+  // The instruction appears exactly once.
+  expect(section.text().split(INSTRUCTION)).toHaveLength(2);
+  // Add Mac is the Saved Macs header's immediate next block, with the
+  // instruction inside it.
+  const header = [...section.container.firstElementChild!.children].find(
+    (element) => element.textContent === "Saved Macs",
+  );
+  const action = header?.nextElementSibling;
+  expect(action?.querySelector("button")?.textContent).toBe("Add Mac");
+  expect(action?.textContent).toContain(INSTRUCTION);
+
+  using searching = await setup({ query: "Studio" });
+  expect(searching.button("Add Mac")).toBeNull();
+  expect(searching.text()).not.toContain(INSTRUCTION);
+});
+
+it("shows the recovery checklist only when a step needs action", async () => {
+  harness.access = "denied";
+  using section = await setup();
+  expect(section.text()).toContain("Setup checklist (ready, pairing:true)");
+  expect(section.button("Add Mac")).not.toBeNull();
+  expect(section.button("AppShare Network")).not.toBeNull();
+});
+
+it("shows the recovery checklist when pairing is unavailable on every route", async () => {
+  harness.pairing = false;
+  using section = await setup();
+  expect(section.text()).toContain("Setup checklist (ready, pairing:false)");
+});
+
+(process.env.T3_MOBILE_TEST_PLATFORM === "android" ? it.skip : it)(
+  "treats the network scanner as pairing available",
+  async () => {
+    harness.pairing = false;
+    harness.scan = true;
+    harness.anchor = {};
+    using section = await setup();
+    expect(section.text()).not.toContain("Setup checklist");
+  },
+);
+
+it("links the checklist only to the existing AppShare Network settings page", async () => {
+  harness.access = "denied";
+  using section = await setup();
+  section.button("AppShare Network")?.click();
+  expect(harness.navigation.navigate).toHaveBeenCalledWith("SettingsAppShareNetwork");
+});
+
+it("hides the checklist once a Mac is saved or while searching", async () => {
+  harness.rows = [studio];
+  using saved = await setup();
+  expect(saved.text()).not.toContain("Setup checklist");
+  expect(saved.text()).toContain("Mac Studio");
+
+  harness.rows = [];
+  using searching = await setup({ query: "Studio" });
+  expect(searching.text()).not.toContain("Setup checklist");
+});
+
+it("keeps a saved Mac visible by its own name and keeps search and favorites unchanged", async () => {
+  harness.rows = [studio, mini];
+  using section = await setup();
+  expect(section.text()).toContain("Mac Studio");
+  expect(section.text()).toContain("Mac mini");
+
+  harness.rows = [studio, mini];
+  using searched = await setup({ query: "studio" });
+  expect(searched.text()).toContain("Mac Studio");
+  expect(searched.text()).not.toContain("Mac mini");
+
+  harness.rows = [studio, mini];
+  using missing = await setup({ query: "MacBook" });
+  expect(missing.text()).not.toContain("Mac Studio");
+  expect(missing.text()).toContain("No saved Macs match");
+
+  harness.rows = [studio, mini];
+  using favorites = await setup({
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  expect(favorites.text()).toContain("Mac Studio");
+  expect(favorites.text()).not.toContain("Mac mini");
+});
+
+it("opens Mirror on a card tap and keeps Window and Terminal in its More menu", async () => {
+  harness.rows = [studio];
+  using section = await setup();
+  // No row of buttons: the card itself is the Mirror button.
+  expect(section.labelled("Open Terminal · Mac Studio")).toBeNull();
+  expect(section.labelled("Choose a window · Mac Studio")).toBeNull();
+  const more = section.container.querySelector(
+    '[role="menu"][aria-label="More ways to open · Mac Studio"]',
+  );
+  expect(more).not.toBeNull();
+  expect([...more!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    "Choose a window",
+    "Open Terminal",
+  ]);
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+
+  harness.rows = [studio];
+  using window = await setup();
+  await act(async () => window.labelled("menu: Choose a window")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "window" }),
+  });
+
+  harness.rows = [studio];
+  using terminal = await setup();
+  await act(async () => terminal.labelled("menu: Open Terminal")!.click());
+  expect(harness.launchTerminal).toHaveBeenCalledOnce();
+});
+
+it("swaps the More menu's first item for whole-screen Mirror on the Windows tab", async () => {
+  harness.rows = [studio];
+  using section = await setup({ tab: "windows" });
+  await act(async () => section.labelled("Choose a window · Mac Studio")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ intent: "window" }),
+  });
+
+  harness.rows = [studio];
+  using screen = await setup({ tab: "windows" });
+  await act(async () => screen.labelled("menu: Mirror whole screen")!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ intent: "screen" }),
+  });
+});
+
+it("ignores a menu item that went away when the card under the menu changed", async () => {
+  harness.rows = [studio];
+  using section = await setup({ tab: "devices" });
+  expect(section.labelled("menu: Choose a window")).not.toBeNull();
+  // The card changes under a still-open native menu: on the Windows tab its
+  // first item is whole-screen Mirror, so Choose a window is gone.
+  await section.rerender({ tab: "windows" });
+  expect(section.labelled("menu: Choose a window")).toBeNull();
+  const deliver = menuHandlers.get("More ways to open · Mac Studio")!;
+  await act(async () => deliver({ nativeEvent: { event: "window" } }));
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  // An item the card still offers acts on the card as it is now.
+  await act(async () => deliver({ nativeEvent: { event: "screen" } }));
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: studio.macId, intent: "screen" }),
+  });
+});
+
+it("shows what is wrong on a card that cannot open, with no actions", async () => {
+  harness.rows = [{ ...studio, source: "network", state: "re-pair-required" }];
+  using network = await setup();
+  expect(network.text()).toContain("Pair again to view.");
+  expect(network.text()).toContain("Manage this Mac in AppShare Network.");
+  expect(network.labelled("Start screen mirror · Mac Studio")).toBeNull();
+  expect(network.labelled("menu: Open Terminal")).toBeNull();
+
+  harness.rows = [{ ...mini, source: "legacy" }];
+  using legacy = await setup();
+  expect(legacy.labelled("Start screen mirror · Mac mini")).not.toBeNull();
+  expect(legacy.labelled("menu: Choose a window")).not.toBeNull();
+  expect(legacy.labelled("menu: Open Terminal")).toBeNull();
+});
+
+it("draws nothing before the first read answers, and explains an unavailable read", async () => {
+  harness.holdRead = true;
+  using pending = await setup();
+  // Missing is a transient frame, not a fact: no header flash, no claim.
+  expect(pending.text()).toBe("");
+
+  harness.holdRead = false;
+  harness.snapshot = { status: "unavailable" };
+  using unavailable = await setup();
+  expect(unavailable.text()).toContain("Saved Macs");
+  expect(unavailable.text()).toContain("Saved Macs aren’t available");
+  expect(unavailable.text()).toContain("This device can’t read saved Macs.");
+  expect(unavailable.text()).not.toContain("Setup checklist");
+  expect(unavailable.button("Add Mac")).toBeNull();
+});
+
+it("explains an unavailable saved-Mac read on every tab", async () => {
+  for (const tab of ["devices", "favorites", "windows"] as const) {
+    harness.snapshot = { status: "unavailable" };
+    using section = await setup({ tab });
+    expect(section.text()).toContain("Saved Macs aren’t available");
+    expect(section.text()).toContain("This device can’t read saved Macs.");
+    expect(section.text()).not.toContain("Setup checklist");
+  }
+});
+
+it("titles a locked read and keeps the unlock step without inventing an action", async () => {
+  harness.snapshot = { status: "locked" };
+  using section = await setup();
+  expect(section.text()).toContain("Saved Macs are locked");
+  expect(section.text()).toContain("Unlock this device to see saved Macs.");
+  expect(section.button("Retry")).toBeNull();
+  expect(section.button("Add Mac")).toBeNull();
+});
+
+it("titles an unreadable read and retries the existing read on demand", async () => {
+  harness.snapshot = { status: "unreadable" };
+  using section = await setup();
+  expect(section.text()).toContain("Saved Macs couldn’t be read");
+  const before = harness.reads;
+  harness.snapshot = null;
+  harness.rows = [studio];
+  await act(async () => section.button("Retry")?.click());
+  expect(harness.reads).toBeGreaterThan(before);
+  expect(section.text()).toContain("Mac Studio");
+});
+
+it("names a favorites search miss as a favorite miss and offers Clear search", async () => {
+  harness.rows = [studio];
+  const onClearQuery = vi.fn();
+  using section = await setup({ tab: "favorites", query: "studio", onClearQuery });
+  expect(section.text()).toContain("No favorite Macs match");
+  expect(section.text()).not.toContain("No saved Macs match");
+  expect(section.button("Clear search")).not.toBeNull();
+  await act(async () => section.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+});
+
+it("keeps the saved miss copy on other tabs and clears the search on demand", async () => {
+  harness.rows = [studio, mini];
+  const onClearQuery = vi.fn();
+  using section = await setup({ tab: "devices", query: "MacBook", onClearQuery });
+  expect(section.text()).toContain("No saved Macs match");
+  expect(section.text()).not.toContain("No favorite Macs match");
+  expect(section.button("Clear search")).not.toBeNull();
+  await act(async () => section.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+
+  harness.rows = [studio, mini];
+  using favorites = await setup({
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(studio)]),
+  });
+  expect(favorites.text()).not.toContain("Clear search");
+});
+
+it("explains an empty Favorites or search even when no Mac is saved", async () => {
+  const onClearQuery = vi.fn();
+  using favorites = await setup({ tab: "favorites" });
+  expect(favorites.text()).toContain("No favorite Macs yet.");
+  expect(favorites.button("Clear search")).toBeNull();
+
+  using searching = await setup({ query: "Studio", onClearQuery });
+  expect(searching.text()).toContain("No saved Macs match “Studio”.");
+  await act(async () => searching.button("Clear search")?.click());
+  expect(onClearQuery).toHaveBeenCalledOnce();
+
+  using favoriteSearch = await setup({ tab: "favorites", query: "Studio" });
+  expect(favoriteSearch.text()).toContain("No favorite Macs match “Studio”.");
+
+  // Windows explains what a window starts from and keeps the parent's one
+  // Add Mac action instead of the Favorites copy.
+  using windows = await setup({ tab: "windows" });
+  expect(windows.text()).not.toContain("No favorite Macs yet.");
+  expect(windows.text()).toContain("Add a Mac to choose one of its windows.");
+  expect(windows.text()).toContain(INSTRUCTION);
+  expect(windows.button("Add Mac")).not.toBeNull();
+
+  // A Windows search miss is still a search, not first use.
+  using windowsSearch = await setup({ tab: "windows", query: "Studio", onClearQuery });
+  expect(windowsSearch.text()).toContain("No saved Macs match “Studio”.");
+  expect(windowsSearch.text()).not.toContain("Add a Mac to choose one of its windows.");
+  expect(windowsSearch.button("Add Mac")).toBeNull();
+
+  // Devices keeps its onboarding: no Favorites copy, and the parent's Add Mac.
+  using devices = await setup();
+  expect(devices.text()).not.toContain("No favorite Macs yet.");
+  expect(devices.button("Add Mac")).not.toBeNull();
+});
+
+it("forgets the display and quality through the reactive preferences command", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
+    void onConfirm();
+  });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(AsyncResult.success({}));
+  using section = await setup();
+  expect(section.text()).toContain("Mac Studio");
+  await act(async () => {
+    section.labelled("Start screen mirror · Mac Studio delete")?.click();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
+  expect(harness.savePreferences).toHaveBeenCalledOnce();
+  const input = vi.mocked(harness.savePreferences).mock.calls[0]?.[0] as {
+    readonly transform: (current: {
+      readonly mirrorLastDisplayByMac?: Readonly<Record<string, string>>;
+      readonly mirrorQualityByMac?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+    }) => Record<string, unknown>;
+  };
+  expect(
+    input.transform({
+      mirrorLastDisplayByMac: { [studio.macId]: "d1", other: "d9" },
+      mirrorQualityByMac: { [studio.macId]: { maxFPS: 120 }, other: { maxFPS: 60 } },
+    }),
+  ).toEqual({
+    mirrorLastDisplayByMac: { other: "d9" },
+    mirrorQualityByMac: { other: { maxFPS: 60 } },
+  });
+  expect(section.text()).toContain("Forgotten on this device.");
+});
+
+it("surfaces a preferences save failure instead of keeping a stale pick silently", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
+    void onConfirm();
+  });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("storage offline"))),
+  );
+  using section = await setup();
+  await act(async () => {
+    section.labelled("Start screen mirror · Mac Studio delete")?.click();
+  });
+  expect(harness.savePreferences).toHaveBeenCalledOnce();
+  expect(section.text()).toContain("may linger");
+});
+
+const longName = "Studio editing workstation";
+const longA = {
+  macId: "0123456789ABCDEF",
+  name: longName,
+  source: "wifi",
+  state: "saved",
+  revision: "r1",
+} as const;
+const longB = {
+  macId: "ABCDEFGHJKMNPQRS",
+  name: longName,
+  source: "wifi",
+  state: "saved",
+  revision: "r2",
+} as const;
+
+function spanTexts(container: HTMLElement): Array<string | null> {
+  return [...container.querySelectorAll("span")].map((span) => span.textContent);
+}
+
+it("keeps duplicate Mac ordinals visible and stable across layout, tabs and type sizes", async () => {
+  harness.rows = [longA, longB];
+  for (const width of [375, 507]) {
+    harness.dimensions.width = width;
+    for (const layout of ["list", "grid"] as const) {
+      using section = await setup({ layout });
+      const texts = spanTexts(section.container);
+      // The ordinal is its own visible slot, not the tail of a truncated name.
+      expect(texts).toContain("· 1");
+      expect(texts).toContain("· 2");
+      expect(texts).not.toContain(`${longName} · 1`);
+      // The complete spoken label still carries the ordinal.
+      expect(section.labelled(`Start screen mirror · ${longName} · 1`)).not.toBeNull();
+      expect(section.labelled(`Start screen mirror · ${longName} · 2`)).not.toBeNull();
+      if (layout === "list") {
+        expect(section.container.querySelectorAll("[data-artwork]")).toHaveLength(2);
+      }
+    }
+  }
+
+  // Accessibility type keeps the ordinals and gives their text the artwork's room.
+  harness.dimensions.width = 375;
+  harness.dimensions.fontScale = 3.1;
+  using ax = await setup({ layout: "list" });
+  expect(spanTexts(ax.container)).toContain("· 1");
+  expect(spanTexts(ax.container)).toContain("· 2");
+  expect(ax.container.querySelectorAll("[data-artwork]")).toHaveLength(0);
+
+  // Favorites filters to the second Mac without renumbering it.
+  harness.dimensions.fontScale = 1;
+  using favorites = await setup({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(longB)]),
+  });
+  expect(spanTexts(favorites.container)).toContain("· 2");
+  expect(spanTexts(favorites.container)).not.toContain("· 1");
+
+  // Windows keeps the same ordinals and names the window action.
+  using windows = await setup({ layout: "list", tab: "windows" });
+  expect(spanTexts(windows.container)).toContain("· 1");
+  expect(spanTexts(windows.container)).toContain("· 2");
+  expect(windows.labelled(`Choose a window · ${longName} · 1`)).not.toBeNull();
+
+  // Each action still reaches the Mac behind its ordinal.
+  await act(async () => windows.labelled(`Choose a window · ${longName} · 2`)!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: longB.macId, intent: "window" }),
+  });
+});
+
+it("keeps a filtered duplicate's stale menu fenced and the survivor's ordinal", async () => {
+  harness.rows = [longA, longB];
+  using section = await setup({ layout: "list" });
+  const deliver = menuHandlers.get(`More ways to open · ${longName} · 1`);
+  expect(deliver).toBeDefined();
+  await section.rerender({
+    layout: "list",
+    tab: "favorites",
+    favorites: new Set([deviceFavoriteKey(longB)]),
+  });
+  // The surviving row keeps the ordinal it had before filtering.
+  expect(spanTexts(section.container)).toContain("· 2");
+  expect(spanTexts(section.container)).not.toContain("· 1");
+  // A native menu item still on screen from the hidden row cannot open it.
+  await act(async () => deliver!({ nativeEvent: { event: "window" } }));
+  expect(harness.navigation.navigate).not.toHaveBeenCalled();
+  // The visible row still opens its own Mac.
+  await act(async () => section.labelled(`Start screen mirror · ${longName} · 2`)!.click());
+  expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
+    selection: expect.objectContaining({ macId: longB.macId }),
+  });
+});

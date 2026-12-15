@@ -1,0 +1,247 @@
+/**
+ * The shared Duo rail resolution: one right band, targets on its axis, the
+ * system capsule cleared by its own reported limits, and no tap ever placed
+ * inside an active exclusion or a partial viewport.
+ */
+
+import { expect, test } from "vite-plus/test";
+
+import { resolveDuoRail, type DuoRailInput } from "./duoRail";
+
+const SAVED = {
+  width: 951,
+  height: 669,
+  safeArea: { top: 0, right: 84, bottom: 34, left: 0 },
+  rightBarInsets: { top: 60, right: 0, bottom: 0, left: 0 },
+  reservedRegions: [],
+} as const;
+
+type ResolveOverrides = Omit<Partial<DuoRailInput>, "metrics"> & {
+  metrics?: Partial<DuoRailInput["metrics"]>;
+};
+
+function resolve(overrides: ResolveOverrides) {
+  const { metrics, ...rest } = overrides;
+  return resolveDuoRail({
+    metrics: { ...SAVED, ...metrics },
+    targetSize: 44,
+    footerSize: 44,
+    ...rest,
+  });
+}
+
+test("one right band: R = max(56, safe right), targets on its axis, capsule cleared exactly", () => {
+  const layout = resolve({});
+  // 951 - max(56, 84) = 867; axis 951 - 42 = 909.
+  expect(layout.panel).toEqual({ x: 867, y: 0, width: 84, height: 669 });
+  expect(layout.width).toBe(84);
+  expect(layout.axisX).toBe(909);
+  expect(layout.contentRight).toBe(867);
+  expect(layout.contentReservation).toBe(84);
+  // 44 pt target centered on 909, first hit frame exactly at the capsule bottom.
+  expect(layout.first).toEqual({ x: 887, y: 62, width: 44, height: 44 });
+  expect(layout.first.y - 2).toBe(60);
+  expect(layout.viewport).toEqual({ x: 867, y: 60, width: 84, height: 575 });
+  // Pinned footer ends on the safe floor (669 - 34 = 635).
+  expect(layout.footer).toEqual({ x: 887, y: 589, width: 44, height: 44 });
+  expect(layout.footer!.y + 44 + 2).toBe(635);
+  expect(layout.fallback).toBe(false);
+
+  // Terminal's 48 pt target keeps the same axis.
+  const terminal = resolve({ targetSize: 48 });
+  expect(terminal.first).toEqual({ x: 885, y: 62, width: 48, height: 48 });
+
+  // The capsule bottom is independent of the safe top and never added to it.
+  expect(resolve({ metrics: { safeArea: { ...SAVED.safeArea, top: 100 } } }).first.y - 2).toBe(100);
+  expect(
+    resolve({ metrics: { rightBarInsets: { top: 120, right: 0, bottom: 0, left: 0 } } }).first.y -
+      2,
+  ).toBe(120);
+  // A top obstruction below the capsule wins by max, not by sum.
+  expect(
+    resolve({
+      metrics: {
+        reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 80 }],
+      },
+    }).first.y - 2,
+  ).toBe(80);
+
+  // Saved simulator, 673 x 841, right 47 with a confirmed free lane: 56 wide.
+  const narrow = resolve({
+    metrics: {
+      width: 673,
+      height: 841,
+      safeArea: { top: 0, right: 47, bottom: 34, left: 0 },
+      rightBarInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+    },
+  });
+  expect(narrow.panel).toEqual({ x: 617, y: 0, width: 56, height: 841 });
+  expect(narrow.axisX).toBe(645);
+
+  // No right inset: the design column, flush.
+  const plain = resolve({
+    metrics: { safeArea: { top: 0, right: 0, bottom: 34, left: 0 }, rightBarInsets: undefined },
+  });
+  expect(plain.panel).toEqual({ x: 895, y: 0, width: 56, height: 669 });
+
+  // Safe top, keyboard and stale off-owner frames move the viewport, never the panel.
+  const varied = [
+    resolve({ metrics: { safeArea: { ...SAVED.safeArea, top: 40 } } }),
+    resolve({ keyboardTop: 600 }),
+    resolve({
+      metrics: { reservedRegions: [{ kind: "occlusion", x: 951, y: 0, width: 84, height: 669 }] },
+    }),
+  ];
+  for (const variedLayout of varied) expect(variedLayout.panel).toEqual(layout.panel);
+  expect(resolve({ keyboardTop: 600 }).footer!.y + 44 + 2).toBeLessThanOrEqual(600);
+  expect(varied[2]!.fallback).toBe(false);
+
+  // The native bar's right edge bounds the WHOLE hit target: 951 - 84 = 867.
+  // The band cannot host a legal target, so one 56 pt panel sits against it.
+  const barRight = resolve({
+    metrics: { rightBarInsets: { top: 60, right: 84, bottom: 0, left: 0 } },
+  });
+  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 56, height: 669 });
+  expect(barRight.axisX).toBe(839);
+  expect(barRight.contentReservation).toBe(140);
+  expect(barRight.first).toEqual({ x: 817, y: 62, width: 44, height: 44 });
+  expect(barRight.footer).toEqual({ x: 817, y: 589, width: 44, height: 44 });
+  for (const target of [barRight.first, barRight.footer!]) {
+    expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
+  }
+  expect(barRight.fallback).toBe(true);
+
+  // A smaller limit keeps the flush band and only moves the target inside it.
+  const clamped = resolve({
+    metrics: { rightBarInsets: { top: 60, right: 20, bottom: 0, left: 0 } },
+  });
+  expect(clamped.panel).toEqual(layout.panel);
+  expect(clamped.axisX).toBe(909);
+  expect(clamped.centerX).toBe(907);
+  expect(clamped.first.x).toBe(885);
+  expect(clamped.first.x + 44 + 2).toBe(931);
+  expect(clamped.footer!.x).toBe(885);
+  // Small enough and the target stays exactly on the axis.
+  expect(
+    resolve({ metrics: { rightBarInsets: { top: 60, right: 4, bottom: 0, left: 0 } } }).first.x,
+  ).toBe(887);
+
+  // The clamped target, not the band's axis, is the geometry: with the bar's
+  // right edge at 951 - 36 = 915 the target centers on 891 (hit 867...915).
+  // Centering it on the 909 axis would end its hit frame at 933, 18 pt over.
+  const clamped36 = resolve({
+    metrics: { rightBarInsets: { top: 60, right: 36, bottom: 0, left: 0 } },
+  });
+  expect(clamped36.panel).toEqual(layout.panel);
+  expect(clamped36.axisX).toBe(909);
+  expect(clamped36.centerX).toBe(891);
+  expect(clamped36.first.x).toBe(869);
+  expect(clamped36.first.x + 44 + 2).toBe(915);
+  expect(clamped36.footer!.x).toBe(869);
+
+  // A 1 pt sliver is not a viewport: the panel relocates instead of clipping.
+  const sliver = resolve({
+    metrics: {
+      reservedRegions: [{ kind: "occlusion", x: 867, y: 60, width: 84, height: 574 }],
+    },
+  });
+  expect(sliver.fallback).toBe(true);
+  expect(sliver.panel.x).toBeLessThan(867);
+  expect(sliver.first.height).toBe(44);
+  expect(sliver.first.y + 44 + 2).toBeLessThanOrEqual(669 - 34);
+  expect(sliver.footer!.y + 44 + 2).toBeLessThanOrEqual(669 - 34);
+
+  // The IME shortens the lane; the reservation follows the moved panel, so the
+  // content hook must be given the same keyboard height as the rail.
+  const ime = resolve({
+    keyboardTop: 230,
+    metrics: {
+      reservedRegions: [{ kind: "occlusion", x: 867, y: 60, width: 84, height: 175 }],
+    },
+  });
+  expect(ime.contentReservation).toBe(140);
+  expect(ime.first.y + 44 + 2).toBeLessThanOrEqual(230);
+  expect(ime.footer!.y + 44 + 2).toBeLessThanOrEqual(230);
+  // Without the keyboard the same obstruction still leaves the band usable.
+  expect(
+    resolve({
+      metrics: {
+        reservedRegions: [{ kind: "occlusion", x: 867, y: 60, width: 84, height: 175 }],
+      },
+    }).contentReservation,
+  ).toBe(84);
+});
+
+test("a full-height exclusion never leaves a tap inside the band", () => {
+  const layout = resolve({
+    metrics: {
+      reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
+    },
+  });
+  expect(layout.fallback).toBe(true);
+  // The system keeps the band; the one 56 pt panel sits against the usable edge.
+  expect(layout.panel.x + layout.panel.width).toBeLessThanOrEqual(867);
+  expect(layout.contentReservation).toBe(140);
+  for (const target of [layout.first, layout.footer!]) {
+    expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
+    expect(target.y + target.height + 2).toBeLessThanOrEqual(669 - 34);
+  }
+
+  // A wider exclusion pushes the panel farther left instead of stopping early.
+  const wide = resolve({
+    metrics: {
+      reservedRegions: [{ kind: "occlusion", x: 800, y: 0, width: 151, height: 669 }],
+    },
+  });
+  expect(wide.fallback).toBe(true);
+  expect(wide.panel).toEqual({ x: 744, y: 0, width: 56, height: 669 });
+  expect(wide.contentReservation).toBe(207);
+  expect(wide.first.x).toBe(750);
+  expect(wide.footer!.x).toBe(750);
+  for (const target of [wide.first, wide.footer!]) {
+    expect(target.x + target.width + 2).toBeLessThanOrEqual(800);
+    expect(target.y + target.height + 2).toBeLessThanOrEqual(669 - 34);
+  }
+
+  // With nowhere left, no control is drawn at all rather than a clipped one.
+  const none = resolve({
+    metrics: {
+      reservedRegions: [{ kind: "occlusion", x: 0, y: 0, width: 951, height: 669 }],
+    },
+  });
+  expect(none.fallback).toBe(true);
+  expect(none.first.height).toBe(0);
+  expect(none.footer).toBeNull();
+  expect(none.footerInScroll).toBe(true);
+});
+
+test("a fallback never selects the band it could not confirm", () => {
+  // 979 - 84 = 895: the band the resolver was not able to place a target in.
+  const unconfirmed = resolve({
+    metrics: {
+      width: 979,
+      safeArea: { ...SAVED.safeArea, right: 84 },
+      rightBarInsets: { top: 60, right: 0, bottom: 0, left: 0 },
+    },
+    keyboardTop: 40,
+  });
+  expect(unconfirmed.fallback).toBe(true);
+  expect(unconfirmed.panel).toEqual({ x: 923, y: 0, width: 56, height: 669 });
+  expect(unconfirmed.panel.x).not.toBe(895);
+  expect(unconfirmed.panel.width).not.toBe(84);
+  expect(unconfirmed.first.height).toBe(0);
+  expect(unconfirmed.footer).toBeNull();
+  expect(unconfirmed.footerInScroll).toBe(true);
+
+  // Without native bar geometry the usable edge is the band's own left edge.
+  const kept = resolve({
+    metrics: {
+      width: 979,
+      safeArea: { ...SAVED.safeArea, right: 84 },
+      rightBarInsets: undefined,
+      reservedRegions: [{ kind: "occlusion", x: 0, y: 0, width: 979, height: 669 }],
+    },
+  });
+  expect(kept.fallback).toBe(true);
+  expect(kept.panel).toEqual({ x: 839, y: 0, width: 56, height: 669 });
+});

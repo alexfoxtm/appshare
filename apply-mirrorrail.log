@@ -1,0 +1,8 @@
+patching file 'apps/mobile/src/features/mirror/MirrorChromeSurface.test.tsx'
+patching file 'apps/mobile/src/features/mirror/MirrorChromeSurface.tsx'
+patching file 'apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx'
+patching file 'apps/mobile/src/features/mirror/MirrorDuoRail.test.tsx'
+patching file 'apps/mobile/src/features/mirror/MirrorStage.tsx'
+patching file 'apps/mobile/src/features/mirror/mirrorChrome.test.ts'
+patching file 'apps/mobile/src/features/mirror/mirrorChrome.ts'
+patching file 'apps/mobile/src/features/mirror/neonRail.pin.test.tsx'
