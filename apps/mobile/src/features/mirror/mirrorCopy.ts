@@ -13,6 +13,7 @@ export function disconnectConfirmation(identity: DisconnectName | null, owner: s
     title: identity?.isCurrent(owner)
       ? m(msg`Disconnect from ${{ name: identity.name }}?`)
       : m(msg("Disconnect from this Mac?")),
+    message: m(msg("Mirroring stops on this device. The Mac keeps running.")),
     confirmText: m(msg("Disconnect")),
   };
 }
