@@ -63,8 +63,6 @@ export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly displayName: string;
   readonly displayDisabled: boolean;
-  /** The display popover is drawn: the Display trigger reads expanded. */
-  readonly displayOpen?: boolean;
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
@@ -121,10 +119,6 @@ function RoundButton(props: {
   /** Whether the surface it opens is showing; omitted when it opens none. */
   readonly expanded?: boolean;
   readonly destructive?: boolean;
-  /** The anchored panel this button opens is currently drawn. */
-  readonly expanded?: boolean;
-  /** The current value TalkBack announces after the label, e.g. the display name. */
-  readonly value?: string;
 }) {
   return (
     <Pressable
