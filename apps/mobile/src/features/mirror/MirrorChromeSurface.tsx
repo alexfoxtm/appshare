@@ -30,6 +30,19 @@ const MENU_ICON_SIZE = Platform.OS === "android" ? 20 : 16;
 /** Neon spec §6.1: secondary-destructive X icon — rose tint, never solid red. */
 const DESTRUCTIVE_ICON_TINT = Platform.OS === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
 
+/**
+ * A decorative chrome glyph: never its own TalkBack stop. The owning
+ * button or row label carries the announcement, so the icon hides from the
+ * accessibility tree on both platforms.
+ */
+function HiddenIcon(props: { readonly children: ReactNode }) {
+  return (
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {props.children}
+    </View>
+  );
+}
+
 /** Neon spec §6.2: active toggle fill — M3 primary Android, iOS blue. */
 const ACTIVE_FILL = Platform.OS === "ios" ? "bg-[#0A84FF]" : "bg-primary";
 const ACTIVE_TEXT = Platform.OS === "ios" ? "text-white" : "text-primary-foreground";
@@ -50,11 +63,17 @@ export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly displayName: string;
   readonly displayDisabled: boolean;
+  /** The display popover is drawn: the Display trigger reads expanded. */
+  readonly displayExpanded?: boolean;
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
   readonly onOverflow: () => void;
   readonly helpVisible: boolean;
+  /** The gesture cheat sheet is drawn: the Help trigger reads expanded. */
+  readonly helpExpanded?: boolean;
+  /** The ⋯ overflow menu is drawn: the More trigger reads expanded. */
+  readonly overflowExpanded?: boolean;
 };
 
 export type MirrorKeyboardControl = {
@@ -98,13 +117,22 @@ function RoundButton(props: {
   readonly disabled?: boolean;
   readonly active?: boolean;
   readonly destructive?: boolean;
+  /** The anchored panel this button opens is currently drawn. */
+  readonly expanded?: boolean;
+  /** The current value TalkBack announces after the label, e.g. the display name. */
+  readonly value?: string;
 }) {
   return (
     <Pressable
       ref={props.buttonRef}
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true, selected: props.active === true }}
+      accessibilityValue={props.value === undefined ? undefined : { text: props.value }}
+      accessibilityState={{
+        disabled: props.disabled === true,
+        selected: props.active === true,
+        ...(props.expanded === undefined ? {} : { expanded: props.expanded }),
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
       className={[
@@ -119,19 +147,21 @@ function RoundButton(props: {
           : "active:rounded-2xl active:opacity-70 active:scale-[0.95]",
       ].join(" ")}
     >
-      <SymbolView
-        name={props.icon}
-        size={ROUND_ICON_SIZE}
-        tintColorClassName={
-          props.disabled
-            ? DISABLED_ICON_TINT
-            : props.destructive
-              ? DESTRUCTIVE_ICON_TINT
-              : props.active
-                ? "accent-primary-foreground"
-                : "accent-secondary-foreground"
-        }
-      />
+      <HiddenIcon>
+        <SymbolView
+          name={props.icon}
+          size={ROUND_ICON_SIZE}
+          tintColorClassName={
+            props.disabled
+              ? DISABLED_ICON_TINT
+              : props.destructive
+                ? DESTRUCTIVE_ICON_TINT
+                : props.active
+                  ? "accent-primary-foreground"
+                  : "accent-secondary-foreground"
+          }
+        />
+      </HiddenIcon>
     </Pressable>
   );
 }
@@ -148,6 +178,8 @@ export function MirrorTopBar(
   return (
     <View
       testID="mirror-chrome"
+      accessibilityRole="toolbar"
+      accessibilityLabel={gt`Mirror controls`}
       style={{
         position: "absolute",
         left: props.rect.x,
@@ -167,7 +199,11 @@ export function MirrorTopBar(
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`Open display options`}
-        accessibilityState={{ disabled: props.displayDisabled }}
+        accessibilityValue={{ text: props.displayName }}
+        accessibilityState={{
+          disabled: props.displayDisabled,
+          ...(props.displayExpanded === undefined ? {} : { expanded: props.displayExpanded }),
+        }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
         className={[
@@ -175,13 +211,15 @@ export function MirrorTopBar(
           props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
         ].join(" ")}
       >
-        <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
-          <SymbolView
-            name="desktopcomputer"
-            size={16}
-            tintColorClassName="accent-secondary-foreground"
-          />
-        </View>
+        <HiddenIcon>
+          <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
+            <SymbolView
+              name="desktopcomputer"
+              size={16}
+              tintColorClassName="accent-secondary-foreground"
+            />
+          </View>
+        </HiddenIcon>
         <AppText
           numberOfLines={1}
           ellipsizeMode="middle"
@@ -189,7 +227,9 @@ export function MirrorTopBar(
         >
           {props.displayName}
         </AppText>
-        <SymbolView name="chevron.down" size={12} tintColorClassName="accent-foreground-muted" />
+        <HiddenIcon>
+          <SymbolView name="chevron.down" size={12} tintColorClassName="accent-foreground-muted" />
+        </HiddenIcon>
       </Pressable>
       <View className="flex-1" />
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
@@ -211,9 +251,15 @@ export function MirrorTopBar(
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
+          expanded={props.helpExpanded}
         />
       ) : null}
-      <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+      <RoundButton
+        label={gt`More options`}
+        icon={"ellipsis"}
+        onPress={props.onOverflow}
+        expanded={props.overflowExpanded}
+      />
     </View>
   );
 }
@@ -298,6 +344,8 @@ export function MirrorDuoRail(
             icon="desktopcomputer"
             onPress={props.onOpenDisplay}
             disabled={props.displayDisabled}
+            value={props.displayName}
+            expanded={props.displayExpanded}
           />
           {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
           {props.helpVisible ? (
@@ -305,9 +353,15 @@ export function MirrorDuoRail(
               label={gt`Gestures and help`}
               icon={"questionmark.bubble"}
               onPress={props.onHelp}
+              expanded={props.helpExpanded}
             />
           ) : null}
-          <RoundButton label={gt`More options`} icon={"ellipsis"} onPress={props.onOverflow} />
+          <RoundButton
+            label={gt`More options`}
+            icon={"ellipsis"}
+            onPress={props.onOverflow}
+            expanded={props.overflowExpanded}
+          />
         </ScrollView>
         {props.keyboard !== null ? (
           <View testID="mirror-rail-bottom" className="items-center gap-1 pt-1">
@@ -458,7 +512,9 @@ export function MirrorMenuPanel(props: {
           onPress={props.onBack}
           className="min-h-[48px] flex-row items-center gap-2 px-4 active:bg-white/10"
         >
-          <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
+          <HiddenIcon>
+            <SymbolView name="chevron.left" size={16} tintColorClassName="accent-foreground" />
+          </HiddenIcon>
           <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
         </Pressable>
       ) : null}
@@ -502,11 +558,13 @@ export function MirrorMenuRow(props: {
         props.disabled ? "opacity-[0.38]" : "active:bg-white/10",
       ].join(" ")}
     >
-      <SymbolView
-        name={props.icon}
-        size={MENU_ICON_SIZE}
-        tintColorClassName={props.destructive ? "accent-danger" : "accent-foreground-muted"}
-      />
+      <HiddenIcon>
+        <SymbolView
+          name={props.icon}
+          size={MENU_ICON_SIZE}
+          tintColorClassName={props.destructive ? "accent-danger" : "accent-foreground-muted"}
+        />
+      </HiddenIcon>
       <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
         {props.title}
       </AppText>
@@ -516,10 +574,14 @@ export function MirrorMenuRow(props: {
         </AppText>
       ) : null}
       {props.checked === true ? (
-        <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary-text" />
+        <HiddenIcon>
+          <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary-text" />
+        </HiddenIcon>
       ) : null}
       {props.chevron === true ? (
-        <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
+        <HiddenIcon>
+          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
+        </HiddenIcon>
       ) : null}
     </Pressable>
   );
@@ -551,11 +613,13 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
       className={["gap-2 px-4 py-2", props.disabled ? "opacity-[0.38]" : ""].join(" ")}
     >
       <View className="flex-row items-center gap-3">
-        <SymbolView
-          name={props.icon}
-          size={MENU_ICON_SIZE}
-          tintColorClassName="accent-foreground-muted"
-        />
+        <HiddenIcon>
+          <SymbolView
+            name={props.icon}
+            size={MENU_ICON_SIZE}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </HiddenIcon>
         <AppText className="shrink flex-1 text-[15px] font-t3-medium text-foreground">
           {props.title}
         </AppText>
