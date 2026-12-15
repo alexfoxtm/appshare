@@ -80,6 +80,10 @@ function interfaceLabel(gt: ReturnType<typeof useGT>, kind: AppSharePathInterfac
  * No relay or direct route is ever inferred from the kind or the underlay.
  */
 function connectionPathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathStatus): string {
+  // A stale record is dropped whole by the projection: its kind, route and
+  // addresses are no longer evidence. Say that instead of "Not reported",
+  // which would contradict the stale note below.
+  if (path.stale) return gt`Not confirmed`;
   if (path.via === "direct") return gt`Direct`;
   if (path.via === "derp") {
     return path.region ? gt`DERP relay · ${{ region: path.region }}` : gt`DERP relay`;
@@ -109,7 +113,11 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
         ? gt`Your Mac is reached through AppShare Network.`
         : gt`AppShare Network hasn't reported a connection path.`;
   return (
-    <SettingsSection title={gt`Connection path`} footer={footer}>
+    <SettingsSection
+      title={gt`Connection path`}
+      footer={footer}
+      footerAccessibilityLiveRegion="polite"
+    >
       <ListRowLayout
         icon="point.3.connected.trianglepath.dotted"
         label={gt`Path`}
@@ -552,16 +560,30 @@ export function SettingsAppShareNetworkRouteScreen({
     !busy &&
     !pendingSignOut &&
     (accountKind === "signed-out" || status.state === "stopped" || status.state === "error");
+  // needsLogin has nothing running to stop: Sign In is its one action.
   const canStop =
     management.stop !== undefined &&
     status !== null &&
     !signingIn &&
     !signingOut &&
     !pendingSignOut &&
-    (status.state === "starting" ||
-      status.state === "needsLogin" ||
-      status.state === "needsApproval" ||
-      status.state === "running");
+    (status.state === "starting" || status.state === "needsApproval" || status.state === "running");
+  const retrying = status?.state === "error";
+  // One honest state detail. Causes the native side never reported (a taken
+  // port, a down tunnel) are not named; the engine only says it failed.
+  const accountFooter = !status
+    ? undefined
+    : status.state === "needsApproval"
+      ? gt`Waiting for approval on AppShare Network.`
+      : status.state === "starting"
+        ? gt`Connecting to AppShare Network…`
+        : status.state === "stopped"
+          ? gt`AppShare Network is stopped. Start it to connect this device.`
+          : status.state === "error"
+            ? gt`AppShare Network reported an error.`
+            : accountKind === "signed-out"
+              ? gt`Sign in to connect AppShare Network.`
+              : gt`Sign in with the same Tailscale account in AppShare on both devices. Your paired Macs will work away from Wi-Fi without pairing again.`;
 
   return (
     <SettingsScreen title={gt`AppShare Network`}>
@@ -577,24 +599,36 @@ export function SettingsAppShareNetworkRouteScreen({
             <ListRowLayout
               icon="person.crop.circle"
               label={gt`Checking AppShare Network…`}
+              labelAccessibilityRole="header"
+              labelAccessibilityLiveRegion="polite"
               accessory={<AppActivityIndicator />}
             />
           </SettingsSection>
         ) : read.kind === "unavailable" ? (
-          <SettingsSection title={gt`This device`}>
+          <SettingsSection
+            title={gt`This device`}
+            footer={gt`AppShare Network isn't available in this build.`}
+            footerAccessibilityLiveRegion="polite"
+          >
             <ListRowLayout
               icon="wifi.slash"
               label={gt`Unavailable`}
-              description={gt`AppShare Network isn't available in this build.`}
+              labelAccessibilityRole="header"
+              labelAccessibilityLiveRegion="polite"
             />
           </SettingsSection>
         ) : read.kind === "failed" ? (
           <>
-            <SettingsSection title={gt`This device`}>
+            <SettingsSection
+              title={gt`This device`}
+              footer={gt`AppShare Network didn't report the account state.`}
+              footerAccessibilityLiveRegion="polite"
+            >
               <ListRowLayout
                 icon="exclamationmark.triangle"
                 label={gt`Couldn't read the account`}
-                description={gt`AppShare Network didn't report the account state.`}
+                labelAccessibilityRole="header"
+                labelAccessibilityLiveRegion="polite"
               />
             </SettingsSection>
             <Button
@@ -611,10 +645,13 @@ export function SettingsAppShareNetworkRouteScreen({
                 <SettingsSection
                   title={gt`Account`}
                   footer={gt`Cancel stops waiting. You can disconnect separately.`}
+                  footerAccessibilityLiveRegion="polite"
                 >
                   <ListRowLayout
                     icon="timer"
                     label={gt`Connecting to AppShare Network…`}
+                    labelAccessibilityRole="header"
+                    labelAccessibilityLiveRegion="polite"
                     accessory={<AppActivityIndicator />}
                   />
                 </SettingsSection>
@@ -632,7 +669,8 @@ export function SettingsAppShareNetworkRouteScreen({
             ) : (
               <SettingsSection
                 title={gt`Account`}
-                footer={gt`Sign in with the same Tailscale account in AppShare on both devices. Your paired Macs will work away from Wi-Fi without pairing again.`}
+                footer={accountFooter}
+                footerAccessibilityLiveRegion="polite"
               >
                 <ListRowLayout
                   icon="person.crop.circle"
@@ -643,14 +681,12 @@ export function SettingsAppShareNetworkRouteScreen({
                         ? gt`Not signed in`
                         : gt`Account state unknown`
                   }
+                  labelAccessibilityRole="header"
+                  labelAccessibilityLiveRegion="polite"
                   description={
-                    status?.state === "needsApproval"
-                      ? gt`Waiting for approval on AppShare Network.`
-                      : status?.state === "needsLogin"
-                        ? gt`Sign in to connect AppShare Network.`
-                        : status?.state === "starting"
-                          ? gt`Connecting to AppShare Network…`
-                          : gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`
+                    accountKind === "signed-out"
+                      ? undefined
+                      : gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`
                   }
                   detail={identityDevice}
                 />
@@ -660,11 +696,15 @@ export function SettingsAppShareNetworkRouteScreen({
             {status ? <ConnectionQualitySection path={status.path} /> : null}
             {canSignIn ? (
               <Button
-                label={accountKind === "signed-in" ? gt`Start` : gt`Sign In`}
+                label={
+                  retrying ? gt`Try again` : accountKind === "signed-in" ? gt`Start` : gt`Sign In`
+                }
                 accessibilityHint={
-                  accountKind === "signed-in"
-                    ? gt`Starts AppShare Network with your saved account.`
-                    : gt`Opens your browser to sign in.`
+                  retrying
+                    ? gt`Starts AppShare Network again.`
+                    : accountKind === "signed-in"
+                      ? gt`Starts AppShare Network with your saved account.`
+                      : gt`Opens your browser to sign in.`
                 }
                 icon="point.3.connected.trianglepath.dotted"
                 tone="primary"

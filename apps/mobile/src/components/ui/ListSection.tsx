@@ -11,6 +11,7 @@ export function ListSection(props: {
   readonly trailing?: ReactNode;
   readonly children: ReactNode;
   readonly footer?: string;
+  readonly footerAccessibilityLiveRegion?: "polite" | "assertive";
 }) {
   return (
     <View className="gap-2">
@@ -45,7 +46,11 @@ export function ListSection(props: {
         {props.children}
       </View>
       {props.footer ? (
-        <Text textRole="footnote" className="px-4 text-foreground-muted">
+        <Text
+          accessibilityLiveRegion={props.footerAccessibilityLiveRegion}
+          textRole="footnote"
+          className="px-4 text-foreground-muted"
+        >
           {props.footer}
         </Text>
       ) : null}

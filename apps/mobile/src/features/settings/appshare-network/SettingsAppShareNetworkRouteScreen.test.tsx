@@ -69,14 +69,21 @@ vi.mock("../../../components/ui/ListRowLayout", () => ({
     detail,
     description,
     icon,
+    labelAccessibilityRole,
+    labelAccessibilityLiveRegion,
   }: {
     label: string;
     detail?: string;
     description?: string;
     icon?: string;
+    labelAccessibilityRole?: "header";
+    labelAccessibilityLiveRegion?: "polite" | "assertive";
   }) => (
     <span data-icon={icon ?? undefined}>
-      {detail ? `${label}: ${detail}` : label}
+      <span data-label role={labelAccessibilityRole} aria-live={labelAccessibilityLiveRegion}>
+        {label}
+      </span>
+      {detail ? `: ${detail}` : ""}
       {description ? ` ${description}` : ""}
     </span>
   ),
@@ -98,16 +105,22 @@ vi.mock("../components/SettingsSection", () => ({
   SettingsSection: ({
     title,
     footer,
+    footerAccessibilityLiveRegion,
     children,
   }: {
     title?: string;
     footer?: string;
+    footerAccessibilityLiveRegion?: "polite" | "assertive";
     children?: ReactNode;
   }) => (
     <div>
       {title}
       {children}
-      {footer}
+      {footer ? (
+        <span data-testid="section-footer" aria-live={footerAccessibilityLiveRegion}>
+          {footer}
+        </span>
+      ) : null}
     </div>
   ),
 }));
@@ -189,13 +202,30 @@ function setup() {
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find((item) => item.textContent === label) ?? null;
   const notice = () => container.querySelector('[data-testid="notice"]')?.textContent ?? null;
+  const labelState = (text: string) => {
+    const label = [...container.querySelectorAll("[data-label]")].find(
+      (item) => item.textContent === text,
+    );
+    return label
+      ? { role: label.getAttribute("role"), live: label.getAttribute("aria-live") }
+      : null;
+  };
+  const footerLive = (text: string) =>
+    [...container.querySelectorAll('[data-testid="section-footer"]')]
+      .find((item) => item.textContent === text)
+      ?.getAttribute("aria-live") ?? null;
+  const buttons = () =>
+    [...container.querySelectorAll("button")].map((item) => item.textContent ?? "");
   return {
     reads,
     logout,
     readCalls: () => readIndex,
     logoutCalls: () => logoutCalls,
     button,
+    buttons,
     notice,
+    labelState,
+    footerLive,
     hasText: (text: string) => (container.textContent ?? "").includes(text),
     rowByIcon: (icon: string) =>
       container.querySelector(`[data-icon="${icon}"]`)?.textContent ?? null,
@@ -745,6 +775,201 @@ it("shows the reported route and never infers relay or direct", async () => {
     expect(page.hasText("DERP relay")).toBe(false);
     expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
     expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+function withEngineActions(overrides: Partial<AppShareNetworkManagement> = {}) {
+  const engine = mocks.management as AppShareNetworkManagement;
+  mocks.management = {
+    ...engine,
+    beginSignIn: () => ({
+      requestId: "test",
+      cancel: () => {},
+      result: Promise.resolve<AppShareSignInResult>({ kind: "cancelled" }),
+    }),
+    stop: async () => ({ kind: "stopped", status: null }),
+    ...overrides,
+  } satisfies AppShareNetworkManagement;
+}
+
+it("states checking as a live header with no action", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    expect(page.labelState("Checking AppShare Network…")).toEqual({
+      role: "header",
+      live: "polite",
+    });
+    expect(page.buttons()).toEqual([]);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states an unavailable build once, as a live header and detail, with no action", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, { kind: "unavailable" });
+    expect(page.labelState("Unavailable")).toEqual({ role: "header", live: "polite" });
+    expect(page.footerLive("AppShare Network isn't available in this build.")).toBe("polite");
+    expect(page.buttons()).toEqual([]);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states an unreadable account and retries it on demand", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, { kind: "failed", code: "invalid-reply" });
+    expect(page.labelState("Couldn't read the account")).toEqual({
+      role: "header",
+      live: "polite",
+    });
+    expect(page.footerLive("AppShare Network didn't report the account state.")).toBe("polite");
+    expect(page.buttons()).toEqual(["Try again"]);
+    await page.click("Try again");
+    expect(page.readCalls()).toBe(2);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states a signed-out device and offers only Sign In, never Stop", async () => {
+  const page = setup();
+  withEngineActions();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "needsLogin", accountSaved: false },
+    });
+    expect(page.labelState("Not signed in")).toEqual({ role: "header", live: "polite" });
+    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
+    expect(page.buttons()).toEqual(["Sign In"]);
+    expect(page.hasText("Stop AppShare Network")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states a stopped engine while signed in and offers Start", async () => {
+  const page = setup();
+  withEngineActions();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        account: "ada@example.com",
+        tailnet: "example.ts.net",
+        accountSaved: true,
+      },
+    });
+    expect(page.labelState("Signed in")).toEqual({ role: "header", live: "polite" });
+    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
+      "polite",
+    );
+    expect(page.button("Start")).not.toBeNull();
+    expect(page.button("Sign In")).toBeNull();
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states an engine error honestly and retries it instead of claiming a cause", async () => {
+  // A taken port or a down tunnel both reach JS as the engine's error state:
+  // native reports no cause, so the screen must not name one.
+  const page = setup();
+  withEngineActions();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "error" },
+    });
+    expect(page.labelState("Account state unknown")).toEqual({
+      role: "header",
+      live: "polite",
+    });
+    expect(page.footerLive("AppShare Network reported an error.")).toBe("polite");
+    expect(page.buttons()).toEqual(["Try again"]);
+    expect(page.hasText("port in use")).toBe(false);
+    expect(page.hasText("VPN")).toBe(false);
+    expect(page.hasText("relay")).toBe(false);
+
+    // A signed-in error still retries; it never falls back to Start or Sign In.
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "error",
+        account: "ada@example.com",
+        tailnet: "example.ts.net",
+        accountSaved: true,
+      },
+    });
+    expect(page.button("Try again")).not.toBeNull();
+    expect(page.button("Start")).toBeNull();
+    expect(page.button("Sign In")).toBeNull();
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("marks a stale path as unconfirmed and never as relay or direct", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          ...SIGNED_IN.status.path,
+          kind: "local",
+          interface: "wifi",
+          via: "direct",
+          stale: true,
+        },
+      },
+    });
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Path: Direct")).toBe(false);
+    expect(page.hasText("DERP")).toBe(false);
+    expect(page.footerLive("This path was observed earlier and may be out of date.")).toBe(
+      "polite",
+    );
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("states a missing peer path as Not reported with no inferred route", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    expect(page.hasText("Path: Not reported")).toBe(true);
+    expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
+    expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+    expect(page.footerLive("AppShare Network hasn't reported a connection path.")).toBe("polite");
+    expect(page.hasText("Direct")).toBe(false);
+    expect(page.hasText("DERP")).toBe(false);
   } finally {
     await page.dispose();
   }
