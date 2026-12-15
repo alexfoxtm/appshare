@@ -648,6 +648,14 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
           chevron
           onPress={() => {}}
         />
+        <MirrorMenuRow
+          icon="slider.horizontal.3"
+          title="Quality"
+          value="Auto"
+          submenu
+          chevron
+          onPress={() => {}}
+        />
         <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
         <MirrorMenuChoiceRow
           icon="timer"
@@ -668,7 +676,10 @@ test("menu rows read title and value, hint at submenus, and keep text uncapped",
     const display = screen.button("Display");
     expect(display.getAttribute("role")).toBe("menuitem");
     expect(display.getAttribute("aria-valuetext")).toBe("Studio");
-    expect(display.getAttribute("aria-description")).toBe("Opens submenu");
+    // Display closes the menu and opens its own surface: not a submenu.
+    expect(display.getAttribute("aria-description")).toBeNull();
+    // A row that swaps the panel for a submenu page says so.
+    expect(screen.button("Quality").getAttribute("aria-description")).toBe("Opens submenu");
     expect(screen.button("Keys").getAttribute("aria-checked")).toBe("true");
     // Dynamic Type: no text is capped to one line; rows wrap and grow instead.
     for (const text of screen.container.querySelectorAll("span")) {

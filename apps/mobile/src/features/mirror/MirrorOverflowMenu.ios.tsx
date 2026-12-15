@@ -119,6 +119,7 @@ export function MirrorOverflowMenu(props: {
               icon="slider.horizontal.3"
               title={gt`Quality`}
               value={qualityValue ?? undefined}
+              submenu
               chevron
               onPress={() => setPage("quality")}
             />
@@ -151,6 +152,7 @@ export function MirrorOverflowMenu(props: {
             icon="arrow.up.left.and.arrow.down.right"
             title={gt`Scaling`}
             value={props.scaling.mode === "fill" ? gt`Fill` : props.scaling.fitLabel}
+            submenu
             chevron
             onPress={() => setPage("scaling")}
           />
@@ -169,6 +171,7 @@ export function MirrorOverflowMenu(props: {
               icon="square.grid.2x2"
               title={gt`Spaces`}
               value={props.spaces.value}
+              submenu
               chevron
               onPress={() => setPage("spaces")}
             />

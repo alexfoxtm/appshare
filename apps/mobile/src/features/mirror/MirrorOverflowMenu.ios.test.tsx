@@ -43,6 +43,7 @@ vi.mock("react-native", () => ({
     accessibilityRole,
     accessibilityState,
     accessibilityValue,
+    accessibilityHint,
     disabled,
     onPress,
   }: {
@@ -51,6 +52,7 @@ vi.mock("react-native", () => ({
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean; disabled?: boolean };
     accessibilityValue?: { text?: string };
+    accessibilityHint?: string;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
@@ -60,6 +62,7 @@ vi.mock("react-native", () => ({
       aria-checked={accessibilityState?.checked}
       aria-disabled={accessibilityState?.disabled ?? disabled}
       aria-valuetext={accessibilityValue?.text}
+      aria-description={accessibilityHint}
       disabled={disabled}
       onClick={disabled ? undefined : onPress}
     >
@@ -232,6 +235,13 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
       "Split at fold",
       "Help",
     ]);
+    // Only rows that swap the panel for a submenu hint at it. Display and
+    // Help close the menu and open their own surfaces instead.
+    expect(ui.row("Display")?.getAttribute("aria-description")).toBeNull();
+    expect(ui.row("Quality")?.getAttribute("aria-description")).toBe("Opens submenu");
+    expect(ui.row("Scaling")?.getAttribute("aria-description")).toBe("Opens submenu");
+    expect(ui.row("Spaces")?.getAttribute("aria-description")).toBe("Opens submenu");
+    expect(ui.row("Help")?.getAttribute("aria-description")).toBeNull();
     // Input and Frame rate are set in the menu itself, no submenu.
     expect(ui.row("Input")).toBeNull();
     expect(ui.choice("Input")).toMatchObject({

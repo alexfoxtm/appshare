@@ -543,6 +543,8 @@ export function MirrorMenuRow(props: {
   readonly title: string;
   readonly value?: string;
   readonly checked?: boolean;
+  /** Navigates to a submenu page in place; other chevron rows open a surface. */
+  readonly submenu?: boolean;
   readonly chevron?: boolean;
   readonly disabled?: boolean;
   readonly destructive?: boolean;
@@ -554,7 +556,7 @@ export function MirrorMenuRow(props: {
       accessibilityRole="menuitem"
       accessibilityLabel={props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
-      accessibilityHint={props.chevron === true ? gt`Opens submenu` : undefined}
+      accessibilityHint={props.submenu === true ? gt`Opens submenu` : undefined}
       accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
       disabled={props.disabled}
       onPress={props.onPress}

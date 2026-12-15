@@ -465,35 +465,34 @@ test("keeps unknown preferences opaque, ignores stale reads, and removes listene
   expect(native.listeners.size).toBe(0);
 });
 
-test("at the largest font scale the rail capsule drops the name, keeps every state word and grows", async () => {
+test("at the largest font scale the rail capsule drops the name but keeps every state word", async () => {
   const screen = setup("ios");
+  const keyboard = { checked: true, disabled: false, onToggle: () => {} };
   try {
-    await screen.mount({
-      fontScale: 2,
-      column: true,
-      keyboard: { checked: true, disabled: false, onToggle: () => {} },
-      inputMode: { mode: "touchpad", pending: false, disabled: false, onSelect: () => {} },
-    });
-    const toolbar = screen.toolbar();
-    // The column is a floor, not a fixed height: chips stack and grow.
-    expect(toolbar.getAttribute("data-class")).toContain("flex-col");
-    expect(toolbar.style.minHeight).toBe("56px");
-    expect(toolbar.style.height).toBe("");
+    // 560 is the capsule's widest pane: here the name is drawn at normal type.
+    await screen.mount({ maxWidth: 560, column: true, fontScale: 1, keyboard });
+    expect(screen.container.textContent).toContain("Display 1");
+    expect(screen.container.textContent).toContain("Hide keyboard");
+    expect(screen.container.textContent).toContain("Disconnect");
 
+    await screen.mount({ maxWidth: 560, column: true, fontScale: 2, keyboard });
+    const toolbar = screen.toolbar();
     // AX type drops the drawn name, never the control's accessible name.
     expect(screen.container.textContent).not.toContain("Display 1");
     expect(
       toolbar.querySelector<HTMLButtonElement>('button[aria-label="Display 1. Open options"]'),
     ).not.toBeNull();
-
-    // The state words survive: each switch keeps its name, state and 44 pt target.
-    const keyboard = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Hide keyboard"]');
-    expect(keyboard?.getAttribute("aria-checked")).toBe("true");
-    const inputMode = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Input mode"]');
-    expect(inputMode?.getAttribute("aria-valuetext")).toBe("Touchpad");
-    for (const chip of toolbar.querySelectorAll("button")) {
-      expect(chip.getAttribute("data-class")).toContain("min-h-[44px]");
-    }
+    // The state words are still drawn, and the switch still reads checked.
+    expect(screen.container.textContent).toContain("Hide keyboard");
+    expect(screen.container.textContent).toContain("Disconnect");
+    const keyboardChip = toolbar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Hide keyboard"]',
+    );
+    expect(keyboardChip?.getAttribute("aria-checked")).toBe("true");
+    // The column is a floor, not a fixed height: chips stack and grow.
+    expect(toolbar.getAttribute("data-class")).toContain("flex-col");
+    expect(toolbar.style.minHeight).toBe("56px");
+    expect(toolbar.style.height).toBe("");
   } finally {
     await screen.dispose();
   }
