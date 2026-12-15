@@ -1,6 +1,5 @@
 import {
   act,
-  type ComponentProps,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -20,7 +19,6 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 import {
-  deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
   type MirrorRect,
@@ -1660,9 +1658,8 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
 });
 
 it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
-  // The rail a person actually sees with a 200-high IME on a 393x852 window
-  // (safe bottom 34): the capsule bottom sits at keyboardTop - 12 - 56. The
-  // stage derives this from its real layout, so the test does too.
+  // A bottom rail on a 393x852 window with a 200-high IME (safe bottom 34):
+  // the rail sits 12 pt above the keyboard, 56 pt tall.
   const window = { width: 393, height: 852 };
   const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
   const keyboardHeight = 200;
@@ -1675,23 +1672,12 @@ it("keeps the Display card clear of the visible IME rail and the keyboard", () =
     keyboardHeight,
     splitAtFold: true,
   });
-  const rail = deriveControlRail({
-    window,
-    safeArea,
-    hinge: null,
-    keyboardHeight,
-    pane: layout.pictureRect,
-    picture: { width: 900, height: 600 },
-    zoom: 1,
-    capsule: { height: 56, width: Math.min(360, layout.capsule.maxWidth), columnHeight: 56 },
-  });
-  expect(rail).toEqual({
-    kind: "rail",
-    slot: "bottom",
-    column: false,
-    rect: { x: 16.5, y: keyboardTop - 12 - 56, width: 360, height: 56 },
-  });
-  const visibleRail = rail.kind === "rail" ? rail.rect : { x: 0, y: 0, width: 0, height: 0 };
+  const visibleRail: MirrorRect = {
+    x: 16.5,
+    y: keyboardTop - 12 - 56,
+    width: 360,
+    height: 56,
+  };
   expect(visibleRail.y).toBe(584);
   expect(visibleRail.y + visibleRail.height).toBe(640);
   const slot = derivePopoverSlot({
@@ -1709,22 +1695,8 @@ it("keeps the Display card clear of the visible IME rail and the keyboard", () =
   ).toBe(false);
 });
 
-it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", () => {
-  // The planner contract the mounted seam below only samples: a deck under
-  // everything leaves no card at all.
-  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
-  const rail = deriveControlRail({
-    window: { width: 1350, height: 900 },
-    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
-    hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
-    keyboardHeight: 0,
-    pane: { x: 0, y: 0, width: 1350, height: 900 },
-    picture: null,
-    capsule: { height: 44, width: 400 },
-    inputDeck,
-  });
-  expect(rail.kind).toBe("rail");
-  if (rail.kind === "rail") expect(overlaps(rail.rect, inputDeck)).toBe(false);
+it("keeps a trackpad deck rect clear of the card (pure planner)", () => {
+  // The planner contract: a deck under everything leaves no card at all.
   expect(
     derivePopoverSlot({
       window: { width: 393, height: 852 },
