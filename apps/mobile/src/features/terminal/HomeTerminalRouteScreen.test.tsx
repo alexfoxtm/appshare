@@ -848,11 +848,13 @@ it("explains that dismissing the route ends a ready terminal", async () => {
     await confirmDialog();
     // The confirmed removal is dispatched exactly as the navigator sent it.
     expect(mocks.navigation.dispatch).toHaveBeenCalledWith(event.data.action);
+    // Dispatching is not dismissing: the navigator has not removed the route,
+    // so its owner stays reserved and its surface stays mounted.
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
   } finally {
     await screen.dispose();
   }
-  // The real dismiss unmounts the route, which retires the owner.
-  expect(mocks.cancel).toHaveBeenCalledTimes(1);
 });
 
 it("unmount cancels the reservation and releases the screen-on lock", async () => {
@@ -1062,7 +1064,7 @@ it("system Back on the held-owner refusal restores instead of popping", async ()
   }
 });
 
-it("Back asks before ending a ready owner; only the confirmed dismiss retires it", async () => {
+it("Back asks before ending a ready owner; a held dismiss retires nothing", async () => {
   reset();
   const screen = setup();
   try {
@@ -1075,11 +1077,38 @@ it("Back asks before ending a ready owner; only the confirmed dismiss retires it
     expect(mocks.cancel).not.toHaveBeenCalled();
     await confirmDialog();
     expect(mocks.navigation.dispatch).toHaveBeenCalledTimes(1);
+    // The dispatch is the request, not the removal: while the navigator has
+    // not actually removed the route, the owner must survive untouched.
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
   } finally {
     await screen.dispose();
   }
-  // Unmounting the route is the real dismiss, and it retires exactly once.
-  expect(mocks.cancel).toHaveBeenCalledTimes(1);
+});
+
+it("a held dismissal does not bypass the next Back", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const held = await removeRoute();
+    expect(held.preventDefault).toHaveBeenCalledTimes(1);
+    await confirmDialog();
+    expect(mocks.navigation.dispatch).toHaveBeenCalledWith(held.data.action);
+    // The action was dispatched but the route was not removed, as when the
+    // navigator skips an already-visited route or another guard holds it.
+    // The confirmation must not stay armed for the next Back: that would
+    // leave and end the owner unasked.
+    const next = await removeRoute();
+    expect(next.preventDefault).toHaveBeenCalledTimes(1);
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(lastConfirm().title).toBe("Leave terminal?");
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
+  } finally {
+    await screen.dispose();
+  }
 });
 
 it("a status that arrives while hidden still updates state", async () => {
