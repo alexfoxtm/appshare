@@ -191,9 +191,12 @@ final class MirrorKeyboardField: UITextField {
   /// no key at all) is ordinary too, so it is forwarded, never swallowed.
   private func describe(_ press: UIPress) -> MirrorHardwarePress {
     guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else {
-      return MirrorHardwarePress(usage: nil, modifiers: 0)
+      return MirrorHardwarePress(
+        usage: nil, modifiers: 0, isARepeat: press.key?.isARepeat ?? false)
     }
-    return MirrorHardwarePress(usage: usage, modifiers: MirrorHID.modifiers(key.modifierFlags))
+    return MirrorHardwarePress(
+      usage: usage, modifiers: MirrorHID.modifiers(key.modifierFlags),
+      isARepeat: key.isARepeat)
   }
 }
 
