@@ -1,7 +1,7 @@
 /**
- * The accessory's punctuation keys show only a glyph, so each must carry a
- * spoken name of its own instead of leaning on the screen reader's punctuation
- * preference; a route-supplied name still wins.
+ * The accessory's glyph-only keys (arrows, punctuation) and abbreviated keys
+ * (esc, tab) must carry a spoken name of their own instead of leaning on the
+ * screen reader; a route-supplied name still wins.
  */
 
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -128,17 +128,44 @@ it("names the punctuation keys while keeping their compact glyphs", async () => 
   }
 });
 
+it("names the arrow, Escape and Tab keys when the route supplies no names", async () => {
+  const screen = setup();
+  try {
+    await screen.mount();
+    for (const [label, glyph] of [
+      ["Arrow up key", "↑"],
+      ["Arrow down key", "↓"],
+      ["Arrow left key", "←"],
+      ["Arrow right key", "→"],
+      ["Escape key", "esc"],
+      ["Tab key", "tab"],
+    ] as const) {
+      expect(screen.button(label).textContent, label).toBe(glyph);
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
+
 it("keeps a route-supplied key name ahead of the built-in one", async () => {
   const screen = setup();
   try {
     await screen.mount({
       keyLabel: (key) =>
-        key === "esc" ? "Escape key" : key === "tilde" ? "Custom tilde" : undefined,
+        key === "esc"
+          ? "Leave insert mode"
+          : key === "up"
+            ? "Go up"
+            : key === "tilde"
+              ? "Custom tilde"
+              : undefined,
     });
-    expect(screen.button("Escape key").textContent).toBe("esc");
+    expect(screen.button("Leave insert mode").textContent).toBe("esc");
+    expect(screen.button("Go up").textContent).toBe("↑");
     expect(screen.button("Custom tilde").textContent).toBe("~");
     // Unnamed keys still fall back to the accessory's own names.
     expect(screen.hasButton("Pipe key")).toBe(true);
+    expect(screen.hasButton("Arrow down key")).toBe(true);
   } finally {
     await screen.dispose();
   }

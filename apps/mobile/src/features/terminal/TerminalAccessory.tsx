@@ -112,10 +112,23 @@ export function TerminalAccessory({
   readonly keyLabel?: (key: TerminalToolbarAction["key"]) => string | undefined;
 }) {
   const gt = useGT();
-  // Punctuation keys show only the glyph, so a screen reader may skip them
-  // depending on the reader's punctuation preference; name them instead.
-  const punctuationKeyLabel = (key: TerminalToolbarAction["key"]): string | undefined => {
+  // Glyph-only keys (arrows, punctuation) and abbreviated keys (esc, tab) may
+  // be skipped or misread by a screen reader; name them instead. A route can
+  // still override any name through keyLabel.
+  const defaultKeyLabel = (key: TerminalToolbarAction["key"]): string | undefined => {
     switch (key) {
+      case "up":
+        return gt`Arrow up key`;
+      case "down":
+        return gt`Arrow down key`;
+      case "left":
+        return gt`Arrow left key`;
+      case "right":
+        return gt`Arrow right key`;
+      case "esc":
+        return gt`Escape key`;
+      case "tab":
+        return gt`Tab key`;
       case "tilde":
         return gt`Tilde key`;
       case "pipe":
@@ -189,7 +202,7 @@ export function TerminalAccessory({
               return (
                 <ComposerToolbarButton
                   key={action.key}
-                  accessibilityLabel={keyLabel?.(action.key) ?? punctuationKeyLabel(action.key)}
+                  accessibilityLabel={keyLabel?.(action.key) ?? defaultKeyLabel(action.key)}
                   active={active}
                   label={action.label}
                   maxWidth={120}
