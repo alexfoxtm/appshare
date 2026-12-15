@@ -35,6 +35,7 @@ const reactTests = [
   "src/components/ui/DuoEdgeRail.rects.test.tsx",
   "src/features/connection/ConnectionsDuoRail.test.tsx",
   "src/features/connection/ConnectionsRouteScreen.test.tsx",
+  "src/features/connection/ConnectionsNetworkSearchProof.test.tsx",
   "src/features/settings/components/SettingsScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.pin.test.tsx",
   "src/features/settings/appearance/sections/ThemeAppearanceSection.test.tsx",
