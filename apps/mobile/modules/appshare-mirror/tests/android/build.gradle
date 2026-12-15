@@ -34,6 +34,7 @@ def sources = files(
       'MirrorFrameStatsTest.kt',
       'MirrorFrameCoalescerTest.kt',
       'MirrorFocalPortTest.kt',
+      'MirrorTransformGenerationTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
       'FrameTimeHistogram.kt'

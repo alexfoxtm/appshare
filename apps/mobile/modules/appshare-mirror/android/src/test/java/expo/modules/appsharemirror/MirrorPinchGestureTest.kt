@@ -1,6 +1,7 @@
 package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -93,6 +94,28 @@ class MirrorPinchGestureTest {
       MirrorTwoFingerGesture.Mode.PINCH,
       gesture.sample(160.0, MirrorGeometry.Point(400.0, 400.0)),
     )
+    // A re-landing re-baselines but never reopens a decided stroke.
+    gesture.rebaseline(400.0, MirrorGeometry.Point(400.0, 400.0))
+    assertEquals(
+      MirrorTwoFingerGesture.Mode.PINCH,
+      gesture.sample(100.0, MirrorGeometry.Point(200.0, 400.0)),
+    )
+  }
+
+  @Test
+  fun aZeroMotionFirstMoveDoesNotLockTheStroke() {
+    val gesture = MirrorTwoFingerGesture(slop, pinchEnabled = true)
+    gesture.rebaseline(100.0, MirrorGeometry.Point(200.0, 400.0))
+    // A first move with no displacement at all must not decide either.
+    assertEquals(
+      MirrorTwoFingerGesture.Mode.UNDECIDED,
+      gesture.sample(100.0, MirrorGeometry.Point(200.0, 400.0)),
+    )
+    // The later clear pinch still classifies.
+    assertEquals(
+      MirrorTwoFingerGesture.Mode.PINCH,
+      gesture.sample(160.0, MirrorGeometry.Point(200.0, 400.0)),
+    )
   }
 
   @Test
@@ -148,6 +171,10 @@ class MirrorPinchGestureTest {
     assertEquals(
       MirrorTwoFingerGesture.Mode.UNDECIDED,
       gesture.sample(154.0, MirrorGeometry.Point(302.0, 300.0)),
+    )
+    assertEquals(
+      MirrorTwoFingerGesture.Mode.PINCH,
+      gesture.sample(200.0, MirrorGeometry.Point(300.0, 300.0)),
     )
   }
 
@@ -470,5 +497,18 @@ class MirrorPinchGestureTest {
         "first sample cannot lock the stroke",
       classify.contains("twoFinger?.sample("),
     )
+  }
+
+  @Test
+  fun thePinchSendsNoRemoteInputAndChangesNoResolution() {
+    val view = source(androidView)
+    for (signature in listOf("private fun startPinch(", "private fun applyPinchSample(")) {
+      val member = body(view, signature)
+      for (forbidden in listOf(
+        "MirrorInput", ".send(", "scroll(", "paneDidChange", "beginControlStroke", "session.",
+      )) {
+        assertFalse("$signature must stay local: found $forbidden", member.contains(forbidden))
+      }
+    }
   }
 }
