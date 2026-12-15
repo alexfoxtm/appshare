@@ -693,7 +693,9 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun emitResponse(response: ByteArray) {
     if (response.isEmpty()) return
     if (nativeMode) {
-      if (nativeInputEnabled) nativeSink?.onReply(response)
+      // A VT reply is protocol traffic, not keyboard input: it stays live while
+      // suspension has disabled the keyboard, and the session authorizes the write.
+      nativeSink?.onReply(response)
     } else if (!readOnly) {
       onInput(mapOf("data" to String(response, Charsets.UTF_8)))
     }
