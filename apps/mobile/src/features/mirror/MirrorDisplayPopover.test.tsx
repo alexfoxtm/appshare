@@ -1688,7 +1688,7 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
   expect(rect.y + rect.height).toBe(keyboardTop);
   expect(overlaps(rect, staleRail)).toBe(false);
   expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
-})
+});
 
 it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
   // The rail a person actually sees with a 200-high IME on a 393x852 window
@@ -1839,7 +1839,7 @@ it("does not relocate the bar for an input deck", async () => {
     inputDeck: { x: 200, y: 0, width: 190, height: 32 },
   });
   expect(chromeRect(ui.controls()!)).toEqual(plainRect);
-})
+});
 
 it("keeps the key strip and the Display card above the software keyboard", async () => {
   keyboard.visible = true;
@@ -1876,11 +1876,24 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
   // On Android the same window is the Galaxy top bar: help is wide enough to
-  // stay and Keyboard is the bottom-corner button, not a bar item.
+  // stay and Keyboard is the bottom-corner button, not a bar item. The input
+  // mode switch rides both, so Trackpad is one press on either phone.
   expect(labels).toEqual(
     isAndroid
-      ? ["Disconnect", "Open display options", "Gestures and help", "More options"]
-      : ["Disconnect", "Open display options", "More options", "Show keyboard"],
+      ? [
+          "Disconnect",
+          "Open display options",
+          "Switch to Trackpad",
+          "Gestures and help",
+          "More options",
+        ]
+      : [
+          "Disconnect",
+          "Open display options",
+          "Switch to Trackpad",
+          "More options",
+          "Show keyboard",
+        ],
   );
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
@@ -1966,7 +1979,7 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
-})
+});
 
 it("holds the picture above the key strip through a keyboard shrink", async () => {
   await using ui = await openPopover();
@@ -1995,7 +2008,7 @@ it("holds the picture above the key strip through a keyboard shrink", async () =
   environment.keyboardReserved = null;
   await ui.rerender();
   expect(pictureBottom()).toBe(isAndroid ? 844 - 8 - 56 - 4 : 844 - 8 - 52 - 4);
-})
+});
 
 it("holds the switch through a pinch, from either base", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2044,7 +2057,7 @@ it("holds the switch through a pinch, from either base", async () => {
   await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
   expect(selected("Fit screen")).toBe("false");
   expect(selected("Fill screen")).toBe("true");
-})
+});
 
 it("paints the one selected mode in the Scaling menu", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2070,7 +2083,7 @@ it("paints the one selected mode in the Scaling menu", async () => {
   );
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-})
+});
 
 it("reopens the Display picker without duplicating any bar control", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2186,7 +2199,7 @@ it("keeps the key row out of the Display card until control is active", async ()
   await showPicture(ui);
   expect(ui.button("Escape key")).toBeNull();
   expect(ui.button("Return key")).toBeNull();
-})
+});
 
 it("draws the key strip disabled until control is active", async () => {
   keyboard.visible = true;
@@ -2203,7 +2216,7 @@ it("draws the key strip disabled until control is active", async () => {
     keyboard.visible = false;
     keyboard.height = 0;
   }
-})
+});
 
 it("names every key row button in the mounted Display card", async () => {
   await using ui = await openPopover();
@@ -2233,7 +2246,7 @@ it("names every key row button in the mounted Display card", async () => {
     keyboard.visible = false;
     keyboard.height = 0;
   }
-})
+});
 
 it("sends each key row usage through the HID key path and never asks for control", async () => {
   keyboard.visible = true;
@@ -2350,7 +2363,7 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
     keyboard.visible = false;
     keyboard.height = 0;
   }
-})
+});
 
 it("shows the Mac's quality in the overflow and sends one preset over the same session", async () => {
   await using ui = await openPopover({ openDisplay: false });
@@ -2462,9 +2475,7 @@ it("keeps the Mac's quality across pinch and rotation viewport events", async ()
   expect(native.getHostSettings).toHaveBeenCalledTimes(1);
   expect(native.changeQuality).not.toHaveBeenCalled();
   expect(native.shareRoute).toHaveBeenCalledTimes(1);
-})
-
-;
+});
 
 /** A valid control revision per presentation, as the native side mints them. */
 const controlRevision = (digit: number) =>
