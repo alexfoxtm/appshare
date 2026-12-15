@@ -1,5 +1,5 @@
 import * as SplashScreen from "expo-splash-screen";
-import { createElement, useEffect, useState, type ComponentType } from "react";
+import { Component, createElement, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -69,6 +69,36 @@ function reportLaunchFailure(error: unknown) {
   void SplashScreen.hideAsync().catch(() => {});
 }
 
+interface RenderCrashBoundaryProps {
+  readonly children?: ReactNode;
+  readonly onCrash: (error: unknown) => void;
+}
+
+interface RenderCrashBoundaryState {
+  readonly crashed: boolean;
+}
+
+/**
+ * Catches render failures in the loaded app so they reach the launch recovery UI.
+ * The fallback is intentionally empty: the crash handler moves LaunchRoot into the
+ * failed state, which unmounts this boundary and renders the shared recovery screen.
+ */
+class RenderCrashBoundary extends Component<RenderCrashBoundaryProps, RenderCrashBoundaryState> {
+  override state: RenderCrashBoundaryState = { crashed: false };
+
+  static getDerivedStateFromError(): RenderCrashBoundaryState {
+    return { crashed: true };
+  }
+
+  override componentDidCatch(error: unknown) {
+    this.props.onCrash(error);
+  }
+
+  override render() {
+    return this.state.crashed ? null : this.props.children;
+  }
+}
+
 /**
  * Renders the app once its module loads, or a recoverable error screen when loading fails.
  * `onRetry` lets the entry point drop startup state before the runtime reloads; this component
@@ -100,7 +130,16 @@ export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry
 
   switch (state.status) {
     case "loaded":
-      return createElement(state.app);
+      return createElement(
+        RenderCrashBoundary,
+        {
+          onCrash: (error: unknown) => {
+            reportLaunchFailure(error);
+            setState(failedState(error));
+          },
+        },
+        createElement(state.app),
+      );
     case "failed":
       return createElement(LaunchFailure, {
         error: state.error,

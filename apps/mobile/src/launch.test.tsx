@@ -107,6 +107,23 @@ it("dismisses the splash and shows the error when loading fails", async () => {
   expect(mocks.hideSplash).toHaveBeenCalled();
 });
 
+it("shows the recovery UI when the loaded app throws during render", async () => {
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  function CrashingApp(): never {
+    throw new Error("render exploded");
+  }
+  const loader = createAppLoader(() => CrashingApp);
+
+  await using screen = await renderLaunch(loader);
+  expect(screen.text()).toContain("The app couldn't start");
+  expect(screen.text()).toContain("render exploded");
+  expect(mocks.hideSplash).toHaveBeenCalled();
+  expect(screen.button("Try again")).not.toBeNull();
+
+  await screen.press("Try again");
+  expect(mocks.updateReload).toHaveBeenCalledOnce();
+});
+
 it("reloads the runtime on retry instead of requiring the failed module again", async () => {
   using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
   let attempts = 0;
