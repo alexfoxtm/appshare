@@ -1,5 +1,6 @@
 import { useGT } from "gt-react-native";
 import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
+import { Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 import { useCSSVariable } from "uniwind";
@@ -8,6 +9,7 @@ import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
 import { MirrorAppearanceSection } from "./appearance/sections/MirrorAppearanceSection";
 import { TerminalAppearanceSection } from "./appearance/sections/TerminalAppearanceSection";
 import { TextAppearanceSection } from "./appearance/sections/TextAppearanceSection";
@@ -32,6 +34,7 @@ export function SettingsAppearanceRouteScreen() {
         }}
       >
         <ThemeAppearanceSection />
+        {Platform.OS === "android" ? <AndroidNavigationAppearanceSection /> : null}
         <TextAppearanceSection />
         <TerminalAppearanceSection />
         <MirrorAppearanceSection />

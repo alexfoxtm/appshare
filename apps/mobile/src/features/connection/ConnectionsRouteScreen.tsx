@@ -11,9 +11,14 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { home } from "../../connection/homePairing";
+import { ANDROID_FLOATING_TABS } from "../../lib/androidNavigationColors";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  useAndroidFloatingTabs,
+  useAppearancePreferences,
+} from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
@@ -79,6 +84,10 @@ export function ConnectionsRouteScreen() {
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  // One UI's floating tab bar sits over the list, so the last row scrolls clear of it.
+  const floatingTabs = useAndroidFloatingTabs();
+  const { fabSize } = useAndroidControlSizing();
+  const tabBarOverlap = floatingTabs ? insets.bottom + ANDROID_FLOATING_TABS.bottom + fabSize : 0;
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const pinIntent = useRef<PinIntent | null>(null);
@@ -313,7 +322,7 @@ export function ConnectionsRouteScreen() {
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingBottom: 18,
+          paddingBottom: 18 + tabBarOverlap,
           paddingHorizontal: HEADER_HORIZONTAL_PADDING,
           paddingTop: 8,
         }}
