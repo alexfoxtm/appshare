@@ -38,7 +38,11 @@ export const MOBILE_MONO_FONT_FAMILIES: Readonly<Record<MobileMonoFontId, string
 };
 
 export const DEFAULT_MOBILE_FONT_ID: MobileFontId = Platform.OS === "ios" ? "system" : "dm-sans";
-export const DEFAULT_MOBILE_MONO_FONT_ID: MobileMonoFontId = "system";
+// The bundled MesloLGS NF covers the Nerd Font powerline range the platform
+// monospace fonts lack, so it is the default: a zsh prompt must render without
+// tofu on first launch. "system" stays available for users who prefer it; the
+// native terminal views cascade Meslo underneath it for prompt symbols.
+export const DEFAULT_MOBILE_MONO_FONT_ID: MobileMonoFontId = "meslo";
 
 export function resolveMobileFontId(value: unknown): MobileFontId {
   return value === "system" || value === "dm-sans" ? value : DEFAULT_MOBILE_FONT_ID;

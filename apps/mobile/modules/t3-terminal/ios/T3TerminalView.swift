@@ -945,9 +945,32 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
 }
 
+/// The bundled Nerd Font fallback for prompt symbols (powerline separators,
+/// branch/lock icons) the system monospace fonts cannot draw. Keep aligned
+/// with the expo-font registration in app.config.ts.
+private let terminalSymbolFallbackPostScriptName = "MesloLGS-NF-Regular"
+
 func terminalMonoFont(family: String, size: CGFloat) -> UIFont {
+  let base: UIFont
   if family != "ui-monospace", let font = UIFont(name: family, size: size) {
-    return font
+    base = font
+  } else {
+    base = .monospacedSystemFont(ofSize: size, weight: .regular)
   }
-  return .monospacedSystemFont(ofSize: size, weight: .regular)
+  // Cascade Meslo underneath so prompt symbols render even when the user
+  // picks the system font; NSString fallback drawing honours the cascade.
+  // The base is rebuilt from the family name on every call, so an appended
+  // fallback never accumulates.
+  guard base.fontName != terminalSymbolFallbackPostScriptName,
+    let fallback = UIFont(name: terminalSymbolFallbackPostScriptName, size: size)
+  else { return base }
+  var cascade = base.fontDescriptor.object(forKey: .cascadeList) as? [UIFontDescriptor] ?? []
+  guard
+    !cascade.contains(where: {
+      ($0.object(forKey: .name) as? String) == terminalSymbolFallbackPostScriptName
+    })
+  else { return base }
+  cascade.append(fallback.fontDescriptor)
+  return UIFont(
+    descriptor: base.fontDescriptor.addingAttributes([.cascadeList: cascade]), size: size)
 }
