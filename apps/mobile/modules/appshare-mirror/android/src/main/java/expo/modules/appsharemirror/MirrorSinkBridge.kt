@@ -157,11 +157,17 @@ internal class MirrorSinkBridge<G : Any>(
     admission: MirrorAdmission = MirrorAdmission(),
   ): Boolean {
     if (kind != MirrorWireKind.PARAMETER_SETS && kind != MirrorWireKind.FRAME) return false
-    return synchronized(lock) {
+    // This monitor orders share ownership and the render sequence; it is not
+    // the media fence. A submit can run for one whole Annex B conversion, and
+    // a main-thread readiness callback must not wait behind it. Capture the
+    // identity here, then submit outside: the sink's share token rejects a
+    // packet that a reconcile retired midway, exactly as it did when the
+    // submit held this lock.
+    val identity = synchronized(lock) {
       if (closed || this.grant != grant || currentGrant() != grant) return false
-      val identity = share ?: return false
-      submitIfCurrent { sink.submit(identity, kind, payload, isKeyframe, admission) }
+      share ?: return false
     }
+    return submitIfCurrent { sink.submit(identity, kind, payload, isKeyframe, admission) }
   }
 
   fun close() = synchronized(lock) {
