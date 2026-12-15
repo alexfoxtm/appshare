@@ -8,13 +8,14 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
-import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
+import { MirrorCommandStrip } from "./MirrorCommandStrip";
+import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
@@ -431,17 +432,6 @@ export function MirrorHelpPopover(props: {
   );
 }
 
-/** The short face of each key; the accessible name stays the full word. */
-const KEY_GLYPHS: Record<MirrorKeyName, string> = {
-  escape: "esc",
-  tab: "tab",
-  left: "←",
-  down: "↓",
-  up: "↑",
-  right: "→",
-  return: "⏎",
-};
-
 /**
  * The single-row key accessory strip: special keys scroll sideways (never a
  * second row, never an orphan return) and the hide button stays pinned right.
@@ -449,21 +439,15 @@ const KEY_GLYPHS: Record<MirrorKeyName, string> = {
 export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
-  readonly onPress: (usage: number) => void;
+  /** One HID key with the latched modifier bits the key event schema carries. */
+  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => void;
   readonly onHide: () => void;
   readonly hideLabel: string;
   readonly hideIcon: AppSymbolName;
+  /** Only when a text sender exists; absent leaves paste disabled. */
+  readonly onPasteText?: ((text: string) => void) | undefined;
 }) {
   const gt = useGT();
-  const labels: Record<MirrorKeyName, string> = {
-    escape: gt`Escape key`,
-    tab: gt`Tab key`,
-    left: gt`Arrow left key`,
-    down: gt`Arrow down key`,
-    up: gt`Arrow up key`,
-    right: gt`Arrow right key`,
-    return: gt`Return key`,
-  };
   return (
     <View
       accessibilityRole="toolbar"
@@ -477,34 +461,16 @@ export function MirrorKeyStrip(props: {
       }}
       className="flex-row items-center gap-1 border-t border-white/10 bg-[#141517] px-2"
     >
-      <ScrollView
-        horizontal
-        bounces={false}
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="always"
-        className="flex-1"
-        contentContainerStyle={{ alignItems: "center", gap: 6 }}
-      >
-        {MIRROR_KEY_ROW.map((entry) => (
-          <Pressable
-            key={entry.name}
-            accessibilityRole="button"
-            accessibilityLabel={labels[entry.name]}
-            accessibilityState={{ disabled: props.disabled }}
-            disabled={props.disabled}
-            onPress={() => props.onPress(entry.usage)}
-            className={[
-              "shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3",
-              HIT_TARGET,
-              props.disabled ? "opacity-60" : "active:opacity-70",
-            ].join(" ")}
-          >
-            <AppText numberOfLines={1} className="text-sm font-t3-medium text-foreground">
-              {KEY_GLYPHS[entry.name]}
-            </AppText>
-          </Pressable>
-        ))}
-      </ScrollView>
+      {/* One command strip owns the single scrolling row: modifiers, the
+          compact keys, F1-F12 and paste. The base-key map lives there, not
+          here, so no key is drawn twice. */}
+      <View className="flex-1">
+        <MirrorCommandStrip
+          disabled={props.disabled}
+          onPress={props.onPress}
+          onPasteText={props.onPasteText}
+        />
+      </View>
       <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
     </View>
   );

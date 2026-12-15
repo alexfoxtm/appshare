@@ -154,6 +154,7 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("expo", () => {
   // One stable DOM ref per stage ref: an inline ref would detach/attach every
   // commit and the zoom handle would remount in a loop.
@@ -1955,6 +1956,68 @@ it("draws the key strip disabled until control is active", async () => {
     // The grant enables the same keys; nothing is added or removed.
     expect(ui.button("Escape key")?.disabled).toBe(false);
     expect(ui.container.querySelectorAll('[aria-label="Escape key"]')).toHaveLength(1);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("latches a modifier to exactly the next key and sends F-keys with bits", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    native.sendRouteKey.mockClear();
+    const revision = activeControl.screen.controlRevision;
+    // Latch Command, press Escape: the event carries the bit once (1 << 20).
+    await ui.press("Command key");
+    await ui.press("Escape key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      41,
+      1 << 20,
+      revision,
+    );
+    // The latch is consumed: the next key has no bits.
+    await ui.press("Tab key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      43,
+      0,
+      revision,
+    );
+    // Function keys carry the latched bits too (F1 = usage 58, Shift 1 << 17).
+    await ui.press("Shift key");
+    await ui.press("Function key");
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      58,
+      1 << 17,
+      revision,
+    );
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("leaves clipboard paste off without a text path", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    native.sendRouteKey.mockClear();
+    const paste = ui.button("Paste from clipboard");
+    expect(paste).not.toBeNull();
+    expect(paste!.disabled).toBe(true);
+    // It never reaches the clipboard or the Mac while disabled.
+    await ui.press("Paste from clipboard");
+    expect(native.sendRouteKey).not.toHaveBeenCalled();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;

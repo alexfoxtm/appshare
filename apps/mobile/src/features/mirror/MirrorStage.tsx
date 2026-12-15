@@ -91,6 +91,7 @@ import {
   MirrorTopBar,
 } from "./MirrorChromeSurface";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
+import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
@@ -492,9 +493,9 @@ export function MirrorStage(props: {
       ? undefined
       : {
           disabled: keyControl.disabled,
-          onPress: (usage: number) => {
+          onPress: (usage: number, modifiers: MirrorModifierBits) => {
             if (!props.isRouteActive()) return;
-            void keyControl.send(usage).then((message) => {
+            void keyControl.send(usage, modifiers).then((message) => {
               if (message !== null) setNotice(message);
             });
           },
@@ -1375,6 +1376,7 @@ export function MirrorStage(props: {
                       value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
                       row: (
                         <MirrorSpacesRow
+                          spaces={session.sources.screen.spaces}
                           canSelect={session.sources.screen.canSelectSpaces}
                           ownership={spacesOwnership}
                           onSelect={props.onSelectSpace}

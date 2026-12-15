@@ -204,7 +204,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
 
   let bottomCeiling: number;
   let keysStrip: MirrorRect | null = null;
-  let keyboardButton: MirrorRect;
+  let keyboardButton: MirrorRect | null;
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
     // resting corner button moves into it (never duplicates). When the IME
