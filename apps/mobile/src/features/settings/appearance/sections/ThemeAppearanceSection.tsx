@@ -4,16 +4,17 @@ import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
 import { ListChoiceRow as SettingsChoiceRow } from "../../../../components/ui/ListChoiceRow";
-import type { MobileThemeAppearance } from "../../../../lib/mobileTheme";
+import type { MobileThemeAppearance, MobileThemeMode } from "../../../../lib/mobileTheme";
 import { cn } from "../../../../lib/cn";
 import { DEFAULT_MOBILE_THEME_ID } from "../../../../lib/mobileTheme";
 import { SettingsSection } from "../../components/SettingsSection";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 
 const APPEARANCE_MODES: ReadonlyArray<{
-  readonly id: MobileThemeAppearance;
+  readonly id: MobileThemeMode;
   readonly label: string | Msg;
 }> = [
+  { id: "system", label: msg({ context: "system appearance" })`System` },
   { id: "light", label: msg({ context: "light appearance" })`Light` },
   { id: "dark", label: msg({ context: "dark appearance" })`Dark` },
 ];
@@ -113,6 +114,7 @@ export function ThemeAppearanceSection() {
     systemColorsActive,
     systemColorsAvailable,
     themeAppearance,
+    themeMode,
   } = useAppearancePreferences();
 
   return (
@@ -125,9 +127,9 @@ export function ThemeAppearanceSection() {
               disabled={!isReady}
               key={mode.id}
               label={m(mode.label)}
-              mode={mode.id}
+              mode={mode.id === "system" ? themeAppearance : mode.id}
               onPress={() => setThemeMode(mode.id)}
-              selected={mode.id === themeAppearance}
+              selected={mode.id === themeMode}
             />
           ))}
         </View>
