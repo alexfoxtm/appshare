@@ -36,9 +36,10 @@ internal object LanKeepalive {
   const val TCP_USER_TIMEOUT = 18
 
   /**
-   * Worst-case silence before the kernel fails the connection. The probe
-   * budget bounds an idle link (5 + 2 * 3); the user timeout bounds
-   * unacknowledged data, during which Linux sends no probes.
+   * Worst-case silence before the kernel fails the connection. The user
+   * timeout (15 s) governs unacknowledged outbound data, and Linux applies
+   * it to keepalive failure as well (tcp(7)); the probes are idle 5 s, 2 s
+   * apart, 3 probes. Do not promise a tighter figure from the probe budget.
    */
   const val BOUND_SECONDS = DROP_SECONDS
 

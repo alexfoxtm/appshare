@@ -38,7 +38,13 @@ let dialer = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .appendingPathComponent("LANAuthenticatedSession.swift")
-let dialerSource = (try? String(contentsOf: dialer, encoding: .utf8)) ?? ""
+var dialerSource = (try? String(contentsOf: dialer, encoding: .utf8)) ?? ""
+// Blank comments first so a commented-out call cannot satisfy the audit.
+dialerSource = dialerSource.replacingOccurrences(
+    of: #"(?s)/\*.*?\*/|//[^\n]*"#,
+    with: "",
+    options: .regularExpression
+)
 check("dialer-applies-keepalive", dialerSource.contains("LANKeepalive.configure(tcp)"))
 
 if failures == 0 {
