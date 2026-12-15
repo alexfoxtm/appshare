@@ -5,11 +5,11 @@ import Foundation
 ///     apps/mobile/modules/appshare-mirror/tests/MirrorPictureSuspensionProbe.swift -o /tmp/picture-suspension && /tmp/picture-suspension
 ///
 /// What only a device can prove (UIKit delivery of screenshot vs
-/// background/lock, and that a resumed keyframe actually redraws) is
-/// documented here: the surface revalidates the exact owner/grant with
-/// `session.isCurrent` + `session.pictureGrant == grant` before it asks, the
-/// same check as every other resume path, so the Duo must show the live
-/// stream resuming after a screenshot with no reconnect.
+/// background/lock, that the armed expiry closes the exact picture, and that a
+/// resumed keyframe actually redraws) is documented here: the surface captures
+/// the exact owner/grant when the loss starts and revalidates both before it
+/// resumes or ends anything, the same check as every other path, so the Duo
+/// must show the live stream resuming after a screenshot with no reconnect.
 @main
 struct MirrorPictureSuspensionProbe {
   static var assertions = 0
@@ -46,8 +46,25 @@ struct MirrorPictureSuspensionProbe {
     check(stale.expired(now: 2_000 + 120), "exactly the bound is expired")
     check(stale.expired(now: 2_000 + 10_000), "past the bound stays expired")
     check(stale.resume(now: 2_000 + 121) == .expired, "resume past the bound expires")
-    check(!stale.isSuspended, "expiry clears the suspension")
-    check(stale.resume(now: 2_000 + 200) == .resumed, "resume after expiry is a no-op")
+    check(!stale.isSuspended, "expiry clears the active suspension")
+    // main: the expired loss is over, so its bound keeps reading as expired.
+    check(stale.expired(now: 2_000 + 200), "an expired loss stays expired")
+    // failure: a later event must not turn it into a resume or a fresh bound.
+    check(stale.resume(now: 2_000 + 200) == .expired, "resume after expiry stays expired")
+    check(!stale.suspend(now: 2_000 + 300), "a repeat after expiry starts nothing")
+
+    // The armed expiry fires once, exactly at the bound.
+    var expiring = MirrorPictureSuspension()
+    check(expiring.suspend(now: 6_000), "expiry suspend starts")
+    check(!expiring.expire(now: 6_000 + 119), "before the bound nothing expires")
+    check(expiring.isSuspended && !expiring.isEnded, "a refused expiry changes nothing")
+    check(!expiring.suspend(now: 6_010), "a repeat never restarts the bound")
+    check(expiring.expire(now: 6_000 + 120), "the bound expires the loss")
+    check(expiring.isEnded && !expiring.isSuspended, "expiry ends the loss")
+    // failure: the one deadline never fires twice, extends, or resumes.
+    check(!expiring.expire(now: 6_000 + 121), "a fired expiry never fires again")
+    check(expiring.resume(now: 6_000 + 130) == .expired, "resume after the fired expiry stays expired")
+    check(!expiring.suspend(now: 6_200), "no new bound is started before a clear")
 
     // Clear drops the suspension without deciding.
     var cleared = MirrorPictureSuspension()
@@ -55,6 +72,7 @@ struct MirrorPictureSuspensionProbe {
     cleared.clear()
     check(!cleared.isSuspended, "clear drops the suspension")
     check(cleared.resume(now: 3_000 + 10_000) == .resumed, "resume after clear is a no-op")
+    check(cleared.suspend(now: 3_000 + 400), "clear allows a new loss")
 
     // A new loss after a resume starts a fresh bound.
     var again = MirrorPictureSuspension()

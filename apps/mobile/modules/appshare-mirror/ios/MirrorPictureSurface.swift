@@ -14,6 +14,13 @@ final class MirrorPictureSurface: UIView {
   /// while frames may stall waiting for a keyframe; resume re-asks with the
   /// exact owner/grant revalidation as any other path.
   private var suspension = MirrorPictureSuspension()
+  /// The one expiry of the current loss, armed when it starts and cancelled by
+  /// any resume, attach, revoke or unhost. It captures the exact owner/grant,
+  /// so a timer that outlives a replacement can never close the replacement.
+  private var expiryTask: Task<Void, Never>?
+  /// Identifies the armed expiry: a task that wakes after a cancel and a new
+  /// loss can never act as a second timer for it.
+  private var expiryGeneration: UInt64 = 0
 
   private lazy var pictureLayer: CALayer = {
     let pictureLayer = CALayer()
@@ -60,6 +67,9 @@ final class MirrorPictureSurface: UIView {
       driver.discardReadyCandidate()
     }
     guard let view else {
+      // Unhosted: no presentation can resume a held loss, so its expiry must
+      // not end a share this surface no longer shows.
+      clearSuspension()
       removeFromSuperview()
       return
     }
@@ -85,7 +95,7 @@ final class MirrorPictureSurface: UIView {
 
   func attach(tag: MirrorPictureGrantTag, nonce: UInt64, onAck: @escaping @MainActor (MirrorRenderDriver.Ack) -> Bool) {
     guard driver.bind(tag: tag, nonce: nonce) else { return }
-    suspension.clear()
+    clearSuspension()
     liveAck = onAck
     setPictureContents(nil)
   }
@@ -93,7 +103,7 @@ final class MirrorPictureSurface: UIView {
   @discardableResult
   func revoke(expectedTag: MirrorPictureGrantTag, expectedNonce: UInt64) -> Bool {
     guard driver.revoke(expectedTag: expectedTag, expectedNonce: expectedNonce) else { return false }
-    suspension.clear()
+    clearSuspension()
     liveAck = nil
     setPictureContents(nil)
     return true
@@ -141,6 +151,9 @@ final class MirrorPictureSurface: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    // A surface out of every window has no presentation to resume: its loss
+    // and expiry die with the presentation.
+    if window == nil { clearSuspension() }
     let center = NotificationCenter.default
     for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
                  UIScene.willDeactivateNotification, UIScene.didActivateNotification] {
@@ -179,24 +192,88 @@ final class MirrorPictureSurface: UIView {
     }
   }
 
-  /// A short loss keeps the grant: mark it suspended, then pause control
-  /// exactly as before. Frames may stall waiting for a keyframe; resume
-  /// re-asks for one. A repeat never extends the bound.
+  /// Drops the loss and its armed expiry together: a cleared suspension can
+  /// never leave a timer that still closes the picture.
+  private func clearSuspension() {
+    expiryTask?.cancel()
+    expiryTask = nil
+    suspension.clear()
+  }
+
+  /// A short loss keeps the grant and the control lease: mark it suspended,
+  /// pause input, and arm its one expiry now. Frames may stall waiting for a
+  /// keyframe; resume re-asks for one. A repeat never extends the bound.
   private func suspendPicture() {
     guard let session, let host = intendedHost, session.liveViewHost === host else { return }
-    _ = suspension.suspend(now: MirrorPictureSuspension.now)
-    session.controlViewDetached(session.viewCallbackOwner)
+    let now = MirrorPictureSuspension.now
+    guard suspension.suspend(now: now) else { return }
+    let owner = session.ownerEpoch
+    let grant = driver.activeGrant
+    // Keep the controlled share: the lease and its revision stay, input is
+    // balanced by the view's normal controlChanged path, and only the exact
+    // owner may bring it back.
+    session.pauseControlForPictureLoss(owner: owner)
+    armExpiry(session: session, owner: owner, grant: grant, remaining: suspension.remaining(now: now))
+  }
+
+  /// The bound is a deadline, not something a later event discovers: the one
+  /// timer is armed when the loss starts. It captures the owner and grant of
+  /// that moment, so firing after a replacement is a no-op instead of a close.
+  private func armExpiry(
+    session: MirrorSession, owner: Int, grant: MirrorPictureGrantTag?, remaining: TimeInterval
+  ) {
+    expiryTask?.cancel()
+    expiryGeneration &+= 1
+    let generation = expiryGeneration
+    expiryTask = Task { @MainActor [weak self, weak session] in
+      var left = remaining
+      while true {
+        do { try await Task.sleep(for: .seconds(left)) } catch { return }
+        // One unwrap per wake: the strong references live for this turn only,
+        // never across the sleep that follows.
+        guard let self, let session, self.expiryGeneration == generation else { return }
+        if self.suspension.expire(now: MirrorPictureSuspension.now) {
+          self.expiryFired(session: session, owner: owner, grant: grant)
+          return
+        }
+        // The sleep clock can reach the deadline before the monotonic one
+        // (a frozen process). Wait out the same deadline, never a new one.
+        guard self.suspension.isSuspended else { return }
+        left = self.suspension.remaining(now: MirrorPictureSuspension.now)
+      }
+    }
+  }
+
+  /// The armed deadline fired once. The loss is already ended, so only the
+  /// exact picture it began under may be closed: the close revalidates the
+  /// owner and grant again, and a replacement owns its own share.
+  private func expiryFired(session: MirrorSession, owner: Int, grant: MirrorPictureGrantTag?) {
+    expiryTask = nil
+    guard session.isCurrent(owner: owner), session.pictureGrant(owner: owner) == grant else {
+      // A replacement is not this loss's to end or to leave paused.
+      suspension.clear()
+      session.endControlPictureLoss()
+      return
+    }
+    // Keep the pause until the close retires control: dropping it here would
+    // hand input back for the turn between this and the closed picture.
+    Task { @MainActor [weak session] in
+      await session?.endAfterPictureSuspension(expectedOwner: owner, grant: grant)
+    }
   }
 
   /// Resume without a reconnect: revalidate the exact owner/grant the same
-  /// way the attach/ack paths do, re-run the existing readiness resume, then
-  /// ask for one keyframe so a stalled decoder redraws. An expired bound or a
-  /// replaced grant never resumes.
+  /// way the attach/ack paths do, bring control back only for that exact
+  /// lease, re-run the existing readiness resume, then ask for one keyframe so
+  /// a stalled decoder redraws. An expired bound or a replaced grant never
+  /// resumes.
   private func resumePicture() {
     guard let session, let host = intendedHost, session.liveViewHost === host,
           superview === host, let window, host.window === window
     else { return }
     guard suspension.isSuspended else {
+      // An ended loss is terminal: it waits for a new attach, never a resume.
+      if suspension.isEnded { return }
       reevaluateReady()
       return
     }
@@ -206,23 +283,49 @@ final class MirrorPictureSurface: UIView {
     else { return }
     switch suspension.resume(now: MirrorPictureSuspension.now) {
     case .expired:
+      // The bound passed. End the exact picture here too, in case this
+      // resume observed the deadline before the armed timer did; a resume
+      // must never re-arm input against a grant the loss outlived.
+      expiryTask?.cancel()
+      expiryTask = nil
+      guard let grant = driver.activeGrant,
+            session.isCurrent(owner: grant.owner),
+            session.pictureGrant(owner: grant.owner) == grant
+      else {
+        session.endControlPictureLoss()
+        return
+      }
+      // The pause stays until the close retires control: dropping it first
+      // would hand input back for the turn before the picture closes. The
+      // close checks this exact owner and grant again after the hop.
+      Task { @MainActor [weak session] in
+        await session?.endAfterPictureSuspension(expectedOwner: grant.owner, grant: grant)
+      }
       return
     case .resumed:
       break
     }
+    expiryTask?.cancel()
+    expiryTask = nil
     guard let grant = driver.activeGrant,
           session.isCurrent(owner: grant.owner),
           session.pictureGrant(owner: grant.owner) == grant
     else {
+      // Nothing usable came back: control stays paused rather than arming
+      // against a picture that is no longer presented.
+      session.endControlPictureLoss()
       reevaluateReady()
       return
     }
-    reevaluateReady()
-    session.requestKeyframe(origin: grant) { [weak session] in
-      guard let session else { return false }
-      return session.isCurrent(owner: grant.owner)
-        && session.pictureGrant(owner: grant.owner) == grant
+    // The suspension is consumed either way. Control may refuse to come back
+    // (lease, presentation or scene changed), but a decoder left waiting for
+    // a keyframe would never redraw, so the one keyframe ask is not tied to
+    // the control outcome.
+    if !session.resumeControlAfterPictureLoss(owner: grant.owner, grant: grant) {
+      session.endControlPictureLoss()
     }
+    reevaluateReady()
+    session.requestKeyframe(origin: grant)
   }
 
   @objc private func appBecameActive() {
@@ -254,7 +357,11 @@ final class MirrorPictureSurface: UIView {
   }
 
   func reevaluateReady() {
+    // While a bounded loss holds the exact picture, a layout pass must not
+    // turn it into a detach: that would close the controlled share the loss
+    // is supposed to survive. The suspension's own resume decides.
     if let host = intendedHost, let session, session.liveViewHost === host,
+       !suspension.isSuspended,
        !canAcceptControl(for: host), session.canPresentControl != nil {
       session.controlViewDetached(session.viewCallbackOwner, layoutCheck: true)
     }

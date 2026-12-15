@@ -143,6 +143,10 @@ final class MirrorSession {
 
   private let connectionOwner = OSAllocatedUnfairLock(initialState: ConnectionOwner())
   private var connectEpoch: Int { connectionOwner.withLock { $0.epoch } }
+  /// The owner epoch a bounded picture loss captures. Every grant of this
+  /// connection carries the same value, so an expiry can never end a
+  /// replacement that advanced the epoch.
+  var ownerEpoch: Int { connectEpoch }
   private let viewOnly: Bool
   let singleWindowVersion: Int
   private var routeSequence: UInt64 = 0
@@ -218,6 +222,14 @@ final class MirrorSession {
     guard current.epoch == owner, current.admission?.failure == nil,
       current.selection?.current() != false else { return false }
     return connectionOwner.withLock { $0.epoch == owner }
+  }
+
+  /// The owner half of `isCurrent` for a write commit that already holds the
+  /// admission lock through `Admission.whileActive`. It must never read
+  /// `Admission.failure`: that lock is nonrecursive and already held.
+  nonisolated func ownerIsCurrent(_ owner: Int) -> Bool {
+    let current = connectionOwner.withLock { $0 }
+    return current.epoch == owner && current.selection?.current() != false
   }
 
   // The module pins the active admission for this read. Never wait on a dial or writer.
@@ -584,6 +596,22 @@ final class MirrorSession {
     guard windowFocus == nil || expectedEpoch != nil else { return }
     guard pendingShare != nil || runningPicture != nil else { return }
     await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected")?.value
+  }
+
+  /// A bounded picture loss outlived its bound while the app stayed out of the
+  /// foreground. The documented contract ends the picture there, so release
+  /// the Mac stream instead of holding it; the route shows its normal closed
+  /// recovery. The captured owner and grant are rechecked here after the hop,
+  /// so a replacement that advanced either is never closed by this loss.
+  /// `closeConnection` still refuses an epoch that already advanced.
+  func endAfterPictureSuspension(expectedOwner: Int, grant: PictureGrant?) async {
+    // A replacement that advanced the owner or the grant owns its own share:
+    // this loss neither closes it nor clears its pause from a stale task.
+    guard isCurrent(owner: expectedOwner),
+      pictureGrant(owner: expectedOwner) == grant
+    else { return }
+    guard pendingShare != nil || runningPicture != nil else { return }
+    await closeConnection(expectedEpoch: expectedOwner, reason: "appBackgrounded")?.value
   }
 
   @discardableResult
@@ -1457,6 +1485,7 @@ final class MirrorSession {
   private func enqueueWrite(
     _ kind: MirrorWireKind, payload: Data?, focus: MirrorRouteFocus? = nil,
     isAppActive: @escaping @MainActor () -> Bool = { true },
+    balancesCommittedHold: Bool = false,
     authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
     onRejected: ((MirrorSession) -> Void)? = nil,
     onFailure: ((MirrorSession) -> Void)? = nil
@@ -1491,7 +1520,12 @@ final class MirrorSession {
           }
 
           if let focus {
-            guard isAppActive() else { return false }
+            // A release that balances a hold already on the wire goes out even
+            // when the app is inactive: refusing it strands the key or button
+            // on the Mac, and the transport reports a refused commit as an
+            // unauthorized disconnect. The write's own authorize still proves
+            // the hold reached the wire; every new input keeps the check.
+            guard balancesCommittedHold || isAppActive() else { return false }
             return focus.whileActive {
               if let admission = current.admission { return admission.whileActive { commit() } }
               return commit()
@@ -1506,9 +1540,12 @@ final class MirrorSession {
     }
   }
 
-  func requestKeyframe(origin: PictureGrant, isCurrent: @escaping @MainActor () -> Bool) {
+  /// Ask the Mac for one keyframe under the exact picture. The write commit
+  /// already runs inside the admission lock, so this check stays commit-safe:
+  /// owner identity, selection and the grant, never `Admission.failure`.
+  func requestKeyframe(origin: PictureGrant) {
     enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, _ in
-      session.pictureForAdmittedOwner(origin.owner) == origin && isCurrent()
+      session.ownerIsCurrent(origin.owner) && session.pictureForAdmittedOwner(origin.owner) == origin
     })
   }
 
@@ -1549,7 +1586,11 @@ final class MirrorSession {
     else { return false }
     // This registration's surface has now shown a frame of this picture.
     let previousPresentation = picturePresentation
-    picturePresentation = canPresentControl?() == true ? viewCallbackOwner : nil
+    // An ACK proves the picture was presented, not that control can be
+    // presented right now: a background or locked scene must not forget the
+    // registration, or the resume after the loss could never match it.
+    // Every control path rechecks canPresentControl at its own gate.
+    if canPresentControl?() == true { picturePresentation = viewCallbackOwner }
     defer {
       if previousPresentation != picturePresentation { publishControlChange() }
     }
@@ -1771,6 +1812,11 @@ final class MirrorSession {
   /// A withdrawal is starting or in flight: keep the old identity published
   /// no longer, but never mint a new one until it resolves.
   private var controlRevisionSuspended = false
+  /// A bounded picture loss paused control instead of detaching it: the
+  /// grant, the lease and its revision stay, while every new stroke, key and
+  /// keyboard is refused. Only the exact owner/grant may lift it; a real
+  /// background or a detached view retires control as before.
+  private var controlPausedForPictureLoss = false
   /// Key downs that actually reached the wire and still owe one up. A
   /// balancing up is allowed once, even after the keyboard lifetime retired.
   private struct HeldKey: Equatable {
@@ -1843,7 +1889,8 @@ final class MirrorSession {
   /// and mounted presentation, and a frame admitted after the approval has
   /// been drawn by the visible surface.
   var controlInputArmed: Bool {
-    guard controlLeaseCurrent, let lease = controlLease, focusStillActive(lease),
+    guard !controlPausedForPictureLoss,
+      controlLeaseCurrent, let lease = controlLease, focusStillActive(lease),
       isCurrent(owner: lease.picture.owner)
     else { return false }
     return true
@@ -2128,12 +2175,15 @@ final class MirrorSession {
       var fenceRefused = false
       enqueueWrite(
         .input, payload: payload, focus: focus, isAppActive: isAppActive,
+        balancesCommittedHold: true,
         authorize: { session, committing in
           guard session.inputFence.admits(ticket) else {
             fenceRefused = true
             return false
           }
-          guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+          guard session.controlLease == lease,
+            session.controlLeaseCurrent || session.controlPausedForPictureLoss
+          else { return false }
           if committing {
             session.inputFence.delivered(ticket)
             writeTicket.once { session.controlWritesPending -= 1 }
@@ -2378,6 +2428,55 @@ final class MirrorSession {
     }
   }
 
+  /// A short scene/notification/screenshot loss began for the exact owner.
+  /// Control pauses instead of detaching: the grant, the lease and its
+  /// revision stay, so the controlled share survives. The input queue of the
+  /// moment before the loss is retired: a fence generation bump drops every
+  /// queued pointer edge (a Direct Touch pair behind an outstanding write would
+  /// otherwise commit after resume, because nothing else changed), and a
+  /// button that already reached the wire is balanced exactly once. Key edges
+  /// are mode-independent, so the fence never drops them; their lifetime is
+  /// retired here instead, otherwise a hidden strip tap queued behind a write
+  /// would commit after resume. An up that balances a committed down survives
+  /// by its owed debt, exactly once. Publishing then makes the mounted view
+  /// drop what it buffered through its normal `controlChanged` path. A repeat
+  /// is a no-op and never extends the bound.
+  func pauseControlForPictureLoss(owner: Int) {
+    guard !controlPausedForPictureLoss else { return }
+    guard isCurrent(owner: owner) else { return }
+    guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
+    else { return }
+    controlPausedForPictureLoss = true
+    controlMoveQueued = false
+    retireKeyboardGeneration()
+    fenceInput()
+    publishControlChange()
+  }
+
+  /// The exact owner/grant is presented again. Input returns only when the
+  /// lease still names that same picture and the mounted view can present it;
+  /// otherwise the caller keeps the pause and nothing arms.
+  @discardableResult
+  func resumeControlAfterPictureLoss(owner: Int, grant: PictureGrant) -> Bool {
+    guard controlPausedForPictureLoss else { return true }
+    guard isCurrent(owner: owner), pictureForAdmittedOwner(owner) == grant,
+      let lease = controlLease, lease.picture == grant,
+      let presentation = viewCallbackOwner, picturePresentation == presentation,
+      canPresentControl?() == true
+    else { return false }
+    controlPausedForPictureLoss = false
+    publishControlChange()
+    return true
+  }
+
+  /// The paused picture is gone or the bound ended it: drop the pause without
+  /// giving input back. The next attach or ask starts a new lifetime.
+  func endControlPictureLoss() {
+    guard controlPausedForPictureLoss else { return }
+    controlPausedForPictureLoss = false
+    publishControlChange()
+  }
+
   private func writeControl(
     _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?
   ) {
@@ -2426,7 +2525,10 @@ final class MirrorSession {
     let fenceTicket = inputFence.submit(
       kind: fenceKind, key: press?.upAction ?? "", press: press, modeDependent: modeDependent)
     var fenceRefused = false
-    guard controlLease == lease, controlInputArmed, controlFocus != nil,
+    // A paused picture still lets the one balancing release out: the host must
+    // never keep a key or a held pointer, but nothing new may start.
+    let pausedBalance = controlPausedForPictureLoss && (balancing || releasingPointer)
+    guard controlLease == lease, pausedBalance || controlInputArmed, controlFocus != nil,
           balancing || (keyboardEpoch.map { $0 == self.keyboardEpoch } ?? true),
           let payload = event.payload(scopedWindowSwitch: lease.controlScope)
     else {
@@ -2452,14 +2554,34 @@ final class MirrorSession {
     let ticket = ControlWriteTicket()
     let focus = controlFocus
     let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
+    // The one write allowed past an inactive app is a release. The commit's
+    // own held/owed checks still prove that its key or button reached the
+    // wire; a release that does not balance anything is refused there.
+    let balancesCommittedHold = (key?.down == false) || releasingPointer
+    // A key write the queue retires (a retired keyboard lifetime, or an up
+    // with nothing left to balance) never reached the wire: its commit refusal
+    // is not a transport failure and must not close a healthy link.
+    var retiredKey = false
     enqueueWrite(
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
+      balancesCommittedHold: balancesCommittedHold,
       authorize: { session, committing in
         guard session.inputFence.admits(fenceTicket) else {
           fenceRefused = true
           return false
         }
-        guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+        // Decide the balance here, not when the edge was queued: a tap's down
+        // may still be ahead of its up, so owedKeyUps only holds it after the
+        // down committed. Matching debt proves this exact down reached the
+        // wire and still owes this up, so it is the one release a pause keeps.
+        let balancesCommittedKey = key.map {
+          !$0.down && session.owedKeyUps[$0.usage] == debt
+        } ?? false
+        guard session.controlLease == lease,
+          session.controlLeaseCurrent
+            || (session.controlPausedForPictureLoss
+              && (balancesCommittedKey || releasingPointer))
+        else { return false }
         if lease.singleWindow {
           guard session.windowList?.viewerModes?.singleWindow?.pictureScope == lease.controlScope
           else { return false }
@@ -2470,8 +2592,12 @@ final class MirrorSession {
         // Ordinary hide may balance a committed key once, on its original
         // live lease only. Focus, presentation and transport are still gated.
         if let key, !key.down {
-          guard session.owedKeyUps[key.usage] == debt else { return false }
+          guard balancesCommittedKey else {
+            retiredKey = true
+            return false
+          }
         } else if let keyboardEpoch, keyboardEpoch != session.keyboardEpoch {
+          retiredKey = true
           return false
         }
         if committing {
@@ -2493,6 +2619,9 @@ final class MirrorSession {
       onFailure: { session in
         if isMove { session.controlMoveQueued = false }
         ticket.once { session.controlWritesPending -= 1 }
+        // The fence refused this edge as stale or already released: the link
+        // is healthy, and the fence's own release balances any held press.
+        if fenceRefused || retiredKey { return }
         if session.controlEpoch == lease.epoch { session.closeControlLink() }
       })
   }
@@ -2800,6 +2929,7 @@ final class MirrorSession {
     controlEpoch &+= 1
     controlMoveQueued = false
     controlRevisionSuspended = false
+    controlPausedForPictureLoss = false
     controlRevisionBasis = nil
     if let ask = controlAsk {
       controlAsk = nil

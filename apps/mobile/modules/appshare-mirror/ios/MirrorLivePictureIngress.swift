@@ -19,9 +19,7 @@ final class MirrorLivePictureIngress {
     gate.setDownstream { [weak self] tag, nonce in
       Task { @MainActor [weak self] in
         guard let self, self.admission.isCurrent(tag: tag, nonce: nonce) else { return }
-        self.session?.requestKeyframe(origin: tag) { [weak self] in
-          self?.admission.isCurrent(tag: tag, nonce: nonce) == true
-        }
+        self.session?.requestKeyframe(origin: tag)
       }
     }
     let installed = session.installPictureBinding { grant in
