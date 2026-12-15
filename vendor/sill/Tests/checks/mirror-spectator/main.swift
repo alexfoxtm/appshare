@@ -1,96 +1,103 @@
 import Foundation
 
-// The second-viewer fence, with no display, socket, host or input: the owner keeps the one
-// Mirror grant, and an added spectator receives only the shared picture.
-
 var passed = 0
 var failed = 0
 func check(_ condition: @autoclosure () -> Bool, _ label: String) {
     if condition() { passed += 1 } else { failed += 1; print("FAIL \(label)") }
 }
 
-// Strong references: ObjectIdentifier is only a pointer value, and freed objects can reuse one.
+// Retain all three objects so their ObjectIdentifiers stay distinct.
 let ownerObject = NSObject()
 let watcherObject = NSObject()
-let otherWatcherObject = NSObject()
+let siblingObject = NSObject()
 let owner = ObjectIdentifier(ownerObject)
 let watcher = ObjectIdentifier(watcherObject)
-let otherWatcher = ObjectIdentifier(otherWatcherObject)
+let sibling = ObjectIdentifier(siblingObject)
 let generation = UUID()
 let epoch = UUID()
+let watcherGeneration = UUID()
+let watcherEpoch = UUID()
+let siblingGeneration = UUID()
+let siblingEpoch = UUID()
 let fence = ScopedPublication()
 let grant = ScopedPublication.Grant(generation: generation, recipient: owner, clipboard: true,
                                     microphone: true, control: true, appAudio: true, mirrorDisplay: 1)
 
 fence.prepare(grant)
-check(!fence.addSpectator(watcher, generation: generation), "no spectator before the capture is live")
-check(fence.bindCapture(epoch, generation: generation), "the capture binds")
-check(fence.activateCapture(epoch, generation: generation), "the capture activates")
-check(!fence.isSpectator(watcher), "a viewer is not a spectator until it joins")
-check(!fence.allows(.frame, to: watcher, generation: generation), "no picture before it joins")
-check(!fence.addSpectator(owner, generation: generation), "the owner is never its own spectator")
-check(!fence.addSpectator(watcher, generation: UUID()), "only the live generation can be watched")
-check(fence.addSpectator(watcher, generation: generation), "a second viewer joins the live picture")
-check(fence.isSpectator(watcher, generation: generation), "the spectator names its picture")
-check(!fence.isSpectator(watcher, generation: UUID()), "another generation is not this watch")
+check(fence.bindCapture(epoch, generation: generation), "the owner's capture binds")
+check(fence.activateCapture(epoch, generation: generation), "the owner's capture activates")
+check(fence.setMirrorInput(true, generation: generation, epoch: epoch), "the owner's scope is minted")
+let ownerScope = fence.mirrorInputScope(for: owner, generation: generation)
+check(ownerScope != nil, "the owner holds the scope")
+check(!fence.addIndependentMirror(owner, display: 2, generation: UUID(), epoch: UUID()), "owner collision")
+check(!fence.addIndependentMirror(watcher, display: 2, generation: generation, epoch: UUID()), "owner generation collision")
+check(!fence.addIndependentMirror(watcher, display: 2, generation: UUID(), epoch: epoch), "owner epoch collision")
+check(!fence.isIndependentMirror(watcher), "failed registration grants nothing")
 
-// The shared picture and the list that carries its view-only state, and nothing personal.
+check(fence.addIndependentMirror(watcher, display: 2, generation: watcherGeneration, epoch: watcherEpoch),
+      "a second viewer starts a separate capture")
+check(!fence.addIndependentMirror(watcher, display: 3, generation: UUID(), epoch: UUID()), "duplicate recipient")
+check(!fence.addIndependentMirror(sibling, display: 2, generation: watcherGeneration, epoch: UUID()), "duplicate generation")
+check(!fence.addIndependentMirror(sibling, display: 2, generation: UUID(), epoch: watcherEpoch), "duplicate epoch")
+check(fence.addIndependentMirror(sibling, display: 2, generation: siblingGeneration, epoch: siblingEpoch),
+      "another viewer can independently select the same display")
+check(Set(fence.independentMirrorIDs) == [watcher, sibling], "both independent viewers are registered")
+check(fence.isIndependentMirror(watcher, generation: watcherGeneration), "the viewer owns its generation")
+check(!fence.isIndependentMirror(watcher, generation: siblingGeneration), "the sibling generation belongs to someone else")
+
 for kind: StreamMessageKind in [.frame, .parameterSets, .windowList] {
-    check(fence.allows(kind, to: watcher, generation: generation), "the spectator gets \(kind)")
-    check(!fence.allows(kind, to: watcher, generation: UUID()), "not \(kind) under another generation")
+    check(fence.allows(kind, to: watcher, generation: watcherGeneration), "the viewer receives its own \(kind)")
+    check(!fence.allows(kind, to: watcher), "the viewer rejects unstamped \(kind)")
+    check(!fence.allows(kind, to: watcher, generation: generation), "the viewer cannot receive the owner's \(kind)")
+    check(!fence.allows(kind, to: sibling, generation: watcherGeneration), "the sibling cannot receive the viewer's \(kind)")
+    check(!fence.allows(kind, to: owner, generation: watcherGeneration), "the owner cannot receive the viewer's \(kind)")
 }
 for kind: StreamMessageKind in [.input, .changeSettings, .hostSettings, .clipboard, .microphone,
                                 .audio, .scopedFieldFocus, .macMenu, .scopedAudioListen] {
-    check(!fence.allows(kind, to: watcher, generation: generation), "the spectator never gets \(kind)")
+    check(!fence.allows(kind, to: watcher, generation: watcherGeneration), "the viewer never receives \(kind)")
 }
-check(!fence.allows(.frame, to: otherWatcher, generation: generation), "a viewer that did not join gets nothing")
+check(fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: owner), "the owner keeps its display")
+check(fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: watcherEpoch, to: watcher), "own capture")
+check(!fence.allowsMirror(display: 2, generation: nil, epoch: watcherEpoch, to: watcher), "missing generation")
+check(!fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: nil, to: watcher), "missing epoch")
+check(!fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: watcher), "no owner capture")
+check(!fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: watcherEpoch, to: sibling), "wrong recipient")
+check(!fence.allowsMirror(display: 1, generation: watcherGeneration, epoch: watcherEpoch, to: watcher), "wrong display")
+check(!fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: watcherEpoch, to: watcher), "wrong generation")
+check(!fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: siblingEpoch, to: watcher), "wrong epoch")
+check(!fence.setMirrorInput(true, generation: watcherGeneration, epoch: watcherEpoch), "independent input cannot be enabled")
+check(fence.mirrorInputScope(for: watcher, generation: watcherGeneration) == nil, "no independent input scope")
+check(fence.mirrorInputScope(for: watcher, generation: generation) == nil, "no borrowed input scope")
 
-// Mirror admission is the owner's live display and epoch, for the owner or a joined spectator.
-check(fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: owner), "the owner is admitted")
-check(fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: watcher), "the spectator is admitted")
-check(!fence.allowsMirror(display: 2, generation: generation, epoch: epoch, to: watcher), "never another display")
-check(!fence.allowsMirror(display: 1, generation: generation, epoch: UUID(), to: watcher), "never another epoch")
-check(!fence.allowsMirror(display: 1, generation: UUID(), epoch: epoch, to: watcher), "never another generation")
+fence.removeIndependentMirror(watcher, generation: watcherGeneration)
+check(!fence.isIndependentMirror(watcher), "only the departing viewer is removed")
+check(!fence.allows(.frame, to: watcher, generation: watcherGeneration), "queued frames stop on departure")
+check(!fence.allowsMirror(display: 2, generation: watcherGeneration, epoch: watcherEpoch, to: watcher), "old capture stops")
+check(fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: siblingEpoch, to: sibling), "sibling keeps watching")
+check(fence.grant == grant && fence.mirrorInputScope(for: owner, generation: generation) == ownerScope,
+      "arrival and departure preserve the owner's grant and input")
 
-// The input scope stays the owner's alone.
-check(fence.setMirrorInput(true, generation: generation, epoch: epoch), "the owner's scope is minted")
-check(fence.mirrorInputScope(for: owner, generation: generation) != nil, "the owner holds the scope")
-check(fence.mirrorInputScope(for: watcher, generation: generation) == nil, "the spectator holds no scope")
-check(fence.grant == grant, "a spectator changes nothing of the owner's grant")
+check(fence.revoke(generation), "the owner stops its own capture")
+check(fence.allows(.frame, to: sibling, generation: siblingGeneration), "owner departure preserves sibling frames")
+let replacementGeneration = UUID()
+let replacementEpoch = UUID()
+check(fence.addIndependentMirror(watcher, display: 3, generation: replacementGeneration, epoch: replacementEpoch),
+      "a viewer can start without an owner")
+fence.removeIndependentMirror(watcher, generation: watcherGeneration)
+check(fence.allowsMirror(display: 3, generation: replacementGeneration, epoch: replacementEpoch, to: watcher),
+      "late departure cannot stop a replacement")
+check(!fence.allows(.frame, to: watcher, generation: watcherGeneration), "old frames cannot reach a replacement")
 
-// Two spectators are independent: one leaving never ends the other or the owner.
-check(fence.addSpectator(otherWatcher, generation: generation), "a third viewer joins too")
-check(fence.spectatorIDs.count == 2, "both spectators are counted")
-fence.removeSpectator(watcher)
-check(!fence.isSpectator(watcher), "the one that left is gone")
-check(fence.isSpectator(otherWatcher), "the other keeps watching")
-check(fence.grant == grant, "leaving changes nothing of the owner's grant")
-check(fence.allows(.frame, to: otherWatcher, generation: generation), "the remaining spectator still gets the picture")
-
-// A new or revoked grant never leaves an old watch behind.
-check(fence.revoke(generation), "the owner stops")
-check(!fence.isSpectator(otherWatcher), "revoke ends every spectator")
-check(!fence.allows(.frame, to: otherWatcher, generation: generation), "nothing goes after revoke")
-check(!fence.allowsMirror(display: 1, generation: generation, epoch: epoch, to: otherWatcher), "no admission after revoke")
-
-let windowGeneration = UUID()
-let windowEpoch = UUID()
-let windowFence = ScopedPublication()
-windowFence.prepare(ScopedPublication.Grant(generation: windowGeneration, recipient: owner,
-                                           clipboard: false, microphone: false, singleWindowID: 42))
-check(windowFence.bindCapture(windowEpoch, generation: windowGeneration), "the window capture binds")
-check(windowFence.activateCapture(windowEpoch, generation: windowGeneration), "the window capture activates")
-check(!windowFence.addSpectator(watcher, generation: windowGeneration), "a non-Mirror grant has no spectators")
-
-let replacement = ScopedPublication()
-replacement.prepare(grant)
-check(replacement.bindCapture(epoch, generation: generation), "the replacement binds")
-check(replacement.activateCapture(epoch, generation: generation), "the replacement activates")
-check(replacement.addSpectator(watcher, generation: generation), "the replacement takes a spectator")
 let nextGeneration = UUID()
-replacement.prepare(ScopedPublication.Grant(generation: nextGeneration, recipient: owner,
-                                           clipboard: false, microphone: false, mirrorDisplay: 1))
-check(!replacement.isSpectator(watcher), "a new prepared grant starts with no spectators")
+fence.prepare(ScopedPublication.Grant(generation: nextGeneration, recipient: owner, clipboard: false, microphone: false))
+check(fence.activate(nextGeneration), "a new owner publication starts")
+check(fence.allows(.frame, to: sibling, generation: siblingGeneration), "owner replacement preserves sibling frames")
+check(fence.allows(.frame, to: watcher, generation: replacementGeneration), "owner replacement preserves viewer frames")
+fence.revokeCurrent()
+check(fence.grant == nil && fence.independentMirrorIDs.isEmpty, "global Stop clears every publication")
+check(!fence.allows(.frame, to: watcher, generation: replacementGeneration), "global Stop blocks queued frames")
+check(!fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: siblingEpoch, to: sibling),
+      "global Stop also blocks sibling capture")
 
-print("Mirror spectators: \(passed) passed, \(failed) failed")
+print("Independent Mirror viewers: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

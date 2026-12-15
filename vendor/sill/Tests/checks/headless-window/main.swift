@@ -1809,15 +1809,15 @@ func caseSource(_ source: String, _ label: String) -> String? {
     return String(rest[..<(rest.range(of: "\n        case ")?.lowerBound ?? rest.endIndex)])
 }
 if let body = caseSource(menuSource, "case .stopWindowShare:") {
-    check(body.contains("stopScopedShareAtMac()") && !body.contains("HeadlessWindowPolicy"),
-          "the menu's Stop uses the ordinary default and no host-internal type")
+    check(body.contains("stopScopedShareAtMac(preservingTerminals: true)") && !body.contains("HeadlessWindowPolicy"),
+          "the menu's Stop ends sharing while preserving Terminals and uses no host-internal type")
 } else {
-    check(false, "the menu's Stop uses the ordinary default and no host-internal type")
+    check(false, "the menu's Stop ends sharing while preserving Terminals and uses no host-internal type")
 }
 let chooserSource = (try? String(contentsOfFile: "Sources/SillMenuBar/ScopedShareWindow.swift", encoding: .utf8)) ?? ""
 let panelSource = (try? String(contentsOfFile: "Sources/SillMenuBar/AppShareStatusPanel.swift", encoding: .utf8)) ?? ""
 if let body = caseSource(menuSource, "case .cancelWindowChoice:") {
-    check(body.contains("shareWindow?.close()") && !body.contains("stopScopedShareAtMac()"),
+    check(body.contains("shareWindow?.close()") && !body.contains("stopScopedShareAtMac("),
           "cancelling the local chooser closes only that chooser, with no global shutdown")
     check(!body.contains("resetViewerModes") && !body.contains("detachMacTerminals") && !body.contains("screenSignIn"),
           "cancelling the local chooser leaves viewer modes, terminals and screen sign-in alone")

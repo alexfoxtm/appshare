@@ -20,6 +20,10 @@ public struct Viewport: Codable, Hashable {
     /// The host runs the stream at the highest rate among its connected clients and restarts the
     /// pipeline when that changes.
     public var fps: Int?
+    /// On Mirror, bind the FPS and pixel limit to this viewer's published picture.
+    public var mirrorPictureScope: String?
+    /// Longest encoded side in pixels (1280, 1920, 2560 or 3840). Nil selects automatic sizing.
+    public var maxStreamLongEdge: Int?
     /// AppShare: true asks a one-window host to size the shared Mac window to `width`×`height` logical points (the
     /// device's usable content area, `scale` ignored), refitting on every new viewport and restoring it on stop or
     /// switch. Sent only to a host whose scoped list said `scopedViewport` 1; nil or false leaves the window alone.
@@ -33,9 +37,11 @@ public struct Viewport: Codable, Hashable {
     public var scopedFrameRate: ScopedFrameRate?
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
-                fitSharedWindow: Bool? = nil) {
+                fitSharedWindow: Bool? = nil, mirrorPictureScope: String? = nil, maxStreamLongEdge: Int? = nil) {
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
         self.fitSharedWindow = fitSharedWindow
+        self.mirrorPictureScope = mirrorPictureScope
+        self.maxStreamLongEdge = maxStreamLongEdge
     }
 }
 

@@ -486,12 +486,6 @@ final class HostViewerModeSession: @unchecked Sendable {
         lock.withLock { active == .mirror && selection?.lockRevision == revision && selection?.id == generation }
     }
 
-    /// A view-only watcher of another session's Mirror: the same lock revision rule, but the
-    /// picture generation belongs to the owner, so only this session's own active mode is checked.
-    func admitsMirrorSpectator(at revision: UInt64) -> Bool {
-        lock.withLock { active == .mirror && selection?.lockRevision == revision }
-    }
-
     func publishes(_ state: ViewerModeState) -> Bool {
         lock.withLock {
             // A running viewer treats a grantless refresh as a withdrawal. Only the replacement

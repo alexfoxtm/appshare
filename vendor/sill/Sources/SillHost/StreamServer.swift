@@ -266,6 +266,9 @@ final class StreamServer {
         /// Viewer is in a 5-minute background hold (capture paused; coordinator owns expiry).
         var backgroundPaused = false
         var scopedPictureGeneration: UUID?
+        // Only the capture whose list reached this socket may supply decoder state.
+        var independentMirror: ScopedPublication.IndependentMirror?
+        var independentParameterSets: Data?
         /// When a message was last handed to it (TLS clients skip a tick right after one).
         var lastSentAt: TimeInterval = 0
         /// Its connection is TLS: every remote session, and every home session at a TLS home door.
@@ -499,6 +502,7 @@ final class StreamServer {
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
     var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
     var onMirrorMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
+    var onMirrorLimits: ((NWConnection, UUID, Int?, Int) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -514,6 +518,7 @@ final class StreamServer {
     var onPhoneApproval: ((Data) -> Void)?
     /// A viewer needs a recovery keyframe. Called on the network queue.
     var onKeyframeNeeded: (() -> Void)?
+    var onIndependentMirrorKeyframeNeeded: ((NWConnection, UUID) -> Void)?
     /// Number of connected clients changed. Called on the network queue. Zero means the host can idle.
     var onClientCountChanged: ((Int) -> Void)?
     /// One connection ended (before `onClientCountChanged`), for per-client state such as its rate.
@@ -2128,7 +2133,7 @@ final class StreamServer {
         queue.async { [self] in
             self.scopedCaptureEpoch = scopedCaptureEpoch
             lastParameterSets = nil
-            for client in clients.values {
+            for client in clients.values where client.independentMirror == nil {
                 client.pacing.restart()
                 client.waitingFrames.removeAll(keepingCapacity: true)
                 client.sentThisSecond = 0
@@ -2561,6 +2566,14 @@ final class StreamServer {
                       ScreenSignInFence.shared.snapshot == signInFence,
                       client.route.encrypted, client.route.fingerprint != nil else { return }
             }
+            let independent = scopedPublication.independentMirror(for: id)
+            if let independent {
+                guard message.kind == .windowList, generation == independent.generation,
+                      let mirror = modeState?.mirror, !mirror.canControl, mirror.controlScope == nil,
+                      mirror.controlConsent == nil, mirror.pictureScope == independent.generation.uuidString.lowercased(),
+                      admitsMirror(display: independent.display, generation: independent.generation,
+                                   epoch: independent.epoch, client: client) else { return }
+            }
             if message.kind == .pickerPreview {
                 let mirror = client.viewerModes?.selected
                 guard let offer, listLock == currentLock, viewerForeground?() == true,
@@ -2634,6 +2647,12 @@ final class StreamServer {
             }
             published = true
             if message.kind == .windowList, !client.evicted {
+                if client.independentMirror != independent {
+                    client.independentMirror = independent
+                    client.independentParameterSets = nil
+                    client.pacing.restart()
+                    requireFreshPicture(client)
+                }
                 client.scopedPictureGeneration = generation
                 if let modeState, modeState.terminalConsent != nil {
                     client.sentTerminalGeneration = modeState.generation
@@ -2859,6 +2878,7 @@ final class StreamServer {
                         }
                         if client.fileSend, let ended { self.onUploadForegroundEnded?(c, ended) }
                         if let selected = client.viewerModes?.selected, selected.mode == .mirror {
+                            self.scopedPublication?.removeIndependentMirror(id, generation: selected.id)
                             self.scopedPublication?.revoke(selected.id)
                             self.onViewerMirrorBackground?(c, selected)
                         }
@@ -2922,7 +2942,7 @@ final class StreamServer {
                     // live picture. The Mac cannot attest a drawn frame; the receiver proves that. A
                     // marker never opens a route that has no mirror grant.
                     let pictureCommitted = request.mirrorControlConsent == nil || (self.scopedPublication?.grant.map {
-                        $0.mirrorDisplay != nil && client.scopedPictureGeneration == $0.generation
+                        $0.recipient == id && $0.mirrorDisplay != nil && client.scopedPictureGeneration == $0.generation
                     } ?? false)
                     // Retire the previous mode before reading this socket's next picker or PTY command.
                     let resume = DispatchWorkItem {
@@ -2992,6 +3012,11 @@ final class StreamServer {
                                                     isKeyframe: header.isKeyframe, payload: payload),
                                       c, lockAtArrival, selected, foreground)
                         }
+                    } else if header.kind == .viewport, client.route.fingerprint != nil, arrived == .unlocked,
+                              let viewport = Wire.decode(Viewport.self, from: payload),
+                              viewport.mirrorPictureScope != nil || viewport.maxStreamLongEdge != nil {
+                        // A late Mirror command must never become a window resize or a window FPS change.
+                        self.receiveMirrorLimits(viewport, from: client, at: lockAtArrival)
                     } else if header.kind == .windowPicker || header.kind == .viewport {
                         // AppShare's device-side pick, and a device's usable area for the shared window's fit
                         // (`Viewport.fitSharedWindow`, waiting or active): only a pinned session, never while
@@ -3086,13 +3111,11 @@ final class StreamServer {
                             self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                           isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                         }
+                    } else if header.kind == .keyframeRequest, client.independentMirror != nil {
+                        self.requestIndependentKeyframe(for: client)
                     } else if let grant = publication.grant, !arrived.locked,
                        client.viewerModes == nil || client.viewerModes?.activeMode == (grant.mirrorDisplay == nil ? .windows : .mirror),
                        grant.permits(header.kind, from: id) ||
-                       (header.kind == .keyframeRequest && grant.mirrorDisplay != nil
-                        && client.scopedPictureGeneration == grant.generation
-                        && publication.isSpectator(id, generation: grant.generation)
-                        && client.pickerForeground() != nil) ||
                        (grant.mirrorDisplay != nil && header.kind == .input
                         && payload.count <= 65_536
                         && publication.mirrorInputScope(for: id, generation: grant.generation).map({
@@ -3515,13 +3538,57 @@ final class StreamServer {
     private func admitsMirror(display: UInt32, generation: UUID?, epoch: UUID?, client: Client) -> Bool {
         let id = ObjectIdentifier(client.connection)
         let console = lockGate.snapshot
-        let spectator = scopedPublication?.isSpectator(id, generation: generation) == true
         guard console.reading == .unlocked, !client.revoked, !client.evicted, client.pickerForeground() != nil,
-              client.route.encrypted, client.route.admitsNewViewerProfile,
-              spectator ? client.viewerModes?.admitsMirrorSpectator(at: console.revision) == true
-                        : client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
+              clients[id] === client, client.connection.state == .ready,
+              client.route.encrypted, client.route.fingerprint != nil, client.route.admitsNewViewerProfile,
+              client.viewerModes?.admitsMirror(generation: generation, at: console.revision) == true,
               CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0 else { return false }
         return scopedPublication?.allowsMirror(display: display, generation: generation, epoch: epoch, to: id) == true
+    }
+
+    private func receiveMirrorLimits(_ viewport: Viewport, from client: Client, at lock: LockGate.Snapshot) {
+        guard client.route.pairedName != nil, let generation = client.scopedPictureGeneration,
+              viewport.mirrorPictureScope == generation.uuidString.lowercased(),
+              client.viewerModes?.admitsMirror(generation: generation, at: lock.revision) == true,
+              viewport.scopedFrameRate == nil, ViewportBounds.refusal(viewport) == nil,
+              let fps = viewport.fps, (24...120).contains(fps) else { return }
+        if let edge = viewport.maxStreamLongEdge, ![1280, 1920, 2560, 3840].contains(edge) { return }
+        let mirror = client.independentMirror
+        guard let display = mirror?.display ?? scopedPublication?.grant?.mirrorDisplay,
+              admitsMirror(display: display, generation: generation, epoch: mirror?.epoch ?? scopedCaptureEpoch,
+                           client: client) else { return }
+        onMirrorLimits?(client.connection, generation, viewport.maxStreamLongEdge, fps)
+    }
+
+    private func requestIndependentKeyframe(for client: Client) {
+        guard let mirror = client.independentMirror, client.scopedPictureGeneration == mirror.generation,
+              admitsMirror(display: mirror.display, generation: mirror.generation, epoch: mirror.epoch, client: client)
+        else { return }
+        onIndependentMirrorKeyframeNeeded?(client.connection, mirror.generation)
+    }
+
+    /// Independent encoders never enter the broadcast path or share its parameter sets.
+    func sendIndependentMirror(_ message: StreamMessage, to connection: NWConnection, display: UInt32,
+                               generation: UUID, epoch: UUID) {
+        guard message.kind == .frame || message.kind == .parameterSets else { return }
+        let data = message.serialized()
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], client.connection === connection,
+                  client.scopedPictureGeneration == generation,
+                  client.independentMirror == .init(display: display, generation: generation, epoch: epoch),
+                  admitsMirror(display: display, generation: generation, epoch: epoch, client: client) else { return }
+            if message.kind == .parameterSets {
+                client.independentParameterSets = data
+                if client.credit == nil { send(data, to: client) }
+                return
+            }
+            guard !client.imageBusy else { requireFreshPicture(client); return }
+            if pace(client, message: message, data: data, now: Date().timeIntervalSince1970,
+                    picture: .mirror(display: display), generation: generation, captureEpoch: epoch,
+                    sample: nil, cropOwner: nil, parameterSets: client.independentParameterSets) {
+                requestIndependentKeyframe(for: client)
+            }
+        }
     }
 
     private func admitsSingleWindow(_ client: Client, generation: UUID?, epoch: UUID?,
@@ -3605,16 +3672,11 @@ final class StreamServer {
                 if message.kind == .macInfo, client.route.tailscaleIngress != nil { continue }
                 let clientID = ObjectIdentifier(client.connection)
                 if let restricted, (client.revoked
-                                     || !(clientID == restricted.recipient
-                                          || scopedPublication?.isSpectator(clientID, generation: restricted.generation) == true)
+                                     || clientID != restricted.recipient
                                      || client.scopedPictureGeneration != restricted.generation
                                      || scopedPublication?.grant != restricted) { continue }
                 if let restricted, let modes = client.viewerModes,
                    modes.activeMode != (restricted.mirrorDisplay == nil ? .windows : .mirror) { continue }
-                if let restricted, let display = restricted.mirrorDisplay, clientID != restricted.recipient {
-                    guard admitsMirror(display: display, generation: restricted.generation,
-                                       epoch: captureEpoch, client: client) else { continue }
-                }
                 if message.kind == .parameterSets, client.credit != nil { continue }
                 guard message.kind == .frame else { sendCatalogAware(data, kind: message.kind, to: client); continue }
                 guard !client.backgroundPaused else { continue }
@@ -3626,7 +3688,8 @@ final class StreamServer {
                     continue
                 }
                 if pace(client, message: message, data: data, now: now, picture: picture,
-                        generation: scopedGeneration, captureEpoch: captureEpoch, sample: sample, cropOwner: cropOwner) { wantKeyframe = true }
+                        generation: scopedGeneration, captureEpoch: captureEpoch, sample: sample, cropOwner: cropOwner,
+                        parameterSets: lastParameterSets) { wantKeyframe = true }
             }
         }
     }
@@ -3735,7 +3798,8 @@ final class StreamServer {
         client.imageSince = nil
         // The picture comes back through a keyframe: at once at home, away as the sweep's recovery asks for one.
         if !client.pacing.needsKeyframe { requireFreshPicture(client) }
-        if !client.route.isRemote { onKeyframeNeeded?() }
+        if client.independentMirror != nil { requestIndependentKeyframe(for: client) }
+        else if !client.route.isRemote { onKeyframeNeeded?() }
     }
 
     // MARK: The Mac's sound (kind 43; docs/audio-plan.md §4.6)
@@ -3900,9 +3964,10 @@ final class StreamServer {
     private func drainCreditFrames(for client: Client, now: TimeInterval) {
         guard !client.revoked, !client.evicted, !client.backgroundPaused else { return }
         while let frame = client.waitingFrames.first, let credit = client.credit {
+            let expectedMode: ViewerMode
+            if case .mirror = frame.picture { expectedMode = .mirror } else { expectedMode = .windows }
             if let modes = client.viewerModes, let generation = frame.generation,
-               (modes.activeMode != (scopedPublication?.grant?.mirrorDisplay == nil ? .windows : .mirror)
-                || client.scopedPictureGeneration != generation) {
+               (modes.activeMode != expectedMode || client.scopedPictureGeneration != generation) {
                 requireFreshPicture(client)
                 return
             }
@@ -3912,7 +3977,8 @@ final class StreamServer {
                 return
             }
             if case .mirror(let display) = frame.picture,
-               frame.captureEpoch != scopedCaptureEpoch || client.scopedPictureGeneration != frame.generation ||
+               frame.captureEpoch != (client.independentMirror?.epoch ?? scopedCaptureEpoch) ||
+                client.scopedPictureGeneration != frame.generation ||
                 !admitsMirror(display: display, generation: frame.generation, epoch: frame.captureEpoch, client: client) {
                 requireFreshPicture(client)
                 return
@@ -4054,11 +4120,21 @@ final class StreamServer {
         let uptime = ProcessInfo.processInfo.systemUptime
         let remote = client.route.isRemote
         let early = client.pacing.canRepeatEarly(legacyHome: !remote && client.credit == nil, backlog: backlog)
-        guard streaming, !client.evicted, !client.revoked, !client.backgroundPaused,
+        guard !client.evicted, !client.revoked, !client.backgroundPaused,
               client.pacing.recoveryRequestDue(uptime: uptime, early: early) else { return false }
+        if client.independentMirror != nil {
+            if let credit = client.credit {
+                guard credit.confirmed, credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
+            } else if !client.pacing.awaitingFirst && !FramePacing.readyToAsk(client.pacing, backlog: backlog) {
+                return false
+            }
+            client.pacing.requestedRecovery(uptime: uptime)
+            requestIndependentKeyframe(for: client)
+            return false
+        }
+        guard streaming else { return false }
         let id = ObjectIdentifier(client.connection)
-        if let scopedPublication, scopedPublication.grant?.recipient != id,
-           !scopedPublication.isSpectator(id) { return false }
+        if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
             guard credit.confirmed, credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
             let lastRequest = max(lastRemoteKeyframeRequest, homeRequests.lastRequestAt ?? 0)
@@ -4098,15 +4174,16 @@ final class StreamServer {
     /// (`FramePacing.Requests.due`), but not more than `inFlightKeyframeWait`.
     private func homeKeyframeInFlight() -> Bool {
         clients.values.contains { client in
-            guard !client.route.isRemote, !client.evicted else { return false }
+            guard client.independentMirror == nil, !client.route.isRemote, !client.evicted else { return false }
             if client.homeKeyframe.outstandingBytes > 0 { return true }
             return client.credit.map { $0.acknowledged < client.videoKeyframeEnd } ?? false
         }
     }
 
     private func noteRecoveryRequest(for client: Client, uptime: TimeInterval) {
-        if client.route.isRemote { lastRemoteKeyframeRequest = uptime } else { homeRequests.recordRequest(now: uptime) }
         client.pacing.requestedRecovery(uptime: uptime)
+        guard client.independentMirror == nil else { return }
+        if client.route.isRemote { lastRemoteKeyframeRequest = uptime } else { homeRequests.recordRequest(now: uptime) }
     }
 
     // Keep the marker next to the admitted frame, including frames delayed by viewer credit.
@@ -4122,7 +4199,7 @@ final class StreamServer {
 
     private func pace(_ client: Client, message: StreamMessage, data: Data, now: TimeInterval,
                       picture: LockPolicy.Picture?, generation: UUID?, captureEpoch: UUID?,
-                      sample: VirtualDesktopMode.Sample?, cropOwner: PiPPictureOwner?) -> Bool {
+                      sample: VirtualDesktopMode.Sample?, cropOwner: PiPPictureOwner?, parameterSets: Data?) -> Bool {
         updateAwayProbe(client, now: now)
         if let credit = client.credit, client.awayVideo?.probingUpward == true {
             let step = client.awayVideo?.recordProbeFrame(bytes: data.count, keyframe: message.isKeyframe,
@@ -4140,7 +4217,7 @@ final class StreamServer {
                 return false
             }
             drainCreditFrames(for: client, now: now)
-            let sets = message.isKeyframe ? lastParameterSets : nil
+            let sets = message.isKeyframe ? parameterSets : nil
             if sets != nil || (credit.confirmed && !message.isKeyframe && !client.pacing.needsKeyframe) {
                 let queuedBytes = client.waitingFrames.reduce(0) { $0 + $1.bytes.count }
                 if client.waitingFrames.count >= 12 || (queuedBytes > 0 && queuedBytes + data.count > 1 << 20) {
@@ -4171,7 +4248,7 @@ final class StreamServer {
             return requestRecovery(for: client, backlog: queue, now: now)
         }
         let decision = FramePacing.frame(away: client.route.isRemote, keyframe: message.isKeyframe,
-                                         hasFormat: lastParameterSets != nil, frameBytes: data.count,
+                                         hasFormat: parameterSets != nil, frameBytes: data.count,
                                          backlog: queue, now: now, state: &client.pacing)
         switch decision {
         case .send(let format):
@@ -4181,7 +4258,7 @@ final class StreamServer {
                 return false
             }
             sendPiPOwner(cropOwner, to: client)
-            if format, let sets = lastParameterSets { send(sets, to: client) }
+            if format, let sets = parameterSets { send(sets, to: client) }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1
             send(data, to: client, isKeyframe: message.isKeyframe, frameAt: message.timestamp)

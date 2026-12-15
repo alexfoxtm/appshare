@@ -117,11 +117,13 @@ package final class StreamCoordinator {
     /// Space equal but not this, so it retires the grant too.
     private var mirrorControlSpaceTransitions: Int?
     private struct MirrorCapture {
+        let limits: HEVCEncoder.MirrorLimits
         let recipient: ObjectIdentifier
         let generation: UUID
         let epoch: UUID
         let display: CGDirectDisplayID
         let filter: SCContentFilter
+        let hardwareUUID: String
         let displayUUID: String
         let displays: [ViewerMirrorState.Display]
         let bounds: CGRect
@@ -140,6 +142,28 @@ package final class StreamCoordinator {
         let stream: SCStream
         let previous: MirrorCapture
     }
+    private struct IndependentMirror {
+        let picture: MirrorCapture
+        let pipeline: IndependentMirrorCapture
+        var watch: Task<Void, Never>?
+    }
+    private var matchingDisplays: [ObjectIdentifier: MirrorVirtualDisplay] = [:]
+
+    private func mayMatchDisplay(_ id: ObjectIdentifier) -> Bool {
+        guard headlessWindowPermitted, !synthetic, sessionPaired(id), routes[id]?.encrypted == true,
+              routes[id]?.fingerprint != nil, headlessAPIAvailable() else { return false }
+        loadCreateLatchIfNeeded()
+        guard !createLatch.held, displayLedger.mayCreate,
+              case .known(let census, _) = headlessCensus() else { return false }
+        return census.functioningPhysical > 0
+    }
+
+    private func mirrorDisplayLive(_ mirror: MirrorCapture) -> Bool {
+        WindowCatalog.displayUUID(mirror.display)?.lowercased() == mirror.hardwareUUID
+            && (mirror.displayUUID != ViewerModeRequest.matchingDisplay || matchingDisplays[mirror.recipient]?.isLive == true)
+    }
+
+    private var independentMirrors: [ObjectIdentifier: IndependentMirror] = [:]
     private var mirrorCapture: MirrorCapture?
     private var mirrorRetargetFailed = false
     private var mirrorActivation: (epoch: UUID, publishFirstFrame: () -> Void)?
@@ -492,7 +516,7 @@ package final class StreamCoordinator {
     }
     package var sharingOneWindow: Bool {
         scopedShare != nil || scopedStarting != nil || scopedCleanup || virtualDesktopGrant != nil || virtualDesktopAttempt != nil
-            || viewerModeOwner.flatMap { viewerModes[$0]?.selected?.mode } == .mirror
+            || viewerModes.values.contains { $0.selected?.mode == .mirror }
     }
     /// The route a held handoff was made over, so a cut-off of that route voids it with no session left.
     private var pickerHandoffRoute: (key: Data, route: ClientRoute, controls: WindowPickerControls?)?
@@ -560,13 +584,20 @@ package final class StreamCoordinator {
     package var terminalConsentApprovalPending: Bool { terminalSessions.contains(where: \.pending) }
 
     package var mirrorViewOnlyNames: [String] {
-        publication.spectatorIDs.map { routes[$0]?.pairedName ?? "Paired device" }.sorted()
+        let names = independentViewerNames
+        return primaryMirrorName == nil ? Array(names.dropFirst()) : names
     }
 
-    package var mirrorRecipientName: String? {
-        guard let mirror = mirrorCapture, publication.grant?.generation == mirror.generation else { return nil }
-        return routes[mirror.recipient]?.pairedName
+    private var independentViewerNames: [String] {
+        publication.independentMirrorIDs.map { routes[$0]?.pairedName ?? "Paired device" }.sorted()
     }
+
+    private var primaryMirrorName: String? {
+        guard let mirror = mirrorCapture, publication.grant?.generation == mirror.generation else { return nil }
+        return routes[mirror.recipient]?.pairedName ?? "Paired device"
+    }
+
+    package var mirrorRecipientName: String? { primaryMirrorName ?? independentViewerNames.first }
 
     package var terminalModeRecipientName: String? { terminalSessions.first(where: \.active)?.recipientName }
     /// The live share's note with the exact owner that set it. The menu and panel read it only
@@ -1695,6 +1726,36 @@ package final class StreamCoordinator {
                                         pictureCommitted: pictureCommitted, foreground: foreground)
             }
         }
+        server.onMirrorLimits = { [weak self] connection, generation, edge, requested in
+            Task { @MainActor in
+                let id = ObjectIdentifier(connection)
+                guard let self, self.connections[id] === connection, !self.revoked.contains(id),
+                      self.lockReading == .unlocked,
+                      self.viewerModes[id]?.admitsMirror(generation: generation, at: self.lockGate.snapshot.revision) == true,
+                      let picture = self.independentMirrors[id]?.picture ?? self.mirrorCapture,
+                      picture.recipient == id, picture.generation == generation,
+                      self.publication.allowsMirror(display: picture.display, generation: generation,
+                                                    epoch: picture.epoch, to: id) else { return }
+                let rate = min(requested, self.mirrorCaptureCeiling)
+                if let viewer = self.independentMirrors[id] {
+                    viewer.pipeline.setLimits(edge: edge, fps: rate)
+                } else {
+                    self.encoder?.setMirrorLimits(maxLongEdge: edge, fps: rate)
+                }
+            }
+        }
+        server.onIndependentMirrorKeyframeNeeded = { [weak self] connection, generation in
+            Task { @MainActor in
+                let id = ObjectIdentifier(connection)
+                guard let self, let viewer = self.independentMirrors[id],
+                      viewer.picture.generation == generation,
+                      self.publication.isIndependentMirror(id, generation: generation) else { return }
+                let now = CFAbsoluteTimeGetCurrent()
+                if let last = self.keyframeRequestAt[id], now >= last, now - last < Self.keyframeRequestSpacing { return }
+                self.keyframeRequestAt[id] = now
+                viewer.pipeline.requestKeyframe()
+            }
+        }
         server.onViewerMirrorBackground = { [weak self] connection, selection in
             Task { @MainActor in
                 let id = ObjectIdentifier(connection)
@@ -2280,7 +2341,11 @@ package final class StreamCoordinator {
         if scopedWindowMode {
             let wasPermitted = headlessWindowPermitted
             headlessWindowPermitted = appKitLoop && askedDisplay
+            defer {
+                if wasPermitted != headlessWindowPermitted { republishPickers() }
+            }
             if wasPermitted && !headlessWindowPermitted {
+                for id in Array(matchingDisplays.keys) { resetViewerMode(id) }
                 headlessWantedSince = nil
                 headlessPrepareToken = nil
                 if let share = scopedShare,
@@ -4474,7 +4539,7 @@ package final class StreamCoordinator {
         if virtualCapture { virtualDesktopCaptureToken = callbackEpoch }
         let encoderStart = ProcessInfo.processInfo.systemUptime
         let enc = try HEVCEncoder(width: width, height: height, fps: rate, bitrate: startingBitrate, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder)
+                                  software: useSoftwareEncoder, mirrorLimits: mirror ? mirrorCapture?.limits : nil)
         if mirror { print("Mirror pipeline: encoder ready in \(Int((ProcessInfo.processInfo.systemUptime - encoderStart) * 1_000)) ms.") }
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
@@ -4660,7 +4725,7 @@ package final class StreamCoordinator {
                 do {
                     let ticket = capture.reserveStart()
                     retargeted = try await capture.retargetMirror(
-                        owned: retarget.stream, filter: filter, width: width, height: height, fps: rate,
+                        owned: retarget.stream, filter: filter, width: width, height: height, fps: askedFPS,
                         from: retarget.previous.bounds, to: bounds, until: ContinuousClock.now + .milliseconds(550),
                         scopedUnavailable: onUnavailable, frameHandler: frameHandler, reserved: ticket)
                 } catch {
@@ -4686,7 +4751,7 @@ package final class StreamCoordinator {
                 }
                 // Reserve before the suspension, preserving the coordinator's capture order.
                 let slot = capture.reserveStart()
-                started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
+                started = try await capture.start(filter: filter, width: width, height: height, fps: mirror ? askedFPS : rate, showsCursor: mirror,
                                                   sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
                                                   mode: mirror ? .mirror : (source == .desktop ? .desktop : .window),
                                                   scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
@@ -7601,7 +7666,7 @@ extension StreamCoordinator {
         case .notAllowed: return false
         case .revoked:
             print("Screen Recording: macOS no longer reports access; sharing stops until access is checked again.")
-            if scopedShare != nil || mirrorCapture != nil { publication.revokeCurrent() }
+            if scopedShare != nil || mirrorCapture != nil || !independentMirrors.isEmpty { publication.revokeCurrent() }
             return false
         }
     }
@@ -7651,7 +7716,7 @@ extension StreamCoordinator {
             if self.captureGate.finishProbe(outcome, token: token, explicit: explicit, now: Self.captureNow()) {
                 print("Screen Recording: macOS answered \(outcome) to AppShare’s capture check.")
             }
-            if self.captureGate.verdict == .denied, self.scopedShare != nil || self.mirrorCapture != nil { self.publication.revokeCurrent() }
+            if self.captureGate.verdict == .denied, self.scopedShare != nil || self.mirrorCapture != nil || !self.independentMirrors.isEmpty { self.publication.revokeCurrent() }
             return self.captureGate.verdict
         }
         captureProbeTask = task
@@ -7663,7 +7728,7 @@ extension StreamCoordinator {
     /// A stream that stopped, or would not start, because macOS refused.
     private func captureRefused() {
         captureGate.recordRefusal(now: Self.captureNow())
-        if scopedShare != nil || mirrorCapture != nil { publication.revokeCurrent() }
+        if scopedShare != nil || mirrorCapture != nil || !independentMirrors.isEmpty { publication.revokeCurrent() }
     }
 
     package func scopedWindows() async -> [ScopedWindowChoice] {
@@ -10181,14 +10246,18 @@ extension StreamCoordinator {
         if let connection = connections[id] { advertiseUpload(connection, at: lock, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if let session = viewerModes[id], let connection = connections[id] {
-            let mirror: ViewerMirrorState? = mirrorCapture.flatMap { capture in
-                let spectator = publication.isSpectator(id, generation: capture.generation)
-                guard capture.recipient == id || spectator, session.activeMode == .mirror else { return nil }
-                if spectator {
-                    // The same picture, with none of the owner's control, consent or per-viewer state.
-                    return ViewerMirrorState(displays: capture.displays.filter { $0.id == capture.displayUUID }, display: capture.displayUUID,
-                                             canControl: false,
-                                             pictureScope: session.selected?.id.uuidString.lowercased())
+            let mirror: ViewerMirrorState? = (independentMirrors[id]?.picture ?? mirrorCapture).flatMap { capture in
+                guard capture.recipient == id, session.activeMode == .mirror else { return nil }
+                var choices = capture.displays
+                if capture.displayUUID != ViewerModeRequest.matchingDisplay,
+                   choices.count < ViewerMirrorState.maxDisplays, mayMatchDisplay(id) {
+                    choices.append(.init(id: ViewerModeRequest.matchingDisplay, name: "Match this device",
+                                         role: ViewerMirrorState.Display.virtualRole))
+                }
+                if independentMirrors[id] != nil {
+                    guard publication.isIndependentMirror(id, generation: capture.generation) else { return nil }
+                    return ViewerMirrorState(displays: choices, display: capture.displayUUID,
+                                             canControl: false, pictureScope: capture.generation.uuidString.lowercased())
                 }
                 // A viewer that never negotiated the consent marker is never told it can control,
                 // however trusted this Mac is. A paired local device's marked ask is granted by
@@ -10223,7 +10292,7 @@ extension StreamCoordinator {
                    session.selected?.singleRequest == nil, !localPromptShowing {
                     consent = .init(phase: .offered)
                 }
-                return ViewerMirrorState(displays: capture.displays, display: capture.displayUUID,
+                return ViewerMirrorState(displays: choices, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
                                          inputPaused: mirrorInputPaused ? true : nil,
                                          pictureScope: capture.generation.uuidString.lowercased(),
@@ -10373,10 +10442,9 @@ extension StreamCoordinator {
         let offer = list.windowPicker?.offer.flatMap(UUID.init(uuidString:))
         let message = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                     payload: Wire.encode(list))
-        let mirror: UUID? = mirrorCapture.flatMap { capture in
-            guard list.viewerModes?.active == .mirror else { return nil }
-            return capture.recipient == id || publication.isSpectator(id, generation: capture.generation)
-                ? capture.generation : nil
+        let mirror: UUID? = (independentMirrors[id]?.picture ?? mirrorCapture).flatMap { capture in
+            guard list.viewerModes?.active == .mirror, capture.recipient == id else { return nil }
+            return capture.generation
         }
         server.sendScoped(message, to: connection, generation: share?.publication.generation ?? mirror, offer: offer,
                           listLock: snapshot, uploadGrant: list.uploadGrant.flatMap(UUID.init(uuidString:)),
@@ -12165,17 +12233,7 @@ extension StreamCoordinator {
             }
             return
         }
-        // A spectator may ask for a fresh keyframe of the shared picture and nothing else: no
-        // settings change, no input, no owner state.
-        if let mirror = mirrorCapture, publication.isSpectator(id, generation: mirror.generation) {
-            if message.kind == .keyframeRequest, publication.grant?.generation == mirror.generation, let encoder {
-                let now = CFAbsoluteTimeGetCurrent()
-                if let last = keyframeRequestAt[id], now >= last, now - last < Self.keyframeRequestSpacing { return }
-                keyframeRequestAt[id] = now
-                capture.recoverKeyframe(using: encoder)
-            }
-            return
-        }
+        if independentMirrors[id] != nil { return }
         // A stamped event was admitted under a Virtual Desktop grant. It is checked against that grant
         // even after the grant ended and an ordinary share took the connection. It never falls through
         // to that share's input below.
@@ -12548,10 +12606,8 @@ extension StreamCoordinator {
 
     private func offeredViewerModes(to connection: NWConnection) -> [ViewerMode] {
         let id = ObjectIdentifier(connection)
-        // A second viewer may watch the live Mirror picture (view-only) while its owner keeps the
-        // one control grant. It is never offered anything else on that picture.
-        let watchingMirror = mirrorCapture != nil && publication.grant?.mirrorDisplay != nil
-        let mirrorOwnerElsewhere = watchingMirror && viewerModeOwner != nil && viewerModeOwner != id
+        let mirrorOwnerElsewhere = viewerModeOwner != nil && viewerModeOwner != id
+            && (mirrorCapture != nil || viewerModeOwner.flatMap { viewerModes[$0]?.selected?.mode } == .mirror)
         guard scopedWindowMode, !synthetic, !shuttingDown, lockGate.established, lockReading == .unlocked,
               connections[id] === connection, connection.state == .ready, !revoked.contains(id),
               let route = routes[id], route.encrypted,
@@ -12568,6 +12624,7 @@ extension StreamCoordinator {
             guard route.admitsNewViewerProfile else { return [] }
             return offersTerminal ? [.terminal] : []
         }
+        if independentMirrors[id] != nil { return [.mirror] }
         guard viewerModeOwner == nil || viewerModeOwner == id || mirrorOwnerElsewhere,
               scopedShare == nil || scopedShare?.connection === connection,
               virtualDesktopGrant == nil, virtualDesktopAttempt == nil, manualGrantsInFlight == 0,
@@ -12600,7 +12657,6 @@ extension StreamCoordinator {
             return
         }
         guard viewerModeOwner == id else {
-            // A spectator holds no owner slot, but its watch of another viewer's picture ends here.
             stopMirror(for: id)
             return
         }
@@ -12630,26 +12686,18 @@ extension StreamCoordinator {
     }
 
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
+        let matched = matchingDisplays.removeValue(forKey: id)
+        defer { matched?.stop() }
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
-        // A spectator leaving ends only its own watch: the owner's picture, control and state stay.
-        if publication.isSpectator(id) {
-            publication.removeSpectator(id)
+        if let viewer = independentMirrors.removeValue(forKey: id) {
+            publication.removeIndependentMirror(id, generation: viewer.picture.generation)
+            viewer.watch?.cancel()
+            viewer.pipeline.stop()
             lastPublished[id] = nil
             return
         }
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
-        // Second viewers watch this picture: they end with it, never the owner with them.
-        // The transport may already have revoked the publication on loss of foreground.
-        let spectators = viewerModes.compactMap { key, mode in
-            key != id && mode.activeMode == .mirror ? key : nil
-        }
-        func endSpectators() {
-            for spectator in spectators {
-                resetViewerMode(spectator, note: "The Mac display stopped sharing.")
-                publishPicker(spectator)
-            }
-        }
         retireMirrorControl(capture: mirror)
         publication.revoke(mirror.generation)
         injector.stopRepeating()
@@ -12674,7 +12722,6 @@ extension StreamCoordinator {
             // The previous grant is already revoked. Leave only the SCK session available for retarget.
             capture.clearFrameHandler(owned: stream)
             audioFollow()
-            endSpectators()
             return
         }
         mirrorCapture = nil
@@ -12682,7 +12729,6 @@ extension StreamCoordinator {
         lastPublished[id] = nil
         audioFollow()
         finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
-        endSpectators()
     }
 
     private var canRequestSingleWindow: Bool {
@@ -13109,8 +13155,8 @@ extension StreamCoordinator {
             publishPicker(id)
             return
         }
-        if let mirror = mirrorCapture, publication.isSpectator(id, generation: mirror.generation) {
-            // Reselecting the watched display rotates the offer, never the active picture scope.
+        if let viewer = independentMirrors[id], request.mode == .mirror,
+           request.display == viewer.picture.displayUUID, request.control != nil {
             if !session.regrantMirrorControl(request, at: lock.revision) { session.rejected(request) }
             publishPicker(id)
             return
@@ -13147,7 +13193,15 @@ extension StreamCoordinator {
             if let encoder { capture.recoverKeyframe(using: encoder) }
             return
         }
+        if request.display == ViewerModeRequest.matchingDisplay, request.mode == .mirror,
+           matchingDisplays[id] == nil,
+           (request.w == nil || request.h == nil || !mayMatchDisplay(id)) {
+            session.rejected(request)
+            publishPicker(id)
+            return
+        }
         let retarget: MirrorRetarget? = {
+            guard matchingDisplays[id] == nil, request.display != ViewerModeRequest.matchingDisplay else { return nil }
             guard !mirrorRetargetFailed, request.mode == .mirror, session.activeMode == .mirror,
                   let display = request.display, let mirror = mirrorCapture, mirror.recipient == id,
                   mirror.displayUUID != display, let stream = capture.currentStream,
@@ -13163,10 +13217,17 @@ extension StreamCoordinator {
             if let encoder { capture.recoverKeyframe(using: encoder) }
             return
         }
-        // A second viewer of the running picture: the owner keeps the grant and any control; this
-        // session watches only, on the same display, and never becomes viewerModeOwner.
-        if request.mode == .mirror, let mirror = mirrorCapture, mirror.recipient != id {
-            joinMirrorSpectator(next, session: session, connection: connection, lock: lock, foreground: foreground)
+        if request.mode == .mirror, independentMirrors[id] != nil || (viewerModeOwner != nil && viewerModeOwner != id) {
+            stopMirror(for: id)
+            let current = { [weak self] in
+                guard let self else { return false }
+                return self.viewerModes[id] === session && session.selected == next && foreground()
+                    && self.lockGate.snapshot == lock && self.offeredViewerModes(to: connection).contains(.mirror)
+            }
+            Task { @MainActor in
+                await startViewerMirror(next, request: request, session: session, connection: connection, requestedAt: requestedAt,
+                                        retarget: nil, independent: true, current: current)
+            }
             return
         }
         viewerModeOwner = id
@@ -13192,7 +13253,7 @@ extension StreamCoordinator {
                 return
             }
             if next.mode == .mirror {
-                await startViewerMirror(next, session: session, connection: connection, requestedAt: requestedAt,
+                await startViewerMirror(next, request: request, session: session, connection: connection, requestedAt: requestedAt,
                                         retarget: retarget, workspace: workspace, current: current)
             } else if session.activate(next) {
                 republishPickers()
@@ -13326,7 +13387,7 @@ extension StreamCoordinator {
             ask.captureGeneration = publication.grant?.generation.uuidString.lowercased() ?? ""
             ask.displayOnline = CGDisplayIsOnline(mirror.display) > 0
             ask.displayActive = CGDisplayIsActive(mirror.display) > 0
-            ask.displayIdentified = WindowCatalog.displayUUID(mirror.display)?.lowercased() == mirror.displayUUID
+            ask.displayIdentified = mirrorDisplayLive(mirror)
             ask.displayBoundsMatch = CGDisplayBounds(mirror.display) == mirror.bounds
             ask.unlocked = lock.reading == .unlocked && lockGate.snapshot == lock
             ask.foreground = foreground()
@@ -13431,7 +13492,7 @@ extension StreamCoordinator {
                                        epoch: mirror.epoch, to: pending.recipient),
               AXIsProcessTrusted(), captureAllowed(), !mirrorInputPaused,
               CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
-              WindowCatalog.displayUUID(mirror.display)?.lowercased() == pending.display,
+              mirrorDisplayLive(mirror),
               CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
         return true
     }
@@ -13478,7 +13539,7 @@ extension StreamCoordinator {
         grant.paused = mirrorInputPaused
         grant.displayOnline = CGDisplayIsOnline(mirror.display) > 0
         grant.displayActive = CGDisplayIsActive(mirror.display) > 0
-        grant.displayIdentified = WindowCatalog.displayUUID(mirror.display)?.lowercased() == pending.display
+        grant.displayIdentified = mirrorDisplayLive(mirror)
         grant.displayBoundsMatch = CGDisplayBounds(mirror.display) == mirror.bounds
         grant.displayMatches = mirror.displayUUID == pending.display
         grant.pictureMatches = mirror.generation.uuidString.lowercased() == pending.picture
@@ -13545,33 +13606,12 @@ extension StreamCoordinator {
         publishPicker(id)
     }
 
-    /// A second authenticated viewer joins the live Mirror picture without taking the owner's
-    /// grant: the same display, view-only, with no consent question and no input. A refusal leaves
-    /// the viewer able to choose again, and the owner's picture, control and state are unchanged.
-    private func joinMirrorSpectator(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
-                                     connection: NWConnection, lock: LockGate.Snapshot,
-                                     foreground: @escaping @Sendable () -> Bool) {
-        let id = ObjectIdentifier(connection)
-        guard let mirror = mirrorCapture, mirror.recipient != id,
-              selection.mode == .mirror,
-              selection.display == nil || selection.display == mirror.displayUUID,
-              publication.allowsMirror(display: mirror.display, generation: mirror.generation,
-                                       epoch: mirror.epoch, to: mirror.recipient),
-              captureAllowed(), lockGate.snapshot == lock, foreground(),
-              session.activate(selection),
-              publication.addSpectator(id, generation: mirror.generation) else {
-            resetViewerMode(id, note: "The Mac display is not available. Choose Full Screen Mirror again.")
-            publishPicker(id)
-            return
-        }
-        publishPicker(id)
-        // A still display may have no new frames after a second viewer joins.
-        if let encoder { capture.recoverKeyframe(using: encoder) }
-    }
+    // SCK cannot reliably change cadence midstream. Each encoder limits its own output.
+    private var mirrorCaptureCeiling: Int { useSoftwareEncoder ? min(60, maxFPS) : maxFPS }
 
-    private func startViewerMirror(_ selection: HostViewerModeSession.Selection, session: HostViewerModeSession,
+    private func startViewerMirror(_ selection: HostViewerModeSession.Selection, request: ViewerModeRequest, session: HostViewerModeSession,
                                    connection: NWConnection, requestedAt: TimeInterval, retarget: MirrorRetarget?,
-                                   workspace: MirrorWorkspaceDestination? = nil, current: @escaping () -> Bool) async {
+                                   workspace: MirrorWorkspaceDestination? = nil, independent: Bool = false, current: @escaping () -> Bool) async {
         let id = ObjectIdentifier(connection)
         func milliseconds(since start: TimeInterval) -> Int {
             Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
@@ -13587,19 +13627,59 @@ extension StreamCoordinator {
             fail("access", captureReadiness.deviceNote ?? "The Mac could not confirm Screen Recording access. Choose again.")
             return
         }
-        let lookup = await WindowCatalog.lookupContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
+        var created: DesktopDisplays.Display?
+        if selection.display == ViewerModeRequest.matchingDisplay {
+            guard let w = request.w, let h = request.h, mayMatchDisplay(id),
+                  let peer = routes[id]?.fingerprint.map(Base64URL.encode),
+                  matchingDisplays[id] == nil else {
+                fail("virtual display", "The Mac could not create a matching display.")
+                return
+            }
+            let owned = MirrorVirtualDisplay()
+            matchingDisplays[id] = owned
+            owned.onLoss = { [weak self, weak owned] in
+                guard let self, let owned, self.matchingDisplays[id] === owned else { return }
+                self.resetViewerMode(id, note: "The matching display closed.")
+                self.republishPickers()
+            }
+            func authorized() -> Bool {
+                current() && matchingDisplays[id] === owned && headlessWindowPermitted && captureAllowed()
+                    && routes[id]?.fingerprint.map(Base64URL.encode) == peer && sessionPaired(id)
+            }
+            created = await owned.open(recipient: peer, width: Double(w), height: Double(h),
+                                       fps: min(request.fps ?? 60, mirrorCaptureCeiling),
+                                       still: authorized, onActualCreate: noteCreate)
+            guard authorized(), created != nil, owned.isLive else {
+                fail("virtual display", "The Mac could not create a matching display.")
+                return
+            }
+        }
+        // CoreGraphics can publish the new display before ScreenCaptureKit can see it.
+        func ready() -> Bool {
+            current() && captureAllowed() && (created == nil || matchingDisplays[id]?.isLive == true)
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + CaptureAccessGate.probeTimeout
+        var lookup = await WindowCatalog.lookupContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
                                                         timeout: CaptureAccessGate.probeTimeout)
-        guard current(), captureAllowed(), let content = lookup.content else {
+        while let created, ready(), let snapshot = lookup.content,
+              !snapshot.displays.contains(where: { $0.displayID == created.id }) {
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0, ready() else { break }
+            lookup = await WindowCatalog.lookupContent(excludingDesktopWindows: false, onScreenWindowsOnly: false,
+                                                       timeout: remaining)
+        }
+        guard ready(), let content = lookup.content else {
             fail("display catalog \(lookup.outcome)", "The Mac couldn’t list its displays. Choose Full Screen Mirror again.")
             return
         }
         let stops = catalog.mirrorStops(in: content.displays)
-        let target = selection.display == nil ? stops.first : stops.first { $0.uuid.lowercased() == selection.display }
+        let target = created ?? (selection.display == nil ? stops.first : stops.first { $0.uuid.lowercased() == selection.display })
         guard let target, let display = content.displays.first(where: { $0.displayID == target.id }) else {
             fail("display selection", "That display is no longer available. Choose Full Screen Mirror again.")
             return
         }
-        let displays = stops.enumerated().map { index, display in
+        var displays = stops.enumerated().map { index, display in
             let name = SafeText.label(display.name ?? "", limit: 64)
             // The stop's own role decides it: a screen is a screen, while Sill's virtual displays (the
             // window stage, the owned desktop) and macOS's stand-in for a Mac with no screen are virtual.
@@ -13609,6 +13689,11 @@ extension StreamCoordinator {
             return ViewerMirrorState.Display(id: display.uuid.lowercased(),
                                              name: name.isEmpty ? "Display \(index + 1)" : name,
                                              role: role)
+        }
+        if created != nil {
+            if displays.count == ViewerMirrorState.maxDisplays { displays.removeLast() }
+            displays.append(.init(id: ViewerModeRequest.matchingDisplay, name: "Match this device",
+                                  role: ViewerMirrorState.Display.virtualRole))
         }
         let accessibility = AXIsProcessTrusted()
         // A selection never asks for input: the Mac starts the picture view-only, and only its
@@ -13636,7 +13721,7 @@ extension StreamCoordinator {
                 NSRunningApplication(processIdentifier: pid)?.launchDate.map { (pid, $0) }
             })
         }
-        guard current(), captureAllowed() else {
+        guard ready() else {
             fail("filter setup", "The Mac display changed before capture was ready. Choose again.")
             return
         }
@@ -13646,17 +13731,77 @@ extension StreamCoordinator {
         let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
                                             appAudio: scopedAudioHellos[id] === connection,
                                             mirrorDisplay: displayID)
-        let displayUUID = target.uuid.lowercased()
+        let hardwareUUID = target.uuid.lowercased()
+        let displayUUID = created == nil ? hardwareUUID : ViewerModeRequest.matchingDisplay
+        func displayIsCurrent() -> Bool {
+            WindowCatalog.displayUUID(displayID)?.lowercased() == hardwareUUID
+                && (created == nil || matchingDisplays[id]?.isLive == true)
+        }
         let bounds = CGDisplayBounds(displayID)
-        mirrorCapture = MirrorCapture(recipient: id, generation: generation, epoch: epoch, display: displayID,
-                                      filter: filter, displayUUID: displayUUID, displays: displays, bounds: bounds,
+        let limits = HEVCEncoder.MirrorLimits(maxLongEdge: request.maxStreamLongEdge,
+                                              fps: min(request.fps ?? 60, mirrorCaptureCeiling))
+        let picture = MirrorCapture(limits: limits, recipient: id, generation: generation, epoch: epoch, display: displayID,
+                                      filter: filter, hardwareUUID: hardwareUUID, displayUUID: displayUUID, displays: displays, bounds: bounds,
                                       includedApplications: includedApplications)
+        if independent {
+            let w = evenPixels(CGFloat(display.width) * pixels), h = evenPixels(CGFloat(display.height) * pixels)
+            let size = useSoftwareEncoder ? (w, h) : Self.hardwareFit(w, h)
+            let lost = { [weak self, publication] in
+                publication.removeIndependentMirror(id, generation: generation)
+                Task { @MainActor in
+                    guard let self, self.independentMirrors[id]?.picture.epoch == epoch else { return }
+                    self.resetViewerMode(id, note: "The Mac display stopped sharing.")
+                    self.publishPicker(id)
+                }
+            }
+            do {
+                let pipeline = try IndependentMirrorCapture(width: size.0, height: size.1, fps: mirrorCaptureCeiling, limits: limits,
+                    bitrate: bitrate, prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder,
+                    send: { [weak server] message in
+                        server?.sendIndependentMirror(message, to: connection, display: displayID,
+                                                      generation: generation, epoch: epoch)
+                    }, onLost: lost, onAccessRefused: { [weak self] in
+                        lost()
+                        Task { @MainActor in self?.captureRefused() }
+                    })
+                independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline)
+                func live() -> Bool {
+                    current() && independentMirrors[id]?.picture.epoch == epoch && scopedCaptureStillAllowed()
+                        && CGDisplayIsOnline(displayID) > 0 && CGDisplayIsActive(displayID) > 0
+                        && displayIsCurrent()
+                        && CGDisplayBounds(displayID) == bounds
+                }
+                try await pipeline.start(filter: filter, bounds: bounds)
+                guard live(), session.activate(selection),
+                      publication.addIndependentMirror(id, display: displayID, generation: generation, epoch: epoch) else {
+                    pipeline.stop()
+                    fail("independent activation", "The Mac display changed before capture was ready. Choose again.")
+                    return
+                }
+                publishPicker(id)
+                guard pipeline.activate() else { lost(); return }
+                independentMirrors[id]?.watch = Task { @MainActor in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled else { return }
+                        guard live(), publication.isIndependentMirror(id, generation: generation) else {
+                            lost()
+                            return
+                        }
+                    }
+                }
+            } catch {
+                fail("independent capture", "The selected display did not start streaming. Choose again.", error: error)
+            }
+            return
+        }
+        mirrorCapture = picture
         mirrorSpaceTransitions = 0
         watchMirrorSpaces(epoch: epoch)
         publication.prepare(grant)
         func stillOnDisplay() -> Bool {
             current() && mirrorCapture?.epoch == epoch && CGDisplayIsOnline(displayID) > 0
-                && CGDisplayIsActive(displayID) > 0 && WindowCatalog.displayUUID(displayID)?.lowercased() == displayUUID
+                && CGDisplayIsActive(displayID) > 0 && displayIsCurrent()
                 && CGDisplayBounds(displayID) == bounds
         }
         do {
@@ -13665,7 +13810,7 @@ extension StreamCoordinator {
             try await startPipeline(source: .desktop, filter: filter, sourceRect: nil, displayScale: scale,
                                     width: evenPixels(CGFloat(display.width) * pixels), height: evenPixels(CGFloat(display.height) * pixels),
                                     describe: "Full Screen Mirror", title: "Full Screen Mirror", kind: .desktop, picture: .mirror(display: displayID),
-                                    scopedGeneration: generation, restartEpoch: epoch, scopedStillWanted: stillOnDisplay,
+                                    scopedGeneration: generation, restartEpoch: epoch, negotiatedFPS: mirrorCaptureCeiling, scopedStillWanted: stillOnDisplay,
                                     mirrorRetarget: retarget)
             guard stillOnDisplay(), captureAllowed(), publication.activateCapture(epoch, generation: generation),
                   session.activate(selection) else {
@@ -13807,11 +13952,13 @@ extension StreamCoordinator {
             if let live = mirrorCapture, retireMirrorControlIfNeeded(capture: live) { republishPickers() }
         }
         let desks = [snapshot.selected] + snapshot.others
-        let displays = capture.displays.compactMap { offered -> ViewerMirrorState.WorkspaceDisplay? in
-            guard let desk = desks.first(where: { WindowCatalog.displayUUID($0.display)?.lowercased() == offered.id }) else { return nil }
+        let activeDisplays = capture.displays.filter { $0.id != ViewerModeRequest.matchingDisplay || $0.id == capture.displayUUID }
+        let displays = activeDisplays.compactMap { offered -> ViewerMirrorState.WorkspaceDisplay? in
+            let uuid = offered.id == capture.displayUUID ? capture.hardwareUUID : offered.id
+            guard let desk = desks.first(where: { WindowCatalog.displayUUID($0.display)?.lowercased() == uuid }) else { return nil }
             return .init(display: offered.id, current: desk.current, ids: desk.ids)
         }
-        guard displays.count == capture.displays.count else { mirrorWorkspaces = nil; return }
+        guard displays.count == activeDisplays.count else { mirrorWorkspaces = nil; return }
         if !Self.sameWorkspaceTopology(displays, mirrorWorkspaceTopology) {
             mirrorWorkspaceTopology = displays
             mirrorWorkspaceRevision = UUID().uuidString.lowercased()
@@ -13922,7 +14069,7 @@ extension StreamCoordinator {
                   let grant = self.publication.grant, grant.recipient == id,
                   grant.generation == generation, self.mirrorCapture?.epoch == mirror.epoch,
                   let modes = self.viewerModes[id], modes.admitsMirror(generation: generation, at: lock.revision),
-                  WindowCatalog.displayUUID(mirror.display)?.lowercased() == mirror.displayUUID,
+                  mirrorDisplayLive(mirror),
                   CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
                   CGDisplayBounds(mirror.display) == mirror.bounds else { return false }
             return true
@@ -14288,8 +14435,10 @@ extension StreamCoordinator {
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
         guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
         return displays.prefix(Int(count)).compactMap { id in
-            guard let uuid = WindowCatalog.displayUUID(id)?.lowercased(),
-                  mirror.displays.contains(where: { $0.id == uuid }) else { return nil }
+            guard let hardware = WindowCatalog.displayUUID(id)?.lowercased(),
+                  id != mirror.display || hardware == mirror.hardwareUUID else { return nil }
+            let uuid = id == mirror.display ? mirror.displayUUID : hardware
+            guard mirror.displays.contains(where: { $0.id == uuid }) else { return nil }
             return (id, uuid, CGDisplayBounds(id))
         }
     }
@@ -17588,7 +17737,8 @@ extension StreamCoordinator {
                   self.mirrorCapture?.epoch == mirror.epoch, modes.selected == selection,
                   modes.admitsMirror(generation: mirror.generation, at: lock.revision),
                   self.publication.mirrorInputScope(for: id, generation: mirror.generation) == scope,
-                  MacDockMirrorGate.sameDisplay(self.macDockLiveDisplay(mirror.display), uuid: mirror.displayUUID,
+                  self.mirrorDisplayLive(mirror),
+                  MacDockMirrorGate.sameDisplay(self.macDockLiveDisplay(mirror.display), uuid: mirror.hardwareUUID,
                                                 bounds: mirror.bounds),
                   !self.mirrorInputPaused, AXIsProcessTrusted(), self.captureAllowed() else { return false }
             return true

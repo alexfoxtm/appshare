@@ -589,6 +589,11 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
     public let mode: ViewerMode
     public let display: String?
     public let control: Bool?
+    public var fps: Int?
+    public var maxStreamLongEdge: Int?
+    public static let matchingDisplay = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+    public var w: Int?
+    public var h: Int?
 
     public let singleWindow: Int?
     /// 1 (`ViewerTerminalConsent.version`): this request asks for the dedicated Terminal consent
@@ -616,6 +621,15 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
               request.mode == .mirror || (request.display == nil && request.control == nil),
               request.display.map(ViewerMirrorState.isDisplayID) ?? true,
               let fields = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return nil }
+        if fields.keys.contains("w") || fields.keys.contains("h") {
+            guard request.mode == .mirror, request.control != true, request.mirrorControlConsent == nil,
+                  request.display == Self.matchingDisplay, let w = request.w, let h = request.h,
+                  (1...16384).contains(w), (1...16384).contains(h) else { return nil }
+        }
+        if request.fps != nil || request.maxStreamLongEdge != nil {
+            guard request.mode == .mirror, let fps = request.fps, (24...120).contains(fps),
+                  request.maxStreamLongEdge.map({ [1280, 1920, 2560, 3840].contains($0) }) ?? true else { return nil }
+        }
         if fields.keys.contains("singleWindow") || request.singleWindow != nil {
             // This flat request has exactly three scalar fields. Reject nulls, duplicates,
             // client-selected sources and a marker attached to any other mode. Generation 2 is

@@ -55,8 +55,33 @@ final class HEVCEncoder {
     /// before some moment from one made after it (`latestSerial` then).
     let serial: Int
     private let fps: Int
+    /// Keep the uncapped target so Auto can restore it even after live link adaptation.
     private var bitrate: Int
     private let prioritizeSpeed: Bool
+    struct MirrorLimits {
+        let maxLongEdge: Int?
+        let fps: Int
+    }
+
+    private struct Output: Equatable {
+        let width: Int
+        let height: Int
+        let fps: Int
+        let bitrateScale: Double
+
+        func target(_ bitrate: Int) -> Int {
+            min(bitrate, max(CompactQuality.bitrate, Int(Double(bitrate) * bitrateScale)))
+        }
+    }
+
+    private var activeOutput: Output
+    private var requestedOutput: Output
+    private var replacementID: UInt64 = 0
+    private var limitMirrorCadence = false
+    private var nextCaptureAt: CFTimeInterval = 0
+    private var deferredCaptureAt: CFTimeInterval?
+    /// Only the serial encode queue transfers pixels. Capture always keeps its original buffers.
+    private var transfer: VTPixelTransferSession?
     /// The session frames go into. It changes only in `submit`, on `encodeQueue`, when a new one
     /// replaces it; read there and in `deinit`.
     private var session: VTCompressionSession?
@@ -144,19 +169,24 @@ final class HEVCEncoder {
     private(set) var measuredHardware: Bool?
 
     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeSpeed: Bool, software: Bool = false,
-         quiet: Bool = false) throws {
+         quiet: Bool = false, mirrorLimits: MirrorLimits? = nil) throws {
         self.width = width
         self.height = height
         self.software = software
         self.quiet = quiet
         self.fps = fps
+        let initial = Self.output(width: width, height: height, baseFPS: fps, software: software,
+                                  maxLongEdge: mirrorLimits?.maxLongEdge, fps: mirrorLimits?.fps ?? 0)
+        limitMirrorCadence = mirrorLimits != nil
+        activeOutput = initial
+        requestedOutput = activeOutput
         self.bitrate = bitrate
         self.prioritizeSpeed = prioritizeSpeed
         Self.serialLock.lock(); Self.lastSerial += 1; serial = Self.lastSerial; Self.serialLock.unlock()
-        session = try Self.makeSession(width: width, height: height, fps: fps, bitrate: bitrate, prioritizeSpeed: prioritizeSpeed,
-                                       software: software)
+        session = try Self.makeSession(width: initial.width, height: initial.height, fps: initial.fps, bitrate: initial.target(bitrate), prioritizeSpeed: prioritizeSpeed,
+                                       software: software, scaled: initial.width != width || initial.height != height)
         measuredHardware = session.flatMap(Self.acceleration)
-        recordAcceleration(measuredHardware, of: "\(software ? "software" : "hardware") HEVC \(width)×\(height)")
+        recordAcceleration(measuredHardware, of: "\(software ? "software" : "hardware") HEVC \(initial.width)×\(initial.height)")
         if !software, !quiet, Self.replacingSlowSessions { slowState = EncoderSlowState(now: CACurrentMediaTime()) }
 
         let t = DispatchSource.makeTimerSource(queue: watchdogQueue)
@@ -229,14 +259,19 @@ final class HEVCEncoder {
     /// A session with this encoder's settings, ready for its first frame: the stream's first, and
     /// each one that replaces a session settled in the slow state.
     private static func makeSession(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeSpeed: Bool,
-                                    software: Bool) throws -> VTCompressionSession {
+                                    software: Bool, scaled: Bool = false) throws -> VTCompressionSession {
         var s: VTCompressionSession?
         var spec: [CFString: Any] = [:]
         if software { spec[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder] = false }
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
+        ]
         let status = VTCompressionSessionCreate(
             allocator: nil, width: Int32(width), height: Int32(height),
             codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec.isEmpty ? nil : spec as CFDictionary,
-            imageBufferAttributes: nil, compressedDataAllocator: nil,
+            imageBufferAttributes: scaled ? attributes as CFDictionary : nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &s)
         guard status == noErr, let session = s else { throw EncoderError.create(status) }
 
@@ -259,6 +294,39 @@ final class HEVCEncoder {
         return session
     }
 
+    private static func output(width: Int, height: Int, baseFPS: Int, software: Bool,
+                               maxLongEdge: Int?, fps: Int) -> Output {
+        let edge = max(width, height)
+        let limit = maxLongEdge.flatMap { $0 > 0 ? min($0, edge) : nil } ?? edge
+        func dimension(_ value: Int) -> Int {
+            guard limit < edge else { return value }
+            return max(2, (value * limit / edge) & ~1)
+        }
+        let w = dimension(width), h = dimension(height)
+        // The full display may only fit at 30 fps, while its 1080p output fits at 60.
+        let rate = fps > 0 ? StreamRate.capped(fps, pixels: w * h, software: software) : baseFPS
+        let scale = Double(w * h) / Double(width * height) * Double(rate) / Double(baseFPS)
+        return Output(width: w, height: h, fps: rate, bitrateScale: scale)
+    }
+
+    /// A viewer's limits only change this encoder. ScreenCaptureKit and the picture grant stay live.
+    func setMirrorLimits(maxLongEdge: Int?, fps: Int) {
+        let output = Self.output(width: width, height: height, baseFPS: self.fps, software: software,
+                                 maxLongEdge: maxLongEdge, fps: fps)
+        encodeQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.limitMirrorCadence = true
+            guard !self.mailbox.dead, self.requestedOutput != output else { self.lock.unlock(); return }
+            self.requestedOutput = output
+            let spare = self.replacement
+            self.replacement = nil
+            self.lock.unlock()
+            if let spare { Self.retire(spare) }
+            self.makeReplacement()
+        }
+    }
+
     /// Adjusts the live session's target bitrate, best effort, without restarting capture: link
     /// adaptation's frequent, small steps (5G / Tailscale congestion). VideoToolbox takes
     /// AverageBitRate and DataRateLimits, but the hardware encoder's rate control was measured not
@@ -272,9 +340,11 @@ final class HEVCEncoder {
             guard clamped != self.bitrate else { self.lock.unlock(); return }
             self.bitrate = clamped
             let spare = self.replacement
+            let current = self.activeOutput.target(clamped)
+            let requested = self.requestedOutput.target(clamped)
             self.lock.unlock()
-            Self.applyBitrate(clamped, to: self.session)
-            Self.applyBitrate(clamped, to: spare)
+            Self.applyBitrate(current, to: self.session)
+            Self.applyBitrate(requested, to: spare)
         }
     }
 
@@ -292,12 +362,14 @@ final class HEVCEncoder {
             let unchanged = clamped == self.bitrate
             self.bitrate = clamped
             let spare = self.replacement
+            let current = self.activeOutput.target(clamped)
+            let requested = self.requestedOutput.target(clamped)
             self.lock.unlock()
             guard !unchanged else { return }
             if let spare {
-                Self.applyBitrate(clamped, to: spare)
+                Self.applyBitrate(requested, to: spare)
             } else if self.software {
-                Self.applyBitrate(clamped, to: self.session)
+                Self.applyBitrate(current, to: self.session)
             } else {
                 self.makeReplacement()
             }
@@ -420,8 +492,32 @@ final class HEVCEncoder {
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false, sample: VirtualDesktopMode.Sample? = nil) {
         lock.lock()
         let now = CACurrentMediaTime()
+        if limitMirrorCadence, !mailbox.dead, !forceKeyframe, !mailbox.keyframeRequested, now < nextCaptureAt {
+            // Keep the newest repaint, including the final one if the display becomes still.
+            lastFrame = Pending(pixels: pixelBuffer, pts: pts, sample: sample)
+            lastFrameAt = now
+            if deferredCaptureAt == nil {
+                let deadline = nextCaptureAt
+                deferredCaptureAt = deadline
+                encodeQueue.asyncAfter(deadline: .now() + (deadline - now)) { [weak self] in
+                    self?.flushCapture(at: deadline)
+                }
+            }
+            lock.unlock()
+            return
+        }
         if !mailbox.dead { slowState?.captured(at: now) }
         let admission = admitLocked(pixelBuffer, pts: pts, sample: sample, fromCapture: true, now: now, forceKeyframe: forceKeyframe)
+        lock.unlock()
+        count(admission)
+    }
+
+    private func flushCapture(at deadline: CFTimeInterval) {
+        lock.lock()
+        guard deferredCaptureAt == deadline, !mailbox.dead, let frame = lastFrame else { lock.unlock(); return }
+        let now = CACurrentMediaTime()
+        slowState?.captured(at: now)
+        let admission = admitLocked(frame.pixels, pts: frame.pts, sample: frame.sample, fromCapture: false, now: now)
         lock.unlock()
         count(admission)
     }
@@ -438,6 +534,13 @@ final class HEVCEncoder {
         let frame = Pending(pixels: pixelBuffer, pts: pts, sample: sample)
         let admission = mailbox.admit(frame, now: now, forceKeyframe: forceKeyframe)
         if admission != .dropped {
+            deferredCaptureAt = nil
+            if limitMirrorCadence {
+                // Follow the original cadence across small timer delays, never catch up after a pause.
+                let interval = 1 / Double(activeOutput.fps)
+                let onTime = (0..<interval).contains(now - nextCaptureAt)
+                nextCaptureAt = (onTime ? nextCaptureAt : now) + interval
+            }
             // The last frame keeps its own sample: a still re-encode names the pixels it encodes.
             lastFrame = frame
             // A re-encode of the last frame is not a repaint: it must not make the window look live
@@ -482,19 +585,22 @@ final class HEVCEncoder {
             retired = session
             session = next
             self.session = next
+            activeOutput = requestedOutput
+            if limitMirrorCadence { nextCaptureAt = now + 1 / Double(activeOutput.fps) }
             mailbox.noteSessionSwapped()
             slowState?.swapped(at: now)
         }
         let needsUsableKeyframe = mailbox.needsUsableKeyframe
         let sessionGeneration = mailbox.sessionGeneration
         let recoveryGeneration = mailbox.keyframeRecoveryGeneration(for: id)
+        let output = activeOutput
         lock.unlock()
         guard let handOver else { return }   // a frame queued just before the watchdog gave up
         if retired != nil {
             // A replacement session is a created session too: measure it, never assume it is hardware.
             let accelerated = Self.acceleration(of: session)
             measuredHardware = accelerated
-            recordAcceleration(accelerated, of: "hardware HEVC \(width)×\(height), replacement")
+            recordAcceleration(accelerated, of: "\(software ? "software" : "hardware") HEVC \(output.width)×\(output.height), replacement")
         }
         if let retired {
             // The old session's last output may not have reached `onEncoded` yet: its handler let
@@ -524,7 +630,20 @@ final class HEVCEncoder {
             print("TEST: holding frame \(id) of the hardware HEVC \(width)×\(height) session for \(Int(TestHang.hold)) s before it goes in (SILL_TEST_ENCODER_HANG)")
             Thread.sleep(forTimeInterval: TestHang.hold)
         }
-        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts,
+        let pixels: CVPixelBuffer
+        if output.width != width || output.height != height {
+            guard let scaled = downscale(pixelBuffer, for: session) else {
+                if frameReturned(id, bytes: nil).forward {
+                    bump("enc.scaleError")
+                    if forced, let recoveryGeneration { requestKeyframe(retrying: recoveryGeneration) }
+                }
+                return
+            }
+            pixels = scaled
+        } else {
+            pixels = pixelBuffer
+        }
+        let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixels, presentationTimeStamp: pts,
                                                      duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sampleBuffer in
             guard let self else { return }
             // A session the watchdog gave up on may still cough up late output. Its clients have
@@ -575,6 +694,18 @@ final class HEVCEncoder {
                 if forced, let recoveryGeneration { requestKeyframe(retrying: recoveryGeneration) }
             }
         }
+    }
+
+    private func downscale(_ source: CVPixelBuffer, for session: VTCompressionSession) -> CVPixelBuffer? {
+        if transfer == nil {
+            guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr else { return nil }
+        }
+        var destination: CVPixelBuffer?
+        guard let transfer, let pool = VTCompressionSessionGetPixelBufferPool(session),
+              CVPixelBufferPoolCreatePixelBuffer(nil, pool, &destination) == kCVReturnSuccess,
+              let destination,
+              VTPixelTransferSessionTransferImage(transfer, from: source, to: destination) == noErr else { return nil }
+        return destination
     }
 
     /// VT callback thread (or `submit` on a refusal): the frame's place is free; the waiting frame,
@@ -644,24 +775,44 @@ final class HEVCEncoder {
     /// on (making one takes tens of ms, which must count against no frame's clock); `submit` hands
     /// the next frame to it. One that cannot be made leaves the stream on the old one.
     private func makeReplacement() {
-        let (w, h, fps, speed) = (width, height, fps, prioritizeSpeed)
         lock.lock()
-        let bitrate = self.bitrate
+        let output = requestedOutput
+        let bitrate = output.target(self.bitrate)
+        replacementID &+= 1
+        let id = replacementID
         lock.unlock()
+        let scaled = output.width != width || output.height != height
+        let speed = prioritizeSpeed, software = self.software
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let made = try? HEVCEncoder.makeSession(width: w, height: h, fps: fps, bitrate: bitrate, prioritizeSpeed: speed, software: false)
+            let made = try? HEVCEncoder.makeSession(width: output.width, height: output.height, fps: output.fps,
+                                                   bitrate: bitrate, prioritizeSpeed: speed, software: software, scaled: scaled)
             guard let self else { if let made { HEVCEncoder.retire(made) }; return }
             self.encodeQueue.async { [weak self] in
                 guard let self else { if let made { HEVCEncoder.retire(made) }; return }
                 self.lock.lock()
-                let current = self.bitrate
-                let taken = made != nil && !self.mailbox.dead
+                guard self.replacementID == id, !self.mailbox.dead else {
+                    self.lock.unlock()
+                    if let made { HEVCEncoder.retire(made) }
+                    return
+                }
+                let current = output.target(self.bitrate)
+                let taken = made != nil
                 let displaced = taken ? self.replacement : nil
-                if taken { self.replacement = made } else { self.slowState?.replacementFailed(at: CACurrentMediaTime()) }
+                if taken {
+                    self.replacement = made
+                    // An idle display may never repaint. Give the new session the latest original
+                    // pixels, unless a hand-over is already queued to perform the swap.
+                    if output != self.activeOutput, !self.mailbox.frameOnItsWay, let last = self.lastFrame {
+                        _ = self.admitLocked(last.pixels, pts: self.reencodePTS(), sample: last.sample,
+                                             fromCapture: false, now: CACurrentMediaTime())
+                    }
+                } else {
+                    self.requestedOutput = self.activeOutput
+                    self.slowState?.replacementFailed(at: CACurrentMediaTime())
+                }
                 self.lock.unlock()
                 if current != bitrate { Self.applyBitrate(current, to: made) }
                 if let displaced { HEVCEncoder.retire(displaced) }
-                if !taken, let made { HEVCEncoder.retire(made) }
             }
         }
     }
