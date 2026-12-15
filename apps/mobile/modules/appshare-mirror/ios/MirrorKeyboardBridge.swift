@@ -204,6 +204,7 @@ extension MirrorHID {
     case .keyboardEscape: return escape
     case .keyboardDeleteOrBackspace: return backspace
     case .keyboardTab: return tab
+    case .keyboardDeleteForward: return forwardDelete
     case .keyboardRightArrow: return rightArrow
     case .keyboardLeftArrow: return leftArrow
     case .keyboardDownArrow: return downArrow

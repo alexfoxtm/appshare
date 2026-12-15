@@ -213,6 +213,7 @@ enum MirrorHID {
   static let escape: UInt32 = 41
   static let backspace: UInt32 = 42
   static let tab: UInt32 = 43
+  static let forwardDelete: UInt32 = 76
   static let rightArrow: UInt32 = 79
   static let leftArrow: UInt32 = 80
   static let downArrow: UInt32 = 81

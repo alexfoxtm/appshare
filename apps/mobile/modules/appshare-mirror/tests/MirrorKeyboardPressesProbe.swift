@@ -40,6 +40,7 @@ private final class Probe {
     allSpecialSetSendsEachOnce()
     upCarriesDownModifiers()
     releaseBalancesHeld()
+    forwardDeletePartitionsAsSpecial()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
   }
 
@@ -129,6 +130,19 @@ private final class Probe {
     let (ups, forward) = partition.ended([special(MirrorHID.escape)])
     check(ups.isEmpty, "the ledger is empty after release")
     check(forward.isEmpty)
+  }
+
+  /// Hardware forward-delete parity with Android's KEYCODE_FORWARD_DEL: usage
+  /// 76 partitions as a recognized special, never an ordinary key UIKit keeps.
+  private func forwardDeletePartitionsAsSpecial() {
+    check(MirrorHID.forwardDelete == 76, "forward delete is HID 0x4C like Android")
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began([special(MirrorHID.forwardDelete), ordinary()])
+    check(downs == [.init(usage: MirrorHID.forwardDelete, modifiers: 0)], "forward delete is sent once")
+    check(forward == [1], "the ordinary press still reaches super: \(forward)")
+    let (ups, endForward) = partition.ended([special(MirrorHID.forwardDelete), ordinary()])
+    check(ups == [.init(usage: MirrorHID.forwardDelete, modifiers: 0)], "the forward-delete up is sent once")
+    check(endForward == [1], "the ordinary release still reaches super: \(endForward)")
   }
 }
 
