@@ -61,6 +61,8 @@ const ROUND_BUTTON = `${HIT_TARGET} ${ROUND_SIZE} items-center justify-center ro
 
 export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
+  /** The `?` trigger, so closing the help sheet can return focus to it. */
+  readonly helpButtonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly displayName: string;
   readonly displayDisabled: boolean;
   /** The display popover is drawn: the Display trigger reads expanded. */
@@ -252,6 +254,7 @@ export function MirrorTopBar(
       ) : null}
       {props.helpVisible ? (
         <RoundButton
+          buttonRef={props.helpButtonRef}
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
@@ -354,6 +357,7 @@ export function MirrorDuoRail(
           {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
           {props.helpVisible ? (
             <RoundButton
+              buttonRef={props.helpButtonRef}
               label={gt`Gestures and help`}
               icon={"questionmark.bubble"}
               onPress={props.onHelp}
@@ -734,12 +738,32 @@ export function MirrorHelpPopover(props: {
       <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
       <View
         testID="mirror-help"
+        accessibilityViewIsModal
+        // VoiceOver's escape gesture dismisses the sheet like the scrim does;
+        // the Close button is the explicit, always-visible way out.
+        onAccessibilityEscape={props.onClose}
         style={{ position: "absolute", left, top, width, maxHeight: panelHeight }}
         className="gap-1 rounded-2xl border border-white/[0.08] bg-[#1C1D20] p-3"
       >
-        <AppText accessibilityRole="header" className="text-sm font-t3-bold text-foreground">
-          {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
-        </AppText>
+        <View className="flex-row items-center justify-between gap-2">
+          <AppText accessibilityRole="header" className="shrink text-sm font-t3-bold text-foreground">
+            {props.mode === "touchpad" ? gt`Trackpad gestures` : gt`Direct Touch gestures`}
+          </AppText>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Close help`}
+            onPress={props.onClose}
+            className={`items-center justify-center ${HIT_TARGET}`}
+          >
+            <HiddenIcon>
+              <SymbolView
+                name={{ ios: "xmark", android: "close" }}
+                size={MENU_ICON_SIZE}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </HiddenIcon>
+          </Pressable>
+        </View>
         <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ flexShrink: 1 }}>
           {rows.map((row) => (
             <AppText key={row} className="py-0.5 text-sm text-foreground-muted">

@@ -273,6 +273,8 @@ export function MirrorStage(props: {
     setErrorDismissed(false);
   }, [session.error]);
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** The `?` trigger, so dismissing the help sheet can return focus to it. */
+  const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The current popover opening; identity fences every older callback. */
   const openingRef = useRef<PopoverOpening | null>(null);
   /** The one pending focus restore, consumed when its frame is scheduled. */
@@ -1005,6 +1007,29 @@ export function MirrorStage(props: {
     else setOverflowOpen(false);
   };
 
+  /**
+   * The help sheet's one dismissal: Close, the escape gesture, the scrim and
+   * Back. Focus returns to the `?` after the sheet is gone; opened from the
+   * overflow row there is no trigger left to return to.
+   */
+  const closeHelp = useCallback(() => {
+    setHelpOpen(false);
+    requestAnimationFrame(() => {
+      let tag: number | null = null;
+      try {
+        tag = findNodeHandle(helpRef.current) ?? null;
+      } catch {
+        tag = null;
+      }
+      if (tag === null) return;
+      try {
+        AccessibilityInfo.setAccessibilityFocus(tag);
+      } catch {
+        // Best effort: no focus API, no trap.
+      }
+    });
+  }, []);
+
   // Android hardware Back pops one overflow submenu level before closing the
   // anchored surface, and closes the help sheet first. A listener left from a
   // blurred route must not swallow Back, so delivery re-checks the live route
@@ -1015,7 +1040,7 @@ export function MirrorStage(props: {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (!isRouteActive()) return false;
       if (helpOpen) {
-        setHelpOpen(false);
+        closeHelp();
         return true;
       }
       if (menuPage !== "root") {
@@ -1026,7 +1051,7 @@ export function MirrorStage(props: {
       return true;
     });
     return () => subscription.remove();
-  }, [overflowOpen, helpOpen, menuPage, showChrome, isRouteActive]);
+  }, [overflowOpen, helpOpen, menuPage, showChrome, isRouteActive, closeHelp]);
 
   const interact = () => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
@@ -1230,6 +1255,7 @@ export function MirrorStage(props: {
               rect={railChrome.duoRail}
               items={duoItems}
               displayButtonRef={displayRef}
+              helpButtonRef={helpRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
               displayOpen={popoverOpen}
@@ -1251,6 +1277,7 @@ export function MirrorStage(props: {
             <MirrorTopBar
               rect={railChrome.topBar}
               displayButtonRef={displayRef}
+              helpButtonRef={helpRef}
               displayName={displayName}
               displayDisabled={session.acting || session.disconnecting}
               displayOpen={popoverOpen}
@@ -1307,7 +1334,7 @@ export function MirrorStage(props: {
             window={{ width, height }}
             safeArea={insets}
             bottomBound={chromeBottom}
-            onClose={() => setHelpOpen(false)}
+            onClose={closeHelp}
           />
         ) : null}
 

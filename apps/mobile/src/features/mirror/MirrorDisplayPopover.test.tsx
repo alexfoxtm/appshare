@@ -226,7 +226,9 @@ vi.mock("react-native", () => {
     className,
     accessibilityRole,
     accessibilityLabel,
+    accessibilityViewIsModal,
     testID,
+    onAccessibilityEscape,
     onResponderRelease,
   }: {
     children?: ReactNode;
@@ -234,15 +236,21 @@ vi.mock("react-native", () => {
     className?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
+    accessibilityViewIsModal?: boolean;
     testID?: string;
+    onAccessibilityEscape?: () => void;
     onResponderRelease?: () => void;
   }) => (
     <div
       role={accessibilityRole}
       aria-label={accessibilityLabel}
+      aria-modal={accessibilityViewIsModal || undefined}
       data-testid={testID}
       data-class={className}
       onClick={onResponderRelease}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onAccessibilityEscape?.();
+      }}
       style={domStyles.toDom(style) as CSSProperties | undefined}
     >
       {children}
@@ -281,7 +289,7 @@ vi.mock("react-native", () => {
     ),
     ActivityIndicator: () => null,
     Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
-    findNodeHandle: () => 42,
+    findNodeHandle: (handle?: unknown) => (handle == null ? null : 42),
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => environment.screenReader,
       // Reduce motion is known off here, so zoom commands animate; the lane's
@@ -2572,6 +2580,32 @@ it("closes the help sheet with Back before the menu", async () => {
   expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
   await act(async () => {
     captured.back.at(-1)!();
+  });
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+});
+
+it("closes the help sheet from its Close button and returns focus to the ?", async () => {
+  const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  vi.stubGlobal("requestAnimationFrame", frame);
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("Gestures and help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).not.toBeNull();
+  await ui.press("Close help");
+  expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
+  // The restore waits one frame, then focuses the trigger that opened the sheet.
+  expect(frame).toHaveBeenCalledTimes(1);
+  frame.mock.lastCall![0](0);
+  expect(captured.focus).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it("closes the help sheet on the assistive escape gesture", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("Gestures and help");
+  const help = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+  // The sheet is modal, so the reader cannot wander into the chrome behind it.
+  expect(help.getAttribute("aria-modal")).toBe("true");
+  await act(async () => {
+    help.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
   expect(ui.container.querySelector('[data-testid="mirror-help"]')).toBeNull();
 });
