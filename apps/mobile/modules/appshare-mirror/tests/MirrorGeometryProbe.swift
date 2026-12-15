@@ -12,7 +12,8 @@ private struct MirrorGeometryProbe {
     fitEdgeTapsAreInside()
     oneUlpPastTheEdgeIsInside()
     farEdgeNamesTheLastPixelCentre()
-    print("MIRROR GEOMETRY PROBE: fit edge, ulp tolerance, far edge passed")
+    fillCoversThePane()
+    print("MIRROR GEOMETRY PROBE: fit edge, ulp tolerance, far edge, fill cover passed")
   }
 
   private static func point(_ x: Double, _ y: Double) -> MirrorGeometry.Point {
@@ -66,5 +67,47 @@ private struct MirrorGeometryProbe {
     var press = MirrorPress()
     precondition(press.begin(point(1, 1), picture: picture) == far)
     precondition(press.release(nil, picture: picture) == far)
+  }
+
+  /// Fill is aspect-fill: the drawn rect covers the pane on both axes, is
+  /// centred, and keeps the picture's shape. Fit is untouched.
+  private static func fillCoversThePane() {
+    let cases: [(MirrorGeometry.Size, MirrorGeometry.Size)] = [
+      (size(393, 852), size(1512, 982)),
+      (size(393, 852), size(600, 1300)),
+      (size(852, 393), size(1512, 982)),
+      (size(832, 1250), size(1440, 900)),
+    ]
+    for (pane, picture) in cases {
+      let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+      let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+      let rect = MirrorGeometry.pictureRect(
+        pane: pane, fitted: fitted, zoom: cover, pan: .zero, cover: true)
+      precondition(rect.width >= pane.width - 1e-9, "Fill covers the width: \(rect) in \(pane)")
+      precondition(rect.height >= pane.height - 1e-9, "Fill covers the height: \(rect) in \(pane)")
+      precondition(abs(rect.x - (-(rect.x + rect.width - pane.width))) < 1e-9, "centred in x")
+      precondition(abs(rect.y - (-(rect.y + rect.height - pane.height))) < 1e-9, "centred in y")
+      let shape = rect.width / rect.height
+      precondition(
+        abs(shape - picture.width / picture.height) < 1e-9, "keeps the picture's shape")
+    }
+    // A rect computed for a stale (shorter) pane grows to cover the real one
+    // instead of leaving bands at the right and bottom.
+    let stalePane = size(393, 400)
+    let picture = size(1512, 982)
+    let stale = MirrorGeometry.pictureRect(
+      pane: stalePane, fitted: MirrorGeometry.fittedSize(pane: stalePane, picture: picture),
+      zoom: MirrorGeometry.coverZoom(pane: stalePane, picture: picture), pan: .zero)
+    let real = size(393, 852)
+    let covered = MirrorGeometry.coveringRect(stale, in: real)
+    precondition(covered.width >= real.width - 1e-9 && covered.height >= real.height - 1e-9)
+    precondition(abs(covered.x - (-(covered.x + covered.width - real.width))) < 1e-9)
+    precondition(abs(covered.y - (-(covered.y + covered.height - real.height))) < 1e-9)
+    // Already covering: returned exactly, pan included.
+    let panned = MirrorGeometry.Rect(x: 10, y: -20, width: real.width + 40, height: real.height + 40)
+    precondition(MirrorGeometry.coveringRect(panned, in: real) == panned)
+    // Fit keeps its centred bars: the cover rule never runs for it.
+    let fit = MirrorGeometry.pictureRect(pane: real, fitted: size(393, 255), zoom: 1, pan: .zero)
+    precondition(fit == MirrorGeometry.Rect(x: 0, y: (852 - 255) / 2, width: 393, height: 255))
   }
 }

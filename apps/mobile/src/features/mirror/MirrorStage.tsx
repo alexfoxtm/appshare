@@ -442,6 +442,22 @@ export function MirrorStage(props: {
     !foreignMac &&
     props.foreground &&
     session.sources.unavailable === undefined;
+  // A menu belongs to a live picture: when the share, route or connection
+  // retires it, the anchored surfaces close with it before paint instead of
+  // sitting over the error panel (the owner's "Can't reach this Mac" with
+  // Scaling open).
+  /* oxlint-disable react/set-state-in-effect -- closing before paint is the point: the overlay must not flash over the error panel */
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the picture lifetime is an external source for menu state
+  useLayoutEffect(() => {
+    if (mountPicture) return;
+    setOverflowOpen(false);
+    setMenuPage("root");
+    setHelpOpen(false);
+    setExitOpen(false);
+    setCompactOpen(false);
+    retireOpening();
+  }, [mountPicture, retireOpening]);
+  /* oxlint-enable react/set-state-in-effect */
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,

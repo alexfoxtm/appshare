@@ -132,6 +132,8 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
   const noop = () => {};
   return {
     rect: { x: 98, y: 120, width: 280, height: 440 },
+    page: "root",
+    onPage: noop,
     onClose: noop,
     display: { name: "Display 1", onOpen: noop },
     input: { mode: "touchpad", enabled: true, onChange: noop },
@@ -157,15 +159,39 @@ function setup() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  // The stage owns the open page: the harness echoes onPage back as a prop.
+  let page: MenuProps["page"] = "root";
+  let last: Partial<MenuProps> = {};
+  const render = async (props: Partial<MenuProps> = {}) => {
+    last = props;
+    await act(async () =>
+      root.render(
+        <MirrorOverflowMenu
+          {...baseProps({
+            page,
+            onPage: (next) => {
+              page = next;
+            },
+            ...props,
+          })}
+        />,
+      ),
+    );
+  };
   return {
     container,
-    async render(props: Partial<MenuProps> = {}) {
-      await act(async () => root.render(<MirrorOverflowMenu {...baseProps(props)} />));
-    },
+    render,
     menu: () => container.querySelector('[role="menu"]') as HTMLElement | null,
     rows: () => [...container.querySelectorAll('button[role="menuitem"]')] as HTMLButtonElement[],
     row: (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[role="menuitem"][aria-label="${label}"]`),
+    async press(label: string) {
+      const target =
+        this.row(label) ??
+        this.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      await act(async () => target!.click());
+      await render(last);
+    },
     /** An inline choice row's segment labels and its picked one. */
     choice: (title: string) => {
       const group = container.querySelector(`[role="radiogroup"][aria-label="${title}"]`);
@@ -255,7 +281,7 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
   const ui = setup();
   try {
     await ui.render();
-    await act(async () => ui.row("Quality")!.click());
+    await ui.press("Quality");
     expect(ui.container.textContent).toContain("Resolution");
     // Frame rate moved to the root, so the Quality page holds none of it.
     expect(ui.choice("Frame rate")).toBeNull();
@@ -266,7 +292,7 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     // Back pops to the root tree.
     const back = ui.container.querySelector('button[aria-label="Back"]');
     expect(back).not.toBeNull();
-    await act(async () => (back as HTMLButtonElement).click());
+    await ui.press("Back");
     expect(ui.row("Display")).not.toBeNull();
     expect(ui.choice("Frame rate")).not.toBeNull();
   } finally {
@@ -285,10 +311,34 @@ it("marks direct toggles and submenu picks with the native checkmark state", asy
     await act(async () => ui.row("Keys")!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
     // A nested submenu marks the active option.
-    await act(async () => ui.row("Scaling")!.click());
+    await ui.press("Scaling");
     expect(ui.row("Fit")?.getAttribute("aria-checked")).toBe("true");
     expect(ui.row("Fill screen")?.getAttribute("aria-checked")).toBe("false");
     expect(ui.row("Fit")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("closes after a Scaling pick", async () => {
+  const ui = setup();
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  try {
+    await ui.render({
+      onClose,
+      scaling: {
+        mode: "fit",
+        fitLabel: "Fit screen",
+        fillDisabled: false,
+        enabled: true,
+        onSelect,
+      },
+    });
+    await ui.press("Scaling");
+    await ui.press("Fill screen");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("fill");
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }
