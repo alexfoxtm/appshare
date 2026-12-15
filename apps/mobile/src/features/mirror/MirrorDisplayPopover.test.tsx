@@ -1489,7 +1489,8 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
     expect(pictureRect).toEqual({ x: 0, y: 92, width: 900, height: 1178 });
   } else {
     // The 56 pt rail on the right screen under the 32 pt pill row plus 8.
-    expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+    // 274 nominal plus the 48 pt input-mode switch under Display.
+    expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 322 });
     expect(controlsRect.x).toBeGreaterThanOrEqual(454);
     // The picture keeps the far screen, edge-to-edge, never under the rail.
     expect(pictureRect).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
@@ -1527,7 +1528,8 @@ it("keeps the book rail on the right screen and the Display card on its side", a
     expect(controlsRect).toEqual({ x: 0, y: 32, width: 673, height: 56 });
   } else {
     // The 56 pt right rail under the pill row (32 + 8), never a wide card.
-    expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 274 });
+    // 274 nominal plus the 48 pt input-mode switch under Display.
+    expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 322 });
   }
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
@@ -1919,6 +1921,49 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
   expect(ui.button("Fill")).toBeNull();
+});
+
+it("draws one keyboard control and keeps it reachable while the IME is open", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  const keyboardButtons = (ui: Awaited<ReturnType<typeof openPopover>>) =>
+    [...ui.container.querySelectorAll("button")].filter((button) =>
+      /^(Hide|Show) keyboard$/.test(button.getAttribute("aria-label") ?? ""),
+    );
+  try {
+    {
+      await using flat = await openPopover();
+      await startSharedControl(flat);
+      await flat.rerender();
+      expect(keyboardButtons(flat)).toHaveLength(1);
+    }
+    await using duo = await openPopover({
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      posture: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 336, y: 0, width: 8, height: 841 },
+      },
+    });
+    await startSharedControl(duo);
+    await duo.rerender();
+    expect(keyboardButtons(duo)).toHaveLength(1);
+    // The key strip's Hide keyboard is that one control; the bar adds none.
+    expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
+    if (!isAndroid) {
+      // The IME leaves the Duo rail short: ? folds into ⋯ and every rail
+      // button still fits inside the rail's height.
+      const rail = duo.controls()!;
+      const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+      expect(labels).not.toContain("Gestures and help");
+      expect(labels).not.toContain("Show keyboard");
+      expect(labels.length * 48).toBeLessThanOrEqual(chromeRect(rail).height + 8);
+    }
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });
 
 it("keeps X, Display, help and overflow together on an iPad-width bar", async () => {

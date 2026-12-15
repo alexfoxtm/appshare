@@ -170,6 +170,10 @@ function useLocalNetworkAccess() {
   return access;
 }
 
+/** The Duo rail's nominal stack (5 buttons, 2 dividers) and one more button. */
+const DUO_RAIL_STACK = 274;
+const DUO_RAIL_ITEM = 48;
+
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -423,6 +427,8 @@ export function MirrorStage(props: {
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
+    // The Duo rail adds the input-mode switch under Display whenever chrome shows.
+    railStackHeight: DUO_RAIL_STACK + (showChrome ? DUO_RAIL_ITEM : 0),
   });
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
@@ -517,9 +523,19 @@ export function MirrorStage(props: {
         };
   // `?` folds into the overflow only when the bar is too narrow (or the Duo
   // rail too short); the overflow Help row exists exactly in that case.
+  const railRoom = railChrome.duoRail?.height ?? 0;
   const helpButtonVisible = railChrome.vertical
-    ? railChrome.duoRail !== null && railChrome.duoRail.height >= 280
+    ? railChrome.duoRail !== null && railRoom >= 280 + (showChrome ? DUO_RAIL_ITEM : 0)
     : width >= 360;
+  // A short Duo rail (the IME is up) folds ? first, then the input-mode switch
+  // (still one tap in ⋯), so Keyboard at the bottom always stays reachable.
+  // With the IME up the key strip's own Hide keyboard is the one control, so
+  // the rail drops its Keyboard rather than drawing a second one.
+  const railKeyboard =
+    railChrome.keysStrip !== null && keyboardVisible ? null : (keyboardControl ?? null);
+  const inputModeOnRail =
+    !railChrome.vertical ||
+    railRoom >= DUO_RAIL_STACK - (railKeyboard === null ? DUO_RAIL_ITEM : 0);
   const displayAnchor: MirrorRect =
     railChrome.vertical && railChrome.duoRail !== null
       ? {
@@ -1298,8 +1314,8 @@ export function MirrorStage(props: {
                 setOverflowOpen(true);
               }}
               helpVisible={helpButtonVisible}
-              keyboard={keyboardControl ?? null}
-              inputMode={inputModeControl ?? null}
+              keyboard={railKeyboard}
+              inputMode={inputModeOnRail ? (inputModeControl ?? null) : null}
             />
           ) : railChrome.topBar !== null ? (
             <MirrorTopBar
