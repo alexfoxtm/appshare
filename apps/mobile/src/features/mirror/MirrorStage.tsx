@@ -28,7 +28,6 @@ import {
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Animated,
   AppState,
   BackHandler,
   findNodeHandle,
@@ -42,7 +41,6 @@ import {
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
@@ -97,7 +95,6 @@ import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
-  isSpaceOwnership,
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
@@ -223,7 +220,6 @@ export function MirrorStage(props: {
   // the reserved height holds the lifted slot until the hide settles.
   const {
     height: keyboardHeight,
-    lift: keyboardLift,
     reservedHeight: keyboardReservedHeight,
   } = useMirrorKeyboard(insets.bottom);
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
@@ -1132,10 +1128,6 @@ export function MirrorStage(props: {
   // model is the single stage decision, so a test covers the policy, not just
   // arithmetic.
   const spacesOwnership = session.sources.screen.spacesOwnership;
-  const canSelectSpaces =
-    session.sources.screen.canSelectSpaces === true &&
-    props.onSelectSpace !== undefined &&
-    isSpaceOwnership(spacesOwnership);
   const capsuleSpaces =
     capsuleSpacesModel({
       spaces: session.sources.screen.spaces,
