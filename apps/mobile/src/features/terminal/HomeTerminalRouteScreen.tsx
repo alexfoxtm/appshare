@@ -204,8 +204,12 @@ export function HomeTerminalRouteScreen({
           onLeave={() => {
             // This route holds the reservation: Back restores it as the viewer
             // instead of popping the one Terminal that is running.
-            if (holdsLive) {
+            if (holdsLive && mounted !== undefined) {
               setDismissed(selection);
+              // ownsRoute() reads the route params, so dismissing only locally
+              // would leave keys and End refused for the rejected Mac. Put the
+              // held owner back; never replace another route's live owner.
+              navigation.setParams({ selection: mounted });
               return;
             }
             if (navigation.canGoBack()) navigation.goBack();
