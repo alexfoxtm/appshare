@@ -34,6 +34,7 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     style,
+    className,
     accessibilityRole,
     accessibilityLabel,
   }: ComponentProps<typeof import("react-native").View>) => {
@@ -42,11 +43,14 @@ vi.mock("react-native", () => ({
       <div
         role={accessibilityRole}
         aria-label={accessibilityLabel}
+        data-class={className}
         style={{
           backgroundColor:
             typeof colors.backgroundColor === "string" ? colors.backgroundColor : undefined,
           borderColor: typeof colors.borderColor === "string" ? colors.borderColor : undefined,
           overflow: colors.overflow,
+          minHeight: colors.minHeight ?? undefined,
+          height: colors.height ?? undefined,
         }}
       >
         {children}
@@ -60,6 +64,7 @@ vi.mock("react-native", () => ({
     accessibilityHint,
     accessibilityValue,
     children,
+    className,
     onPress,
     disabled,
   }: {
@@ -73,6 +78,7 @@ vi.mock("react-native", () => ({
     accessibilityHint?: string;
     accessibilityValue?: { text?: string };
     children?: ReactNode;
+    className?: string;
     onPress?: () => void;
     disabled?: boolean;
   }) => (
@@ -83,6 +89,7 @@ vi.mock("react-native", () => ({
       aria-disabled={accessibilityState?.disabled ?? disabled}
       aria-busy={accessibilityState?.busy}
       aria-valuetext={accessibilityValue?.text}
+      data-class={className}
       data-hint={accessibilityHint}
       disabled={disabled}
       onClick={disabled ? undefined : onPress}
@@ -456,4 +463,38 @@ test("keeps unknown preferences opaque, ignores stale reads, and removes listene
     ["darkerSystemColorsChanged"],
   ]);
   expect(native.listeners.size).toBe(0);
+});
+
+test("at the largest font scale the rail capsule drops the name, keeps every state word and grows", async () => {
+  const screen = setup("ios");
+  try {
+    await screen.mount({
+      fontScale: 2,
+      column: true,
+      keyboard: { checked: true, disabled: false, onToggle: () => {} },
+      inputMode: { mode: "touchpad", pending: false, disabled: false, onSelect: () => {} },
+    });
+    const toolbar = screen.toolbar();
+    // The column is a floor, not a fixed height: chips stack and grow.
+    expect(toolbar.getAttribute("data-class")).toContain("flex-col");
+    expect(toolbar.style.minHeight).toBe("56px");
+    expect(toolbar.style.height).toBe("");
+
+    // AX type drops the drawn name, never the control's accessible name.
+    expect(screen.container.textContent).not.toContain("Display 1");
+    expect(
+      toolbar.querySelector<HTMLButtonElement>('button[aria-label="Display 1. Open options"]'),
+    ).not.toBeNull();
+
+    // The state words survive: each switch keeps its name, state and 44 pt target.
+    const keyboard = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Hide keyboard"]');
+    expect(keyboard?.getAttribute("aria-checked")).toBe("true");
+    const inputMode = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Input mode"]');
+    expect(inputMode?.getAttribute("aria-valuetext")).toBe("Touchpad");
+    for (const chip of toolbar.querySelectorAll("button")) {
+      expect(chip.getAttribute("data-class")).toContain("min-h-[44px]");
+    }
+  } finally {
+    await screen.dispose();
+  }
 });

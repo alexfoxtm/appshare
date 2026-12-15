@@ -64,16 +64,16 @@ export type MirrorChromeActions = {
   readonly displayName: string;
   readonly displayDisabled: boolean;
   /** The display popover is drawn: the Display trigger reads expanded. */
-  readonly displayExpanded?: boolean;
+  readonly displayOpen?: boolean;
   readonly onOpenDisplay: () => void;
   readonly onDisconnect: () => void;
   readonly onHelp: () => void;
   readonly onOverflow: () => void;
   readonly helpVisible: boolean;
-  /** The gesture cheat sheet is drawn: the Help trigger reads expanded. */
-  readonly helpExpanded?: boolean;
-  /** The ⋯ overflow menu is drawn: the More trigger reads expanded. */
-  readonly overflowExpanded?: boolean;
+  /** The anchored surfaces those items open, so each one reports expanded. */
+  readonly displayOpen?: boolean;
+  readonly helpOpen?: boolean;
+  readonly overflowOpen?: boolean;
 };
 
 export type MirrorKeyboardControl = {
@@ -112,10 +112,14 @@ function InputModeButton(props: { readonly control: MirrorInputModeToggle }) {
 function RoundButton(props: {
   readonly buttonRef?: Ref<ElementRef<typeof Pressable>>;
   readonly label: string;
+  /** The current choice the button opens, read after its name. */
+  readonly value?: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
   readonly disabled?: boolean;
   readonly active?: boolean;
+  /** Whether the surface it opens is showing; omitted when it opens none. */
+  readonly expanded?: boolean;
   readonly destructive?: boolean;
   /** The anchored panel this button opens is currently drawn. */
   readonly expanded?: boolean;
@@ -202,7 +206,7 @@ export function MirrorTopBar(
         accessibilityValue={{ text: props.displayName }}
         accessibilityState={{
           disabled: props.displayDisabled,
-          ...(props.displayExpanded === undefined ? {} : { expanded: props.displayExpanded }),
+          expanded: props.displayOpen === true,
         }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
@@ -251,14 +255,14 @@ export function MirrorTopBar(
           label={gt`Gestures and help`}
           icon={"questionmark.bubble"}
           onPress={props.onHelp}
-          expanded={props.helpExpanded}
+          expanded={props.helpOpen === true}
         />
       ) : null}
       <RoundButton
         label={gt`More options`}
         icon={"ellipsis"}
         onPress={props.onOverflow}
-        expanded={props.overflowExpanded}
+        expanded={props.overflowOpen === true}
       />
     </View>
   );
@@ -341,11 +345,11 @@ export function MirrorDuoRail(
           <RoundButton
             buttonRef={props.displayButtonRef}
             label={gt`Open display options`}
+            value={props.displayName}
             icon="desktopcomputer"
             onPress={props.onOpenDisplay}
             disabled={props.displayDisabled}
-            value={props.displayName}
-            expanded={props.displayExpanded}
+            expanded={props.displayOpen === true}
           />
           {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
           {props.helpVisible ? (
@@ -353,14 +357,14 @@ export function MirrorDuoRail(
               label={gt`Gestures and help`}
               icon={"questionmark.bubble"}
               onPress={props.onHelp}
-              expanded={props.helpExpanded}
+              expanded={props.helpOpen === true}
             />
           ) : null}
           <RoundButton
             label={gt`More options`}
             icon={"ellipsis"}
             onPress={props.onOverflow}
-            expanded={props.overflowExpanded}
+            expanded={props.overflowOpen === true}
           />
         </ScrollView>
         {props.keyboard !== null ? (
@@ -494,6 +498,7 @@ export function MirrorMenuPanel(props: {
   return (
     <View
       accessibilityRole="menu"
+      accessibilityLabel={props.title || gt`More options`}
       accessibilityViewIsModal
       style={{
         position: "absolute",
@@ -543,11 +548,13 @@ export function MirrorMenuRow(props: {
   readonly destructive?: boolean;
   readonly onPress: () => void;
 }) {
+  const gt = useGT();
   return (
     <Pressable
       accessibilityRole="menuitem"
       accessibilityLabel={props.title}
       accessibilityValue={props.value ? { text: props.value } : undefined}
+      accessibilityHint={props.chevron === true ? gt`Opens submenu` : undefined}
       accessibilityState={{ disabled: props.disabled === true, checked: props.checked }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -569,7 +576,9 @@ export function MirrorMenuRow(props: {
         {props.title}
       </AppText>
       {props.value ? (
-        <AppText numberOfLines={1} className="max-w-[40%] text-sm text-foreground-muted">
+        // No line cap: at accessibility type sizes the value wraps and the row
+        // grows instead of clipping it.
+        <AppText className="max-w-[40%] shrink text-sm text-foreground-muted">
           {props.value}
         </AppText>
       ) : null}
@@ -643,9 +652,8 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
               ].join(" ")}
             >
               <AppText
-                numberOfLines={1}
                 className={[
-                  "text-[13px] font-t3-medium",
+                  "text-center text-[13px] font-t3-medium",
                   on ? ACTIVE_TEXT : "text-secondary-foreground",
                 ].join(" ")}
               >

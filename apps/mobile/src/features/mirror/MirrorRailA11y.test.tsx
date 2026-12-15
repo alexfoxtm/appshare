@@ -279,9 +279,9 @@ test("the rail states selected, disabled and expanded for every item", async () 
       displayDisabled: true,
       keyboard: { checked: true, disabled: false, onToggle: noop },
       inputMode: { mode: "touchpad" as const, disabled: true, onSelect: noop },
-      displayExpanded: true,
-      helpExpanded: false,
-      overflowExpanded: true,
+      displayOpen: true,
+      helpOpen: false,
+      overflowOpen: true,
     }),
   );
   try {
@@ -307,7 +307,7 @@ test("the rail states selected, disabled and expanded for every item", async () 
 
 test("collapsed triggers read collapsed, not missing", async () => {
   const view = await render(
-    topBar({ displayExpanded: false, helpExpanded: false, overflowExpanded: false }),
+    topBar({ displayOpen: false, helpOpen: false, overflowOpen: false }),
   );
   try {
     expect(view.button("Open display options").getAttribute("aria-expanded")).toBe("false");
