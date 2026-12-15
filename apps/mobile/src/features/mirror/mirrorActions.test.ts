@@ -5,32 +5,9 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import type {
-  ConnectionState,
-  ShareState,
-  Sources,
-} from "../../../modules/appshare-mirror/src/index.ts";
-import {
-  describeDisplayButton,
-  describeShareTarget,
-  isConnectionActionable,
-  shouldInvalidatePending,
-} from "./mirrorGuards.ts";
+import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
+import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { flattenOfferPages, isOfferActionable } from "./mirrorOffers.ts";
-
-const sources: Sources = {
-  screen: {
-    offered: true,
-    canControl: true,
-    displays: [
-      { id: "d1", name: "Studio Display" },
-      { id: "d2", name: "Built-in" },
-    ],
-    currentDisplayId: "d2",
-  },
-  window: { offered: false },
-  siblings: [],
-};
 
 const MAC_A = "mac-a";
 const connectedA: ConnectionState = {
@@ -98,36 +75,6 @@ describe("shouldInvalidatePending", () => {
 
   test("a first-seen foreign Mac invalidates", () => {
     expect(shouldInvalidatePending(null, { ...connectedA, macId: "mac-b" }, MAC_A)).toBe(true);
-  });
-});
-
-describe("confirmed labels", () => {
-  test("sharing a window labels the app and title, not the display", () => {
-    const share: ShareState = {
-      phase: "sharing",
-      target: "window",
-      app: "Safari",
-      title: "Docs",
-      picture: { width: 100, height: 100 },
-    };
-    expect(describeShareTarget(share, sources)).toBe("Safari — Docs");
-    expect(describeDisplayButton(share, sources)).toBe("Safari");
-  });
-
-  test("sharing a screen labels the current display", () => {
-    const share: ShareState = {
-      phase: "sharing",
-      target: "screen",
-      displayId: "d2",
-      picture: { width: 100, height: 100 },
-    };
-    expect(describeShareTarget(share, sources)).toBe("Built-in");
-    expect(describeDisplayButton(share, sources)).toBe("Built-in");
-  });
-
-  test("no share falls back without guessing a display", () => {
-    expect(describeShareTarget({ phase: "none" }, sources)).toBe("Mac screen");
-    expect(describeShareTarget(null, sources)).toBe("Mac screen");
   });
 });
 

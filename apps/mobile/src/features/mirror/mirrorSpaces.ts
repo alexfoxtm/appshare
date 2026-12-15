@@ -154,16 +154,6 @@ export function showsStaleNote(admission: MirrorSpaceAdmission | null | undefine
   return admission?.outcome === "stale";
 }
 
-/**
- * A display check only: true when a valid offer now shows the requested
- * desktop. It establishes neither owner nor temporal order, so admission
- * must never be read as a switch from it.
- */
-export function isSpaceSwitched(spaces: Spaces | null | undefined, space: string): boolean {
-  const offer = validSpaces(spaces);
-  return offer !== null && offer.current === space && offer.ids.includes(space);
-}
-
 /** 1-based desktop number for a label, from Mission Control's order only. */
 export function spaceNumber(spaces: Spaces | null | undefined, space: string): number | null {
   const offer = validSpaces(spaces);

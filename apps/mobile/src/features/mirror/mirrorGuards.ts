@@ -3,11 +3,7 @@
  * checks the exact owner at share and teardown admission.
  */
 
-import type {
-  ConnectionState,
-  ShareState,
-  Sources,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
 
 /**
  * Whether this route may act on the singleton right now: the connection is
@@ -57,31 +53,3 @@ export function shouldInvalidatePending(
   return isConnectionActionable(prev, routeMacId) && !isConnectionActionable(next, routeMacId);
 }
 
-function displayNameFromSources(sources: Sources): string {
-  const current = sources.screen.displays.find((d) => d.id === sources.screen.currentDisplayId);
-  if (current) return current.name;
-  if (sources.screen.displays[0]) return sources.screen.displays[0].name;
-  return "Display";
-}
-
-/**
- * The label for the confirmed share target — derived from the share state
- * the module reports after the action, never from the row that was tapped.
- */
-export function describeShareTarget(share: ShareState | null, sources: Sources): string {
-  if (share?.phase === "sharing") {
-    return share.target === "window"
-      ? `${share.app} — ${share.title}`
-      : displayNameFromSources(sources);
-  }
-  if (share?.phase === "starting") {
-    return share.target === "window" ? "Window" : displayNameFromSources(sources);
-  }
-  return "Mac screen";
-}
-
-/** The name on the Display button: the active window's app, else the display. */
-export function describeDisplayButton(share: ShareState | null, sources: Sources): string {
-  if (share?.phase === "sharing" && share.target === "window") return share.app;
-  return displayNameFromSources(sources);
-}

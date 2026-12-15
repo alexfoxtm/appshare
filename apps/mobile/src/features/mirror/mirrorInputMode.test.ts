@@ -14,7 +14,6 @@ import {
   beginInputModeChange,
   failInputModeChange,
   inputModeView,
-  nextInputMode,
   retireInputModeChange,
   sameInputModeFence,
   settleInputModeChange,
@@ -227,12 +226,5 @@ describe("inputModeView", () => {
     expect(inputModeView({ ...base, state, fence: { ...FENCE, revision: "other" } })).toMatchObject(
       { pending: false, canSelect: true },
     );
-  });
-});
-
-describe("nextInputMode", () => {
-  test("asks for the other mode from what is actually shown", () => {
-    expect(nextInputMode("directTouch")).toBe("touchpad");
-    expect(nextInputMode("touchpad")).toBe("directTouch");
   });
 });
