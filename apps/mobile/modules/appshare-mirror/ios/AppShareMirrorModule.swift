@@ -1,0 +1,745 @@
+import ExpoModulesCore
+import os
+import UIKit
+
+/// `AppShareMirror`: functions and events for Macs, the connection and what
+/// is shared (§4.1–§4.3). Async calls return a Promise; a rejection carries
+/// a `MirrorError` (`code` + a line safe to show). Every event has a matching
+/// `get…()`, so a screen that mounts late never waits for an event.
+///
+/// Session calls run on the main actor (see `MirrorSession`): the session
+/// calls the view from there, and the view reads the session state there too.
+public final class AppShareMirrorModule: Module {
+  private static let lifecycle = MirrorModuleLifecycle()
+  // Pin the installed session and ticket across a nonblocking read. Admission.failure
+  // can wait behind a socket handoff, so invalidate this binding with each lifecycle end.
+  private struct HomeReader: Sendable {
+    let owner: UUID
+    let session: MirrorSession
+    let admission: MirrorModuleLifecycle.Admission
+  }
+
+  private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
+  private let ownerID = UUID()
+  private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
+  @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
+
+  @MainActor private var ownsSession: Bool {
+    let store = MirrorSessionStore.shared
+    return store.home == nil || (store.moduleOwner == ownerID && Self.lifecycle.isOwner(ownerID))
+  }
+
+  public func definition() -> ModuleDefinition {
+    Name("AppShareMirror")
+
+    Events(
+      "onMacsChanged",
+      "onConnectionStateChanged",
+      "onSourcesChanged",
+      "onShareStateChanged"
+    )
+
+    // MARK: - Choose a Mac (§4.1)
+
+    AsyncFunction("isHomeMirrorAvailable") { (promise: Promise) in
+      Task { @MainActor in promise.resolve(MirrorSessionStore.shared.home != nil) }
+    }
+
+    AsyncFunction("startDiscovery") {
+      // Nearby browsing and the Network peer list land with the transport
+      // in a later round. Safe to call twice.
+    }
+
+    AsyncFunction("stopDiscovery") { }
+
+    AsyncFunction("getMacs") { () -> [[String: Any]] in
+      [] // Saved Macs first, then found Macs, each Mac once (round 3).
+    }
+
+    // The session observer below is the sole publisher of transitions: these
+    // calls only resolve or reject. The matching getters serve late screens.
+
+    // MARK: - Connect (§4.2)
+
+    AsyncFunction("connect") { (macId: String, promise: Promise) in
+      Task { @MainActor in
+        do {
+          let store = MirrorSessionStore.shared
+          guard store.home == nil else { throw MirrorModuleError.homeRouteUnavailable }
+          let result = try await store.session.connect(macId: macId, macName: macId)
+          promise.resolve(result)
+        } catch {
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
+        }
+      }
+    }
+
+    AsyncFunction("disconnect") { (promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.disconnect() }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("prepareRoute") { (_: String, promise: Promise) in
+      let failure = MirrorModuleError.homeRouteUnavailable
+      promise.reject(failure.code, failure.message)
+    }
+
+    AsyncFunction("prepareHomeRoute") { (macId: String, revision: String, promise: Promise) in
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          let admission = try self.routeAdmission(requested)
+          let selection = try await MirrorHomeBinding.select(macId: macId, revision: revision)
+          _ = try self.routeAdmission(requested)
+          promise.resolve(try self.session.prepareRoute(macId: macId, selection: selection, admission: admission))
+        } catch {
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
+        }
+      }
+    }
+
+    AsyncFunction("connectRoute") { (macId: String, attempt: String, promise: Promise) in
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          let admission = try self.routeAdmission(requested)
+          let session = self.session
+          Self.homeReader.withLock { reader in
+            if admission.failure == nil {
+              reader = HomeReader(owner: self.ownerID, session: session, admission: admission)
+            }
+          }
+          let result = try await session.connectRoute(macId: macId, attempt: attempt, admission: admission)
+          promise.resolve(result)
+        } catch {
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
+        }
+      }
+    }
+
+    Function("currentHomeRouteFailure") { (macId: String, attempt: String) -> String? in
+      let owner = self.ownerID
+      return Self.homeReader.withLockIfAvailable { reader -> String? in
+        guard let reader, reader.owner == owner else { return nil }
+        return reader.session.currentHomeRouteFailure(
+          macId: macId, attempt: attempt, admission: reader.admission)
+      } ?? nil
+    }
+
+    Function("currentMirrorStartOutcome") { (macId: String, attempt: String) -> String? in
+      let owner = self.ownerID
+      return Self.homeReader.withLockIfAvailable { reader -> String? in
+        guard let reader, reader.owner == owner else { return nil }
+        return reader.session.currentMirrorStartOutcome(
+          macId: macId, attempt: attempt, admission: reader.admission)
+      } ?? nil
+    }
+
+    AsyncFunction("releaseRoute") { (attempt: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.releaseRoute(attempt) }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("disconnectRoute") { (token: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.disconnectRoute(token) }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("stopSharingRoute") { (token: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.stopSharingRoute(token) }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("getConnectionState") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.connectionPayload(self.session.connection))
+      }
+    }
+
+    // MARK: - Share a screen, share an app window (§4.3)
+
+    AsyncFunction("getSources") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.sourcesPayload(self.session.sources))
+      }
+    }
+
+    // Navigation events run these synchronously. A delayed Expo share call can
+    // only pick up the exact ticket it was given, even after focus returns.
+    Function("beginRouteFocus") { (macId: String) -> String in
+      let focus = MirrorRouteFocus(macId: macId)
+      self.setRouteFocus(focus)
+      return focus.id
+    }
+
+    Function("endRouteFocus") { (id: String) in
+      self.setRouteFocus(nil, ending: id)
+    }
+
+    AsyncFunction("shareRoute") { (owner: String, focusId: String, selection: [String: Any], promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          switch selection["target"] as? String {
+          case "screen":
+            try await self.session.shareScreen(
+              displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
+          case "macWindow":
+            guard selection.count == 1 else { throw MirrorModuleError.notOffered }
+            try await self.session.shareMacWindow(
+              expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
+          case "windowId":
+            guard let windowId = selection["windowId"] as? Int else {
+              throw MirrorModuleError.notOffered
+            }
+            try await self.session.shareWindowId(windowId, expectedOwner: owner)
+          case "windowChoice":
+            guard selection.count == 3,
+              let offerId = selection["offerId"] as? String,
+              let choiceId = selection["choiceId"] as? String
+            else { throw MirrorModuleError.offerExpired }
+            try await self.session.shareWindow(
+              offerId: offerId, choiceId: choiceId, expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
+          default:
+            throw MirrorModuleError.notOffered
+          }
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
+      Task { @MainActor in
+        do {
+          guard self.ownsSession, MirrorSessionStore.shared.home == nil else { throw MirrorModuleError.cancelled }
+          let displayId = options?["displayId"] as? String
+          let control = options?["control"] as? Bool
+          try await self.session.shareScreen(displayId: displayId, control: control)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("requestWindowChoices") { (options: [String: Any]?, promise: Promise) in
+      promise.resolve([
+        "offerId": "", "phase": "denied", "catalog": options?["catalog"] as? String ?? "running",
+        "choices": [[String: Any]](), "page": 0, "pageCount": 0,
+      ] as [String: Any])
+    }
+
+    AsyncFunction("shareWindowChoice") { (options: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        do {
+          guard
+            let offerId = options["offerId"] as? String,
+            let choiceId = options["choiceId"] as? String
+          else {
+            promise.reject("offerExpired", MirrorModuleError.offerExpired.message)
+            return
+          }
+          try await self.session.shareWindow(offerId: offerId, choiceId: choiceId)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("shareWindowId") { (options: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        do {
+          guard let windowId = options["windowId"] as? Int else {
+            promise.reject("notOffered", MirrorModuleError.notConnected.message)
+            return
+          }
+          try await self.session.shareWindowId(windowId)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("stopSharing") { (promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.stopSharing() }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("getShareState") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.sharePayload(self.session.share))
+      }
+    }
+
+    // MARK: - Mac-approved control (331 control; merge block)
+
+    AsyncFunction("requestRouteControl") {
+      (owner: String, focusId: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.requestControl(
+            owner: owner, focus: focus, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("stopRouteControl") {
+      (owner: String, focusId: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.stopControl(
+            owner: owner, focus: focus, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("setRouteKeyboard") {
+      (owner: String, focusId: String, visible: Bool, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try self.session.setKeyboard(
+            owner: owner, focus: focus, visible: visible, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("sendRouteKey") {
+      (owner: String, focusId: String, hidUsage: Double, modifiers: Double, revision: String,
+        promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          // The wire carries a USB HID usage and the event's modifier field;
+          // only whole numbers reach the stroke (checked again natively).
+          guard hidUsage > 0, hidUsage <= 255, hidUsage.rounded() == hidUsage,
+            modifiers >= 0, modifiers <= Double(UInt32.max), modifiers.rounded() == modifiers
+          else {
+            throw MirrorModuleError.notOffered
+          }
+          try self.session.sendKey(
+            owner: owner, focus: focus, hidUsage: UInt32(hidUsage),
+            modifiers: UInt32(modifiers), revision: revision)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("setRouteInputMode") {
+      (owner: String, focusId: String, mode: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          let snapshot = try self.session.setInputMode(
+            owner: owner, focus: focus, mode: mode, revision: revision)
+          promise.resolve(snapshot)
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    // MARK: - View (§4.4)
+
+    View(AppShareMirrorView.self) {
+      ViewName("Mirror")
+      Events("onViewportChange", "onPictureReady")
+      Prop("startAt") { (view: AppShareMirrorView, value: String?) in
+        view.startAt = value ?? "fit"
+      }
+      Prop("pinchEnabled") { (view: AppShareMirrorView, value: Bool?) in
+        view.pinchEnabled = value ?? true
+      }
+      Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
+        view.maxFrameRate = value ?? 0
+      }
+      AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
+        view.currentViewport()
+      }
+      AsyncFunction("fit") { (view: AppShareMirrorView, options: [String: Any]?) -> [String: Any] in
+        view.fit(animated: options?["animated"] as? Bool ?? true)
+      }
+      AsyncFunction("setZoom") {
+        (view: AppShareMirrorView, zoom: Double, options: [String: Any]?) throws -> [String: Any] in
+        let anchor: MirrorGeometry.Point? = {
+          guard
+            let raw = options?["anchor"] as? [String: Any],
+            let x = raw["x"] as? Double, let y = raw["y"] as? Double
+          else { return nil }
+          return MirrorGeometry.Point(x: x, y: y)
+        }()
+        do {
+          return try view.setZoom(zoom, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw self.mirrorError(error)
+        }
+      }
+      AsyncFunction("fill") { (view: AppShareMirrorView, options: [String: Any]?) throws -> [String: Any] in
+        do {
+          return try view.fill(animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw self.mirrorError(error)
+        }
+      }
+      AsyncFunction("zoomBy") {
+        (view: AppShareMirrorView, factor: Double, options: [String: Any]?) throws -> [String: Any] in
+        let anchor: MirrorGeometry.Point? = {
+          guard
+            let raw = options?["anchor"] as? [String: Any],
+            let x = raw["x"] as? Double, let y = raw["y"] as? Double
+          else { return nil }
+          return MirrorGeometry.Point(x: x, y: y)
+        }()
+        do {
+          return try view.zoomBy(factor, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw self.mirrorError(error)
+        }
+      }
+      OnViewDidUpdateProps { (view: AppShareMirrorView) in
+        view.attach()
+      }
+    }
+
+    // MARK: - Terminal (§4.5)
+
+    // The exact one-use owner of an approved local Terminal. Registered by
+    // AppShareMirror beside its other functions; no new transport or capability.
+    Function("reserveHomeTerminal") { (owner: String, macId: String, revision: String) -> Bool in
+      guard Self.lifecycle.isOwner(self.ownerID),
+        case .success(let admission) = Self.lifecycle.admission(for: self.ownerID),
+        admission.failure == nil
+      else { return false }
+      return HomeTerminalAdmission.shared.reserve(
+        owner: owner, macId: macId, revision: revision, admission: admission)
+    }
+
+    Function("cancelHomeTerminal") { (owner: String) in
+      // Irreversible on the caller's thread: the exact slot is gone before this
+      // returns, so a later reserve cannot be blocked by an abandoned one. The
+      // captured view is ended and wiped on the native context.
+      HomeTerminalAdmission.shared.retire(owner: owner)
+      Task { @MainActor in HomeTerminalView.cancel(owner: owner) }
+    }
+
+    AsyncFunction("sendHomeTerminalKey") {
+      (owner: String, sequence: Double, key: String, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(HomeTerminalView.sendKey(owner: owner, sequence: sequence, key: key))
+      }
+    }
+
+    // The generation-aware form the JS toolbar uses when it is present: a key
+    // from an ended or replaced input episode is refused, never delivered
+    // across a resume.
+    AsyncFunction("sendHomeTerminalKeyForPresentation") {
+      (owner: String, sequence: Double, key: String, generation: Double, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(
+          HomeTerminalView.sendKey(
+            owner: owner, sequence: sequence, key: key, generation: generation))
+      }
+    }
+
+    // Read-only reconciliation when RN focus and native view events arrive in
+    // a different order. Never opens or resumes an attachment.
+    AsyncFunction("currentHomeTerminalInputPresentation") {
+      (owner: String, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(HomeTerminalView.inputPresentation(owner: owner))
+      }
+    }
+
+    // A second named view on this module: the Terminal is its own connection
+    // and never shares the Mirror picture, window or input paths.
+    View(HomeTerminalView.self) {
+      ViewName("HomeTerminal")
+      Events("onStatus")
+      Prop("selection") { (view: HomeTerminalView, value: [String: Any]?) in
+        view.selection = value
+      }
+      Prop("terminalStyle") { (view: HomeTerminalView, value: [String: Any]?) in
+        view.terminalStyle = value
+      }
+      Prop("viewerActive") { (view: HomeTerminalView, value: Bool) in
+        view.viewerActive = value
+      }
+      OnViewDidUpdateProps { (view: HomeTerminalView) in
+        view.mountIfPossible()
+      }
+    }
+
+    OnCreate { [weak self] in
+      guard let self else { return }
+      let owner = self.ownerID
+      Self.homeReader.withLock { reader in
+        if reader?.owner != owner { reader = nil }
+        Self.lifecycle.activate(owner)
+      }
+      let retired = Self.retireTerminal()
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        HomeTerminalView.cancel(owners: retired)
+        let store = MirrorSessionStore.shared
+        // Synchronous admission (reserveHomeTerminal) reads this snapshot.
+        HomeRouteGate.shared.setInstalled(store.home != nil)
+        if store.home != nil {
+          let state = UIApplication.shared.applicationState
+          if state == .background {
+            Self.lifecycle.enterBackground(owner)
+            HomeTerminalView.cancel(owners: Self.retireTerminal())
+          }
+          if state == .active { Self.lifecycle.enterForeground(owner) }
+          store.session.retireEndedAdmission()
+        }
+        guard Self.lifecycle.isOwner(owner) else { return }
+        store.moduleOwner = owner
+        store.session.registerControlFocus(self.routeFocus.withLock { $0 })
+        store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
+        store.session.onShare = { [weak self] state in self?.sendShare(state) }
+        store.session.onSources = { [weak self] state in self?.sendSources(state) }
+      }
+    }
+
+    OnDestroy {
+      self.setRouteFocus(nil)
+      let owner = self.ownerID
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.destroy(owner)
+      }
+      // Retire only a reservation whose admission already ended. A replacement
+      // admitted meanwhile keeps its reservation and its view; delayed cleanup
+      // only touches captured owners.
+      let retired = Self.retireTerminal()
+      Task { @MainActor in
+        HomeTerminalView.cancel(owners: retired)
+        let store = MirrorSessionStore.shared
+        if store.home != nil { store.session.retireEndedAdmission() }
+        guard store.moduleOwner == owner else { return }
+        store.moduleOwner = nil
+      }
+    }
+
+    OnAppEntersBackground {
+      self.setRouteFocus(nil)
+      let owner = self.ownerID
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.enterBackground(owner)
+      }
+      let retired = Self.retireTerminal()
+      Task { @MainActor in
+        HomeTerminalView.cancel(owners: retired)
+        let store = MirrorSessionStore.shared
+        if store.home != nil { store.session.retireEndedAdmission() }
+      }
+    }
+
+    OnAppEntersForeground {
+      Self.lifecycle.enterForeground(self.ownerID)
+    }
+  }
+
+  /// Retires the Terminal owner bound to an already ended module admission.
+  private static func retireTerminal() -> [String] {
+    HomeTerminalAdmission.shared.retireEnded()
+  }
+
+  private func setRouteFocus(_ focus: MirrorRouteFocus?, ending id: String? = nil) {
+    let retired = routeFocus.withLock { current -> MirrorRouteFocus? in
+      guard id == nil || current?.id == id else { return nil }
+      let retired = current
+      retired?.retire()
+      current = focus
+      return retired
+    }
+    Task { @MainActor [weak self] in
+      guard let self, self.ownsSession else { return }
+      if let retired { self.session.retireRouteFocus(retired) }
+      self.session.registerControlFocus(self.routeFocus.withLock { $0 })
+    }
+  }
+
+  @MainActor
+  private func routeAdmission(_ requested: Result<MirrorModuleLifecycle.Admission, MirrorModuleError>)
+    throws -> MirrorModuleLifecycle.Admission
+  {
+    let admission = try requested.get()
+    if let failure = admission.failure { throw failure }
+    guard MirrorSessionStore.shared.home != nil, ownsSession else { throw MirrorModuleError.notConnected }
+    guard UIApplication.shared.applicationState == .active else { throw MirrorModuleError.appBackgrounded }
+    return admission
+  }
+
+  /// The public error code reaches JavaScript: the `code:` argument is
+  /// what Expo 58 infers the rejection code from.
+  private func mirrorError(_ error: MirrorModuleError) -> Exception {
+    Exception(name: error.code, description: error.message, code: error.code)
+  }
+
+  // MARK: - Payloads (the §3 shapes, invariant across devices)
+
+  @MainActor
+  private func connectionPayload(_ connection: MirrorSession.Connection) -> [String: Any] {
+    var payload: [String: Any]
+    switch connection {
+    case .idle: return ["phase": "idle"]
+    case let .connecting(macId): payload = ["phase": "connecting", "macId": macId]
+    case let .connected(macId, macName, route):
+      payload = ["phase": "connected", "macId": macId, "macName": macName, "route": route]
+    case let .reconnecting(macId, attempt):
+      payload = ["phase": "reconnecting", "macId": macId, "attempt": attempt]
+    case let .closed(macId, reason, message, willRetry):
+      payload = ["phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry]
+      if let message { payload["message"] = message }
+      return payload
+    }
+    if let token = session.ownerToken { payload["owner"] = token }
+    return payload
+  }
+
+  private func sharePayload(_ share: MirrorSession.Share) -> [String: Any] {
+    switch share {
+    case .none: return ["phase": "none"]
+    case let .starting(target): return ["phase": "starting", "target": target]
+    case let .sharingScreen(displayId, picture):
+      var payload: [String: Any] = [
+        "phase": "sharing", "target": "screen",
+        "picture": ["width": picture.width, "height": picture.height],
+      ]
+      if let displayId { payload["displayId"] = displayId }
+      return payload
+    case let .sharingWindow(app, title, picture):
+      return [
+        "phase": "sharing", "target": "window", "app": app, "title": title,
+        "picture": ["width": picture.width, "height": picture.height],
+      ]
+    case .switching: return ["phase": "switching"]
+    case let .ended(reason): return ["phase": "ended", "reason": reason]
+    }
+  }
+
+  private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
+    var screen: [String: Any] = [
+      "offered": sources.screenOffered,
+      "displays": sources.displays.map { ["id": $0.id, "name": $0.name] as [String: Any] },
+      "canControl": sources.canControl,
+    ]
+    if let displayId = sources.displayId { screen["currentDisplayId"] = displayId }
+    if let control = sources.controlState {
+      screen["controlState"] = control
+      if let revision = sources.controlRevision { screen["controlRevision"] = revision }
+      screen["controlKeyboard"] = sources.controlKeyboard
+    }
+    var window: [String: Any] = ["offered": false]
+    if let offer = sources.windowOffer {
+      // The dedicated v2 request's exact choices, in the shape JS already
+      // types: no devicePicker beside them and no second picker.
+      window["offer"] = [
+        "offerId": offer.offerId,
+        "phase": "ready",
+        "catalog": "running",
+        "page": 0,
+        "pageCount": 1,
+        "choices": offer.choices.map {
+          ["id": $0.id, "app": $0.app, "title": $0.title, "kind": "window"] as [String: Any]
+        },
+      ] as [String: Any]
+    }
+    if sources.devicePicker { window["devicePicker"] = true }
+    var payload: [String: Any] = [
+      "screen": screen,
+      "window": window,
+      "siblings": [[String: Any]](),
+    ]
+    // Only a real advertised version crosses; absence stays absent.
+    if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
+    return payload
+  }
+
+  @MainActor
+  private func sendConnection(_ state: MirrorSession.Connection) {
+    sendEvent("onConnectionStateChanged", connectionPayload(state))
+  }
+
+  private func sendShare(_ state: MirrorSession.Share) {
+    sendEvent("onShareStateChanged", sharePayload(state))
+  }
+
+  private func sendSources(_ state: MirrorSession.Sources) {
+    sendEvent("onSourcesChanged", sourcesPayload(state))
+  }
+}

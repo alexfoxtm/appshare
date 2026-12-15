@@ -1,0 +1,158 @@
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import type { RouteProp } from "@react-navigation/native";
+import { useGT } from "gt-react-native";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ActivityIndicator, AppState, View } from "react-native";
+
+import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
+import type { RootStackParamList } from "../../Stack";
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { consumeView, type HomeSelection } from "../connection/savedMacs";
+import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
+import { MirrorStage } from "./MirrorStage";
+import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
+
+function subscribeToAppState(notify: () => void) {
+  const subscription = AppState.addEventListener("change", notify);
+  return () => subscription.remove();
+}
+
+function readAppState() {
+  return AppState.currentState;
+}
+
+export function MirrorRouteScreen(props: {
+  readonly route: RouteProp<RootStackParamList, "Mirror">;
+  /**
+   * The Mac's remembered display for preselection in the Display card.
+   * Selection only: the stage never shares it automatically.
+   */
+  readonly rememberedDisplayId?: string;
+  /** Persist the last successfully shared display for this Mac. */
+  readonly onRememberDisplay?: (macId: string, displayId: string) => void;
+  /** This device's remembered quality pick per row, shown until the Mac pins one. */
+  readonly rememberedQuality?: MirrorQualityMemory;
+  /** Persist a confirmed quality pick, or forget it with null (Auto). */
+  readonly onRememberQuality?: (
+    macId: string,
+    row: "maxFPS" | "captureScale",
+    value: number | null,
+  ) => void;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const isFocused = useIsFocused();
+  const appState = useSyncExternalStore(subscribeToAppState, readAppState);
+  const presence = mirrorPresence(appState, isFocused);
+  const selection = props.route.params?.selection;
+  const claimed = useRef<HomeSelection | null>(null);
+  const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
+  const isRouteActive = useCallback(
+    () => mirrorPresence(AppState.currentState, navigation.isFocused()).interactive,
+    [navigation],
+  );
+  const subscribeToRouteInactive = useCallback(
+    (retire: () => void) => {
+      const unsubscribe = navigation.addListener("blur", retire);
+      const subscription = AppState.addEventListener("change", (state) => {
+        // A transient `inactive` keeps the authorized session; only a real
+        // background ends it, exactly as the native admission does.
+        if (retiresMirrorOnAppState(state)) retire();
+      });
+      return () => {
+        unsubscribe();
+        subscription.remove();
+      };
+    },
+    [navigation],
+  );
+  const onClose = () => {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate("Connections");
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
+  useLayoutEffect(() => {
+    if (
+      !selection ||
+      (claimed.current !== selection && !consumeView(selection)) ||
+      !isRouteActive()
+    ) {
+      claimed.current = null;
+      admit(null);
+      return;
+    }
+    claimed.current = selection;
+    let alive = true;
+    const unsubscribe = subscribeToRouteInactive(() => {
+      alive = false;
+      claimed.current = null;
+      admit(null);
+    });
+    void isHomeMirrorAvailable().then((supported) => {
+      if (alive) admit(supported && isRouteActive() ? selection : null);
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [selection, isRouteActive, subscribeToRouteInactive]);
+
+  if (!selection || admitted !== selection) {
+    return (
+      <View className="flex-1 items-center justify-center gap-4 bg-black px-8">
+        {admitted === undefined ? (
+          <View className="items-center gap-2">
+            <ActivityIndicator color="#ffffff" />
+            <AppText accessibilityLiveRegion="polite" className="text-center text-sm text-white/70">
+              {gt`Checking Mirror availability`}
+            </AppText>
+          </View>
+        ) : (
+          <>
+            <AppText
+              accessibilityLiveRegion="polite"
+              accessibilityRole="header"
+              className="text-center text-lg font-t3-bold text-white"
+            >
+              {gt`Mirror isn’t available`}
+            </AppText>
+            <AppText className="text-center text-sm text-white/70">
+              {gt`Open a saved Mac to start mirroring.`}
+            </AppText>
+          </>
+        )}
+        <Button label={gt`Back`} icon="chevron.left" tone="secondary" onPress={onClose} />
+      </View>
+    );
+  }
+
+  // A press owns its intent: a replacement for the same Mac and revision
+  // must not inherit the previous press's stage state.
+  return (
+    <MirrorStage
+      key={
+        selection.macId +
+        ":" +
+        selection.revision +
+        ":" +
+        (selection.intent ?? "manual") +
+        ":" +
+        (selection.press ?? 0)
+      }
+      macId={selection.macId}
+      revision={selection.revision}
+      intent={selection.intent}
+      rememberedDisplayId={props.rememberedDisplayId}
+      onRememberDisplay={props.onRememberDisplay}
+      rememberedQuality={props.rememberedQuality}
+      onRememberQuality={props.onRememberQuality}
+      active={presence.interactive}
+      foreground={presence.foreground}
+      isRouteActive={isRouteActive}
+      subscribeToRouteInactive={subscribeToRouteInactive}
+      onClose={onClose}
+    />
+  );
+}

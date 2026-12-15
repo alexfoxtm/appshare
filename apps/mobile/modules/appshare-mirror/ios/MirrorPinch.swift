@@ -1,0 +1,212 @@
+import Foundation
+
+/// Fit/Fill as a frozen base scale: Fit draws at the whole frame (gesture zoom
+/// 1), Fill at the cover. A stroke freezes one of them; the gesture magnifies
+/// on top and never changes it.
+enum MirrorBaseScale: Equatable {
+  case fit
+  case fill
+}
+
+/// One two-finger pinch's arithmetic, kept pure so a sample sequence is
+/// testable without a device. The view owns classification, the picture and
+/// the wire; this type only turns finger samples into zoom and pan.
+///
+/// Every sample is a step from the previous one: the fingers' midpoint moves
+/// and their spacing changes by a factor. `MirrorGeometry.pinchStep` keeps the
+/// picture point under the fingers and holds the result to the zoom and pan
+/// limits. While nothing is clamped the steps compose to the same state as one
+/// step from the first sample, so the sequence never drifts.
+///
+/// Fit and fill are only the base scale frozen for this stroke: gesture zoom 1
+/// for a Fit stroke, the cover for a Fill one. The gesture multiplies the
+/// gesture zoom and pans the offset, it never toggles the base, and a Fill
+/// stroke floors at the cover, so it can never report fit. The pane, picture,
+/// base and ceiling are fixed for the stroke: the view cancels a stroke
+/// whenever any of them changes, and a mid-idle base change (fit/fill/setZoom
+/// or a resize) re-derives the limits instead of touching a live stroke.
+final class MirrorPinchStroke {
+  private(set) var zoom: Double
+  private(set) var pan: MirrorGeometry.Point
+  /// The base frozen for this stroke; the gesture never toggles it.
+  let base: MirrorBaseScale
+  /// The frozen floor: gesture zoom 1 is the whole picture fitted for a Fit
+  /// stroke, the cover for a Fill one. A Fill stroke floors at the cover, so
+  /// it can never report fit; a Fit stroke floors at 1, so it can always come
+  /// back. Computed from the frozen pane and picture, never re-derived.
+  let floor: Double
+
+  private let pane: MirrorGeometry.Size
+  private let fitted: MirrorGeometry.Size
+  private let ceiling: Double
+  private var lastSpacing: Double
+  private var lastMid: MirrorGeometry.Point
+
+  init(
+    pane: MirrorGeometry.Size, picture: MirrorGeometry.Size, ceiling: Double,
+    startZoom: Double, startPan: MirrorGeometry.Point,
+    spacing: Double, mid: MirrorGeometry.Point,
+    base: MirrorBaseScale = .fit
+  ) {
+    self.pane = pane
+    self.fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    self.ceiling = ceiling
+    self.base = base
+    self.floor = base == .fill
+      ? MirrorGeometry.coverZoom(pane: pane, picture: picture)
+      : MirrorGeometry.minZoom
+    zoom = startZoom
+    pan = startPan
+    lastSpacing = spacing
+    lastMid = mid
+  }
+
+  /// A finger re-landed: the next step starts from where the fingers are now.
+  func rebaseline(spacing: Double, mid: MirrorGeometry.Point) {
+    lastSpacing = spacing
+    lastMid = mid
+  }
+
+  /// One sample of both fingers; false when the spacing cannot make a step.
+  @discardableResult
+  func sample(spacing: Double, mid: MirrorGeometry.Point) -> Bool {
+    guard lastSpacing > 0, spacing > 0, spacing.isFinite else { return false }
+    // The base is the floor: clamp the gesture factor before the anchor math,
+    // so a Fill sample never commits the pan of a rejected zoom (§5.4). A
+    // stale fit zoom on a Fill stroke clamps up to the cover on the first
+    // sample instead of reporting fit.
+    let start = zoom.isFinite && zoom > 0 ? zoom : MirrorGeometry.minZoom
+    let accepted = max(spacing / lastSpacing, floor / start)
+    let step = MirrorGeometry.pinchStep(
+      zoom: zoom, pan: pan, pane: pane, fitted: fitted, maxZoom: ceiling,
+      from: lastMid, to: mid, factor: accepted)
+    // The factor clamp can land one ulp under the floor; the base is exact.
+    zoom = max(step.zoom, floor)
+    pan = step.pan
+    lastSpacing = spacing
+    lastMid = mid
+    return true
+  }
+}
+
+/// The two-finger classification of one stroke (§4.4): the fingers are a
+/// pinch when their spacing changes, and the Mac's scroll when their midpoint
+/// moves.
+///
+/// The first sample past the slop is the noisiest one there is - both deltas
+/// are barely over the threshold - so a sample where neither signal clearly
+/// dominates leaves the stroke undecided instead of locking the wrong way for
+/// the rest of it (the stroke is decided once, and a wrongly classified pinch
+/// can never zoom again). An ambiguous stroke still decides after
+/// `ambiguityTravel` slops of travel, on the larger signal, so it can never
+/// stay dead. Once decided, `mode` never changes.
+final class MirrorTwoFingerGesture {
+  enum Mode: Equatable {
+    case undecided
+    case pinch
+    case scroll
+  }
+
+  /// How far one signal must lead the other before one sample decides.
+  static let dominance = 1.25
+  /// Slops of travel after which an ambiguous stroke must decide anyway.
+  static let ambiguityTravel = 3.0
+
+  private let slop: Double
+  private let pinchEnabled: Bool
+  private var baselineSpacing = 0.0
+  private var baselineMid = MirrorGeometry.Point.zero
+
+  private(set) var mode = Mode.undecided
+
+  init(slop: Double, pinchEnabled: Bool) {
+    self.slop = slop
+    self.pinchEnabled = pinchEnabled
+  }
+
+  /// Fingers landed or re-landed: the next decision is measured from here.
+  func rebaseline(spacing: Double, mid: MirrorGeometry.Point) {
+    baselineSpacing = spacing
+    baselineMid = mid
+  }
+
+  /// One move sample; the mode is final once it leaves `.undecided`.
+  func sample(spacing: Double, mid: MirrorGeometry.Point) -> Mode {
+    if mode != .undecided { return mode }
+    let moved = hypot(mid.x - baselineMid.x, mid.y - baselineMid.y)
+    let spread = abs(spacing - baselineSpacing)
+    // Wait for deliberate movement: a zero-motion first move must not lock
+    // the stroke into scroll and let a later pinch send input.
+    if moved <= slop && spread <= slop { return mode }
+    if !pinchEnabled {
+      mode = .scroll
+      return mode
+    }
+    if spread > moved * Self.dominance {
+      mode = .pinch
+    } else if moved > spread * Self.dominance {
+      mode = .scroll
+    } else if max(moved, spread) < slop * Self.ambiguityTravel {
+      // Ambiguous: give the gesture a few more samples to declare itself.
+      mode = .undecided
+    } else if spread > moved {
+      mode = .pinch
+    } else {
+      // Ties stay the Mac's scroll, as before.
+      mode = .scroll
+    }
+    return mode
+  }
+}
+
+/// The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
+///
+/// It never gates the native transform: the view applies that on every sample
+/// and asks this type only when the JS event may go out. At most one trailing
+/// delivery is pending, and it delivers the state at the time it runs, so the
+/// newest move is never dropped. The caller owns the handler and cancels the
+/// pending delivery through `cancel`.
+final class MirrorEmitCadence {
+  enum Decision: Equatable {
+    /// Send the viewport now.
+    case emitNow
+    /// Send the viewport after `delayMs`; this is the one pending delivery.
+    case emitLater(delayMs: Int64)
+    /// A trailing delivery is already pending; it will carry the latest state.
+    case keepPending
+  }
+
+  /// §4.4: intermediate pinch moves go out at most 30 times a second.
+  static let intervalMs: Int64 = 34
+
+  private let intervalMs: Int64
+  // Half the minimum value: `now - lastEmit` must not overflow on the first call.
+  private var lastEmit = Int64.min / 2
+  private var pendingAt: Int64?
+
+  init(intervalMs: Int64 = MirrorEmitCadence.intervalMs) {
+    self.intervalMs = intervalMs
+  }
+
+  func offer(now: Int64) -> Decision {
+    if now - lastEmit >= intervalMs {
+      lastEmit = now
+      pendingAt = nil
+      return .emitNow
+    }
+    if pendingAt != nil { return .keepPending }
+    let at = lastEmit + intervalMs
+    pendingAt = at
+    return .emitLater(delayMs: at - now)
+  }
+
+  /// The trailing delivery ran at `now`.
+  func delivered(now: Int64) {
+    lastEmit = now
+    pendingAt = nil
+  }
+
+  func cancel() {
+    pendingAt = nil
+  }
+}
