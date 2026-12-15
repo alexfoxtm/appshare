@@ -27,7 +27,12 @@ import {
   type MobileFontId,
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
-import { normalizeMirrorFrameRate, type MirrorFrameRate } from "../../../lib/mirrorFrameRate";
+import {
+  normalizeMirrorFrameRate,
+  normalizeMirrorMaxStreamLongEdge,
+  type MirrorFrameRate,
+  type MirrorMaxStreamLongEdge,
+} from "../../../lib/mirrorFrameRate";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import {
   mobilePreferencesAtom,
@@ -74,6 +79,8 @@ interface AppearancePreferencesContextValue {
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
   readonly mirrorFrameRate: MirrorFrameRate;
   readonly setMirrorFrameRate: (value: MirrorFrameRate) => void;
+  readonly mirrorMaxStreamLongEdge: MirrorMaxStreamLongEdge;
+  readonly setMirrorMaxStreamLongEdge: (value: MirrorMaxStreamLongEdge) => void;
   readonly themeAppearance: MobileThemeAppearance;
   readonly systemColorsAvailable: boolean;
   readonly systemColorsActive: boolean;
@@ -328,6 +335,11 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);
   const setMirrorFrameRate = (value: MirrorFrameRate) =>
     updatePreferences({ mirrorFrameRate: value });
+  const mirrorMaxStreamLongEdge = normalizeMirrorMaxStreamLongEdge(
+    storedPreferences?.mirrorMaxStreamLongEdge,
+  );
+  const setMirrorMaxStreamLongEdge = (value: MirrorMaxStreamLongEdge) =>
+    updatePreferences({ mirrorMaxStreamLongEdge: value });
 
   const setBaseFontSize = (value: number) => {
     applyThemeRuntime({ ...currentRuntimeState(), baseFontSize: value });
@@ -372,6 +384,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setAndroidNavigationStyle,
       mirrorFrameRate,
       setMirrorFrameRate,
+      mirrorMaxStreamLongEdge,
+      setMirrorMaxStreamLongEdge,
       themeAppearance,
       systemColorsAvailable: isSystemColorsAvailable,
       systemColorsActive,
@@ -408,6 +422,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setAndroidNavigationStyle,
       mirrorFrameRate,
       setMirrorFrameRate,
+      mirrorMaxStreamLongEdge,
+      setMirrorMaxStreamLongEdge,
       themeAppearance,
       systemColorsActive,
       themeVariables,

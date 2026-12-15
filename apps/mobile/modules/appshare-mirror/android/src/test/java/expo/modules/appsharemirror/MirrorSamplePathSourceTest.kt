@@ -160,14 +160,14 @@ class MirrorSamplePathSourceTest {
     // The frame-rate-preference lane moved the view from `fps = 60` to
     // `fps = frameRate`: the Mac's stream rate is the preference, so every
     // send must pass it and no literal or refresh category may appear.
-    assertTrue(view.contains("session.paneDidChange(next, fps = frameRate, localCursor = true)"))
+    assertTrue(view.contains("session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)"))
     val sentRates = Regex("""fps\s*=\s*([A-Za-z0-9_.]+)""")
       .findAll(view)
       .map { it.groupValues[1] }
       .toList()
     assertTrue("the view must send a frame rate", sentRates.isNotEmpty())
     assertTrue("only frameRate may be sent, got $sentRates", sentRates.all { it == "frameRate" })
-    // The stream rate never reads the panel refresh: that would tie them.
+    // The stream preference never sets a local compositor hint.
     assertFalse(view.contains("REQUESTED_FRAME_RATE"))
     assertFalse(view.contains("setRequestedFrameRate"))
     // Nothing asks the decoder's Surface for a rate: that would change the stream.

@@ -428,7 +428,7 @@ enum MirrorStreamSource: Equatable {
 /// A kind 9 `Viewport` as this module sends it (§6). `scale`,
 /// `fitSharedWindow` and `virtualDesktopCustom` are left out of the JSON:
 /// nothing in this contract resizes a Mac window. The pane goes out when it
-/// changes size, when the wanted frame rate changes, and when the local
+/// changes size, when a stream cap changes, and when the local
 /// pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or
 /// a pan, and never a kind 15 alongside it.
 struct MirrorViewportMessage: Encodable, Equatable {
@@ -436,15 +436,17 @@ struct MirrorViewportMessage: Encodable, Equatable {
   var height: Double
   var localCursor: Bool?
   var fps: Int?
+  var maxStreamLongEdge: Int?
+  var mirrorPictureScope: String?
 
   enum CodingKeys: String, CodingKey {
-    case width, height, localCursor, fps
+    case width, height, localCursor, fps, maxStreamLongEdge, mirrorPictureScope
   }
 }
 
 /// Composes the kind 9 the module sends. Nil while the pane has no size.
 func mirrorViewportMessage(
-  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int
+  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int, maxStreamLongEdge: Int = 0
 ) -> MirrorViewportMessage? {
   guard pane.width.isFinite, pane.height.isFinite, pane.width > 0, pane.height > 0 else {
     return nil
@@ -453,7 +455,8 @@ func mirrorViewportMessage(
     width: min(max(pane.width, 1), 16384),
     height: min(max(pane.height, 1), 16384),
     localCursor: localCursor,
-    fps: min(max(fps, 24), 120)
+    fps: min(max(fps, 24), 120),
+    maxStreamLongEdge: [1280, 1920, 2560, 3840].contains(maxStreamLongEdge) ? maxStreamLongEdge : nil
   )
 }
 

@@ -3425,9 +3425,11 @@ class MirrorSession internal constructor(
     }
   }
 
-  fun paneDidChange(pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean) {
+  fun paneDidChange(
+    pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean, maxStreamLongEdge: Int = 0,
+  ) {
     val owner = connectEpoch
-    val message = mirrorViewportMessage(pane, localCursor, fps) ?: return
+    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge) ?: return
     scope.launch {
       shareMutex.withLock {
         if (connectEpoch != owner || desiredViewport == message) return@withLock
@@ -3606,6 +3608,8 @@ class MirrorSession internal constructor(
       .put("height", message.height)
       .put("localCursor", message.localCursor)
       .put("fps", message.fps)
+      .put("maxStreamLongEdge", message.maxStreamLongEdge)
+      .put("mirrorPictureScope", picture.scope)
       .toString()
       .toByteArray()
     enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->

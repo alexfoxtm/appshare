@@ -425,6 +425,9 @@ public final class AppShareMirrorModule: Module {
       Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
         view.maxFrameRate = value ?? 0
       }
+      Prop("maxStreamLongEdge") { (view: AppShareMirrorView, value: Int?) in
+        view.maxStreamLongEdge = value ?? 0
+      }
       AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
         view.currentViewport()
       }

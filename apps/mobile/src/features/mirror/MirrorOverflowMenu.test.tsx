@@ -17,7 +17,7 @@ const backHandlers = vi.hoisted(() => [] as Array<() => boolean>);
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
+  Platform: { OS: "android", select: (options: { android?: unknown }) => options.android },
   View: ({
     children,
     accessibilityRole,
@@ -251,25 +251,28 @@ function setup() {
   };
 }
 
-it("draws every root row once, with Input and Frame rate set in place", async () => {
+it("draws every root row once, with Input, Scaling and Frame rate set in place", async () => {
   const ui = setup();
   try {
     await ui.render();
     expect(ui.labels()).toEqual([
       "Close",
       "Quality",
-      "Scaling",
+      "Reset zoom",
       "Keys",
       "Spaces",
       "Split at fold",
       "Gestures & help",
     ]);
-    expect(ui.row("Scaling")!.getAttribute("aria-valuetext")).toBe("Fit screen");
     expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
     expect(ui.row("Spaces")!.getAttribute("aria-valuetext")).toBe("2 / 4");
     expect(ui.row("Split at fold")!.getAttribute("aria-valuetext")).toBe("On");
     // Two-way and four-way choices sit in the menu itself, no submenu.
+    expect(ui.choice("Scaling")).toMatchObject({
+      labels: ["Fit screen", "Fill screen"],
+      picked: ["Fit screen"],
+    });
     expect(ui.choice("Input")).toMatchObject({
       labels: ["Direct Touch", "Trackpad"],
       picked: ["Trackpad"],
@@ -280,7 +283,7 @@ it("draws every root row once, with Input and Frame rate set in place", async ()
     });
     // Submenus disclose; direct toggles show their state instead.
     expect(ui.checkmarked()).toEqual(["Split at fold"]);
-    for (const label of ["Scaling", "Quality", "Spaces", "Gestures & help"]) {
+    for (const label of ["Quality", "Spaces", "Gestures & help"]) {
       expect(ui.row(label)!.querySelector('[data-icon="chevron.right"]')).not.toBeNull();
     }
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
@@ -289,26 +292,48 @@ it("draws every root row once, with Input and Frame rate set in place", async ()
   }
 });
 
-it("switches Input and Frame rate in one press and ignores a press on the current pick", async () => {
+it("switches inline choices in one press and ignores the current pick", async () => {
   const ui = setup();
   const onInput = vi.fn();
   const onRate = vi.fn();
+  const onClose = vi.fn();
+  const onResolution = vi.fn();
+  const scaling = fullProps().scaling;
   try {
     await ui.render({
+      onClose,
+      scaling,
       input: { mode: "touchpad", enabled: true, onChange: onInput },
       frameRate: { value: 60, disabled: false, onChange: onRate },
+      resolution: { value: 0, onChange: onResolution },
     });
     await act(async () => ui.choice("Input")!.segment("Direct Touch").click());
     expect(onInput).toHaveBeenCalledExactlyOnceWith("directTouch");
     await act(async () => ui.choice("Input")!.segment("Trackpad").click());
     expect(onInput).toHaveBeenCalledOnce();
     await act(async () => ui.choice("Frame rate")!.segment("120 fps").click());
+    expect(ui.choice("Resolution")).toMatchObject({
+      labels: ["Auto", "720p", "1080p", "1440p", "4K"],
+      picked: ["Auto"],
+    });
+    await act(async () => ui.choice("Resolution")!.segment("720p").click());
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
     expect(onRate).toHaveBeenCalledExactlyOnceWith(120);
-    // The Mac confirms: the shown pick follows the new value.
-    await ui.render({ frameRate: { value: 120, disabled: false, onChange: onRate } });
+    await ui.press("Fit screen");
+    expect(scaling.onSelect).not.toHaveBeenCalled();
+    await ui.press("Fill screen");
+    expect(scaling.onSelect).toHaveBeenCalledExactlyOnceWith("fill");
+    expect(onClose).not.toHaveBeenCalled();
+    await ui.render({
+      onClose,
+      scaling: { ...scaling, mode: "fill" },
+      frameRate: { value: 120, disabled: false, onChange: onRate },
+    });
     expect(ui.choice("Frame rate")!.picked).toEqual(["120 fps"]);
-    // Still on the root: nothing drilled in.
-    expect(ui.row("Scaling")).not.toBeNull();
+    expect(ui.choice("Scaling")!.picked).toEqual(["Fill screen"]);
+    await ui.press("Reset zoom");
+    expect(scaling.onReset).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await ui.dispose();
   }
@@ -341,13 +366,14 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
   const onClose = vi.fn();
   try {
     await ui.render({ onClose });
-    await ui.press("Scaling");
-    // The same panel now holds the child page behind its back header.
-    expect(ui.labels()).toEqual(["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"]);
-    expect(ui.row("Scaling")).toBeNull();
+    await ui.press("Spaces");
+    expect(ui.labels()).toEqual(["Back", "Close"]);
+    expect(ui.text()).toContain("Space rows");
+    expect(ui.choice("Scaling")).toBeNull();
     expect(ui.choice("Input")).toBeNull();
     await ui.press("Back");
-    expect(ui.row("Scaling")).not.toBeNull();
+    expect(ui.choice("Scaling")).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   } finally {
     await ui.dispose();
   }
@@ -381,21 +407,23 @@ it("disables a row that cannot act and ignores its press", async () => {
     await ui.render({
       scaling: {
         mode: "fit",
-        fitLabel: "Fit screen",
+        fitLabel: "Fit window",
         fillDisabled: true,
         enabled: true,
         onSelect,
       },
       keys: { open: false, available: false, onToggle: vi.fn() },
     });
-    await ui.press("Scaling");
-    const fill = ui.row("Fill screen")!;
+    const scaling = ui.choice("Scaling")!;
+    expect(scaling.picked).toEqual(["Fit window"]);
+    expect(scaling.segment("Fit window").disabled).toBe(false);
+    const fill = scaling.segment("Fill screen");
     expect(fill.disabled).toBe(true);
     expect(fill.getAttribute("aria-disabled")).toBe("true");
     expect(fill.getAttribute("aria-checked")).toBe("false");
     fill.click();
     expect(onSelect).not.toHaveBeenCalled();
-    await ui.press("Back");
+    expect(ui.row("Reset zoom")).toBeNull();
     expect(ui.row("Keys")!.disabled).toBe(true);
     expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
   } finally {
@@ -407,16 +435,6 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
   const ui = setup();
   try {
     await ui.render();
-    for (const [page, rows, shown] of [
-      ["Scaling", ["Back", "Close", "Fit screen", "Fill screen", "Reset zoom"], "Fill screen"],
-      ["Spaces", ["Back", "Close"], "Space rows"],
-    ] as const) {
-      await ui.press(page);
-      expect(ui.labels()).toEqual([...rows]);
-      expect(new Set(ui.labels()).size).toBe(ui.labels().length);
-      expect(ui.text()).toContain(shown);
-      await ui.press("Back");
-    }
     // Quality holds resolution only; frame rate lives on the root.
     await ui.press("Quality");
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
@@ -434,7 +452,8 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       split: null,
       help: null,
     });
-    expect(ui.labels()).toEqual(["Close", "Scaling"]);
+    expect(ui.labels()).toEqual(["Close", "Reset zoom"]);
+    expect(ui.choice("Scaling")).not.toBeNull();
     expect(ui.choice("Input")).toBeNull();
     expect(ui.choice("Frame rate")).toBeNull();
     await ui.render({ spaces: { value: "2 / 4", row: null } });

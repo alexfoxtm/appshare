@@ -40,7 +40,7 @@ enum class MirrorWireKind(val value: Int) {
  * A kind 9 `Viewport` as this module sends it (§6). `scale`,
  * `fitSharedWindow` and `virtualDesktopCustom` are never carried: nothing in
  * this contract resizes a Mac window. The pane goes out when it changes
- * size, when the wanted frame rate changes, and when the local pointer flag
+ * size, when the stream caps change, and when the local pointer flag
  * changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or a pan, and
  * never a kind 15 alongside it.
  */
@@ -49,6 +49,7 @@ data class MirrorViewportMessage(
   val height: Double,
   val localCursor: Boolean?,
   val fps: Int?,
+  val maxStreamLongEdge: Int?,
 )
 
 /** Composes the kind 9 the module sends. Null while the pane has no size. */
@@ -56,6 +57,7 @@ fun mirrorViewportMessage(
   pane: MirrorGeometry.Size,
   localCursor: Boolean,
   fps: Int,
+  maxStreamLongEdge: Int = 0,
 ): MirrorViewportMessage? {
   if (!pane.width.isFinite() || !pane.height.isFinite() || pane.width <= 0 || pane.height <= 0) {
     return null
@@ -65,6 +67,10 @@ fun mirrorViewportMessage(
     height = pane.height.coerceIn(1.0, 16384.0),
     localCursor = localCursor,
     fps = fps.coerceIn(24, 120),
+    maxStreamLongEdge = when (maxStreamLongEdge) {
+      1280, 1920, 2560, 3840 -> maxStreamLongEdge
+      else -> null
+    },
   )
 }
 

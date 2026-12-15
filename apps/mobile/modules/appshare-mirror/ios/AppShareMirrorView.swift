@@ -32,6 +32,8 @@ final class AppShareMirrorView: ExpoView {
   var pinchEnabled = true
   /// The wanted frame-rate cap; zero follows the display.
   var maxFrameRate = 0
+  /// Encoded pixels on the longer side. Zero leaves the stream size to the host.
+  var maxStreamLongEdge = 0
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
@@ -559,7 +561,8 @@ final class AppShareMirrorView: ExpoView {
     }
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
-      session.paneDidChange(next, fps: preferredFPS, localCursor: true)
+      session.paneDidChange(
+        next, fps: preferredFPS, localCursor: true, maxStreamLongEdge: maxStreamLongEdge)
     }
   }
 

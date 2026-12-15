@@ -23,3 +23,16 @@ export function mirrorFrameRateCap(value: MirrorFrameRate | undefined): number {
   const rate = normalizeMirrorFrameRate(value);
   return rate === "auto" ? 0 : rate;
 }
+
+/** Maximum stream long edge in pixels. Zero leaves the resolution on Auto. */
+export const MIRROR_MAX_STREAM_LONG_EDGE_CHOICES = [0, 1280, 1920, 2560, 3840] as const;
+
+export type MirrorMaxStreamLongEdge = (typeof MIRROR_MAX_STREAM_LONG_EDGE_CHOICES)[number];
+
+export function isMirrorMaxStreamLongEdge(value: unknown): value is MirrorMaxStreamLongEdge {
+  return (MIRROR_MAX_STREAM_LONG_EDGE_CHOICES as readonly unknown[]).includes(value);
+}
+
+export function normalizeMirrorMaxStreamLongEdge(value: unknown): MirrorMaxStreamLongEdge {
+  return isMirrorMaxStreamLongEdge(value) ? value : 0;
+}

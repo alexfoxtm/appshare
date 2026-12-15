@@ -1239,7 +1239,7 @@ it("keeps Display and Input on the rail without repeating them in More", async (
   await ui.press("More options");
   expect(ui.button("Display")).toBeNull();
   expect(ui.menu()!.textContent).not.toContain("Direct Touch");
-  expect(ui.button("Scaling")).not.toBeNull();
+  expect(ui.button("Fill screen")).not.toBeNull();
 });
 
 const screens = {
@@ -2460,8 +2460,9 @@ it("rechecks an open More after rotation: one IME request, then the page survive
       insets: { top: 0, bottom: 21, left: 0, right: 0 },
     });
     await startSharedControl(ui);
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
     await ui.press("More options");
-    await ui.press("Scaling");
+    await ui.press("Quality");
     const asked = native.setRouteKeyboard.mock.calls.length;
     // Rotate with More open: the IME and its key strip leave only a sliver.
     environment.window = { width: 667, height: 375 };
@@ -2512,7 +2513,7 @@ it("recovers an open More on the 840x360 Galaxy pane instead of drawing a header
     keyboard.height = 0;
     await ui.rerender();
     expect(ui.menu()).not.toBeNull();
-    expect(ui.button("Scaling")).not.toBeNull();
+    expect(ui.button("Fill screen")).not.toBeNull();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -2778,7 +2779,6 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615, isCover: false };
   await showPicture(ui, wide);
   await ui.press("More options");
-  await ui.press("Scaling");
   // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("false");
@@ -2795,18 +2795,17 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   );
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("false");
-  // The switch is the way to change it. A pick is the menu's whole errand:
-  // it applies and the menu closes.
+  // Tapping the selected base must preserve a manual zoom.
+  await ui.press("Fit screen");
+  expect(native.fit).not.toHaveBeenCalled();
   native.fill.mockResolvedValue({ ...wide, zoom: 1.169, isCover: true });
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledOnce();
-  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
-  // Reopened, the same menu paints the one selected mode.
-  await ui.press("More options");
-  await ui.press("Scaling");
+  expect(ui.menu()).not.toBeNull();
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+  const scaling = ui.menu()!.querySelector('[role="radiogroup"][aria-label="Scaling"]');
+  expect(scaling?.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(1);
 });
 
 it("holds the picture above the key strip through a keyboard shrink", async () => {
@@ -2843,7 +2842,6 @@ it("holds the switch through a pinch, from either base", async () => {
   const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fit);
   await ui.press("More options");
-  await ui.press("Scaling");
   const selected = (label: string) => ui.button(label)?.getAttribute("aria-checked");
   expect(selected("Fit screen")).toBe("true");
   // From Fit the pinch passes the cover, then an idle cover reading arrives.
@@ -2887,13 +2885,12 @@ it("holds the switch through a pinch, from either base", async () => {
   expect(selected("Fill screen")).toBe("true");
 });
 
-it("paints the one selected mode in the Scaling menu", async () => {
+it("paints the selected scaling mode in More", async () => {
   await using ui = await openPopover({ openDisplay: false });
   // The merged viewport fixture is cover-based; this case needs the letterboxed base.
   const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615, isCover: false };
   await showPicture(ui, wide);
   await ui.press("More options");
-  await ui.press("Scaling");
   // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("false");
@@ -2931,57 +2928,41 @@ it("names Fit window in Scaling on a window share", async () => {
   await act(async () => ui.share(approved));
   await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true, isCover: false }));
   await ui.press("More options");
-  await ui.press("Scaling");
   expect(ui.button("Fit window")).not.toBeNull();
   expect(ui.button("Fit screen")).toBeNull();
 });
 
-it("runs Fit and Fill from the Scaling menu on the mounted picture", async () => {
-  await using ui = await openPopover({ openDisplay: false });
+it("switches Fit and Fill in More on the mounted picture without dismissing it", async () => {
+  await using ui = await openPopover({ openDisplay: false, isPad: false });
   // Android's view commands take no options object; iOS keeps { animated }.
-  const commandArgs = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? [] : [{ animated: true }];
-  const fitted = {
-    ...viewport,
-    zoom: 1,
-    isFit: true,
-    isCover: false,
-    fitAvailable: false,
-  };
+  const commandArgs = isAndroid ? [] : [{ animated: true }];
+  const fitted = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fitted);
   native.fit.mockResolvedValue(fitted);
+  native.fill.mockResolvedValue(viewport);
   await ui.press("More options");
-  await ui.press("Scaling");
-  // Already whole: Fit is selected and repeats no native command; the pick
-  // still closes the menu.
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
+  expect(ui.button("Reset zoom")).toBeNull();
   await ui.press("Fit screen");
   expect(native.fit).not.toHaveBeenCalled();
-  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
-  // Fill from the reopened menu: one native command, then it closes again.
-  native.fill.mockResolvedValue({ ...viewport, zoom: 2, isFit: false, isCover: true });
-  await ui.press("More options");
-  await ui.press("Scaling");
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
-  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
-  // The switch reads the new base when the menu is opened again.
-  await ui.press("More options");
-  await ui.press("Scaling");
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-  native.fit.mockResolvedValue(fitted);
+  expect(ui.button("Reset zoom")).not.toBeNull();
+  await ui.press("Fill screen");
+  expect(native.fill).toHaveBeenCalledTimes(1);
   await ui.press("Fit screen");
   expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
-  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+  expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
+  expect(ui.button("Reset zoom")).toBeNull();
 });
 
 it("closes an open menu when the connection retires the picture", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await showPicture(ui, viewport);
   await ui.press("More options");
-  await ui.press("Scaling");
   expect(ui.menu()).not.toBeNull();
-  // The link drops while the Scaling submenu is open: the picture is gone,
-  // so the menu goes with it instead of sitting over the error panel.
+  expect(ui.button("Fill screen")).not.toBeNull();
   await ui.closeConnection("networkLost");
   expect(ui.menu()).toBeNull();
   expect(ui.container.textContent).not.toContain("Fill screen");
@@ -3171,15 +3152,16 @@ it("shows the overflow Help row only when ? is folded", async () => {
 
 it("pops the overflow with Android Back before closing it", async () => {
   await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
   await ui.press("More options");
-  await ui.press("Scaling");
-  expect(ui.button("Fill screen")).not.toBeNull();
+  await ui.press("Quality");
+  expect(ui.button("Back")).not.toBeNull();
   // Back pops the submenu to the root...
   await act(async () => {
     captured.back.at(-1)!();
   });
-  expect(ui.button("Fill screen")).toBeNull();
-  expect(ui.button("Scaling")).not.toBeNull();
+  expect(ui.button("Back")).toBeNull();
+  expect(ui.button("Quality")).not.toBeNull();
   // ...then closes the anchored surface.
   await act(async () => {
     captured.back.at(-1)!();
@@ -3212,16 +3194,16 @@ it("closes the overflow and stops consuming Back once the route goes inactive", 
 
 it("closes the overflow on an outside tap one level at a time, swallowing it", async () => {
   await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
   await ui.press("More options");
-  // A row tap still acts: it drills into Scaling.
-  await ui.press("Scaling");
-  expect(ui.button("Fill screen")).not.toBeNull();
+  await ui.press("Quality");
+  expect(ui.button("Back")).not.toBeNull();
   const scrim = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!;
   expect(scrim()).not.toBeNull();
   // First outside tap pops the submenu, not the whole menu.
   await act(async () => scrim().click());
-  expect(ui.button("Fill screen")).toBeNull();
-  expect(ui.button("Scaling")).not.toBeNull();
+  expect(ui.button("Back")).toBeNull();
+  expect(ui.button("Quality")).not.toBeNull();
   // Second outside tap closes the menu.
   await act(async () => scrim().click());
   expect(ui.container.querySelector('[role="menu"]')).toBeNull();
@@ -3659,7 +3641,7 @@ it("draws a bounded overflow menu in a short pane", async () => {
     expect(rect.width).toBe(280);
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
-    expect(ui.button("Scaling")).not.toBeNull();
+    expect(ui.button("Fill screen")).not.toBeNull();
     expect(ui.button("Keys")).not.toBeNull();
   } finally {
     keyboard.visible = false;

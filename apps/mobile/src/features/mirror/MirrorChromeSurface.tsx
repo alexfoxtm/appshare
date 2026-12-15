@@ -748,6 +748,7 @@ export function MirrorMenuRow(props: {
 export type MirrorMenuChoice<T extends string | number> = {
   readonly value: T;
   readonly label: string;
+  readonly disabled?: boolean;
 };
 
 /**
@@ -764,6 +765,7 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly note?: string | null;
   readonly onSelect: (value: T) => void;
 }) {
+  const wraps = props.choices.length > 4;
   return (
     <View
       accessibilityRole="radiogroup"
@@ -784,22 +786,31 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
             {props.title}
           </AppText>
         </View>
-        <View className="flex-row gap-1 rounded-full bg-white/[0.06] p-1">
+        <View
+          className={
+            wraps
+              ? "flex-row flex-wrap gap-1 rounded-3xl bg-white/[0.06] p-1"
+              : "flex-row gap-1 rounded-full bg-white/[0.06] p-1"
+          }
+        >
           {props.choices.map((choice) => {
             const on = choice.value === props.selected;
+            const disabled = props.disabled === true || choice.disabled === true;
             return (
               <Pressable
                 key={String(choice.value)}
                 accessibilityRole="radio"
                 accessibilityLabel={choice.label}
-                accessibilityState={{ disabled: props.disabled === true, checked: on }}
-                disabled={props.disabled}
+                accessibilityState={{ disabled, checked: on }}
+                disabled={disabled}
                 onPress={() => {
-                  if (!on) props.onSelect(choice.value);
+                  if (!disabled && !on) props.onSelect(choice.value);
                 }}
                 className={[
-                  "min-h-[44px] flex-1 items-center justify-center rounded-full px-2 android:min-h-[48px]",
-                  on ? CHOICE_SELECTED_FILL : props.disabled ? "" : "active:bg-white/10",
+                  "min-h-[44px] items-center justify-center rounded-full px-2 android:min-h-[48px]",
+                  wraps ? "min-w-[64px] basis-[30%] grow" : "flex-1",
+                  on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
+                  choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
                 ].join(" ")}
               >
                 <AppText

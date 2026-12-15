@@ -1,9 +1,3 @@
-/**
- * The anchored `⋯` menu (Neon spec §5.2): Input and Frame rate switch in place
- * on the root, toggles carry a checkmark, and Scaling, Quality and Spaces
- * drill down in place; Android's hardware Back pops one level before closing.
- */
-
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
@@ -17,10 +11,14 @@ import { AppText } from "../../components/ui/AppText";
 import { MirrorMenuChoiceRow, MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
+import {
+  MIRROR_MAX_STREAM_LONG_EDGE_CHOICES,
+  type MirrorMaxStreamLongEdge,
+} from "../../lib/mirrorFrameRate";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { qualitySummary } from "./mirrorQuality.ts";
 
-export type MirrorMenuPage = "root" | "scaling" | "quality" | "spaces";
+export type MirrorMenuPage = "root" | "quality" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -55,6 +53,12 @@ export function MirrorOverflowMenu(props: {
     readonly changeField?: (field: QualityField, value: number | null) => void;
     readonly remembered?: MirrorQualityMemory;
   } | null;
+  readonly resolution?:
+    | {
+        readonly value: MirrorMaxStreamLongEdge;
+        readonly onChange: (value: MirrorMaxStreamLongEdge) => void;
+      }
+    | undefined;
   readonly frameRate?: {
     readonly value: "auto" | 30 | 60 | 120;
     readonly disabled: boolean;
@@ -74,7 +78,6 @@ export function MirrorOverflowMenu(props: {
   const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
-    scaling: gt`Scaling`,
     quality: gt`Quality`,
     spaces: gt`Spaces`,
   };
@@ -92,12 +95,6 @@ export function MirrorOverflowMenu(props: {
     ? qualitySummary(props.quality.settings)?.current
     : undefined;
   const spacesRow = props.spaces?.row ?? null;
-  // A Scaling pick is the menu's whole errand: apply it and close, so a
-  // submenu never outlives the picture or the error it was opened over.
-  const pickScaling = (mode: "fit" | "fill") => {
-    props.scaling.onSelect(mode);
-    props.onClose();
-  };
 
   return (
     <MirrorMenuPanel
@@ -141,6 +138,18 @@ export function MirrorOverflowMenu(props: {
               onSelect={(value) => props.frameRate?.onChange(value)}
             />
           ) : null}
+          {props.resolution ? (
+            <MirrorMenuChoiceRow
+              icon="desktopcomputer"
+              title={gt`Resolution`}
+              choices={MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
+                value,
+                label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
+              }))}
+              selected={props.resolution.value}
+              onSelect={props.resolution.onChange}
+            />
+          ) : null}
           {props.input ? (
             <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
@@ -154,14 +163,27 @@ export function MirrorOverflowMenu(props: {
               onSelect={(mode) => props.input?.onChange(mode)}
             />
           ) : null}
-          <MirrorMenuRow
+          <MirrorMenuChoiceRow
             icon="arrow.up.left.and.arrow.down.right"
             title={gt`Scaling`}
-            value={props.scaling.mode === "fill" ? gt`Fill` : props.scaling.fitLabel}
-            submenu
-            chevron
-            onPress={() => setPage("scaling")}
+            choices={[
+              { value: "fit", label: props.scaling.fitLabel },
+              { value: "fill", label: gt`Fill screen`, disabled: props.scaling.fillDisabled },
+            ]}
+            selected={props.scaling.mode}
+            disabled={!props.scaling.enabled}
+            onSelect={props.scaling.onSelect}
           />
+          {props.scaling.onReset ? (
+            <MirrorMenuRow
+              icon="minus"
+              title={gt`Reset zoom`}
+              onPress={() => {
+                props.scaling.onReset?.();
+                props.onClose();
+              }}
+            />
+          ) : null}
           {props.keys ? (
             <MirrorMenuRow
               icon="keyboard"
@@ -209,38 +231,9 @@ export function MirrorOverflowMenu(props: {
         </>
       ) : null}
 
-      {page === "scaling" ? (
-        <>
-          <MirrorMenuRow
-            icon="arrow.down.right.and.arrow.up.left"
-            title={props.scaling.fitLabel}
-            checked={props.scaling.mode === "fit"}
-            disabled={!props.scaling.enabled}
-            onPress={() => pickScaling("fit")}
-          />
-          <MirrorMenuRow
-            icon="arrow.up.left.and.arrow.down.right"
-            title={gt`Fill screen`}
-            checked={props.scaling.mode === "fill"}
-            disabled={!props.scaling.enabled || props.scaling.fillDisabled}
-            onPress={() => pickScaling("fill")}
-          />
-          {props.scaling.onReset ? (
-            <MirrorMenuRow
-              icon="minus"
-              title={gt`Reset zoom`}
-              onPress={() => {
-                props.scaling.onReset?.();
-                props.onClose();
-              }}
-            />
-          ) : null}
-        </>
-      ) : null}
-
       {page === "quality" ? (
         <View className="gap-3 px-1 py-2">
-          {qualitySection && !props.quality?.fields ? (
+          {qualitySection && !props.resolution && !props.quality?.fields ? (
             <AppText className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]">{gt`Resolution`}</AppText>
           ) : null}
           {qualitySection ? (
@@ -250,7 +243,7 @@ export function MirrorOverflowMenu(props: {
               disabled={props.quality?.disabled ?? false}
               note={props.quality?.note ?? null}
               onChange={(bitrate) => props.quality?.onChange(bitrate)}
-              fields={props.quality?.fields}
+              fields={!props.resolution && props.quality?.fields}
               onChangeField={
                 props.quality?.changeField
                   ? (field, value) => void props.quality?.changeField?.(field, value)

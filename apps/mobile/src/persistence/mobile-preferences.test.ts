@@ -16,7 +16,7 @@ import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-s
 
 vi.mock("expo-secure-store", () => ({}));
 
-it.effect("keeps a valid Mirror frame rate and drops one the app no longer offers", () => {
+it.effect("keeps Mirror stream caps independently and drops unsupported choices", () => {
   let stored: Option.Option<{ payload: string; updatedAt: number }> = Option.some({
     payload: '{"mirrorFrameRate":60}',
     updatedAt: 1,
@@ -44,7 +44,13 @@ it.effect("keeps a valid Mirror frame rate and drops one the app no longer offer
     expect(JSON.parse(Option.getOrThrow(stored).payload)).toMatchObject({ mirrorFrameRate: 30 });
     expect(yield* store.load).toEqual({ mirrorFrameRate: 30 });
 
-    yield* store.savePatch({ mirrorFrameRate: "90" as never });
+    yield* store.savePatch({ mirrorMaxStreamLongEdge: 1920 });
+    expect(yield* store.load).toEqual({ mirrorFrameRate: 30, mirrorMaxStreamLongEdge: 1920 });
+
+    yield* store.savePatch({ mirrorFrameRate: "90" as never, mirrorMaxStreamLongEdge: 0 });
+    expect(yield* store.load).toEqual({ mirrorMaxStreamLongEdge: 0 });
+
+    yield* store.savePatch({ mirrorMaxStreamLongEdge: 1440 as never });
     expect(yield* store.load).toEqual({});
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
 });

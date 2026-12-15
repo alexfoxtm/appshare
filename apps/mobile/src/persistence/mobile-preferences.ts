@@ -38,7 +38,12 @@ import {
   sanitizeMirrorDisplayMap,
   type MirrorDisplayMap,
 } from "../lib/mirrorDisplayMemory";
-import { isMirrorFrameRate, type MirrorFrameRate } from "../lib/mirrorFrameRate";
+import {
+  isMirrorFrameRate,
+  isMirrorMaxStreamLongEdge,
+  type MirrorFrameRate,
+  type MirrorMaxStreamLongEdge,
+} from "../lib/mirrorFrameRate";
 import {
   forgetMirrorMacQuality as forgetMirrorMacQualityInMap,
   rememberMirrorQuality as rememberMirrorQualityInMap,
@@ -159,6 +164,7 @@ export interface Preferences {
   readonly androidNavigationStyle?: AndroidNavigationStyle;
   /** Mirror stream cap; unset means Auto, which follows the display. */
   readonly mirrorFrameRate?: MirrorFrameRate;
+  readonly mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
   readonly monoFontId?: MobileMonoFontId;
@@ -285,6 +291,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
     mirrorFrameRate?: MirrorFrameRate;
+    mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
     baseFontSize?: number;
     fontId?: MobileFontId;
     monoFontId?: MobileMonoFontId;
@@ -397,6 +404,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isMirrorFrameRate(parsed.mirrorFrameRate)) {
     preferences.mirrorFrameRate = parsed.mirrorFrameRate;
+  }
+  if (isMirrorMaxStreamLongEdge(parsed.mirrorMaxStreamLongEdge)) {
+    preferences.mirrorMaxStreamLongEdge = parsed.mirrorMaxStreamLongEdge;
   }
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
   if (parsed.fontId === "system" || parsed.fontId === "dm-sans") preferences.fontId = parsed.fontId;

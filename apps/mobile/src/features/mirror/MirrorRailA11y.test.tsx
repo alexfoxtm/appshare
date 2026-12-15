@@ -383,7 +383,11 @@ test("the anchored menu rows announce title plus current value", async () => {
       view.container
         .querySelector(`button[role="menuitem"][aria-label="${label}"]`)
         ?.getAttribute("aria-valuetext");
-    expect(value("Scaling")).toBe("Fit screen");
+    expect(
+      view.container
+        .querySelector('[role="radiogroup"][aria-label="Scaling"] [aria-checked="true"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("Fit screen");
     expect(value("Keys")).toBe("Off");
     expect(value("Split at fold")).toBe("On");
     // The Input choice pledges its pick inside the group, not on a row.
@@ -408,7 +412,7 @@ test("decorative rail and menu icons stay out of the accessibility tree", async 
       {topBar()}
       <MirrorOverflowMenu
         rect={{ x: 98, y: 120, width: 280, height: 440 }}
-        page="scaling"
+        page="root"
         onPage={noop}
         onClose={noop}
         onEscape={noop}
@@ -431,7 +435,7 @@ test("decorative rail and menu icons stay out of the accessibility tree", async 
   );
   try {
     const icons = [...view.container.querySelectorAll("[data-symbol]")];
-    // The rail plus a submenu page draws a dozen glyphs; each must hide
+    // The rail and menu draw several glyphs; each must hide
     // behind its owning label instead of becoming a TalkBack stop.
     expect(icons.length).toBeGreaterThan(5);
     for (const icon of icons) {

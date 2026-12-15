@@ -400,7 +400,7 @@ test("the overflow menu keeps its rows, order and current values per platform", 
     const view = await render(row.node);
     try {
       expect(menuOrder(view.container), `${row.variant} order`).toEqual(expected);
-      expect(rowValue(view.container, "Scaling"), `${row.variant} scaling`).toBe("Fit screen");
+      expect(picked(view.container, "Scaling"), `${row.variant} scaling`).toEqual(["Fit screen"]);
       expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe(
         "Balanced · 15 Mbps",
       );

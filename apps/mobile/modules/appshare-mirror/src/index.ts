@@ -475,6 +475,8 @@ export type AppShareMirrorViewProps = ViewProps & {
    * share ignores it.
    */
   maxFrameRate?: number;
+  /** Pixel limit for the encoded picture’s longer edge. Zero leaves the source size unchanged. */
+  maxStreamLongEdge?: number;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;

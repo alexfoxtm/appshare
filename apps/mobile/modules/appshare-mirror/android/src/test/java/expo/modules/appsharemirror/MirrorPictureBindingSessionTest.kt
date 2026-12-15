@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,7 +33,7 @@ class MirrorPictureBindingSessionTest {
       val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
       val link = rig.connect()
       val old = rig.mount("A")
-      rig.session.paneDidChange(size, fps = 60, localCursor = true)
+      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1920)
       link.list(offer(1, granted = false))
       val starting = async { rig.session.shareScreen(null) }
       runCurrent()
@@ -71,6 +72,24 @@ class MirrorPictureBindingSessionTest {
       rig.binding.pictureSink.accept(packet)
       assertEquals("a pending header stays valid after the same grant settles", 2, rig.sink.submissions)
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT), link.writes)
+      val initial = link.viewports.single()
+      assertEquals(ingress.grant.scope, initial.getString("mirrorPictureScope"))
+      assertEquals(1920, initial.getInt("maxStreamLongEdge"))
+      assertEquals(60, initial.getInt("fps"))
+      assertEquals(size.width, initial.getDouble("width"), 0.0)
+      assertEquals(size.height, initial.getDouble("height"), 0.0)
+
+      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1280)
+      runCurrent()
+      assertEquals(1280, link.viewports.last().getInt("maxStreamLongEdge"))
+      rig.session.paneDidChange(size, fps = 30, localCursor = true, maxStreamLongEdge = 1280)
+      runCurrent()
+      assertEquals(30, link.viewports.last().getInt("fps"))
+      rig.session.paneDidChange(size, fps = 30, localCursor = true)
+      runCurrent()
+      assertEquals(4, link.viewports.size)
+      assertFalse(link.viewports.last().has("maxStreamLongEdge"))
+      assertEquals(1, link.writes.count { it == MirrorWireKind.VIEWER_MODE_REQUEST })
       rig.sink.render(resized)
       runCurrent()
       assertTrue(replacement.notices.isEmpty())
@@ -649,6 +668,7 @@ class MirrorPictureBindingSessionTest {
     var hold: CompletableDeferred<Unit>? = null
     val attempts = mutableListOf<MirrorWireKind>()
     val writes = mutableListOf<MirrorWireKind>()
+    val viewports = mutableListOf<JSONObject>()
     /** What actually left the socket, with the writer's clock at that moment. */
     val sent = mutableListOf<Pair<MirrorWireKind, Long>>()
 
@@ -656,6 +676,7 @@ class MirrorPictureBindingSessionTest {
       attempts += kind
       hold?.await()
       if (authorize()) {
+        if (kind == MirrorWireKind.VIEWPORT) viewports += JSONObject(String(requireNotNull(payload)))
         writes += kind
         sent += kind to clock()
       }

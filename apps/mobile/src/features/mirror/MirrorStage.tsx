@@ -238,7 +238,12 @@ export function MirrorStage(props: {
   readonly inputDeck?: MirrorRect | null;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
-  const { mirrorFrameRate, setMirrorFrameRate } = useAppearancePreferences();
+  const {
+    mirrorFrameRate,
+    setMirrorFrameRate,
+    mirrorMaxStreamLongEdge,
+    setMirrorMaxStreamLongEdge,
+  } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
@@ -1718,6 +1723,11 @@ export function MirrorStage(props: {
                 },
                 remembered: props.rememberedQuality,
               }}
+              resolution={
+                session.share?.phase === "sharing" && session.share.target === "screen"
+                  ? { value: mirrorMaxStreamLongEdge ?? 0, onChange: setMirrorMaxStreamLongEdge }
+                  : undefined
+              }
               frameRate={{
                 value: mirrorFrameRate,
                 disabled: session.share?.phase === "sharing" && session.share.target === "window",
@@ -1969,6 +1979,7 @@ export function MirrorStage(props: {
             pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
             maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
+            maxStreamLongEdge={mirrorMaxStreamLongEdge ?? 0}
             accessible={!waitingForWindow && !dropdownOpen}
             accessibilityElementsHidden={waitingForWindow || dropdownOpen}
             importantForAccessibility={

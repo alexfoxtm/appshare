@@ -1640,8 +1640,11 @@ final class MirrorSession {
     return true
   }
 
-  func paneDidChange(_ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool) {
-    guard let message = mirrorViewportMessage(pane: pane, localCursor: localCursor, fps: fps),
+  func paneDidChange(
+    _ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool, maxStreamLongEdge: Int = 0
+  ) {
+    guard let message = mirrorViewportMessage(
+      pane: pane, localCursor: localCursor, fps: fps, maxStreamLongEdge: maxStreamLongEdge),
       desiredViewport != message
     else { return }
     desiredViewport = message
@@ -1651,9 +1654,11 @@ final class MirrorSession {
   private func enqueueViewport(replay: Bool = false) {
     if replay { committedViewport = nil }
     guard pendingShare == nil, let picture = runningPicture, picture.windowId == nil,
-      let message = desiredViewport, committedViewport != message,
-      let payload = try? JSONEncoder().encode(message)
+      let message = desiredViewport, committedViewport != message
     else { return }
+    var scopedMessage = message
+    scopedMessage.mirrorPictureScope = picture.scope
+    guard let payload = try? JSONEncoder().encode(scopedMessage) else { return }
     enqueueWrite(.viewport, payload: payload, authorize: { session, committing in
       guard session.pendingShare == nil, session.pictureForAdmittedOwner(picture.owner) == picture,
         session.desiredViewport == message, session.committedViewport != message

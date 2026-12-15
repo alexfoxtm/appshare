@@ -162,7 +162,7 @@ function baseProps(extra: Partial<MenuProps> = {}): MenuProps {
     input: { mode: "touchpad", enabled: true, onChange: noop },
     scaling: {
       mode: "fit",
-      fitLabel: "Fit",
+      fitLabel: "Fit screen",
       fillDisabled: false,
       enabled: true,
       onSelect: noop,
@@ -240,18 +240,16 @@ function setup() {
   };
 }
 
-it("renders the Neon §4 tree with the current value as each row's trailing subtitle", async () => {
+it("shows current values in the root menu and identifies the submenus", async () => {
   const ui = setup();
   try {
     await ui.render();
     expect(ui.row("Quality")?.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
-    expect(ui.row("Scaling")?.getAttribute("aria-valuetext")).toBe("Fit");
     expect(ui.row("Keys")?.getAttribute("aria-valuetext")).toBe("Off");
     expect(ui.row("Spaces")?.getAttribute("aria-valuetext")).toBe("1 / 2");
     expect(ui.row("Split at fold")?.getAttribute("aria-valuetext")).toBe("On");
     expect(ui.rows().map((row) => row.getAttribute("aria-label"))).toEqual([
       "Quality",
-      "Scaling",
       "Keys",
       "Spaces",
       "Split at fold",
@@ -259,10 +257,12 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
     ]);
     // Only rows that swap the panel for a submenu hint at it. Help opens a separate surface.
     expect(ui.row("Quality")?.getAttribute("aria-description")).toBe("Opens submenu");
-    expect(ui.row("Scaling")?.getAttribute("aria-description")).toBe("Opens submenu");
     expect(ui.row("Spaces")?.getAttribute("aria-description")).toBe("Opens submenu");
     expect(ui.row("Gestures & help")?.getAttribute("aria-description")).toBeNull();
-    // Input and Frame rate are set in the menu itself, no submenu.
+    expect(ui.choice("Scaling")).toMatchObject({
+      labels: ["Fit screen", "Fill screen"],
+      picked: ["Fit screen"],
+    });
     expect(ui.row("Input")).toBeNull();
     expect(ui.choice("Input")).toMatchObject({
       labels: ["Direct Touch", "Trackpad"],
@@ -344,14 +344,14 @@ it("drills into the Quality submenu (Resolution only) and back", async () => {
     );
     expect(ui.text("Quality")?.getAttribute("data-class")).toContain("text-[#F5F5F5]");
     await ui.press("Back");
-    expect(ui.row("Scaling")).not.toBeNull();
+    expect(ui.choice("Scaling")).not.toBeNull();
     expect(ui.choice("Frame rate")).not.toBeNull();
   } finally {
     await ui.dispose();
   }
 });
 
-it("marks direct toggles and submenu picks with the native checkmark state", async () => {
+it("marks direct toggles with the native checkmark state", async () => {
   const ui = setup();
   try {
     const onToggle = vi.fn();
@@ -361,35 +361,28 @@ it("marks direct toggles and submenu picks with the native checkmark state", asy
     expect(ui.row("Split at fold")?.getAttribute("aria-checked")).toBe("true");
     await act(async () => ui.row("Keys")!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
-    // A nested submenu marks the active option.
-    await ui.press("Scaling");
-    expect(ui.row("Fit")?.getAttribute("aria-checked")).toBe("true");
-    expect(ui.row("Fill screen")?.getAttribute("aria-checked")).toBe("false");
-    expect(ui.row("Fit")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+    expect(ui.row("Keys")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
   } finally {
     await ui.dispose();
   }
 });
 
-it("closes after a Scaling pick", async () => {
+it("keeps Scaling on the root after a pick and ignores the selected segment", async () => {
   const ui = setup();
   const onSelect = vi.fn();
   const onClose = vi.fn();
   try {
-    await ui.render({
-      onClose,
-      scaling: {
-        mode: "fit",
-        fitLabel: "Fit screen",
-        fillDisabled: false,
-        enabled: true,
-        onSelect,
-      },
-    });
-    await ui.press("Scaling");
+    const scaling = { ...baseProps().scaling, onSelect };
+    await ui.render({ onClose, scaling });
     await ui.press("Fill screen");
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("fill");
-    expect(onClose).toHaveBeenCalledOnce();
+    await ui.render({ onClose, scaling: { ...scaling, mode: "fill" } });
+    expect(ui.choice("Scaling")!.picked).toEqual(["Fill screen"]);
+    await ui.press("Fill screen");
+    expect(onSelect).toHaveBeenCalledOnce();
+    await ui.press("Fit screen");
+    expect(onSelect).toHaveBeenLastCalledWith("fit");
+    expect(onClose).not.toHaveBeenCalled();
   } finally {
     await ui.dispose();
   }

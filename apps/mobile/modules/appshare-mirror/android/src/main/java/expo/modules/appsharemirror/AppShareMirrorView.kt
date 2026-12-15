@@ -1,11 +1,16 @@
 package expo.modules.appsharemirror
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
@@ -24,6 +29,7 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * The native view that draws the picture and takes touches (§4.4). Its
@@ -49,22 +55,32 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   var pinchEnabled: Boolean = true
 
-  /**
-   * The wanted frame-rate cap; zero follows the display. A new value re-sends
-   * the viewport so the Mac learns the rate without waiting for a resize.
-   */
-  var maxFrameRate: Int = 0
-    set(value) {
-      val next = value.coerceAtLeast(0)
-      if (field == next) return
-      field = next
-      if (pane.width > 0 && pane.height > 0) {
-        session.paneDidChange(pane, fps = frameRate, localCursor = true)
-      }
-    }
+  var maxFrameRate = 0
+  var maxStreamLongEdge = 0
 
-  /** The rate asked of the Mac: the cap, or the 60 this module always asked for. */
-  private val frameRate: Int get() = if (maxFrameRate > 0) maxFrameRate else 60
+  private val displayListener = object : DisplayManager.DisplayListener {
+    override fun onDisplayAdded(displayId: Int) = Unit
+    override fun onDisplayRemoved(displayId: Int) = Unit
+    override fun onDisplayChanged(displayId: Int) {
+      if (maxFrameRate <= 0 && displayId == display?.displayId) sendStreamPreferences()
+    }
+  }
+
+  private val powerListener = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      if (maxFrameRate <= 0) sendStreamPreferences()
+    }
+  }
+
+  internal fun sendStreamPreferences() {
+    if (!isAttachedToWindow || pane.width <= 0 || pane.height <= 0) return
+    val frameRate = if (maxFrameRate > 0) maxFrameRate else {
+      val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
+      if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) minOf(refresh, 60)
+      else refresh
+    }
+    session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)
+  }
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -325,7 +341,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    context.getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, mainHandler)
+    context.registerReceiver(powerListener, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
     refreshDensity()
+    sendStreamPreferences()
     val binding = session.pictureBinding
     if (binding != null && MirrorLiveActivation.enabled(context)) {
       val view = WeakReference(this)
@@ -354,6 +373,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     surfaceController?.stop()
     surfaceController = null
     removeOnLayoutChangeListener(densityLayout)
+    context.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
+    context.unregisterReceiver(powerListener)
     super.onDetachedFromWindow()
   }
 
@@ -891,8 +912,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     deliverForLayout(paneChanged = paneChanged)
     if (paneChanged) {
-      // A pane change sends the Mac its new size and nothing else (§6).
-      session.paneDidChange(next, fps = frameRate, localCursor = true)
+      sendStreamPreferences()
     } else if (redraw) {
       applyTransform()
     }
