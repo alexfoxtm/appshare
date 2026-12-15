@@ -75,8 +75,10 @@ internal class HomeTerminalSession(
   @Volatile private var requestWriteStarted = false
   @Volatile private var openWriteStarted = false
 
-  private var size = HomeTerminalProtocol.Size(columns.coerceIn(2, 360), rows.coerceIn(2, 120))
-  private var pendingResize: HomeTerminalProtocol.Size? = null
+  @Volatile private var size = HomeTerminalProtocol.Size(columns.coerceIn(2, 360), rows.coerceIn(2, 120))
+  // Latest-wins resize staging: one replaceable pending size plus at most one
+  // queued channel notification, never a queue of 32. See HomeTerminalResizeCoalescer.
+  private val resizes = HomeTerminalResizeCoalescer()
   private var pending: MirrorHomeOpen? = null
   private var unwatch: (() -> Unit)? = null
   private var pendingGeneration: String? = null
@@ -154,14 +156,17 @@ internal class HomeTerminalSession(
     size = next
     if (ended.get()) return
     if (!ready) {
-      pendingResize = next
+      resizes.stage(next)
       return
     }
     // One latest size only: a successful enqueue supersedes any older pending
     // one, so a later flush can never append A behind B and leave the host
-    // stale. A full queue keeps the newest size for the writer's next drain.
-    pendingResize = next
-    flushPendingResize()
+    // stale. A full queue keeps the newest size for the writer's next drain,
+    // and an already-queued resize suppresses further enqueues: bursts occupy
+    // at most one channel slot, leaving input and VT replies their headroom.
+    resizes.offer(next) { staged ->
+      outbound.trySend(Outbound.Resize(staged.columns, staged.rows)).isSuccess
+    }
   }
 
   fun close(phase: String = "ended") = finish(phase)
@@ -483,19 +488,25 @@ internal class HomeTerminalSession(
           }
         is Outbound.Reply ->
           writeFenced(owned, token, HomeTerminalProtocol.input(token, item.bytes))
-        is Outbound.Resize ->
+        is Outbound.Resize -> {
+          // Latest wins in a single frame: a newer staging folds into this
+          // write and frees the queue slot, so the burst after a slow write
+          // needs at most one more frame for the final grid.
+          val target = resizes.consume(HomeTerminalProtocol.Size(item.columns, item.rows))
           writeFenced(
             owned, token,
-            HomeTerminalProtocol.resize(token, HomeTerminalProtocol.Size(item.columns, item.rows)),
+            HomeTerminalProtocol.resize(token, target),
           )
+        }
       }
       flushPendingResize()
     }
   }
 
   private fun flushPendingResize() {
-    val next = pendingResize ?: return
-    if (outbound.trySend(Outbound.Resize(next.columns, next.rows)).isSuccess) pendingResize = null
+    resizes.flush { staged ->
+      outbound.trySend(Outbound.Resize(staged.columns, staged.rows)).isSuccess
+    }
   }
 
   /**
@@ -611,6 +622,7 @@ internal class HomeTerminalSession(
     requestWriteStarted = false
     openWriteStarted = false
     outbound.close()
+    resizes.clear()
     val owned = link
     link = null
     scope.launch {
