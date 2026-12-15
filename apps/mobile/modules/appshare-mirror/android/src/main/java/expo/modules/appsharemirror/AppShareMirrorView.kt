@@ -72,7 +72,19 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var picture: MirrorGeometry.Size? = null
   private var target = MirrorSession.ShareTarget.SCREEN
   private var zoom = MirrorGeometry.MIN_ZOOM
-  private var pan = MirrorGeometry.Point.ZERO
+  /**
+   * The pan as two primitives: the per-sample pinch path writes them in
+   * place, so a sample allocates no [MirrorGeometry.Point]. [pan] is the same
+   * state for the call sites that take one value; reading it builds one.
+   */
+  private var panX = 0.0
+  private var panY = 0.0
+  private var pan: MirrorGeometry.Point
+    get() = MirrorGeometry.Point(panX, panY)
+    set(value) {
+      panX = value.x
+      panY = value.y
+    }
   /**
    * The base scale is a mode, never a reading of the zoom: Fit draws at the
    * whole frame, Fill at the cover. A pinch freezes it for the stroke and
@@ -1139,8 +1151,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     frameStats.sample()
     val pinch = pinch ?: return
     if (!pinch.sample(spacing, midX, midY)) return
-    zoom = pinch.zoom
-    pan = MirrorGeometry.Point(pinch.panX, pinch.panY)
+    val nextZoom = pinch.zoom
+    val nextPanX = pinch.panX
+    val nextPanY = pinch.panY
+    // A sample held at the ceiling, the floor or a pan edge repeats the shown
+    // state: no Point, no frame, nothing to redraw.
+    if (nextZoom == zoom && nextPanX == panX && nextPanY == panY) return
+    zoom = nextZoom
+    panX = nextPanX
+    panY = nextPanY
     // The model is newest; the matrix follows once this display frame. The
     // JS event alone keeps its cadence.
     scheduleTransform()
@@ -1171,10 +1190,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val fit = MirrorGeometry.fitScale(pane, picture)
     val limitX = maxOf(0.0, (picture.width * fit * zoom - pane.width) / 2)
     val limitY = maxOf(0.0, (picture.height * fit * zoom - pane.height) / 2)
-    pan = MirrorGeometry.Point(
-      (pan.x + dx).coerceIn(-limitX, limitX),
-      (pan.y + dy).coerceIn(-limitY, limitY),
-    )
+    val nextX = (panX + dx).coerceIn(-limitX, limitX)
+    val nextY = (panY + dy).coerceIn(-limitY, limitY)
+    // Held at an edge: the matrix is already there, so no frame is posted.
+    if (nextX == panX && nextY == panY) return
+    panX = nextX
+    panY = nextY
     surfaceController?.requestHighRefresh(true)
     sendViewportChangeThrottled()
   }
@@ -1401,7 +1422,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun endStroke() {
     val mode = strokeMode
     // Release ends the burst: apply its last state once, then nothing more.
-    flushScheduledTransform()
+    // A pinch is the exception: its settle below rewrites zoom and pan and
+    // `sendViewportChange` applies that final state once. Flushing first
+    // would draw a sample state the settle supersedes in the same turn, and
+    // no display frame can ever show it.
+    if (mode != StrokeMode.PINCH) flushScheduledTransform()
     strokeMode = StrokeMode.NONE
     pinch = null
     twoFinger = null

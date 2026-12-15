@@ -108,9 +108,14 @@ final class AppShareMirrorView: ExpoView {
   private weak var liveSurface: MirrorPictureSurface?
   private weak var liveSession: MirrorSession?
   private var callbackRegistration: UUID?
+  /// The last placement sent to the surface: a repeated sample is a no-op.
+  private var placement = MirrorGeometry.PicturePlacement()
 
   func prepareLiveHost(_ surface: MirrorPictureSurface, session: MirrorSession) {
     if liveSession !== session { detach() }
+    // A host call is a fresh presentation of this surface: another view may
+    // have placed the picture since this one last did, so start the gate over.
+    placement = MirrorGeometry.PicturePlacement()
     liveSurface = surface
     liveSession = session
     attach()
@@ -384,8 +389,14 @@ final class AppShareMirrorView: ExpoView {
     if liveSurface.frame != bounds { liveSurface.frame = bounds }
     let rect = picture.flatMap {
       MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
-    }
-    liveSurface.applyPictureRect(rect ?? .zero, covering: base == MirrorBaseScale.fill)
+    } ?? .zero
+    let covering = base == MirrorBaseScale.fill
+    let surface = MirrorGeometry.Size(
+      width: Double(liveSurface.bounds.width), height: Double(liveSurface.bounds.height))
+    // The pinch runs at the touch rate: a repeated placement (a clamped zoom or
+    // pan) must not re-enter Core Animation for pixels that are already shown.
+    guard placement.take(rect, covering: covering, surface: surface) else { return }
+    liveSurface.applyPictureRect(rect, covering: covering)
   }
 
   /// The native matrix alone: the picture follows the fingers with no JS roundtrip.
@@ -679,6 +690,23 @@ final class AppShareMirrorView: ExpoView {
     return MirrorGeometry.Point(x: Double(at.x), y: Double(at.y))
   }
 
+  /// Spacing and midpoint of the two active touches in one pass. This runs on
+  /// every move sample, so it builds no array; the formulas are the symmetric
+  /// ones the old `[Point]` helpers used.
+  private func twoFingerGeometry() -> (spacing: Double, mid: MirrorGeometry.Point) {
+    var first: CGPoint?
+    for at in activeTouches.values {
+      guard let a = first else {
+        first = at
+        continue
+      }
+      let ax = Double(a.x), ay = Double(a.y)
+      let bx = Double(at.x), by = Double(at.y)
+      return (hypot(bx - ax, by - ay), MirrorGeometry.Point(x: (ax + bx) / 2, y: (ay + by) / 2))
+    }
+    return (0, .zero)
+  }
+
   /// UIKit's counterpart of Android's requestDisallowInterceptTouchEvent:
   /// when an ancestor's gesture recognizer (a parent scroll view's pan, say)
   /// is about to begin and would cancel the touches hit-tested to this view,
@@ -768,9 +796,7 @@ final class AppShareMirrorView: ExpoView {
       // Classify, then apply the first step from the landing baseline so the
       // classifying move already zooms or scrolls. An ambiguous sample
       // changes nothing and waits for a decisive one.
-      let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-      let spacingNow = spacing(pts)
-      let midNow = midpoint(pts)
+      let (spacingNow, midNow) = twoFingerGeometry()
       switch classifyTwoFinger() {
       case .pinch:
         if strokeSpacing > 0 {
@@ -789,10 +815,10 @@ final class AppShareMirrorView: ExpoView {
     case (2, .pinch):
       applyTwoFingerMove()
     case (2, .scroll):
-      let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-      sendTwoFingerScroll(from: lastMidpoint, to: midpoint(pts))
-      lastSpacing = spacing(pts)
-      lastMidpoint = midpoint(pts)
+      let (spacingNow, midNow) = twoFingerGeometry()
+      sendTwoFingerScroll(from: lastMidpoint, to: midNow)
+      lastSpacing = spacingNow
+      lastMidpoint = midNow
     case (1, .pointer):
       if let touch = activeTouches.keys.first {
         let at = point(touch)
@@ -848,9 +874,9 @@ final class AppShareMirrorView: ExpoView {
   }
 
   private func rebaselineTwoFinger() {
-    let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    strokeSpacing = spacing(pts)
-    strokeMidpoint = midpoint(pts)
+    let (spacing, mid) = twoFingerGeometry()
+    strokeSpacing = spacing
+    strokeMidpoint = mid
     lastSpacing = strokeSpacing
     lastMidpoint = strokeMidpoint
     pinch?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
@@ -858,9 +884,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   private func classifyTwoFinger() -> StrokeMode {
-    let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    let spacingNow = spacing(pts)
-    let midNow = midpoint(pts)
+    let (spacingNow, midNow) = twoFingerGeometry()
     // Two fingers are a pinch when their spacing changes and the Mac's scroll
     // when their midpoint moves. One stroke is classified once: an ambiguous
     // sample leaves it undecided, and a decided one never changes (§4.4). A
@@ -915,8 +939,8 @@ final class AppShareMirrorView: ExpoView {
 
   private func applyTwoFingerMove() {
     guard strokeMode == .pinch else { return }
-    let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    applyPinchSample(spacing: spacing(pts), mid: midpoint(pts))
+    let (spacingNow, midNow) = twoFingerGeometry()
+    applyPinchSample(spacing: spacingNow, mid: midNow)
   }
 
   private func sendTwoFingerScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {
@@ -1056,16 +1080,6 @@ final class AppShareMirrorView: ExpoView {
     }
     gesture = "idle"
     sendViewportChange()
-  }
-
-  private func spacing(_ pts: [MirrorGeometry.Point]) -> Double {
-    guard pts.count == 2 else { return 0 }
-    return hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-  }
-
-  private func midpoint(_ pts: [MirrorGeometry.Point]) -> MirrorGeometry.Point {
-    guard pts.count == 2 else { return .zero }
-    return MirrorGeometry.Point(x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2)
   }
 
   /// The drawing exactly as it is shown: zoom and pan held to the current

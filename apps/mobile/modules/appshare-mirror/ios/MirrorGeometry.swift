@@ -145,6 +145,35 @@ enum MirrorGeometry {
     return cover ? coveringRect(rect, in: pane) : rect
   }
 
+  // MARK: - Picture placement
+
+  /// The last picture placement applied to the surface. The pinch runs at the
+  /// touch rate and a clamped sample repeats the same rectangle; applying it
+  /// again would only re-enter Core Animation for the same pixels.
+  struct PicturePlacement {
+    private var rect = MirrorGeometry.Rect.zero
+    private var covering = false
+    private var surface = MirrorGeometry.Size.zero
+    private var valid = false
+
+    /// Records the placement and answers whether the surface must be told.
+    /// The surface's own size is part of the key: a covering rectangle is
+    /// grown against it, so a resize needs a fresh placement even when the
+    /// host's rectangle did not move.
+    mutating func take(
+      _ rect: MirrorGeometry.Rect, covering: Bool, surface: MirrorGeometry.Size
+    ) -> Bool {
+      if valid, rect == self.rect, covering == self.covering, surface == self.surface {
+        return false
+      }
+      self.rect = rect
+      self.covering = covering
+      self.surface = surface
+      valid = true
+      return true
+    }
+  }
+
   /// One pinch step (§5.4): `from` → `to` with the spacing changing by
   /// `factor`. The point under the fingers stays under them; the result is
   /// held to `1...maxZoom` and to the pan limits. A non-finite focal, pan or
