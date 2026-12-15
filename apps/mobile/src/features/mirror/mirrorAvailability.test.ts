@@ -53,6 +53,10 @@ vi.mock("../../connection/homePairing", () => ({
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: () => null }));
 vi.mock("./MirrorStage", () => ({ MirrorStage: expo.stage }));
 vi.mock("expo-secure-store", () => ({}));
+vi.mock("../../state/preferences", () => ({ saveMobilePreferences: vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => vi.fn(async () => ({ _tag: "Success" })),
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));

@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 
-import { rememberMirrorQuality, sanitizeMirrorQualityMap } from "./mirrorQualityMemory";
+import {
+  forgetMirrorMacQuality,
+  rememberMirrorQuality,
+  sanitizeMirrorQualityMap,
+} from "./mirrorQualityMemory";
 
 it("keeps only positive picks for known rows, keyed by Mac", () => {
   expect(sanitizeMirrorQualityMap(undefined)).toBeUndefined();
@@ -33,4 +37,17 @@ it("remembers one row, keeps the others and forgets on Auto", () => {
   // Empty identities and invalid values never persist.
   expect(rememberMirrorQuality(undefined, "", "maxFPS", 120)).toBeUndefined();
   expect(rememberMirrorQuality(undefined, "mac-a", "maxFPS", 0)).toBeUndefined();
+});
+
+it("forgets one Mac's quality entry and keeps the others", () => {
+  expect(forgetMirrorMacQuality(undefined, "mac-a")).toBeUndefined();
+  expect(forgetMirrorMacQuality({ "mac-b": { maxFPS: 60 } }, "mac-a")).toEqual({
+    "mac-b": { maxFPS: 60 },
+  });
+  expect(
+    forgetMirrorMacQuality(
+      { "mac-a": { maxFPS: 120 }, "mac-b": { maxFPS: 60 } },
+      "mac-a",
+    ),
+  ).toEqual({ "mac-b": { maxFPS: 60 } });
 });

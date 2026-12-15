@@ -1,9 +1,13 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
 
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 import { deviceFavoriteKey } from "./savedMacs";
+import { home } from "../../connection/homePairing";
+import { confirm } from "../../components/ui/Dialog";
 
 const harness = vi.hoisted(() => ({
   rows: [] as Array<{
@@ -17,6 +21,13 @@ const harness = vi.hoisted(() => ({
   reads: 0,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
+  savePreferences: vi.fn(),
+}));
+
+vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => harness.savePreferences,
 }));
 
 vi.mock("expo", () => ({
@@ -50,14 +61,30 @@ vi.mock("react-native", async () => {
       readonly children?: React.ReactNode;
       readonly accessibilityLabel?: string;
       readonly onPress?: () => void;
-    }) =>
-      props.accessibilityLabel
-        ? React.createElement(
-            "button",
-            { "aria-label": props.accessibilityLabel, onClick: props.onPress },
-            props.children,
-          )
-        : React.createElement("div", null, props.children),
+      readonly accessibilityActions?: ReadonlyArray<{ readonly name: string }>;
+      readonly onAccessibilityAction?: (event: {
+        readonly nativeEvent: { readonly actionName: string };
+      }) => void;
+    }) => {
+      if (!props.accessibilityLabel) return React.createElement("div", null, props.children);
+      const deleteAction = props.accessibilityActions?.some((action) => action.name === "delete")
+        ? React.createElement("button", {
+            "aria-label": props.accessibilityLabel + " delete",
+            onClick: () =>
+              props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
+          })
+        : null;
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          "button",
+          { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+          props.children,
+        ),
+        deleteAction,
+      );
+    },
     Platform: { OS: "ios" },
     View: (props: { readonly children?: React.ReactNode }) =>
       React.createElement("div", null, props.children),
@@ -228,6 +255,9 @@ afterEach(() => {
   harness.reads = 0;
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
+  harness.savePreferences.mockReset();
+  vi.mocked(home.forgetHomeMac).mockReset();
+  vi.mocked(confirm).mockReset();
 });
 
 it("shows the empty state and the Add Mac action when nothing is saved", async () => {
@@ -419,4 +449,53 @@ it("keeps the saved miss copy on other tabs and clears the search on demand", as
     favorites: new Set([deviceFavoriteKey(studio)]),
   });
   expect(favorites.text()).not.toContain("Clear search");
+});
+
+it("forgets the display and quality through the reactive preferences command", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
+    void onConfirm();
+  });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(AsyncResult.success({}));
+  using section = await setup();
+  expect(section.text()).toContain("Mac Studio");
+  await act(async () => {
+    section.labelled("Start screen mirror · Mac Studio delete")?.click();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
+  expect(harness.savePreferences).toHaveBeenCalledOnce();
+  const input = vi.mocked(harness.savePreferences).mock.calls[0]?.[0] as {
+    readonly transform: (current: {
+      readonly mirrorLastDisplayByMac?: Readonly<Record<string, string>>;
+      readonly mirrorQualityByMac?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+    }) => Record<string, unknown>;
+  };
+  expect(
+    input.transform({
+      mirrorLastDisplayByMac: { [studio.macId]: "d1", other: "d9" },
+      mirrorQualityByMac: { [studio.macId]: { maxFPS: 120 }, other: { maxFPS: 60 } },
+    }),
+  ).toEqual({
+    mirrorLastDisplayByMac: { other: "d9" },
+    mirrorQualityByMac: { other: { maxFPS: 60 } },
+  });
+  expect(section.text()).toContain("Forgotten on this device.");
+});
+
+it("surfaces a preferences save failure instead of keeping a stale pick silently", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(confirm).mockImplementationOnce(({ onConfirm }) => {
+    void onConfirm();
+  });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("storage offline"))),
+  );
+  using section = await setup();
+  await act(async () => {
+    section.labelled("Start screen mirror · Mac Studio delete")?.click();
+  });
+  expect(harness.savePreferences).toHaveBeenCalledOnce();
+  expect(section.text()).toContain("may linger");
 });
