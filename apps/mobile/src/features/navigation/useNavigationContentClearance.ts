@@ -6,6 +6,7 @@ import { resolveAndroidNavigationLayout } from "../../lib/androidNavigationStyle
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   floatingNavigationBarWidth,
+  floatingNavigationMaxHeight,
   floatingNavigationMetrics,
   navigationRailFits,
   resolveNavigationContentClearance,
@@ -39,17 +40,23 @@ export function useNavigationContentClearance(): number {
       ? "material-bar"
       : preferredLayout;
   const paneWidth = floatingNavigationBarWidth(width, insets.left, insets.right);
-  const { height, stacked } = floatingNavigationMetrics({
+  const metrics = floatingNavigationMetrics({
     count: ROOT_NAVIGATION_DESTINATIONS.length,
     scale,
     fabSize,
     paneWidth,
+    maxHeight: floatingNavigationMaxHeight({
+      height: windowHeight,
+      topInset: insets.top,
+      bottomInset: insets.bottom,
+    }),
   });
   return resolveNavigationContentClearance({
     layout,
     bottomInset: insets.bottom,
-    fabSize,
-    pillHeight: height,
-    stacked,
+    fabSize: metrics.composeSize,
+    pillHeight: metrics.height,
+    stacked: metrics.stacked,
+    gap: metrics.gap,
   });
 }

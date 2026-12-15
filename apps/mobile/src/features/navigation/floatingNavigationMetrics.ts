@@ -16,6 +16,35 @@ const NAVIGATION_TAB_MIN_SIZE = 48;
 /** Pill padding on both sides plus its 1dp border. */
 const PILL_CHROME = 2 * 4 + 2 * 1;
 
+/** The pill never grows past its labelled height. */
+const NAVIGATION_TAB_MAX_HEIGHT = 56;
+
+/** At least 8dp between the compose button and the pill. */
+const NAVIGATION_TARGET_GAP = 8;
+
+/** One header row the floating chrome must never cover. */
+const NAVIGATION_HEADER_FLOOR = 48;
+
+/**
+ * Vertical room for the floating chrome above its bottom edge: the window,
+ * less the system bars, the chrome's own margin and one header row. The stack
+ * compacts to 48dp targets instead of climbing over the header.
+ */
+export function floatingNavigationMaxHeight(input: {
+  readonly height: number;
+  readonly topInset: number;
+  readonly bottomInset: number;
+}): number {
+  return Math.max(
+    0,
+    input.height -
+      input.topInset -
+      input.bottomInset -
+      FLOATING_NAVIGATION.bottom -
+      NAVIGATION_HEADER_FLOOR,
+  );
+}
+
 /**
  * The row starts at the left inset and stops at the right one, so a cutout on
  * either side narrows the room for the pill.
@@ -37,6 +66,10 @@ export interface FloatingNavigationMetrics {
   /** The compose button sits above the tabs because both cannot share one row. */
   readonly stacked: boolean;
   readonly pillPadding: number;
+  /** The compose button's edge; 48 when the stack had to compact. */
+  readonly composeSize: number;
+  /** Space between the compose button and the pill. */
+  readonly gap: number;
 }
 
 export function floatingNavigationMetrics(input: {
@@ -44,6 +77,8 @@ export function floatingNavigationMetrics(input: {
   readonly scale: number;
   readonly fabSize: number;
   readonly paneWidth: number;
+  /** Room from {@link floatingNavigationMaxHeight}; no bound when omitted. */
+  readonly maxHeight?: number;
 }): FloatingNavigationMetrics {
   const unit = Math.max(1, input.scale);
   // The button keeps its real size, so the row must budget for it, not for the
@@ -57,14 +92,49 @@ export function floatingNavigationMetrics(input: {
     0,
     Math.min(input.count * 72 * unit, stacked ? input.paneWidth : sideBySidePillWidth),
   );
-  return {
+  const height = Math.max(
+    NAVIGATION_TAB_MIN_SIZE,
+    Math.min(fabSize, stacked ? fabSize : pillWidth / Math.max(1, input.count)),
+  );
+  const natural: FloatingNavigationMetrics = {
     stacked,
     pillPadding: stacked ? 0 : 4,
     pillWidth,
-    height: Math.max(
-      NAVIGATION_TAB_MIN_SIZE,
-      Math.min(fabSize, stacked ? fabSize : pillWidth / Math.max(1, input.count)),
-    ),
+    height,
+    composeSize: fabSize,
+    gap: FLOATING_NAVIGATION.gap,
+  };
+  if (
+    input.maxHeight === undefined ||
+    !stacked ||
+    fabSize + FLOATING_NAVIGATION.gap + height <= input.maxHeight
+  ) {
+    return natural;
+  }
+
+  // The stack would reach the header: hold the 48dp floor instead. A row with
+  // the floor-sized button is preferred, since it is shorter than any stack.
+  const compactRowPillWidth = input.paneWidth - FLOATING_NAVIGATION.gap - NAVIGATION_TAB_MIN_SIZE;
+  if (compactRowPillWidth >= input.count * NAVIGATION_TAB_MIN_SIZE + PILL_CHROME) {
+    return {
+      stacked: false,
+      pillPadding: 4,
+      pillWidth: Math.min(input.count * 72 * unit, compactRowPillWidth),
+      height: Math.max(
+        NAVIGATION_TAB_MIN_SIZE,
+        Math.min(NAVIGATION_TAB_MAX_HEIGHT, compactRowPillWidth / Math.max(1, input.count)),
+      ),
+      composeSize: NAVIGATION_TAB_MIN_SIZE,
+      gap: FLOATING_NAVIGATION.gap,
+    };
+  }
+  return {
+    stacked: true,
+    pillPadding: 0,
+    pillWidth: Math.min(input.count * 72 * unit, input.paneWidth),
+    height: NAVIGATION_TAB_MIN_SIZE,
+    composeSize: NAVIGATION_TAB_MIN_SIZE,
+    gap: NAVIGATION_TARGET_GAP,
   };
 }
 
@@ -98,11 +168,12 @@ export function resolveNavigationContentClearance(input: {
   readonly fabSize: number;
   readonly pillHeight: number;
   readonly stacked?: boolean;
+  readonly gap?: number;
 }): number {
   switch (input.layout) {
     case "one-ui-floating":
       return (
-        (input.stacked ? input.fabSize + FLOATING_NAVIGATION.gap : 0) +
+        (input.stacked ? input.fabSize + (input.gap ?? FLOATING_NAVIGATION.gap) : 0) +
         input.pillHeight +
         FLOATING_NAVIGATION.bottom +
         FLOATING_NAVIGATION.shadow +

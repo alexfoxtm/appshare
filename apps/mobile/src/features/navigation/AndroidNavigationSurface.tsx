@@ -14,6 +14,7 @@ import {
 import {
   FLOATING_NAVIGATION,
   floatingNavigationBarWidth,
+  floatingNavigationMaxHeight,
   floatingNavigationMetrics,
   NAVIGATION_RAIL_WIDTH,
   navigationRailFits,
@@ -102,16 +103,18 @@ function NavigationItemView(props: {
       >
         <SymbolView name={props.item.icon} size={rail ? 24 : 22} tintColor={tint} />
       </View>
-      <Text
-        numberOfLines={1}
-        style={{
-          fontSize: Math.round((rail ? 12 : 11) * props.scale),
-          lineHeight: Math.round((rail ? 15 : 14) * props.scale),
-          color: tint,
-        }}
-      >
-        {showLabel ? props.item.label : null}
-      </Text>
+      {showLabel ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: Math.round((rail ? 12 : 11) * props.scale),
+            lineHeight: Math.round((rail ? 15 : 14) * props.scale),
+            color: tint,
+          }}
+        >
+          {props.item.label}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -126,7 +129,7 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
   const m = useMessages();
   const { scale, fabSize } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const colors = navigationChromeColors(themeVariables, "floating");
   const paneWidth = floatingNavigationBarWidth(width, props.insets.left, props.insets.right);
   const metrics = floatingNavigationMetrics({
@@ -134,6 +137,11 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
     scale,
     fabSize,
     paneWidth,
+    maxHeight: floatingNavigationMaxHeight({
+      height,
+      topInset: props.insets.top,
+      bottomInset: props.insets.bottom,
+    }),
   });
   const compose = props.canCompose ? (
     <Pressable
@@ -142,9 +150,9 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
       accessibilityLabel={m(ADD_MAC)}
       onPress={props.onCompose}
       style={{
-        width: fabSize,
-        height: fabSize,
-        borderRadius: fabSize / 2,
+        width: metrics.composeSize,
+        height: metrics.composeSize,
+        borderRadius: metrics.composeSize / 2,
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: themeVariables["--color-primary"],
@@ -154,7 +162,7 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
     >
       <SymbolView
         name="plus"
-        size={Math.round(26 * scale)}
+        size={Math.min(Math.round(26 * scale), Math.round(metrics.composeSize / 2))}
         tintColor={themeVariables["--color-primary-foreground"]}
       />
     </Pressable>
@@ -174,12 +182,13 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
       <View
         testID="one-ui-actions"
         style={{
-          flexDirection: metrics.stacked ? "column" : "row",
+          // Reversed so the compose button stays above the pill without
+          // changing its slot in the tree when the row changes direction.
+          flexDirection: metrics.stacked ? "column-reverse" : "row",
           alignItems: metrics.stacked ? "stretch" : "center",
-          gap: FLOATING_NAVIGATION.gap,
+          gap: metrics.gap,
         }}
       >
-        {metrics.stacked ? compose : null}
         <View
           testID="one-ui-pill"
           accessibilityRole="tablist"
@@ -209,7 +218,7 @@ function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly inse
             />
           ))}
         </View>
-        {metrics.stacked ? null : compose}
+        {compose}
       </View>
     </View>
   );
@@ -335,11 +344,10 @@ function MaterialExtendedFab(props: {
 }
 
 /**
- * The shared navigation surface around the root stack. The stack stays in the
- * same slot for every route and style; only the chrome around it changes, so
- * switching tabs, entering Mirror or going from bar to rail never remounts a
- * screen. One UI floats a pill with a separate compose button; Material uses a
- * standard bottom bar, a wide-screen rail and an extended FAB.
+ * The shared navigation surface around the root stack: the stack keeps its
+ * slot, so route, style and short-window changes never remount a screen. One
+ * UI floats a compacting pill with one compose button; Material uses a bar,
+ * a wide-screen rail and an extended FAB.
  */
 export function AndroidNavigationSurface(
   props: AndroidNavigationProps & { readonly visible: boolean; readonly children: ReactNode },

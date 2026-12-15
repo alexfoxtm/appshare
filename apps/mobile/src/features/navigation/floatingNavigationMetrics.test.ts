@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import {
   FLOATING_NAVIGATION,
   floatingNavigationBarWidth,
+  floatingNavigationMaxHeight,
   floatingNavigationMetrics,
   NAVIGATION_RAIL_WIDTH,
   navigationRailFits,
@@ -30,6 +31,8 @@ it("stacks the compose button above the tabs instead of shrinking them", () => {
     pillPadding: 0,
     pillWidth: 240,
     height: 56,
+    composeSize: 56,
+    gap: FLOATING_NAVIGATION.gap,
   });
 
   const row = floatingNavigationMetrics({ count: 4, scale: 1, fabSize: 56, paneWidth: 320 });
@@ -38,12 +41,78 @@ it("stacks the compose button above the tabs instead of shrinking them", () => {
   expect(row.pillWidth).toBe(252);
 });
 
+it("compacts to the 48dp floor instead of stacking over the header", () => {
+  // A 300 x 240dp cover display with 24/48dp insets and 22pt text: the pane is
+  // 284dp and the compose button would be 77dp.
+  const maxHeight = floatingNavigationMaxHeight({ height: 240, topInset: 24, bottomInset: 48 });
+  expect(maxHeight).toBe(114);
+
+  const row = floatingNavigationMetrics({
+    count: 4,
+    scale: 1.375,
+    fabSize: 77,
+    paneWidth: 284,
+    maxHeight,
+  });
+  expect(row).toEqual({
+    stacked: false,
+    pillPadding: 4,
+    pillWidth: 224,
+    height: 56,
+    composeSize: 48,
+    gap: FLOATING_NAVIGATION.gap,
+  });
+
+  // A narrower pane still stacks, but with an 8dp gap and 48dp targets.
+  const stacked = floatingNavigationMetrics({
+    count: 4,
+    scale: 1.375,
+    fabSize: 77,
+    paneWidth: 244,
+    maxHeight,
+  });
+  expect(stacked).toEqual({
+    stacked: true,
+    pillPadding: 0,
+    pillWidth: 244,
+    height: 48,
+    composeSize: 48,
+    gap: 8,
+  });
+  expect(stacked.composeSize + stacked.gap + stacked.height).toBeLessThanOrEqual(maxHeight);
+  // The scroll clearance reserves exactly the chrome that is drawn.
+  expect(
+    resolveNavigationContentClearance({
+      layout: "one-ui-floating",
+      bottomInset: 48,
+      fabSize: stacked.composeSize,
+      pillHeight: stacked.height,
+      stacked: stacked.stacked,
+      gap: stacked.gap,
+    }),
+  ).toBe(
+    stacked.composeSize +
+      stacked.gap +
+      stacked.height +
+      FLOATING_NAVIGATION.bottom +
+      FLOATING_NAVIGATION.shadow +
+      48,
+  );
+
+  // Without a bound the natural stack is unchanged.
+  expect(
+    floatingNavigationMetrics({ count: 4, scale: 1.375, fabSize: 77, paneWidth: 284 }),
+  ).toMatchObject({ stacked: true, composeSize: 77, height: 77 });
+});
+
 it("caps the pill at four 72dp slots and adapts while space is tight", () => {
   expect(floatingNavigationMetrics({ count: 4, scale: 1, fabSize: 56, paneWidth: 900 })).toEqual({
     stacked: false,
     pillPadding: 4,
     height: 56,
     pillWidth: 288,
+    composeSize: 56,
+    gap: FLOATING_NAVIGATION.gap,
   });
 
   expect(
