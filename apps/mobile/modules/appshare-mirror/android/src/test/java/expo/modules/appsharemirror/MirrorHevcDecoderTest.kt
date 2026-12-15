@@ -212,6 +212,34 @@ class MirrorHevcDecoderTest {
   }
 
   @Test
+  fun queuedKeyframeDoesNotConsumeDeltaCapacity() {
+    // A recovery keyframe at the head of the feed is not a delta: it keeps its
+    // slot so the next delta cannot evict the frame that restores sync.
+    val queue = FeedQueue(capacity = 3, byteBudget = 1024)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(1), true, 10)))
+    for (pts in 11L..13L) {
+      assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(2), false, pts)))
+    }
+    // The delta bound still holds: a fourth delta is a broken chain, so it
+    // resets the feed to the next keyframe.
+    assertEquals(FeedQueue.Offer.OVERFLOW, queue.offer(AccessUnit(byteArrayOf(2), false, 14)))
+    assertTrue(queue.needKeyframe)
+
+    // Nothing is reordered or skipped on the admitted path: the keyframe is
+    // taken first, then its deltas in order.
+    val ordered = FeedQueue(capacity = 3, byteBudget = 1024)
+    assertEquals(FeedQueue.Offer.QUEUED, ordered.offer(AccessUnit(byteArrayOf(1), true, 20)))
+    assertEquals(FeedQueue.Offer.QUEUED, ordered.offer(AccessUnit(byteArrayOf(2), false, 21)))
+    assertEquals(FeedQueue.Offer.QUEUED, ordered.offer(AccessUnit(byteArrayOf(3), false, 22)))
+    assertEquals(FeedQueue.Offer.QUEUED, ordered.offer(AccessUnit(byteArrayOf(4), false, 23)))
+    val idr = ordered.take(0) as FeedQueue.Take.Frame
+    assertTrue(idr.unit.keyframe)
+    assertEquals(21L, (ordered.take(0) as FeedQueue.Take.Frame).unit.presentationUs)
+    assertEquals(22L, (ordered.take(0) as FeedQueue.Take.Frame).unit.presentationUs)
+    assertEquals(23L, (ordered.take(0) as FeedQueue.Take.Frame).unit.presentationUs)
+  }
+
+  @Test
   fun codecInputSizingHoldsEveryFramedAccessUnit() {
     // A keyframe may be as large as the framing cap whatever the picture size.
     // The SPS validator caps a picture at the same 32 MiB, so every resolution

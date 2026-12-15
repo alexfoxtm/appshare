@@ -1072,10 +1072,10 @@ internal class AccessUnit(
  * after it. Dequeue, byte accounting, reset and offer all run under that one
  * monitor: a concurrent reset cannot leave [queuedBytes] understated.
  *
- * [byteBudget] bounds the deltas queued behind a keyframe, not the keyframe
- * itself: one recovery frame may be as large as [keyframeBudget] (the
- * framing limit) while the bounded delta queue stays small. Counting the
- * keyframe against the delta budget would let the next delta evict the very
+ * [capacity] and [byteBudget] bound the deltas queued behind a keyframe, not
+ * the keyframe itself: one recovery frame may be as large as [keyframeBudget]
+ * (the framing limit) while the bounded delta queue stays small. Counting the
+ * keyframe against a delta bound would let the next delta evict the very
  * keyframe that restores synchronization.
  */
 internal class FeedQueue(
@@ -1151,7 +1151,11 @@ internal class FeedQueue(
       monitor.notifyAll()
       return Offer.QUEUED
     }
-    if (queue.size >= capacity || deltaBytes + bytes > byteBudget) {
+    // The keyframe at the head has its own slot: only the deltas behind it
+    // count against [capacity], exactly like [byteBudget]. Evicting the
+    // keyframe here would freeze the picture until recovery asks again.
+    val queuedDeltas = queue.size - if (queue.firstOrNull()?.unit?.keyframe == true) 1 else 0
+    if (queuedDeltas >= capacity || deltaBytes + bytes > byteBudget) {
       dropped += queue.size + 1
       clearLocked()
       needKeyframe = true
