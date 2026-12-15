@@ -14,6 +14,11 @@ package struct FileTransferStatus: Equatable {
         case failed(fileName: String?, message: String)
     }
 
+    /// One Mac → device transfer attempt: the same across every phase it passes through, and
+    /// never reused, so a menu action built for one transfer cannot act on the next one that
+    /// happens to show the same file, device and phase.
+    package let id: UUID
+
     package var phase: Phase = .idle
 
     package var isActive: Bool {
@@ -23,7 +28,8 @@ package struct FileTransferStatus: Equatable {
         }
     }
 
-    package init(phase: Phase = .idle) {
+    package init(phase: Phase = .idle, id: UUID = UUID()) {
+        self.id = id
         self.phase = phase
     }
 }
@@ -113,9 +119,9 @@ final class HostFileTransfer {
                         self.sendUpdateError(error.userMessage, id: update.id, to: recipient.connection)
                     }
                     if error == .cancelled {
-                        if case .preparing = self.status.phase { self.status = .init(phase: .idle) }
+                        if case .preparing = self.status.phase { self.status.phase = .idle }
                     } else {
-                        self.status = .init(phase: .failed(fileName: displayName, message: error.userMessage))
+                        self.status.phase = .failed(fileName: displayName, message: error.userMessage)
                     }
                 case .success(let prepared):
                     self.beginPrepared(prepared, to: recipient, recipientName: recipientName, update: update,
@@ -134,13 +140,13 @@ final class HostFileTransfer {
                                isCurrent: @escaping (ScopedRecipientChoice) -> Bool) {
         guard isCurrent(recipient) else {
             try? prepared.handle.close()
-            status = .init(phase: .failed(fileName: prepared.name, message: "That device is no longer connected."))
+            status.phase = .failed(fileName: prepared.name, message: "That device is no longer connected.")
             return
         }
         if let update, prepared.size != update.artifact.size || prepared.sha256 != update.artifact.sha256 {
             try? prepared.handle.close()
             let message = "The staged update changed. Check for an update again."
-            status = .init(phase: .failed(fileName: prepared.name, message: message))
+            status.phase = .failed(fileName: prepared.name, message: message)
             sendUpdateError(message, id: update.id, to: recipient.connection)
             return
         }
@@ -149,13 +155,13 @@ final class HostFileTransfer {
                                        size: prepared.size, sha256: prepared.sha256, mimeType: prepared.mimeType)
         guard let sendSession = FileSendSession(offer: offer, now: ProcessInfo.processInfo.systemUptime) else {
             try? prepared.handle.close()
-            status = .init(phase: .failed(fileName: prepared.name, message: "That file couldn’t be offered."))
+            status.phase = .failed(fileName: prepared.name, message: "That file couldn’t be offered.")
             return
         }
         let transfer = ActiveTransfer(recipient: recipient, recipientName: recipientName,
                                       session: sendSession, fileHandle: prepared.handle)
         active = transfer
-        status = .init(phase: .waitingForAcceptance(fileName: offer.name, recipientName: recipientName, size: offer.size))
+        status.phase = .waitingForAcceptance(fileName: offer.name, recipientName: recipientName, size: offer.size)
         startTimeoutWatch(for: transfer)
 
         let token = transfer.token
@@ -178,7 +184,7 @@ final class HostFileTransfer {
                cancel.id == completed.id,
                let sentence = FileTransfer.CancelReason.pathFailureSentence(cancel.reason) {
                 self.completed = nil
-                status = .init(phase: .failed(fileName: completed.fileName, message: sentence))
+                status.phase = .failed(fileName: completed.fileName, message: sentence)
             }
             return
         }
@@ -199,9 +205,9 @@ final class HostFileTransfer {
                                   notifyReason: FileTransfer.CancelReason.invalid)
                 return
             }
-            status = .init(phase: .sending(fileName: transfer.session.offer.name,
-                                           recipientName: transfer.recipientName,
-                                           sentBytes: 0, totalBytes: transfer.session.offer.size))
+            status.phase = .sending(fileName: transfer.session.offer.name,
+                                    recipientName: transfer.recipientName,
+                                    sentBytes: 0, totalBytes: transfer.session.offer.size)
             pumpChunks()
         case .ack(let ack):
             guard ack.id == transfer.session.id else { return }
@@ -210,10 +216,10 @@ final class HostFileTransfer {
                                   notifyReason: FileTransfer.CancelReason.invalid)
                 return
             }
-            status = .init(phase: .sending(fileName: transfer.session.offer.name,
-                                           recipientName: transfer.recipientName,
-                                           sentBytes: transfer.session.ackedOffset,
-                                           totalBytes: transfer.session.offer.size))
+            status.phase = .sending(fileName: transfer.session.offer.name,
+                                    recipientName: transfer.recipientName,
+                                    sentBytes: transfer.session.ackedOffset,
+                                    totalBytes: transfer.session.offer.size)
             pumpChunks()
         case .complete(let complete):
             guard complete.id == transfer.session.id else { return }
@@ -223,7 +229,7 @@ final class HostFileTransfer {
                 transfer.invalidate()
                 active = nil
                 completed = (complete.id, fileName, transfer.recipient)
-                status = .init(phase: .completed(fileName: fileName, recipientName: recipientName))
+                status.phase = .completed(fileName: fileName, recipientName: recipientName)
             } else if !complete.verified {
                 finishWithFailure(message: "The file couldn’t be verified on \(transfer.recipientName).",
                                   notifyReason: FileTransfer.CancelReason.hashMismatch)
@@ -235,14 +241,15 @@ final class HostFileTransfer {
             let msg = Self.describeRemoteCancel(cancel.reason, recipientName: transfer.recipientName)
             transfer.invalidate()
             active = nil
-            status = .init(phase: .failed(fileName: fileName, message: msg))
+            status.phase = .failed(fileName: fileName, message: msg)
         case .offer, .chunk, .updateCheck, .updateInfo, .updateDownload,
              .appleUpdateCheck, .appleUpdateInfo, .appleUpdateInstall:
             break
         }
     }
 
-    func cancelByUser() {
+    func cancelByUser(_ id: UUID? = nil) {
+        if let id, id != status.id { return }
         cancelInternal(reason: FileTransfer.CancelReason.cancelled,
                        userMessage: nil, notifyPeer: true, resetToIdle: true)
     }
@@ -287,9 +294,10 @@ final class HostFileTransfer {
                        userMessage: nil, notifyPeer: false, resetToIdle: true)
     }
 
-    func dismissStatus() {
+    func dismissStatus(_ id: UUID? = nil) {
         guard !status.isActive else { return }
-        status = .init(phase: .idle)
+        if let id, id != status.id { return }
+        status.phase = .idle
     }
 
     private func pumpChunks() {
@@ -407,15 +415,15 @@ final class HostFileTransfer {
         if let cancelMsg {
             server.sendFileTransfer(.cancel(cancelMsg), to: connection)
         }
-        status = .init(phase: .failed(fileName: fileName, message: message))
+        status.phase = .failed(fileName: fileName, message: message)
     }
 
     private func cancelInternal(reason: String, userMessage: String?, notifyPeer: Bool, resetToIdle: Bool) {
         if let prep = preparing {
             prep.cancelled.withLock { $0 = true }
             preparing = nil
-            status = resetToIdle ? .init(phase: .idle)
-                : .init(phase: .failed(fileName: nil, message: userMessage ?? "Transfer cancelled."))
+            status.phase = resetToIdle ? .idle
+                : .failed(fileName: nil, message: userMessage ?? "Transfer cancelled.")
         }
         guard let transfer = active else { return }
         let fileName = transfer.session.offer.name
@@ -426,8 +434,8 @@ final class HostFileTransfer {
         if notifyPeer, let cancelMsg {
             server.sendFileTransfer(.cancel(cancelMsg), to: connection)
         }
-        status = resetToIdle ? .init(phase: .idle)
-            : .init(phase: .failed(fileName: fileName, message: userMessage ?? "Transfer cancelled."))
+        status.phase = resetToIdle ? .idle
+            : .failed(fileName: fileName, message: userMessage ?? "Transfer cancelled.")
     }
 
     private static func describeRemoteCancel(_ reason: String, recipientName: String) -> String {

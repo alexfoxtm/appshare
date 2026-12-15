@@ -32,7 +32,12 @@ struct MenuEntry: Equatable {
         case stopMirrorControl(StreamCoordinator.MirrorStopTarget)
         case stopTerminal(StreamCoordinator.TerminalStopTarget)
         case setDesktopMode(Bool)
-        case sendFile, cancelFileTransfer, stopMacTerminals
+        case sendFile, stopMacTerminals
+        /// The outgoing transfer's own identity, carried so a click can only act on the transfer
+        /// the item was built for: never a newer one, even when it shows the same file, device
+        /// and phase. Cancel checks it is still running; Dismiss also carries the finished phase
+        /// it showed, so a result that changed since is not cleared unseen.
+        case cancelFileTransfer(UUID), dismissFileTransfer(UUID, FileTransferStatus.Phase)
         /// An incoming file's own actions: each carries the transfer's token, and the handler
         /// checks it against the live status before acting (the menu may have stayed open).
         case cancelIncomingFile(UUID), revealIncomingFile(UUID), dismissIncomingFile(UUID)
@@ -282,11 +287,11 @@ enum MenuBuilder {
                                           action: .stopMirrorControl(target)), at: next)
                     next += 1
                 }
-                if coordinator.fileTransferStatus.isActive {
-                    menu.insert(MenuEntry(kind: .item, title: "Cancel File Transfer", action: .cancelFileTransfer), at: next)
-                } else if !coordinator.fileTransferRecipients.isEmpty {
-                    menu.insert(MenuEntry(kind: .item, title: "Send File…", action: .sendFile), at: next)
-                }
+                let fileRows = outgoingEntries(coordinator.fileTransferStatus,
+                                               canSend: !coordinator.fileTransferRecipients.isEmpty,
+                                               locked: coordinator.isLocked)
+                menu.insert(contentsOf: fileRows, at: next)
+                next += fileRows.count
                 if coordinator.status.snapshot.activeTerminalCount > 0 || model.terminalEndProblem {
                     menu.insert(MenuEntry(kind: .item, title: "End Terminal Sessions", action: .stopMacTerminals), at: next)
                     next += 1
@@ -403,6 +408,66 @@ enum MenuBuilder {
         case let .failed(token, message):
             return IncomingFileSummary(phase: .failed, token: token, message: message)
         }
+    }
+
+    /// The Mac → device transfer as the native menu shows it: one status row from the phase it is
+    /// in, then what can be done with it (Cancel while it runs; Send File and Dismiss once it
+    /// ended). Separate from the incoming rows above, whose actions carry their own tokens.
+    /// `locked`: the Mac is locked, so the file's and the device's names, and a failure reason that
+    /// may name either, are left out; the outcome itself stays.
+    static func outgoingEntries(_ status: FileTransferStatus, canSend: Bool, locked: Bool) -> [MenuEntry] {
+        var rows: [MenuEntry] = []
+        let detail: (String, String) -> String? = { name, recipient in
+            locked ? nil : "\(name) · \(StatusText.shortName(recipient))"
+        }
+        switch status.phase {
+        case .idle:
+            break
+        case let .preparing(fileName, recipientName):
+            rows.append(MenuEntry(kind: .item, title: "Preparing file…",
+                                  subtitle: detail(fileName, recipientName), enabled: false))
+        case let .waitingForAcceptance(fileName, recipientName, _):
+            rows.append(MenuEntry(kind: .item, title: "Waiting for acceptance",
+                                  subtitle: detail(fileName, recipientName), enabled: false))
+        case let .sending(fileName, recipientName, sentBytes, totalBytes):
+            // The same fraction the panel's bar fills; the open menu updates it in place.
+            let fraction = totalBytes > 0 ? min(1, Double(sentBytes) / Double(totalBytes)) : 1
+            rows.append(MenuEntry(kind: .item, title: "Sending · \(Int((fraction * 100).rounded(.down)))%",
+                                  subtitle: detail(fileName, recipientName), enabled: false))
+        case let .completed(fileName, recipientName):
+            // The Mac verified the bytes on the device; the device may still be choosing where to
+            // save them, so this is never called Saved.
+            rows.append(MenuEntry(kind: .item, title: "Transfer verified",
+                                  subtitle: detail(fileName, recipientName), enabled: false))
+        case let .failed(_, message):
+            rows.append(MenuEntry(kind: .item, title: "Couldn’t Send the File",
+                                  subtitle: locked ? nil : message, enabled: false, attention: true))
+        }
+        if status.isActive {
+            rows.append(MenuEntry(kind: .item, title: "Cancel File Transfer",
+                                  action: .cancelFileTransfer(status.id)))
+        } else if case .idle = status.phase {
+            if canSend { rows.append(MenuEntry(kind: .item, title: "Send File…", action: .sendFile)) }
+        } else {
+            if canSend { rows.append(MenuEntry(kind: .item, title: "Send File…", action: .sendFile)) }
+            rows.append(MenuEntry(kind: .item, title: "Dismiss",
+                                  action: .dismissFileTransfer(status.id, status.phase)))
+        }
+        return rows
+    }
+
+    /// Whether a Cancel built for transfer `shown` may stop `current`: the same transfer, still
+    /// running. A newer transfer is never cancelled by a click meant for the old one.
+    static func canCancel(_ shown: UUID, current: FileTransferStatus) -> Bool {
+        current.isActive && current.id == shown
+    }
+
+    /// Whether a Dismiss built for `shown` may clear `current`: the same transfer and the same
+    /// finished result, still finished. A newer transfer, or one whose result changed since, is
+    /// never dismissed by a click meant for the old one.
+    static func canDismiss(_ shown: UUID, _ phase: FileTransferStatus.Phase,
+                           current: FileTransferStatus) -> Bool {
+        !current.isActive && current.id == shown && current.phase == phase
     }
 
     /// The menu as text, for the previews: "✓" checked, "⚠" attention, "(off)" disabled.
@@ -764,9 +829,25 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             sendFileController.present(coordinator: coordinator) { [weak self] in
                 self?.rebuild()
             }
-        case .cancelFileTransfer:
+        case let .cancelFileTransfer(id):
+            // The menu can stay open across a change: stop only the transfer the item was built
+            // for, never one a newer transfer started.
+            guard let current = model.coordinator?.fileTransferStatus,
+                  MenuBuilder.canCancel(id, current: current) else {
+                refreshCommandsWhileOpen()
+                return
+            }
             sendFileController.close()
-            model.coordinator?.cancelFileTransfer()
+            model.coordinator?.cancelFileTransfer(id)
+        case let .dismissFileTransfer(id, phase):
+            // Clear only the result the item was built for, never one a newer transfer produced.
+            guard let current = model.coordinator?.fileTransferStatus,
+                  MenuBuilder.canDismiss(id, phase, current: current) else {
+                refreshCommandsWhileOpen()
+                return
+            }
+            model.coordinator?.dismissFileTransferStatus(id)
+            rebuild()
         case let .cancelIncomingFile(token):
             guard case .receiving(let current, _, _, _)? = model.coordinator?.incomingFileStatus, current == token else {
                 refreshCommandsWhileOpen()

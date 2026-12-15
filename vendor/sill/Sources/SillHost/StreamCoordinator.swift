@@ -7295,6 +7295,9 @@ extension StreamCoordinator {
 
     package var fileTransferStatus: FileTransferStatus { fileTransfer.status }
 
+    /// Whether the Mac is locked now: the menu keeps file names and device names out of what it shows.
+    package var isLocked: Bool { lockGate.locked }
+
     package func startFileTransfer(fileURL: URL, to recipient: ScopedRecipientChoice) {
         let name = routes[recipient.id]?.pairedName ?? deviceName(recipient.connection)
         fileTransfer.start(fileURL: fileURL, to: recipient, recipientName: name) { [weak self] target in
@@ -7302,12 +7305,12 @@ extension StreamCoordinator {
         }
     }
 
-    package func cancelFileTransfer() {
-        fileTransfer.cancelByUser()
+    package func cancelFileTransfer(_ id: UUID) {
+        fileTransfer.cancelByUser(id)
     }
 
-    package func dismissFileTransferStatus() {
-        fileTransfer.dismissStatus()
+    package func dismissFileTransferStatus(_ id: UUID) {
+        fileTransfer.dismissStatus(id)
     }
 
     private func fileTransferRecipientIsCurrent(_ recipient: ScopedRecipientChoice) -> Bool {

@@ -149,7 +149,7 @@ struct AppShareStatusPanel: View {
     var incoming = IncomingFileStatus.idle
     var dismissIncoming: (UUID) -> Void = { _ in }
     var revealIncoming: (UUID) -> Void = { _ in }
-    var dismissFileTransfer: () -> Void = {}
+    var dismissFileTransfer: (UUID) -> Void = { _ in }
     /// A paired device holds the Mac's approved Mirror control right now.
     var controlActive = false
     /// The Mac's Stop Control: it ends input only; Stop Sharing stays independent.
@@ -480,7 +480,7 @@ struct AppShareStatusPanel: View {
                              detail: "\(fileName) · \(StatusText.shortName(recipientName))") {
                 HStack(spacing: AppShareDesign.Space.sm) {
                     ProgressView().controlSize(.small)
-                    Button("Cancel") { perform(.cancelFileTransfer) }
+                    Button("Cancel") { perform(.cancelFileTransfer(fileTransfer.id)) }
                         .buttonStyle(CompactPanelAction(primary: false))
                         .accessibilityIdentifier("appshare-menu-cancel-file")
                 }
@@ -489,7 +489,7 @@ struct AppShareStatusPanel: View {
             fileTransferCard(symbol: "doc.badge.arrow.up",
                              title: "Waiting for \(StatusText.shortName(recipientName))…",
                              detail: "\(fileName) · \(Self.formatBytes(size))") {
-                Button("Cancel") { perform(.cancelFileTransfer) }
+                Button("Cancel") { perform(.cancelFileTransfer(fileTransfer.id)) }
                     .buttonStyle(CompactPanelAction(primary: false))
                     .accessibilityIdentifier("appshare-menu-cancel-file")
             }
@@ -503,7 +503,7 @@ struct AppShareStatusPanel: View {
                         .progressViewStyle(.linear)
                         .tint(AppShareAppearance.action)
                         .accessibilityLabel("File transfer progress")
-                    Button("Cancel") { perform(.cancelFileTransfer) }
+                    Button("Cancel") { perform(.cancelFileTransfer(fileTransfer.id)) }
                         .buttonStyle(CompactPanelAction(primary: false))
                         .accessibilityIdentifier("appshare-menu-cancel-file")
                 }
@@ -514,13 +514,13 @@ struct AppShareStatusPanel: View {
                 HStack(spacing: AppShareDesign.Space.sm) {
                     if !fileTransferRecipients.isEmpty {
                         Button("Send Another…") {
-                            dismissFileTransfer()
+                            dismissFileTransfer(fileTransfer.id)
                             perform(.sendFile)
                         }
                         .buttonStyle(CompactPanelAction(primary: false))
                         .accessibilityIdentifier("appshare-menu-send-file")
                     }
-                    Button("Dismiss", action: dismissFileTransfer)
+                    Button("Dismiss") { dismissFileTransfer(fileTransfer.id) }
                         .buttonStyle(CompactPanelAction(primary: false))
                 }
             }
@@ -531,13 +531,13 @@ struct AppShareStatusPanel: View {
                 HStack(spacing: AppShareDesign.Space.sm) {
                     if !fileTransferRecipients.isEmpty {
                         Button("Send File…") {
-                            dismissFileTransfer()
+                            dismissFileTransfer(fileTransfer.id)
                             perform(.sendFile)
                         }
                         .buttonStyle(CompactPanelAction(primary: false))
                         .accessibilityIdentifier("appshare-menu-send-file")
                     }
-                    Button("Dismiss", action: dismissFileTransfer)
+                    Button("Dismiss") { dismissFileTransfer(fileTransfer.id) }
                         .buttonStyle(CompactPanelAction(primary: false))
                 }
             }
@@ -621,7 +621,7 @@ struct LiveAppShareStatusPanel: View {
                                 incoming: model.coordinator?.incomingFileStatus ?? .idle,
                                 dismissIncoming: { model.coordinator?.dismissIncomingFile($0) },
                                 revealIncoming: { model.coordinator?.revealIncomingFile($0) },
-                                dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus() },
+                                dismissFileTransfer: { model.coordinator?.dismissFileTransferStatus($0) },
                                 controlActive: stopTarget != nil,
                                 stopControl: {
                                     if let stopTarget { model.coordinator?.stopMirrorControl(stopTarget) }
