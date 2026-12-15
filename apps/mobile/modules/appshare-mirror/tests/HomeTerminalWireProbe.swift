@@ -21,10 +21,11 @@ private struct HomeTerminalWireProbe {
     waitingLists()
     delivery()
     resizeOrdering()
+    resizeInterleave()
     inputQueue()
     frames()
     filter()
-    print("PASS terminal hello, strict catalog phases, waiting lists, delivery policy, pending input queue, kind 210 bounds, output filter")
+    print("PASS terminal hello, strict catalog phases, waiting lists, delivery policy, resize interleave, pending input queue, kind 210 bounds, output filter")
   }
 
   private static func data(_ text: String) -> Data { Data(text.utf8) }
@@ -154,6 +155,90 @@ private struct HomeTerminalWireProbe {
     // The same pending grid is not queued twice.
     precondition(HomeTerminalResize.decide(committed: a, pending: b, inFlight: nil, update: b) == .unchanged)
     precondition(HomeTerminalResize.decide(committed: a, pending: nil, inFlight: nil, update: b) == .pending(b))
+  }
+
+  private static func resizeInterleave() {
+    let bound = HomeTerminalWriteInterleave.maxInputsBeforeResize
+    // The bound fits inside one full input FIFO, so even a stalled drain of
+    // 4 KiB chunks under the 64 KiB cap reaches the resize without waiting
+    // out the queue.
+    precondition(bound > 0)
+    precondition(
+      bound <= HomeTerminalLimits.maxPendingInputBytes / HomeTerminalLimits.maxChunkBytes)
+    // No resize queued: input always wins, at any counter value.
+    for count in [0, bound, bound + 64, Int.max / 2] {
+      precondition(
+        !HomeTerminalWriteInterleave.servesResize(hasInput: true, hasResize: false, inputsSinceResize: count))
+      precondition(
+        !HomeTerminalWriteInterleave.servesResize(hasInput: false, hasResize: false, inputsSinceResize: count))
+    }
+    // A resize with an empty input queue goes on the next frame, however long
+    // the input run before it was.
+    for count in [0, bound, bound + 64] {
+      precondition(
+        HomeTerminalWriteInterleave.servesResize(hasInput: false, hasResize: true, inputsSinceResize: count))
+    }
+    // Sustained input serves the resize within the bound: every counter below
+    // it still prefers input, the bound itself and beyond prefer the resize.
+    for count in 0..<bound {
+      precondition(
+        !HomeTerminalWriteInterleave.servesResize(hasInput: true, hasResize: true, inputsSinceResize: count))
+    }
+    precondition(
+      HomeTerminalWriteInterleave.servesResize(hasInput: true, hasResize: true, inputsSinceResize: bound))
+    precondition(
+      HomeTerminalWriteInterleave.servesResize(hasInput: true, hasResize: true, inputsSinceResize: bound + 64))
+    // A simulated drain behind continuous input: one resize pending from the
+    // start must land exactly at the bound with input FIFO order intact, and
+    // a permanently re-armed resize must recur every bound inputs after that.
+    var served: [String] = []
+    var inputs = (0..<3 * bound + 2).map { "in\($0)" }
+    var resizePending = true
+    var sinceResize = 0
+    var inputOrder: [String] = []
+    var steps = 0
+    while !inputs.isEmpty || resizePending {
+      steps += 1
+      precondition(steps < 10_000, "the interleaved drain must terminate")
+      let hasInput = !inputs.isEmpty
+      if HomeTerminalWriteInterleave.servesResize(
+        hasInput: hasInput, hasResize: resizePending, inputsSinceResize: sinceResize)
+      {
+        served.append("resize")
+        sinceResize = 0
+        // Sustained pressure: another resize is already waiting behind it,
+        // so the pending flag stays set.
+      } else {
+        let next = inputs.removeFirst()
+        served.append(next)
+        inputOrder.append(next)
+        sinceResize += 1
+      }
+      // The simulated writer always terminates: stop once every input drained
+      // and one final resize landed after them.
+      if inputs.isEmpty {
+        if HomeTerminalWriteInterleave.servesResize(
+          hasInput: false, hasResize: resizePending, inputsSinceResize: sinceResize)
+        {
+          served.append("resize")
+          resizePending = false
+        }
+        break
+      }
+    }
+    precondition(inputOrder == (0..<3 * bound + 2).map { "in\($0)" }, "input FIFO order must survive the interleave")
+    let resizePositions = served.enumerated().compactMap { $0.element == "resize" ? $0.offset : nil }
+    precondition(!resizePositions.isEmpty, "a pending resize must be serviced")
+    precondition(resizePositions[0] == bound, "first resize lands within the bound")
+    // Steady-state cadence is exactly one resize per bound inputs; the final
+    // drain resize only closes the leftover tail, so it may come sooner.
+    let gaps = zip(resizePositions, resizePositions.dropFirst()).map { $1 - $0 }
+    for gap in gaps.dropLast() {
+      precondition(gap == bound + 1, "sustained pressure recurs every bound inputs")
+    }
+    if let last = gaps.last {
+      precondition(last <= bound + 1, "the trailing resize must not wait out the tail")
+    }
   }
 
   private static func inputQueue() {

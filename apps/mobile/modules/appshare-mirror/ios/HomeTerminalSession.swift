@@ -641,17 +641,33 @@ final class HomeTerminalSession {
 
   private func drainWrites() async {
     defer { writer = nil }
+    // Consecutive input frames since the last resize frame. A pending resize
+    // is served after at most maxInputsBeforeResize of them, so sustained
+    // input cannot leave the Mac on obsolete dimensions; with no input
+    // queued the resize goes on the next frame. Input chunks keep FIFO order.
+    var inputsSinceResize = 0
     while !finished, opened, let link = link, let attachment = attachment {
       let frame: HomeTerminalFrame
       let resize: HomeTerminalGrid?
-      if let chunk = pendingInput.popFirst() {
+      if HomeTerminalWriteInterleave.servesResize(
+        hasInput: !pendingInput.isEmpty, hasResize: pendingResize != nil,
+        inputsSinceResize: inputsSinceResize), let next = pendingResize
+      {
+        pendingResize = nil
+        inFlightResize = next
+        frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
+        resize = next
+        inputsSinceResize = 0
+      } else if let chunk = pendingInput.popFirst() {
         frame = HomeTerminalFrame(id: attachment, command: .input(chunk))
         resize = nil
+        inputsSinceResize += 1
       } else if let next = pendingResize {
         pendingResize = nil
         inFlightResize = next
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
+        inputsSinceResize = 0
       } else {
         return
       }
