@@ -106,7 +106,8 @@ export function TerminalAccessory({
   readonly pendingModifier: PendingModifier | null;
   readonly onPress: (action: TerminalToolbarAction) => void;
   readonly onPaste?: () => void;
-  readonly onDismiss: () => void;
+  /** Absent on the iPhone Duo, where the edge rail's Keyboard closes it. */
+  readonly onDismiss?: (() => void) | undefined;
   readonly insets?: { left: number; right: number; bottom: number };
   readonly keyLabel?: (key: TerminalToolbarAction["key"]) => string | undefined;
 }) {
@@ -194,12 +195,14 @@ export function TerminalAccessory({
               showChevron={false}
             />
           ) : null}
-          <ComposerToolbarButton
-            accessibilityLabel={gt`Dismiss keyboard`}
-            icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
-            onPress={onDismiss}
-            showChevron={false}
-          />
+          {onDismiss ? (
+            <ComposerToolbarButton
+              accessibilityLabel={gt`Dismiss keyboard`}
+              icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+              onPress={onDismiss}
+              showChevron={false}
+            />
+          ) : null}
         </ComposerToolbarRow>
       </View>
     </KeyboardStickyView>

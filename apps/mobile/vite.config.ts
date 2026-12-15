@@ -19,6 +19,7 @@ const reactTests = [
   "src/features/mirror/MirrorOverflowMenu.ios.test.tsx",
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
+  "src/components/ui/DuoEdgeRail.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

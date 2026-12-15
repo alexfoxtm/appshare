@@ -1,0 +1,143 @@
+/**
+ * The shared iPhone Duo edge rail: flush with the right edge, full height
+ * (or down to the IME), buttons under the status pill, Keyboard at the foot.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+
+const env = vi.hoisted(() => ({
+  platform: { OS: "ios", isPad: false } as { OS: string; isPad: boolean },
+  metrics: { hasHinge: true } as { hasHinge: boolean } | null,
+  insets: { top: 32, bottom: 20, left: 0, right: 0 },
+}));
+
+vi.mock("react-native", () => ({
+  get Platform() {
+    return env.platform;
+  },
+  View: ({
+    children,
+    testID,
+    className,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    className?: string;
+  }) => (
+    <div data-testid={testID} data-class={className}>
+      {children}
+    </div>
+  ),
+  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="true">{children}</div>,
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => env.insets }));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => env.metrics,
+}));
+vi.mock("./GlassSurface", () => ({
+  GlassSurface: ({
+    children,
+    style,
+    testID,
+    className,
+  }: {
+    children?: ReactNode;
+    style?: object;
+    testID?: string;
+    className?: string;
+  }) => (
+    <div data-testid={testID} data-class={className} style={style}>
+      {children}
+    </div>
+  ),
+}));
+
+import { DuoEdgeRail, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
+
+afterEach(() => {
+  env.platform = { OS: "ios", isPad: false };
+  env.metrics = { hasHinge: true };
+  env.insets = { top: 32, bottom: 20, left: 0, right: 0 };
+  vi.unstubAllGlobals();
+});
+
+async function render(node: ReactNode) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(node));
+  return { container, dispose: () => act(async () => root.unmount()) };
+}
+
+function Probe() {
+  const on = useDuoEdgeRail();
+  const inset = useDuoEdgeRailInset();
+  return <span data-on={String(on)} data-inset={inset} />;
+}
+
+// The react project compiles Platform.OS per test platform.
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
+test("only an iPhone with a hinge is a Duo", async () => {
+  for (const [isPad, metrics, expected] of [
+    [false, { hasHinge: true }, !isAndroid],
+    [false, { hasHinge: false }, false],
+    [false, null, false],
+    [true, { hasHinge: true }, false],
+  ] as const) {
+    env.platform = { OS: isAndroid ? "android" : "ios", isPad };
+    env.metrics = metrics === null ? null : { ...metrics };
+    const view = await render(<Probe />);
+    const probe = view.container.querySelector("span")!;
+    expect(probe.getAttribute("data-on")).toBe(String(expected));
+    expect(probe.getAttribute("data-inset")).toBe(expected ? "56" : "0");
+    await view.dispose();
+  }
+});
+
+test("draws a flush full-height panel with the buttons under the status pill", async () => {
+  const view = await render(
+    <DuoEdgeRail bottom={<button aria-label="Show keyboard" />}>
+      <button aria-label="Back" />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    expect(rail.style.position).toBe("absolute");
+    expect(rail.style.top).toBe("0px");
+    expect(rail.style.right).toBe("0px");
+    expect(rail.style.bottom).toBe("0px");
+    expect(rail.style.width).toBe("56px");
+    expect(rail.style.borderRadius).toBe("0px");
+    expect(rail.style.paddingTop).toBe("72px");
+    expect(rail.style.paddingBottom).toBe("20px");
+    expect(rail.getAttribute("data-class")).toContain("border-l");
+    const bottom = rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
+    expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    expect(rail.querySelector('[data-scroll="true"] [aria-label="Back"]')).not.toBeNull();
+  } finally {
+    await view.dispose();
+  }
+});
+
+test("stops at the software keyboard and covers the right safe inset", async () => {
+  env.insets = { top: 32, bottom: 20, left: 44, right: 44 };
+  const view = await render(
+    <DuoEdgeRail keyboardHeight={300}>
+      <button aria-label="Back" />
+    </DuoEdgeRail>,
+  );
+  try {
+    const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+    expect(rail.style.bottom).toBe("300px");
+    expect(rail.style.paddingBottom).toBe("8px");
+    expect(rail.style.width).toBe("100px");
+    expect(rail.style.paddingRight).toBe("44px");
+    // No bottom group without a pinned item.
+    expect(rail.querySelector('[data-testid="duo-edge-rail-bottom"]')).toBeNull();
+  } finally {
+    await view.dispose();
+  }
+});

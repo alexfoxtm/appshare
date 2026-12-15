@@ -191,6 +191,23 @@ vi.mock("../../components/ui/IconButton", () => ({
   ),
 }));
 
+const duo = vi.hoisted(() => ({ on: false }));
+vi.mock("../../components/ui/DuoEdgeRail", async () => {
+  const { createElement } = await import("react");
+  return {
+    DUO_EDGE_RAIL_WIDTH: 56,
+    useDuoEdgeRail: () => duo.on,
+    DuoEdgeRailDivider: () => null,
+    DuoEdgeRail: (props: { children?: unknown; bottom?: unknown; testID?: string }) =>
+      createElement(
+        "div",
+        { "data-testid": props.testID },
+        props.children as never,
+        createElement("div", { "data-testid": "rail-bottom" }, props.bottom as never),
+      ),
+  };
+});
+
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { terminalFontSize: 12 },
@@ -357,6 +374,7 @@ function setup() {
 }
 
 function reset() {
+  duo.on = false;
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
   mocks.top.selection = mocks.selection;
@@ -802,6 +820,49 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
     await screen.focus();
     expect(mocks.surfaceProps?.viewerActive).toBe(true);
     expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("puts Back, End and Keyboard on the iPhone Duo's edge rail, with no top bar", async () => {
+  reset();
+  duo.on = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const rail = screen.container.querySelector('[data-testid="terminal-duo-rail"]')!;
+    expect(rail).not.toBeNull();
+    // Every control is on the rail, once: no top bar title and no corner button.
+    for (const label of ["Back", "End terminal", "Show keyboard"]) {
+      expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
+      expect(rail.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
+    }
+    expect(screen.container.textContent).not.toContain("Terminal");
+    // Keyboard is pinned to the rail's foot.
+    const bottom = rail.querySelector('[data-testid="rail-bottom"]')!;
+    expect(bottom.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    await screen.press("End terminal");
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    duo.on = false;
+  }
+});
+
+it("keeps the top bar and the corner Keyboard off the Duo", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    expect(screen.container.querySelector('[data-testid="terminal-duo-rail"]')).toBeNull();
+    expect(screen.container.textContent).toContain("Terminal");
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
   } finally {
     await screen.dispose();
   }
