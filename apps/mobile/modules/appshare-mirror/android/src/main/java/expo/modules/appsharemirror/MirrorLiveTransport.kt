@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** What one link may carry. A Terminal link never admits picture or input kinds. */
@@ -119,6 +120,8 @@ internal class MirrorLiveTransport(
   private val openTimeoutMillis: Long = 8_000,
   private val writeTimeoutMillis: Long = 3_000,
   private val channel: MirrorLiveChannel = MirrorLiveChannel.MIRROR,
+  private val livenessTiming: MirrorRemoteLiveness.Timing = MirrorRemoteLiveness.Timing(),
+  private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : MirrorTransport {
   override suspend fun open(
     macId: String,
@@ -144,6 +147,7 @@ internal class MirrorLiveTransport(
         val connection = dial(macId, deadline, cancelDial)
         val socket = MirrorLiveSocket(
           connection, owner, writeTimeoutMillis, pictureSink, onMessage, onClose, channel,
+          livenessTiming, nowMillis,
         )
         link = socket
         socket.sendHello(payload, deadline)
@@ -195,6 +199,8 @@ private class MirrorLiveSocket(
   private val onMessage: suspend (MirrorInbound) -> Unit,
   private val onClose: suspend (MirrorGoodbye) -> Unit,
   private val channel: MirrorLiveChannel,
+  private val livenessTiming: MirrorRemoteLiveness.Timing,
+  private val nowMillis: () -> Long,
 ) : MirrorLink {
   private class Write(
     val packet: ByteArray,
@@ -209,6 +215,10 @@ private class MirrorLiveSocket(
   private val state = Any()
   @Volatile private var stopped = false
   private var active: Write? = null
+  /** The one probe on the stream, if any: a second probe never piles up behind it. */
+  private var probe: CompletableDeferred<Unit>? = null
+  private val liveness = MirrorRemoteLiveness(nowMillis(), livenessTiming)
+  private var probeTask: Job? = null
   private val localClose = AtomicBoolean()
   private val writers = SupervisorJob()
   private val reader = SupervisorJob()
@@ -231,6 +241,7 @@ private class MirrorLiveSocket(
         MirrorGoodbye(null, false, transportLost = true)
       } finally {
         terminate()
+        probeTask?.cancel()
         endpoint.awaitAbort()
       }
       if (!localClose.get()) {
@@ -239,6 +250,76 @@ private class MirrorLiveSocket(
         } catch (_: Exception) {
           currentCoroutineContext().ensureActive()
         }
+      }
+    }
+    // A dedicated Terminal link is revoked by the host on any ping, so it is
+    // never probed: its strict ingress, the host's goodbye and a dead socket
+    // are its only signals, and zero probes is the only correct count.
+    if (channel == MirrorLiveChannel.MIRROR) startProbing()
+  }
+
+  /**
+   * The watchdog: one tick a second, judge silence, never write. The probe it
+   * starts runs on its own, so a stream write stuck forever can neither stop
+   * the next silence check nor the abort it owes.
+   */
+  private fun startProbing() {
+    probeTask?.cancel()
+    probeTask = CoroutineScope(reader + Dispatchers.IO).launch {
+      var expected = nowMillis() + livenessTiming.pingIntervalMillis
+      while (!stopped) {
+        delay(livenessTiming.pingIntervalMillis)
+        val now = nowMillis()
+        // A late wake means the process was not scheduled (background, freeze,
+        // reconnect). That gap is not host silence; probe again from here.
+        liveness.resumeGap(expected, now)
+        expected = now + livenessTiming.pingIntervalMillis
+        if (liveness.isLost(now)) {
+          // The same door as a read failure: the reader's own finally terminates
+          // the link and then delivers onClose(transportLost = true) once.
+          terminate()
+          return@launch
+        }
+        probe(now)
+      }
+    }
+  }
+
+  /**
+   * Starts at most one probe. The write is detached on purpose: a stream write
+   * can block forever, and the watchdog must still expire silence and abort.
+   * The write has its own bounded deadline, independent of the writer and of
+   * inbound traffic: a probe that cannot finish retires this exact link rather
+   * than holding the stream behind live frames.
+   */
+  private fun probe(now: Long) {
+    val done = synchronized(state) {
+      // One probe at a time and never inside an application packet.
+      if (stopped || probe != null || active != null) return
+      CompletableDeferred<Unit>().also { probe = it }
+    }
+    CoroutineScope(reader + Dispatchers.IO).launch {
+      // The probe's own bound, not the writer's: a stream write that never
+      // returns must not outlive it, however alive the read side looks.
+      val expiry = launch {
+        delay(writeTimeoutMillis)
+        // Retire exactly this link, and only while this probe still owns it:
+        // a probe that returned at the deadline is not a dead link.
+        terminate(expectedProbe = done)
+      }
+      try {
+        val payload = liveness.ping(now)
+        val packet = ByteBuffer.allocate(HEADER_LENGTH + payload.size)
+          .put(MirrorWireKind.PING.value.toByte()).putLong(0).put(0).putInt(payload.size)
+          .put(payload).array()
+        endpoint.socket.getOutputStream().write(packet)
+      } catch (_: IOException) {
+        // The link is already ending through the reader or a close; a probe
+        // that could not be written proves nothing either way.
+      } finally {
+        expiry.cancel()
+        synchronized(state) { if (probe === done) probe = null }
+        done.complete(Unit)
       }
     }
   }
@@ -296,14 +377,14 @@ private class MirrorLiveSocket(
   }
 
   private suspend fun writeOne(write: Write) {
-    val admitted = synchronized(state) {
-      if (stopped || !write.operation.isActive) false
-      else {
-        active = write
-        true
-      }
+    val claimed = try {
+      withContext(write.operation) { claimPacket(write) }
+    } catch (failure: Exception) {
+      write.result.completeExceptionally(failure)
+      write.operation.cancel()
+      return
     }
-    if (!admitted) {
+    if (!claimed) {
       write.result.completeExceptionally(IOException("Mirror write retired"))
       write.operation.cancel()
       return
@@ -340,6 +421,8 @@ private class MirrorLiveSocket(
         if (!write.authorize()) throw MirrorWriteRevoked()
         write.committed.set(true)
         // The stream write is the commit boundary. There is no dispatch, flush queue, or resend.
+        // Packet exclusivity was claimed before every fence above was judged, and no probe
+        // can start while this write owns it.
         output.write(write.packet)
       }
       finish(write)
@@ -348,6 +431,29 @@ private class MirrorLiveSocket(
     } finally {
       write.operation.complete()
       timer.cancel()
+    }
+  }
+
+  /**
+   * Claims packet exclusivity for [write]. A probe owns the stream while it is
+   * in flight, so the claim waits for it - bounded by this write's own deadline -
+   * and every fence is judged only after this returns: a rehost or a revocation
+   * during the wait is seen before anything is written. False when the link or
+   * the write is already retired.
+   */
+  private suspend fun claimPacket(write: Write): Boolean {
+    while (true) {
+      val waiting = synchronized(state) {
+        if (stopped || !write.operation.isActive) return false
+        probe ?: run {
+          active = write
+          return true
+        }
+      }
+      val remaining = write.deadline - System.nanoTime()
+      if (remaining <= 0) throw SocketTimeoutException("Mirror write expired")
+      withTimeoutOrNull((remaining + 999_999) / 1_000_000) { waiting.await() }
+        ?: throw SocketTimeoutException("Mirror write expired")
     }
   }
 
@@ -373,14 +479,22 @@ private class MirrorLiveSocket(
     endpoint.awaitAbort()
   }
 
-  private fun terminate() {
-    val interrupted = synchronized(state) {
+  private fun terminate(expectedProbe: CompletableDeferred<Unit>? = null) {
+    val (interrupted, probing) = synchronized(state) {
       if (stopped) return
+      // A deadline retires the link only while the probe it was armed for is
+      // still the one on the stream: a returned probe is not a dead link.
+      if (expectedProbe != null && probe !== expectedProbe) return
       stopped = true
-      active.also { active = null }
+      val probing = probe
+      probe = null
+      active.also { active = null } to probing
     }
     stopIO()
     interrupted?.result?.completeExceptionally(IOException("Mirror connection closed"))
+    // A writer waiting for the stream is released to see the stop, not left
+    // behind a probe that may never return.
+    probing?.complete(Unit)
   }
 
   private fun stopIO() {
@@ -398,9 +512,21 @@ private class MirrorLiveSocket(
     while (!stopped) {
       val first = input.read()
       if (first < 0) break
+      liveness.received(nowMillis())
       headerBytes[0] = first.toByte()
-      input.readFully(headerBytes, 1, HEADER_LENGTH - 1)
+      readFully(input, headerBytes, 1, HEADER_LENGTH - 1)
       val length = header.getInt(10).toLong() and 0xffff_ffffL
+      // Ping and pong are link control, not app traffic: the ordinary Mirror
+      // link probes, so only it consumes a pong. A dedicated Terminal never
+      // probes: a pong there is stray traffic and stays subject to its strict
+      // ingress below.
+      if (channel == MirrorLiveChannel.MIRROR && first == MirrorWireKind.PONG.value) {
+        if (length > MAX_PROBE_PAYLOAD) throw IOException("Oversized Mirror probe packet")
+        val payload = ByteArray(length.toInt())
+        readFully(input, payload)
+        liveness.pong(payload, nowMillis())
+        continue
+      }
       val cap = when (first) {
         MirrorWireKind.FRAME.value -> 32 shl 20
         32 -> 12 shl 20 // clipboard
@@ -438,14 +564,14 @@ private class MirrorLiveSocket(
         var remaining = length.toInt()
         while (remaining > 0) {
           val count = minOf(remaining, scratch.size)
-          input.readFully(scratch, 0, count)
+          readFully(input, scratch, 0, count)
           remaining -= count
         }
         continue
       }
 
       val payload = ByteArray(length.toInt())
-      input.readFully(payload)
+      readFully(input, payload)
       currentCoroutineContext().ensureActive()
       if (stopped) break
       if (kind == MirrorWireKind.GOODBYE) {
@@ -456,6 +582,24 @@ private class MirrorLiveSocket(
       else onMessage(inbound)
     }
     return MirrorGoodbye(null, false, transportLost = true)
+  }
+
+  /**
+   * Reads exactly `count` bytes in bounded pieces. Every piece stamps
+   * liveness: one large frame on a slow path is progress, not silence, and a
+   * read that only returned on the whole frame would hide that.
+   */
+  private fun readFully(
+    input: DataInputStream, buffer: ByteArray, offset: Int = 0, count: Int = buffer.size,
+  ) {
+    var done = offset
+    val end = offset + count
+    while (done < end) {
+      val read = input.read(buffer, done, end - done)
+      if (read < 0) throw IOException("Mirror connection ended")
+      if (read > 0) liveness.received(nowMillis())
+      done += read
+    }
   }
 
   private fun decodeGoodbye(payload: ByteArray): MirrorGoodbye {
@@ -472,6 +616,7 @@ private class MirrorLiveSocket(
   private companion object {
     const val HEADER_LENGTH = 14
     const val MAX_CLIENT_PAYLOAD = 1 shl 20
+    const val MAX_PROBE_PAYLOAD = 64
   }
 }
 

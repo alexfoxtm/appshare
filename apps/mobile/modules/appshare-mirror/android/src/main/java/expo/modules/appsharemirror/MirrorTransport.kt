@@ -17,6 +17,8 @@ enum class MirrorWireKind(val value: Int) {
   SELECT_SOURCE(6), // out: what to stream
   INPUT(8), // out: pointer, scroll, text or key aimed at the stream
   VIEWPORT(9), // out: the pane size and wanted rate — §6 rules it
+  PING(10), // out: link probe on the ordinary Mirror route; the host echoes it
+  PONG(11), // in: the host's echo of one ping payload
   CURSOR_SHAPE(14), // in: the Mac's current cursor image
   WINDOW_COMMAND(15), // never sent by this contract
   HOST_SETTINGS(16), // in: settings state
