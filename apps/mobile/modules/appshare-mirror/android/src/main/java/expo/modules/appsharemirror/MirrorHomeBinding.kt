@@ -94,8 +94,9 @@ fun interface MirrorHomeRouteSource {
     captureTicket(macId, null, deadlineNanos, isCurrent)
   /**
    * Best-effort admission fact for a retry after a transport loss: the exact
-   * saved row and revision are still current and the overlay path can run.
-   * A stale true costs at most one bounded attempt.
+   * saved row and revision are still current. A stale true costs at most one
+   * bounded attempt; the retry dials LAN first and the overlay fallback
+   * decides for itself whether its engine runs.
    */
   fun canRetry(macId: String, revision: String?): Boolean = false
   val requiresRevision: Boolean get() = false

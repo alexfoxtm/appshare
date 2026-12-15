@@ -105,8 +105,9 @@ private fun HomeMirrorRoute.forMirror() = object : MirrorHomeRouteSource {
 
   /**
    * A transport loss retries only while the exact saved row and revision are
-   * still current and the overlay path can run. A stale true costs at most
-   * one bounded attempt.
+   * still current. The retry dials LAN first, and the overlay fallback alone
+   * decides whether its engine runs. A stale true costs at most one bounded
+   * attempt.
    */
   override fun canRetry(macId: String, revision: String?): Boolean = this@forMirror.canRetry(macId, revision)
 
