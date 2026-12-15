@@ -11,10 +11,9 @@
  * This pin scans the source files themselves (not a snapshot), so any
  * reintroduction anywhere under `apps/mobile/src` fails it.
  *
- * PENDING until the removal merges into this lane: the removal branch is not
- * an ancestor here, so the suite below stays skipped with its reason instead
- * of passing vacuously. See README.md next to this file. Do not delete the
- * skip: after the merge the same suite runs for real.
+ * The removal is merged into this lane, so the suite runs for real. The
+ * skipIf gate stays as the pending marker for a tree where the removal is
+ * absent again; it is never deleted. See README.md next to this file.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -40,6 +39,7 @@ function removalMerged(): boolean {
 }
 
 const merged = removalMerged();
+const pending = merged ? "" : ` [PENDING ${REMOVAL_BRANCH}@${REMOVAL_COMMIT} until merged]`;
 
 function collectSources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -62,9 +62,7 @@ function lineOf(text: string, offset: number): number {
   return line;
 }
 
-describe.skipIf(!merged)(
-  `view-only removal pin [PENDING ${REMOVAL_BRANCH}@${REMOVAL_COMMIT} until merged]`,
-  () => {
+describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
     it("keeps the removed view-only identifiers out of the mobile mirror source", () => {
       const forbidden = [
         /\bmirrorControlLabel\b/,
@@ -91,5 +89,4 @@ describe.skipIf(!merged)(
       expect(existsSync(join(here, "mirrorControlLabel.ts"))).toBe(false);
       expect(existsSync(join(here, "mirrorControlLabel.test.ts"))).toBe(false);
     });
-  },
-);
+});
