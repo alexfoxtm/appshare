@@ -1,12 +1,61 @@
 import Foundation
 
 /// One hardware key press, described without UIKit so the set-partition rule
-/// stays testable offline. `usage` is the HID usage this bridge recognizes
-/// (nil for an ordinary typing key UIKit must keep for the IME); `modifiers`
-/// rides the down in MirrorHID's modifier field.
+/// stays testable offline. `rawUsage` is the USB HID usage of the physical key
+/// (UIKeyboardHIDUsage's raw value), `modifiers` rides the down in MirrorHID's
+/// modifier field, and `isModifier` marks a modifier key's own press, which is
+/// never sent as a usage.
 struct MirrorHardwarePress: Equatable {
-  let usage: UInt32?
+  let rawUsage: UInt16
   let modifiers: UInt32
+  let isModifier: Bool
+
+  init(rawUsage: UInt16, modifiers: UInt32, isModifier: Bool = false) {
+    self.rawUsage = rawUsage
+    self.modifiers = modifiers
+    self.isModifier = isModifier
+  }
+}
+
+/// Which hardware presses the mirror sends as HID edges instead of leaving to
+/// UIKit. `specialUsages` are keys with no text of their own (editing,
+/// navigation, function keys); command or control turns any other non-modifier
+/// key into a Mac shortcut. Shift and option stay with UIKit, which carries
+/// case, accents and dead keys through the text path.
+enum MirrorHardwareKeys {
+  /// Return, Escape, Backspace, Tab, F1...F12, Home, End, Page Up/Down,
+  /// forward Delete and the four arrows, by USB HID usage. The Mac's own key
+  /// table answers every one.
+  static let specialUsages: Set<UInt16> = {
+    var usages: Set<UInt16> = [40, 41, 42, 43, 74, 75, 76, 77, 78, 79, 80, 81, 82]
+    usages.formUnion(UInt16(58)...UInt16(69))
+    return usages
+  }()
+
+  /// Caps Lock is typing state, not a Mac key: UIKit applies it to the text it
+  /// inserts, so its own press is never turned into a chord.
+  static let capsLock: UInt16 = 57
+
+  /// Whether the usage is a modifier key's own edge (HID 0xE0...0xE7). UIKit
+  /// keeps those for text composition; the mirror sends modifiers only as bits
+  /// on another key's event, never as a usage.
+  static func isModifierKey(_ rawUsage: UInt16) -> Bool {
+    (0xE0...0xE7).contains(rawUsage)
+  }
+
+  /// Whether these bits make a press a Mac shortcut. Command and control do;
+  /// shift and option compose text instead.
+  static func isChord(_ modifiers: UInt32) -> Bool {
+    modifiers & (MirrorHID.command | MirrorHID.control) != 0
+  }
+
+  /// The HID usage this press sends, or nil when UIKit keeps it.
+  static func usage(for press: MirrorHardwarePress) -> UInt32? {
+    guard press.rawUsage != 0, !press.isModifier else { return nil }
+    if specialUsages.contains(press.rawUsage) { return UInt32(press.rawUsage) }
+    guard press.rawUsage != capsLock, isChord(press.modifiers) else { return nil }
+    return UInt32(press.rawUsage)
+  }
 }
 
 /// Splits one hardware press set into the presses this bridge consumes and
@@ -14,9 +63,14 @@ struct MirrorHardwarePress: Equatable {
 ///
 /// One recognized special key must never swallow the rest of its set: a mixed
 /// set (one special + one ordinary) sends the special exactly once and still
-/// forwards the ordinary press to UIKit. An up without our down is swallowed,
-/// never forwarded under the current lease: its down belonged to a keyboard
-/// lifetime that is already gone.
+/// forwards the ordinary press to UIKit.
+///
+/// A press is ours on the way down by what it is (a special key, or a chord
+/// while command or control is held) and on the way up by the ledger: the
+/// modifiers may be released before the key, so an up whose down went out is
+/// always balanced with the modifiers its down carried. An up without our down
+/// is swallowed for a special key (its down belonged to a keyboard lifetime
+/// that is already gone) and forwarded for an ordinary one.
 struct MirrorKeyboardPressPartition {
   private var held: [UInt32: UInt32] = [:]
 
@@ -39,7 +93,7 @@ struct MirrorKeyboardPressPartition {
     var downs: [Down] = []
     var forward: [Int] = []
     for (index, press) in presses.enumerated() {
-      guard let usage = press.usage else {
+      guard let usage = MirrorHardwareKeys.usage(for: press) else {
         forward.append(index)
         continue
       }
@@ -54,34 +108,34 @@ struct MirrorKeyboardPressPartition {
     return (downs, forward)
   }
 
-  /// Balances the recognized ups against their downs. An up without our down
-  /// is swallowed: handled, but neither sent nor forwarded.
+  /// Balances the recognized ups against their downs.
   mutating func ended(_ presses: [MirrorHardwarePress]) -> (ups: [Up], forward: [Int]) {
-    var ups: [Up] = []
-    var forward: [Int] = []
-    for (index, press) in presses.enumerated() {
-      guard let usage = press.usage else {
-        forward.append(index)
-        continue
-      }
-      guard let modifiers = held.removeValue(forKey: usage) else { continue }
-      ups.append(Up(usage: usage, modifiers: modifiers))
-    }
-    return (ups, forward)
+    balance(presses)
   }
 
   /// Cancels the recognized presses out of the ledger, balancing the ones
   /// still held. As with `ended`, only ordinary presses are forwarded.
   mutating func cancelled(_ presses: [MirrorHardwarePress]) -> (ups: [Up], forward: [Int]) {
+    balance(presses)
+  }
+
+  private mutating func balance(
+    _ presses: [MirrorHardwarePress]
+  ) -> (ups: [Up], forward: [Int]) {
     var ups: [Up] = []
     var forward: [Int] = []
     for (index, press) in presses.enumerated() {
-      guard let usage = press.usage else {
+      let usage = UInt32(press.rawUsage)
+      if press.rawUsage == 0 || press.isModifier {
         forward.append(index)
         continue
       }
       if let modifiers = held.removeValue(forKey: usage) {
         ups.append(Up(usage: usage, modifiers: modifiers))
+      } else if MirrorHardwareKeys.specialUsages.contains(press.rawUsage) {
+        continue
+      } else {
+        forward.append(index)
       }
     }
     return (ups, forward)

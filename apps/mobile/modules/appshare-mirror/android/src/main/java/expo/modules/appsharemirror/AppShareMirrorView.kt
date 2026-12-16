@@ -1962,38 +1962,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return connection
   }
 
-  private fun controlModifiers(meta: Int): Long {
-    var bits = 0L
-    if ((meta and KeyEvent.META_SHIFT_ON) != 0) bits = bits or MirrorHid.SHIFT
-    if ((meta and KeyEvent.META_CTRL_ON) != 0) bits = bits or MirrorHid.CONTROL
-    if ((meta and KeyEvent.META_ALT_ON) != 0) bits = bits or MirrorHid.OPTION
-    if ((meta and KeyEvent.META_META_ON) != 0) bits = bits or MirrorHid.COMMAND
-    return bits
-  }
-
-  private fun hidUsage(keyCode: Int): Int? = when (keyCode) {
-    KeyEvent.KEYCODE_DEL -> MirrorHid.BACKSPACE
-    KeyEvent.KEYCODE_FORWARD_DEL -> MirrorHid.DELETE_FORWARD
-    KeyEvent.KEYCODE_TAB -> MirrorHid.TAB
-    KeyEvent.KEYCODE_ESCAPE -> MirrorHid.ESCAPE
-    KeyEvent.KEYCODE_DPAD_RIGHT -> MirrorHid.RIGHT
-    KeyEvent.KEYCODE_DPAD_LEFT -> MirrorHid.LEFT
-    KeyEvent.KEYCODE_DPAD_DOWN -> MirrorHid.DOWN
-    KeyEvent.KEYCODE_DPAD_UP -> MirrorHid.UP
-    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> MirrorHid.RETURN
-    else -> null
-  }
+  private fun hidUsage(keyCode: Int): Int? = MirrorHardwareKey.specialUsage(keyCode)
 
   /**
    * One HID key edge from the IME or a hardware keyboard; false when
    * unmapped. A press is recorded with its lease so its release is balanced
-   * only under that authority, never against a later grant.
+   * only under that authority, never against a later grant. [usage] names the
+   * HID usage of a chord key whose Android key code has no special meaning.
    */
   internal fun handleControlKey(
     event: KeyEvent, lease: MirrorControlLease, current: () -> Boolean = { true },
+    usage: Int? = null,
   ): Boolean {
-    val usage = hidUsage(event.keyCode) ?: return false
-    val modifiers = controlModifiers(event.metaState)
+    val resolved = usage ?: hidUsage(event.keyCode) ?: return false
+    val modifiers = MirrorHardwareKey.modifiers(event.metaState)
     when (event.action) {
       KeyEvent.ACTION_DOWN -> {
         if (currentLease() !== lease) return false
@@ -2001,21 +1983,21 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         // passes the default predicate and is independent of the IME.
         if (!current()) return true
         if (event.repeatCount > 0) return true
-        val existing = heldKeys[usage]
+        val existing = heldKeys[resolved]
         if (existing != null) {
           if (existing.first === lease) return true
           // A newer authority repeats the key: balance the old edge first so
           // exactly one up follows every down.
-          session.sendControlKey(usage, false, existing.second, existing.first)
+          session.sendControlKey(resolved, false, existing.second, existing.first)
         }
-        heldKeys[usage] = lease to modifiers
-        session.sendControlKey(usage, true, modifiers, lease, current)
+        heldKeys[resolved] = lease to modifiers
+        session.sendControlKey(resolved, true, modifiers, lease, current)
       }
       KeyEvent.ACTION_UP -> {
         // The release is balanced under the authority that pressed, even when
         // the presentation changed: the session drops a stale one safely.
-        val held = heldKeys.remove(usage) ?: return true
-        if (held.first === lease) session.sendControlKey(usage, false, held.second, held.first)
+        val held = heldKeys.remove(resolved) ?: return true
+        if (held.first === lease) session.sendControlKey(resolved, false, held.second, held.first)
       }
       else -> return false
     }
@@ -2124,15 +2106,48 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     session.sendControlDeleteTaps(backspace, forward, lease, current)
   }
 
+  /**
+   * A hardware key under a live lease: special keys, then Mac shortcut chords,
+   * then plain typing. The IME has already had its turn (this is the post-IME
+   * stage), so a key that arrives here was not committed by it and is never
+   * sent twice. Keys with no text and no chord stay with the system.
+   */
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
     val lease = currentLease()
-    return if (lease != null && handleControlKey(event, lease)) true else super.onKeyDown(keyCode, event)
+    if (lease != null) {
+      if (handleControlKey(event, lease)) return true
+      val meta = event.metaState
+      // AltGr types a character (Alt plus a printable result): keep it text.
+      val chord = MirrorHardwareKey.isChord(meta) &&
+        !MirrorHardwareKey.isAltGr(meta, event.unicodeChar)
+      if (chord) {
+        val usage = MirrorHardwareKey.chordUsage(keyCode)
+        if (usage != 0 && handleControlKey(event, lease, usage = usage)) return true
+      } else {
+        val text = MirrorHardwareKey.text(event.unicodeChar)
+        if (text != null) {
+          session.sendControlText(text, lease)
+          return true
+        }
+      }
+    }
+    return super.onKeyDown(keyCode, event)
   }
 
   override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-    val held = hidUsage(keyCode)?.let { heldKeys[it] }
-    val lease = held?.first ?: currentLease()
-    return if (lease != null && handleControlKey(event, lease)) true else super.onKeyUp(keyCode, event)
+    val special = hidUsage(keyCode)
+    if (special != null) {
+      val held = heldKeys[special]
+      val lease = held?.first ?: currentLease()
+      if (lease != null && handleControlKey(event, lease)) return true
+      return super.onKeyUp(keyCode, event)
+    }
+    // A chord's key is resolved by its key code alone: the modifier may
+    // already be released when the key comes up, and its down still owes an up.
+    val chord = MirrorHardwareKey.chordUsage(keyCode)
+    val held = if (chord != 0) heldKeys[chord] else null
+    if (held != null && handleControlKey(event, held.first, usage = chord)) return true
+    return super.onKeyUp(keyCode, event)
   }
 
   override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
