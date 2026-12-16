@@ -19,6 +19,9 @@ struct MirrorHardwarePress: Equatable {
 /// lifetime that is already gone.
 struct MirrorKeyboardPressPartition {
   private var held: [UInt32: UInt32] = [:]
+  /// Recognized presses whose down was handed to UIKit while marked text
+  /// owned the keyboard. Their up belongs to UIKit too, never to the Mac.
+  private var forwarded: Set<UInt32> = []
 
   /// A down the bridge consumes: send it once through `keyHandler`.
   struct Down: Equatable {
@@ -34,8 +37,12 @@ struct MirrorKeyboardPressPartition {
   }
 
   /// Records the recognized downs and names, by index, the presses UIKit
-  /// must still see.
-  mutating func began(_ presses: [MirrorHardwarePress]) -> (downs: [Down], forward: [Int]) {
+  /// must still see. With `marked` text the IME owns the keyboard: Return
+  /// commits, arrows pick a candidate and Backspace edits the composition,
+  /// so UIKit gets the press and the Mac sees nothing for it.
+  mutating func began(
+    _ presses: [MirrorHardwarePress], marked: Bool = false
+  ) -> (downs: [Down], forward: [Int]) {
     var downs: [Down] = []
     var forward: [Int] = []
     for (index, press) in presses.enumerated() {
@@ -48,6 +55,13 @@ struct MirrorKeyboardPressPartition {
       // the host is already down. The first down's modifiers stay until the
       // one release balances it, so a duplicate never rewrites the ledger.
       if held[usage] != nil { continue }
+      // A key whose down is with UIKit keeps repeat and release there: the
+      // Mac never saw that down, so it must never see its up either.
+      if marked || forwarded.contains(usage) {
+        forwarded.insert(usage)
+        forward.append(index)
+        continue
+      }
       held[usage] = press.modifiers
       downs.append(Down(usage: usage, modifiers: press.modifiers))
     }
@@ -61,6 +75,10 @@ struct MirrorKeyboardPressPartition {
     var forward: [Int] = []
     for (index, press) in presses.enumerated() {
       guard let usage = press.usage else {
+        forward.append(index)
+        continue
+      }
+      if forwarded.remove(usage) != nil {
         forward.append(index)
         continue
       }
@@ -80,6 +98,10 @@ struct MirrorKeyboardPressPartition {
         forward.append(index)
         continue
       }
+      if forwarded.remove(usage) != nil {
+        forward.append(index)
+        continue
+      }
       if let modifiers = held.removeValue(forKey: usage) {
         ups.append(Up(usage: usage, modifiers: modifiers))
       }
@@ -87,7 +109,8 @@ struct MirrorKeyboardPressPartition {
     return (ups, forward)
   }
 
-  /// Balances every key still held, without touching the composition. The
+  /// Balances every key still held for the Mac, without touching the
+  /// composition. Keys forwarded to UIKit are not the Mac's to release. The
   /// caller sends the ups while the keyboard lifetime that carried the downs
   /// is still current.
   mutating func releaseHeldKeys() -> [Up] {

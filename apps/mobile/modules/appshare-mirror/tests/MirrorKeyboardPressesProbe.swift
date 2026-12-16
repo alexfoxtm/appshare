@@ -47,6 +47,11 @@ private final class Probe {
     duplicateDownIsNotASecondEdge()
     duplicateDownsInOneSetKeepFirstModifiers()
     releaseAfterDuplicateCarriesOriginalModifiers()
+    markedSpecialGoesToUIKitNotTheMac()
+    markedUpAfterCompositionEndsStillGoesToUIKit()
+    heldBeforeCompositionStillReleasesToTheMac()
+    releaseNeverBalancesAForwardedKey()
+    ordinaryKeysKeepFlowingWhileMarked()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
   }
 
@@ -239,6 +244,70 @@ private final class Probe {
     check(
       released == [.init(usage: MirrorHID.upArrow, modifiers: MirrorHID.option)],
       "release carries the first down's modifiers: \(released)")
+  }
+
+  /// While the IME owns marked text, a special key is the IME's: Return
+  /// commits, arrows pick a candidate, Backspace edits the composition. It
+  /// must reach UIKit and never the Mac, or the Mac would act on a key before
+  /// the text it belongs to.
+  private func markedSpecialGoesToUIKitNotTheMac() {
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began([special(MirrorHID.returnKey)], marked: true)
+    check(downs.isEmpty, "a marked Return is not sent to the Mac: \(downs)")
+    check(forward == [0], "a marked Return reaches UIKit: \(forward)")
+    let (ups, endForward) = partition.ended([special(MirrorHID.returnKey)])
+    check(ups.isEmpty, "its up is not sent to the Mac: \(ups)")
+    check(endForward == [0], "its up reaches UIKit, balancing the down: \(endForward)")
+  }
+
+  /// A key forwarded while marked is still UIKit's after the composition ends:
+  /// the Mac never saw the down, so it must never see the up either.
+  private func markedUpAfterCompositionEndsStillGoesToUIKit() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([special(MirrorHID.leftArrow)], marked: true)
+    let (ups, forward) = partition.ended([special(MirrorHID.leftArrow)])
+    check(ups.isEmpty, "no Mac up for a key the Mac never saw down: \(ups)")
+    check(forward == [0], "the up stays with UIKit: \(forward)")
+  }
+
+  /// A special key held for the Mac before composition started keeps its one
+  /// edge: its release goes to the Mac even while the IME is marking, and a
+  /// repeat down during composition is not a second edge.
+  private func heldBeforeCompositionStillReleasesToTheMac() {
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, _) = partition.began([special(MirrorHID.escape)])
+    check(downs == [.init(usage: MirrorHID.escape, modifiers: 0)])
+    let (repeatDowns, repeatForward) = partition.began(
+      [special(MirrorHID.escape)], marked: true)
+    check(repeatDowns.isEmpty, "the held key is already down on the Mac: \(repeatDowns)")
+    check(repeatForward.isEmpty, "the repeat stays with the Mac edge: \(repeatForward)")
+    let (ups, forward) = partition.ended([special(MirrorHID.escape)])
+    check(ups == [.init(usage: MirrorHID.escape, modifiers: 0)], "the one up balances it: \(ups)")
+    check(forward.isEmpty, "the up is not handed to UIKit: \(forward)")
+  }
+
+  /// Releasing the keyboard balances only keys the Mac holds. A key forwarded
+  /// to UIKit is not the Mac's to release, and its up still goes to UIKit.
+  private func releaseNeverBalancesAForwardedKey() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([special(MirrorHID.tab)], marked: true)
+    check(partition.releaseHeldKeys().isEmpty, "a forwarded key is not released to the Mac")
+    let (ups, forward) = partition.cancelled([special(MirrorHID.tab)])
+    check(ups.isEmpty, "its cancel is not sent to the Mac: \(ups)")
+    check(forward == [0], "its cancel reaches UIKit: \(forward)")
+  }
+
+  /// The marked rule must not swallow the rest of its set: an ordinary key
+  /// still reaches UIKit, marked or not.
+  private func ordinaryKeysKeepFlowingWhileMarked() {
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began(
+      [special(MirrorHID.downArrow), ordinary()], marked: true)
+    check(downs.isEmpty)
+    check(forward == [0, 1], "both the IME key and the ordinary key reach UIKit: \(forward)")
+    let (ups, endForward) = partition.ended([special(MirrorHID.downArrow), ordinary()])
+    check(ups.isEmpty)
+    check(endForward == [0, 1], "both releases reach UIKit: \(endForward)")
   }
 }
 

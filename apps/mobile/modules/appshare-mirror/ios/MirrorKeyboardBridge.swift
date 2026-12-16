@@ -72,32 +72,36 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     replacementString string: String
   ) -> Bool {
     guard !isDiscarding else { return false }
-    // While the IME owns marked text, UIKit edits it locally; the commit is
-    // read in textFieldDidChangeSelection and sent once.
-    if textField.markedTextRange != nil { return true }
-    if string.isEmpty, range.length > 0 {
-      send([
-        .key(hidUsage: MirrorHID.backspace, down: true, modifiers: 0),
-        .key(hidUsage: MirrorHID.backspace, down: false, modifiers: 0),
-      ])
-      return false
-    }
-    guard !string.isEmpty else { return false }
-    send([.text(string)])
+    let delivery = MirrorKeyboardText.shouldChange(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil,
+      range: range, replacement: string)
+    guard delivery.edit == .refuse else { return true }
+    // The refused edit's text is delivered now, so the field must not keep a
+    // copy a later selection callback could replay out of order.
+    textField.text = ""
+    send(delivery.events)
     return false
   }
 
   func textFieldDidChangeSelection(_ textField: UITextField) {
     guard !isDiscarding else { return }
-    guard textField.markedTextRange == nil else { return }
-    let text = textField.text ?? ""
-    guard !text.isEmpty else { return }
+    let events = MirrorKeyboardText.selection(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
+    guard !events.isEmpty else { return }
     textField.text = ""
-    send([.text(text)])
+    send(events)
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     guard !isDiscarding else { return false }
+    // A Return left to the bridge while the IME still owns marked text must
+    // never reach the Mac ahead of that text: deliver the composition first,
+    // then the key, in the user's order.
+    if textField.markedTextRange != nil {
+      let events = MirrorKeyboardText.selection(fieldText: textField.text ?? "", marked: false)
+      textField.text = ""
+      send(events)
+    }
     send([
       .key(hidUsage: MirrorHID.returnKey, down: true, modifiers: 0),
       .key(hidUsage: MirrorHID.returnKey, down: false, modifiers: 0),
@@ -155,7 +159,8 @@ final class MirrorKeyboardField: UITextField {
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     let ordered = Array(presses)
-    let (downs, forward) = partition.began(ordered.map(describe))
+    let (downs, forward) = partition.began(
+      ordered.map(describe), marked: markedTextRange != nil)
     for down in downs {
       keyHandler?(down.usage, down.modifiers, true)
     }
