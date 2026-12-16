@@ -1065,20 +1065,11 @@ export function useMirrorSession(
         sources = { ...sources, window: { offered: false }, siblings: [] };
       }
       const previous = sourcesRef.current;
-      const directPending =
-        directStartRef.current !== null ||
-        directDecisionRef.current !== null ||
-        directAttemptRef.current !== null;
-      // An ask or grant also keeps its presentation identity across a
-      // duplicate republish, so Cancel stays bound to the same ask. The local
-      // revision is not part of the native projection compared here.
+      // A content-equal catalog is not a change: reuse the held object so
+      // identity checks and the children's memoization stay quiet. This was
+      // already the rule for an ask or grant (Cancel stays bound to its ask).
       const attempt = controlAttemptRef.current;
-      const admitted =
-        (directPending || attempt !== null || sources.screen.controlState !== undefined) &&
-        previous !== null &&
-        sameSources(previous, sources)
-          ? previous
-          : sources;
+      const admitted = previous !== null && sameSources(previous, sources) ? previous : sources;
       const consent = admitted.screen.controlState;
       if (attempt) {
         if (!samePresentationTarget(attempt.presentation, admitted) || consent === undefined) {
@@ -1102,12 +1093,19 @@ export function useMirrorSession(
       const windowEpoch = windowEpochRef.current;
       const directNotice = settleDirectOffer(admitted);
       if (directNotice !== null) setDirectError(directNotice);
-      setSnapshot((prev) => ({
-        ...prev,
-        sources: admitted,
-        windowEpoch,
-        unavailableNotice: unavailableLine(admitted),
-      }));
+      const notice = unavailableLine(admitted);
+      setSnapshot((prev) => {
+        // Native can repeat a publication (Android did on every window list):
+        // an equal snapshot is not a state change, so set nothing at all.
+        if (
+          prev.sources === admitted &&
+          prev.windowEpoch === windowEpoch &&
+          prev.unavailableNotice === notice
+        ) {
+          return prev;
+        }
+        return { ...prev, sources: admitted, windowEpoch, unavailableNotice: notice };
+      });
     };
     // Native can publish audio or keyboard state before the picture event.
     const reconcilePicture = () => {

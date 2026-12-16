@@ -51,9 +51,15 @@ export function useMirrorInsetHold(input: {
   readonly metrics: NativeLayoutMetrics | null;
 } {
   const [hold, setHold] = useState<MirrorInsetHold | null>(null);
+  /* oxlint-disable react/set-state-in-effect -- the hold is the native layout's value, applied before paint */
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native layout report is an external source for the held inset
   useLayoutEffect(() => {
-    setHold((previous) => observeInsetHold(previous, input));
+    // Observe every render's input, but only ask for one when the hold really
+    // moves: an equal-value set still costs a render before React bails.
+    const next = observeInsetHold(hold, input);
+    if (next !== hold) setHold(next);
   });
+  /* oxlint-enable react/set-state-in-effect */
   const current = hold !== null && hold.geometry === input.geometry ? hold : null;
   return {
     insets: heldMirrorInsets(current, input.insets),

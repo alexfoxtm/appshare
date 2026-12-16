@@ -167,6 +167,48 @@ const captured = vi.hoisted(() => ({
   back: [] as Array<() => boolean>,
 }));
 
+/**
+ * Component render counts for the idle-cost cases: how many times the stage
+ * itself and its heaviest always-or-often mounted children actually ran for
+ * one native event. Plain numbers, reset by each openPopover().
+ */
+const renderCounts = vi.hoisted(() => ({ stage: 0, topBar: 0, popover: 0 }));
+
+// The session hook runs exactly once per MirrorStage render: a counter around
+// it counts the stage's own renders, including the ones a state update inside
+// it starts (a wrapper component would only see the parent-driven ones).
+vi.mock("./useMirrorSession", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useMirrorSession")>();
+  return {
+    ...actual,
+    useMirrorSession: (...args: Parameters<typeof actual.useMirrorSession>) => {
+      renderCounts.stage += 1;
+      return actual.useMirrorSession(...args);
+    },
+  };
+});
+
+vi.mock("./MirrorDisplayPopover", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./MirrorDisplayPopover")>();
+  return {
+    MirrorDisplayPopover: (props: Parameters<typeof actual.MirrorDisplayPopover>[0]) => {
+      renderCounts.popover += 1;
+      return actual.MirrorDisplayPopover(props);
+    },
+  };
+});
+
+vi.mock("./MirrorChromeSurface", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./MirrorChromeSurface")>();
+  return {
+    ...actual,
+    MirrorTopBar: (props: Parameters<typeof actual.MirrorTopBar>[0]) => {
+      renderCounts.topBar += 1;
+      return actual.MirrorTopBar(props);
+    },
+  };
+});
+
 let live = false;
 let gatherOnMatch = true;
 let loadState: "loading" | "failed" | "ready" = "ready";
@@ -690,6 +732,9 @@ type PopoverEnvironment = {
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
+  renderCounts.stage = 0;
+  renderCounts.topBar = 0;
+  renderCounts.popover = 0;
   gatherOnMatch = true;
   environment.manual = false;
   loadState = options.loading ? "loading" : "ready";
@@ -909,6 +954,8 @@ async function openPopover(options: PopoverEnvironment = {}) {
       await openWindow();
     },
     container,
+    /** Component render counts since this harness opened. */
+    renders: () => ({ ...renderCounts }),
     routeInactive,
     callback: (label: string) => captured.presses.get(button(label)!)!,
     // Only the native chooser sheet is a dialog.
@@ -937,6 +984,45 @@ async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Vi
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(next));
 }
+
+// The idle cost of a live Mirror: one native event must cost one render only
+// when its state really changed. Counts are per component, not per commit.
+it("costs one stage render and no child renders for one unchanged Sources event", async () => {
+  await using ui = await openPopover();
+  await showPicture(ui);
+  const before = ui.renders();
+  // Same content, new object: exactly what Android's repeated publication
+  // sent before MirrorSession filtered an equal Sources (iOS already did).
+  await act(async () => ui.emit({ ...screens }));
+  const after = ui.renders();
+  // One batched no-op pass: React may render the owner before it bails on an
+  // equal updater, but no child re-renders.
+  expect({
+    stage: after.stage - before.stage,
+    topBar: after.topBar - before.topBar,
+    popover: after.popover - before.popover,
+  }).toEqual({ stage: 1, topBar: 0, popover: 0 });
+});
+
+it("costs one stage render for one changed Sources field", async () => {
+  await using ui = await openPopover();
+  await showPicture(ui);
+  const before = ui.renders();
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, canControl: !screens.screen.canControl } }),
+  );
+  const after = ui.renders();
+  expect(after.stage - before.stage).toBe(1);
+});
+
+it("costs one stage render for one zoom step", async () => {
+  await using ui = await openPopover();
+  await showPicture(ui);
+  const before = ui.renders();
+  await act(async () => ui.emitViewport({ ...viewport, zoom: 3 }));
+  const stepped = ui.renders();
+  expect(stepped.stage - before.stage).toBe(1);
+});
 
 /**
  * Bring the stage to an active control grant: the share starts from the
@@ -4715,6 +4801,9 @@ it.skipIf(!isAndroid)(
       expect(picture().style.height).toBe("712px");
       keyboard.visible = true;
       keyboard.height = 300;
+      // The keyboard hook owns the IME render in the app; this harness's
+      // keyboard is plain mutable state, so ask for the render it would send.
+      await ui.rerender();
       await act(async () => ui.emit(activeControl));
       expect(Number.parseFloat(picture().style.height)).toBeLessThanOrEqual(412);
     } finally {
