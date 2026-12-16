@@ -783,6 +783,101 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A withdrawal posted from the view's hide while a rehost resize still holds
+   * the session lock must not retire the control decision a later accepted
+   * render re-arms. The withdrawal captures the ready epoch, waits on the
+   * lock, and its body runs after the render advanced that epoch; the same
+   * presentation must not let it through anyway.
+   */
+  @Test
+  fun lateSurfaceWithdrawalKeepsTheControlDecisionAFreshRenderJustArmed() = onMain {
+    Peer().use { peer ->
+      val packets = windowPackets.first()
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      val sink = viewer.sink
+      val display = "22222222-2222-4222-8222-222222222222"
+      fun catalog(phase: String, generation: String) {
+        val consent = JSONObject().put("version", 1).put("phase", phase)
+        if (phase != "offered") consent.put("request", packets.waitingId)
+        val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+        peer.send(2, """
+          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+           "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
+           "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
+           "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+        """.toByteArray())
+      }
+      suspend fun render(width: Double) {
+        peer.send(1, byteArrayOf(1))
+        sink.submitted.receive()
+        val observer = requireNotNull(sink.onRendered)
+        observer.deliver(MirrorRendered(
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+        ) { true })
+      }
+      suspend fun confirm() {
+        val notice = viewer.notice.await()
+        val surface = notice.presentation
+        surface.visible = true
+        surface.focused = true
+        surface.displayedFrameId = notice.frameId
+        surface.displayedReadiness = notice.readiness
+        session.pictureDisplayed(surface, notice.frameId)
+        settle()
+      }
+      try {
+        viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
+        withContext(Dispatchers.IO) { peer.read(216) }
+        catalog("offered", packets.waitingId)
+        render(1280.0)
+        start.await()
+        confirm()
+        session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+        withContext(Dispatchers.IO) { peer.read(216) }
+        catalog("pending", packets.generation)
+        catalog("granted", packets.fresh)
+        render(1280.0)
+        settle()
+        val initial = requireNotNull(session.controlLease)
+        val presentation = requireNotNull(viewer.binding.presentation)
+        // This rehost resize publishes under the session lock. From that
+        // section queue one more render, then the view's withdrawal: the
+        // withdrawal captures the ready epoch before the render advances it
+        // and its body runs after that render re-arms the decision.
+        sink.readinessGeneration = 1
+        var hooked = false
+        session.onShare = {
+          if (!hooked) {
+            hooked = true
+            sink.readinessGeneration = 2
+            val observer = requireNotNull(sink.onRendered)
+            observer.deliver(MirrorRendered(
+              requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
+              observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+            ) { true })
+            presentation.visible = false
+            presentation.displayedFrameId = null
+            presentation.displayedReadiness = 0
+            session.withdrawControlForSurface(presentation)
+          }
+        }
+        render(1920.0)
+        settle()
+        session.onShare = null
+        assertTrue("the resize share ran the hook", hooked)
+        // The accepted render re-armed the decision; the stale withdrawal retires nothing.
+        assertNotNull("a late surface withdrawal keeps the re-armed decision", session.controlLease)
+        assertEquals(initial.scope, session.controlLease?.scope)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * The transport gate is part of the shipping build: a live armed lease
    * still mints no host-focus subscription unless a test double opens it.
    */

@@ -2602,6 +2602,9 @@ class MirrorSession internal constructor(
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         val readyDisplaced = readyEpoch == displacedEpoch && readyPresentation === presentation
+        // A render accepted after this withdrawal was posted re-arms control
+        // for the same surface: the hide that preceded it is not a loss.
+        val superseded = readyEpoch != displacedEpoch && readyPresentation === presentation
         if (readyDisplaced) clearReadyLocked()
         val lease = publishedLease
         if (readyDisplaced && lease != null && lease.picture.window != null && lease.presentation === presentation) {
@@ -2610,7 +2613,7 @@ class MirrorSession internal constructor(
           hideControlKeyboardLocked()
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
-        if (bound === presentation && (controlAsk != null || controlGrant != null)) {
+        if (!superseded && bound === presentation && (controlAsk != null || controlGrant != null)) {
           val reason = if (!readyDisplaced && readyPresentation === presentation) {
             ControlStopReason.SURFACE_LOSS_SUPERSEDED
           } else cause
