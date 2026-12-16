@@ -102,6 +102,7 @@ final class MirrorSession {
     let focus: MirrorRouteFocus?
     let isAppActive: @MainActor () -> Bool
     var sent = false
+    var lastSentPreferences: MirrorStreamPreferences?
     var grant: PictureGrant?
     /// v2: the choices the Mac published once for this request, the pending
     /// generation that carried them, and the one opaque id this device chose.
@@ -194,7 +195,9 @@ final class MirrorSession {
   private let offerNow: () -> ContinuousClock.Instant
   private var offerWait: (deadline: ContinuousClock.Instant, timeout: Task<Void, Never>)?
   private var reservedGeneration: String?
-  private var desiredViewport: MirrorViewportMessage?
+  private var pane: (size: MirrorGeometry.Size, localCursor: Bool)?
+  private var displayFPS = 60
+  private(set) var streamPreferences: MirrorStreamPreferences?
   private var committedViewport: MirrorViewportMessage?
   private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
 
@@ -669,6 +672,7 @@ final class MirrorSession {
     transportTurn?.cancel()
     let owned = link
     link = nil
+    streamPreferences = nil
     retireAudio()
     audioSuspended = false
     wireTurn = nil
@@ -1284,6 +1288,7 @@ final class MirrorSession {
           closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
           return
         }
+        enqueueViewport(replay: true)
       }
     }
     if let pending = pendingRegrant, pending.sent, pending.picture == runningPicture,
@@ -1308,7 +1313,8 @@ final class MirrorSession {
   }
 
   func shareScreen(
-    displayId: String?, control: Bool? = nil, expectedOwner: String? = nil,
+    displayId: String?, control: Bool? = nil, preferences: MirrorStreamPreferences? = nil,
+    displayFPS: Int = 60, expectedOwner: String? = nil,
     focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
   ) async throws {
     try await performShareOperation { id, continuation in
@@ -1342,16 +1348,8 @@ final class MirrorSession {
         beginRegrant(id, request: request, picture: picture, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       } else {
-        if request.control != true {
-          request.fps = desiredViewport?.fps ?? 30
-          request.maxStreamLongEdge = desiredViewport == nil ? 1280 : desiredViewport?.maxStreamLongEdge
-          if request.display == MirrorMirrorGrant.virtualDisplayID, let desiredViewport {
-            request.w = Int(desiredViewport.width.rounded())
-            request.h = Int(desiredViewport.height.rounded())
-          }
-        }
-        let payload = try JSONEncoder().encode(request)
-        beginShare(id, request: request, payload: payload,
+        if request.control != true && preferences == nil { throw MirrorModuleError.notOffered }
+        beginShare(id, request: request, preferences: preferences, displayFPS: displayFPS,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       }
     }
@@ -1368,8 +1366,7 @@ final class MirrorSession {
       else { throw MirrorModuleError.notOffered }
       let request = MirrorViewerModeRequest(
         generation: generation, mode: "windows", singleWindow: singleWindowVersion)
-      let payload = try JSONEncoder().encode(request)
-      beginShare(id, request: request, payload: payload, focus: focus, isAppActive: isAppActive,
+      beginShare(id, request: request, focus: focus, isAppActive: isAppActive,
         continuation: continuation)
     }
   }
@@ -1503,8 +1500,8 @@ final class MirrorSession {
   }
 
   private func beginShare(
-    _ id: UUID, request: MirrorViewerModeRequest, payload: Data,
-    focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
+    _ id: UUID, request: MirrorViewerModeRequest, preferences: MirrorStreamPreferences? = nil,
+    displayFPS: Int = 60, focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
     continuation: CheckedContinuation<Void, Error>
   ) {
     guard controlAsk == nil, controlLease == nil, controlStop == nil else {
@@ -1518,6 +1515,10 @@ final class MirrorSession {
     let owner = connectEpoch
     let window = request.singleWindow != nil
     if window { windowFocus = focus }
+    else if request.control != true {
+      streamPreferences = preferences
+      self.displayFPS = displayFPS
+    }
     let deadline = window ? offerNow() + .seconds(65) : ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
@@ -1536,15 +1537,52 @@ final class MirrorSession {
     if window { sources = Sources() }
     else if sources.devicePicker { sources.devicePicker = false }
     if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
+    enqueueShare()
+  }
+
+  // A queued payload is immutable. A changed choice queues a replacement
+  // under the same pending id and deadline, and fences the previous bytes.
+  private func enqueueShare() {
+    guard let pending = pendingShare, !pending.sent else { return }
+    let id = pending.id
+    let owner = connectEpoch
+    var request = pending.request
+    let window = request.singleWindow != nil
+    let needsLimits = !window && request.control != true
+    let preferences = needsLimits ? streamPreferences : nil
+    if needsLimits {
+      guard let preferences else { return }
+      request.fps = preferences.fps(on: displayFPS)
+      request.autoFPS = preferences.autoFPS
+      request.maxStreamLongEdge = preferences.longEdge
+      if request.display == MirrorMirrorGrant.virtualDisplayID, let pane {
+        request.w = Int(pane.size.width.rounded())
+        request.h = Int(pane.size.height.rounded())
+      }
+    }
+    guard let payload = try? JSONEncoder().encode(request) else {
+      settleShare(.notOffered)
+      return
+    }
+    func current(_ session: MirrorSession) -> Bool {
+      session.pendingShare?.id == id && session.pendingShare?.sent == false
+        && (!needsLimits || (session.streamPreferences == preferences
+          && preferences?.fps(on: session.displayFPS) == request.fps))
+    }
+    let focus = pending.focus
+    let isAppActive = pending.isAppActive
     enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
-      guard let pending = session.pendingShare, pending.id == id, !pending.sent,
+      guard current(session),
         (window ? session.offerNow() : ContinuousClock.now) < pending.deadline,
         pending.request.generation == session.windowList?.viewerModes?.generation
       else { return false }
-      if committing { session.pendingShare?.sent = true }
+      if committing {
+        session.pendingShare?.sent = true
+        session.pendingShare?.lastSentPreferences = preferences
+      }
       return true
     }, onFailure: { session in
-      guard session.pendingShare?.id == id else { return }
+      guard let live = session.pendingShare, live.id == id, live.sent || current(session) else { return }
       if let focus, !focus.isActive || !isAppActive() {
         session.retireRouteFocus(focus)
         if session.pendingShare?.id != id { return }
@@ -1769,30 +1807,58 @@ final class MirrorSession {
     return true
   }
 
-  func paneDidChange(
-    _ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool, maxStreamLongEdge: Int = 0
-  ) {
-    guard let message = mirrorViewportMessage(
-      pane: pane, localCursor: localCursor, fps: fps, maxStreamLongEdge: maxStreamLongEdge),
-      desiredViewport != message
+  func streamPreferencesDidChange(_ preferences: MirrorStreamPreferences?, owner: Int) {
+    guard owner == connectEpoch, link != nil, windowFocus == nil,
+      pendingShare != nil || runningPicture != nil, preferences != streamPreferences
     else { return }
-    desiredViewport = message
-    enqueueViewport()
+    streamPreferences = preferences
+    if pendingShare?.sent == false, pendingShare?.request.control == false { enqueueShare() }
+    else { enqueueViewport() }
+  }
+
+  func paneDidChange(_ size: MirrorGeometry.Size, displayFPS: Int, localCursor: Bool) {
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+    pane = (.init(width: min(max(size.width, 1), 16384), height: min(max(size.height, 1), 16384)),
+      localCursor)
+    let previous = self.displayFPS
+    self.displayFPS = displayFPS
+    if pendingShare?.sent == false, pendingShare?.request.control == false {
+      if streamPreferences?.fps(on: previous) != streamPreferences?.fps(on: displayFPS) {
+        enqueueShare()
+      }
+    } else {
+      enqueueViewport()
+    }
+  }
+
+  private func viewport(for picture: PictureGrant) -> MirrorViewportMessage? {
+    guard let pane, let streamPreferences else { return nil }
+    if let pendingShare {
+      guard let sent = pendingShare.lastSentPreferences, sent != streamPreferences else { return nil }
+    }
+    var message = mirrorViewportMessage(
+      pane: pane.size, localCursor: pane.localCursor, displayFPS: displayFPS, preferences: streamPreferences)
+    message.mirrorPictureScope = picture.scope
+    return message
   }
 
   private func enqueueViewport(replay: Bool = false) {
     if replay { committedViewport = nil }
-    guard pendingShare == nil, let picture = runningPicture, picture.windowId == nil,
-      let message = desiredViewport, committedViewport != message
+    guard windowFocus == nil, let picture = pictureForAdmittedOwner(connectEpoch), picture.windowId == nil,
+      let message = viewport(for: picture), committedViewport != message,
+      let payload = try? JSONEncoder().encode(message)
     else { return }
-    var scopedMessage = message
-    scopedMessage.mirrorPictureScope = picture.scope
-    guard let payload = try? JSONEncoder().encode(scopedMessage) else { return }
+    let pendingID = pendingShare?.id
+    let preferences = streamPreferences
     enqueueWrite(.viewport, payload: payload, authorize: { session, committing in
-      guard session.pendingShare == nil, session.pictureForAdmittedOwner(picture.owner) == picture,
-        session.desiredViewport == message, session.committedViewport != message
+      guard session.pendingShare?.id == pendingID, session.pictureForAdmittedOwner(picture.owner) == picture,
+        session.streamPreferences == preferences, session.viewport(for: picture) == message,
+        session.committedViewport != message
       else { return false }
-      if committing { session.committedViewport = message }
+      if committing {
+        session.committedViewport = message
+        session.pendingShare?.lastSentPreferences = preferences
+      }
       return true
     })
   }

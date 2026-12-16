@@ -1,6 +1,9 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
+import android.hardware.display.DisplayManager
+import android.os.PowerManager
+import android.view.Display
 import android.os.Handler
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -32,6 +35,16 @@ class AppShareMirrorModule : Module() {
   private val lifetime get() = MirrorSessionStore.lifetime
   private val session: MirrorSession
     get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
+
+  private fun streamPreferences(values: Map<String, Any?>?): MirrorStreamPreferences? {
+    val context = appContext.reactContext
+    val display = appContext.currentActivity?.window?.decorView?.display
+      ?: context?.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+    return MirrorStreamPreferences.resolve(
+      values?.get("maxFrameRate"), values?.get("maxStreamLongEdge"), display?.refreshRate,
+      context?.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
+    )
+  }
 
   private fun refreshTerminalWindow() {
     val refresh = Runnable {
@@ -248,11 +261,20 @@ class AppShareMirrorModule : Module() {
 
     AsyncFunction("shareRoute").Coroutine { token: String, focusId: String, selection: Map<String, Any?> ->
       val focus = lifetime.routeFocus(owner, focusId)
+      val screenSession = if (selection["target"] == "screen") MirrorSessionStore.existing() else null
+      val epoch = screenSession?.streamEpoch
       MirrorSessionStore.awaitHomeSettled()
       if (!focus.isCurrent) throw MirrorModuleError("cancelled", "Cancelled.")
       ensureObservers()
       when (selection["target"]) {
-        "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
+        "screen" -> {
+          if (screenSession == null || screenSession !== session || epoch == null) {
+            throw MirrorModuleError("cancelled", "Cancelled.")
+          }
+          screenSession.shareScreenRoute(
+            token, focus, selection["displayId"] as? String, streamPreferences(selection), epoch,
+          )
+        }
         "macWindow" -> {
           if (selection.size != 1) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
           session.shareMacWindowRoute(token, focus)
@@ -279,6 +301,7 @@ class AppShareMirrorModule : Module() {
       session.shareScreen(
         options?.get("displayId") as? String,
         options?.get("control") as? Boolean,
+        streamPreferences(options),
       )
     }.runOnQueue(Queues.MAIN)
 
@@ -372,10 +395,10 @@ class AppShareMirrorModule : Module() {
         view.pinchEnabled = pinchEnabled ?: true
       }
       Prop("maxFrameRate") { view: AppShareMirrorView, maxFrameRate: Int? ->
-        view.maxFrameRate = maxFrameRate ?: 0
+        view.maxFrameRate = maxFrameRate
       }
       Prop("maxStreamLongEdge") { view: AppShareMirrorView, value: Int? ->
-        view.maxStreamLongEdge = value ?: 0
+        view.maxStreamLongEdge = value
       }
       OnViewDidUpdateProps { view: AppShareMirrorView ->
         view.sendStreamPreferences()

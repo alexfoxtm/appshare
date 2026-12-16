@@ -55,6 +55,7 @@ const environment = vi.hoisted(() => ({
   } | null,
   /** The system font scale the stage lays out at. */
   fontScale: 1,
+  manual: false,
   /** The form factor Platform reports: pad by default, phone for iPhone cases. */
   isPad: true,
   /** The gesture lane's trackpad deck rect; null is no deck. */
@@ -167,6 +168,9 @@ const captured = vi.hoisted(() => ({
 
 let live = false;
 let gatherOnMatch = true;
+let loadState: "loading" | "failed" | "ready" = "ready";
+const retryLoad = vi.fn();
+let viewStream: { maxFrameRate?: number; maxStreamLongEdge?: number } = {};
 let owner = "fixture-owner";
 let connectCalls = 0;
 /** Native event listeners still attached; a remove detaches for real here. */
@@ -188,12 +192,15 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { baseFontSize: 16 },
-    isReady: true,
+    isReady: loadState === "ready",
+    preferencesLoadState: { status: loadState, canRetry: loadState === "failed" },
+    retryPreferencesLoad: retryLoad,
     mirrorGatherOnMatch: gatherOnMatch,
     setMirrorGatherOnMatch: (value: boolean) => {
       gatherOnMatch = value;
     },
-    mirrorFrameRate: "auto" as const,
+    mirrorFrameRate: environment.manual ? 30 : "auto",
+    mirrorMaxStreamLongEdge: environment.manual ? 3840 : 0,
     setMirrorFrameRate: () => {},
   }),
 }));
@@ -214,10 +221,13 @@ vi.mock("expo", () => {
         accessibilityActions?: readonly { name: string; label?: string }[];
         accessibilityValue?: { text?: string };
         pointerEvents?: string;
+        maxFrameRate?: number;
+        maxStreamLongEdge?: number;
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
+        viewStream = props;
         captured.viewport = props.onViewportChange
           ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
           : null;
@@ -624,6 +634,8 @@ const offeredWindow: WindowOffer = {
 };
 
 type PopoverEnvironment = {
+  directScreen?: boolean;
+  loading?: boolean;
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   /** The stage observer's local metrics, e.g. the native right bar's limits. */
@@ -652,6 +664,8 @@ type PopoverEnvironment = {
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
   gatherOnMatch = true;
+  environment.manual = false;
+  loadState = options.loading ? "loading" : "ready";
   live = false;
   connectCalls = 0;
   owner = "fixture-owner";
@@ -765,6 +779,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const stage = () => (
     <MirrorStage
       macId="fixture-mac"
+      intent={options.directScreen ? "screen" : undefined}
       revision="fixture-revision"
       active={environment.active}
       foreground={environment.foreground}
@@ -923,6 +938,40 @@ const chromeRect = ({ style }: HTMLElement) => {
         : environment.window.height - y - Number.parseFloat(style.bottom),
   };
 };
+
+it("waits for both saved choices before spending a direct screen start", async () => {
+  await using ui = await openPopover({ openDisplay: false, directScreen: true, loading: true });
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  environment.manual = true;
+  loadState = "ready";
+  await ui.rerender();
+  const pair = { maxFrameRate: 30, maxStreamLongEdge: 3840 };
+  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+    target: "screen",
+    ...pair,
+  });
+  await act(async () => ui.share({ phase: "starting", target: "screen" }));
+  expect(viewStream).toMatchObject(pair);
+  await ui.press("More options");
+  expect(ui.menu()!.textContent).toContain("Resolution");
+  expect(ui.menu()!.textContent).toContain("Frame rate");
+  loadState = "loading";
+  await ui.rerender();
+  expect(viewStream).not.toHaveProperty("maxFrameRate");
+  expect(viewStream).not.toHaveProperty("maxStreamLongEdge");
+  expect(native.shareRoute).toHaveBeenCalledOnce();
+});
+
+it("reports a failed preference load and never replays the failed press", async () => {
+  await using ui = await openPopover({ openDisplay: false, directScreen: true, loading: true });
+  loadState = "failed";
+  await ui.rerender();
+  expect(ui.container.textContent).toContain("Couldn't load settings.");
+  expect(retryLoad).toHaveBeenCalledOnce();
+  loadState = "ready";
+  await ui.rerender();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+});
 
 it("hides the old Mirror surface at lock and reconnects only on an explicit retry", async () => {
   await using ui = await openPopover();
@@ -1245,6 +1294,8 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
   });
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
+    maxFrameRate: 0,
+    maxStreamLongEdge: 0,
     displayId: undefined,
   });
 });
@@ -1321,6 +1372,8 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   expect(native.getConnectionState).toHaveBeenCalledTimes(1);
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
+    maxFrameRate: 0,
+    maxStreamLongEdge: 0,
     displayId: "b",
   });
   await act(async () => {
@@ -1618,6 +1671,8 @@ it("withdraws the active grant before switching displays after a stream resize",
   });
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
+    maxFrameRate: 0,
+    maxStreamLongEdge: 0,
     displayId: "match",
   });
   expect(ui.card()).toBeNull();
@@ -1961,6 +2016,8 @@ it("gathers once on an authorized Match and respects Mac window restoration", as
   await ui.press("Match this device");
   expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
     target: "screen",
+    maxFrameRate: 0,
+    maxStreamLongEdge: 0,
     displayId: matchDisplay.id,
   });
   await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));

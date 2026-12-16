@@ -349,6 +349,37 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   }
 }
 
+/// Both choices must be known. Zero means Auto independently for each one.
+struct MirrorStreamPreferences: Equatable {
+  let maxFrameRate: Int
+  let maxStreamLongEdge: Int
+
+  init?(maxFrameRate: Int?, maxStreamLongEdge: Int?) {
+    guard let maxFrameRate, [0, 30, 60, 120].contains(maxFrameRate),
+      let maxStreamLongEdge, [0, 1280, 1920, 2560, 3840].contains(maxStreamLongEdge)
+    else { return nil }
+    self.maxFrameRate = maxFrameRate
+    self.maxStreamLongEdge = maxStreamLongEdge
+  }
+
+  init?(selection: [String: Any]) {
+    func number(_ key: String) -> Int? {
+      guard let value = selection[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID()
+      else { return nil }
+      return value as? Int
+    }
+    self.init(maxFrameRate: number("maxFrameRate"), maxStreamLongEdge: number("maxStreamLongEdge"))
+  }
+
+  func fps(on display: Int) -> Int {
+    let ceiling = min(120, max(24, display > 0 ? display : 60))
+    return maxFrameRate == 0 ? ceiling : min(ceiling, maxFrameRate)
+  }
+
+  var autoFPS: Bool? { maxFrameRate == 0 ? true : nil }
+  var longEdge: Int? { maxStreamLongEdge == 0 ? nil : maxStreamLongEdge }
+}
+
 /// Kind 216 `ViewerModeRequest` as the host parses it (`ViewerModeRequest.parse`):
 /// a lowercase UUID generation and only the fields for the requested mode.
 struct MirrorViewerModeRequest: Encodable, Equatable {
@@ -362,6 +393,7 @@ struct MirrorViewerModeRequest: Encodable, Equatable {
   var mirrorControlConsent: Int?
   var fps: Int?
   var maxStreamLongEdge: Int?
+  var autoFPS: Bool?
   var w: Int?
   var h: Int?
 }
@@ -458,36 +490,31 @@ enum MirrorStreamSource: Equatable {
 /// A kind 9 `Viewport` as this module sends it (§6). `scale`,
 /// `fitSharedWindow` and `virtualDesktopCustom` are left out of the JSON:
 /// nothing in this contract resizes a Mac window. The pane goes out when it
-/// changes size, when a stream cap changes, and when the local
-/// pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or
-/// a pan, and never a kind 15 alongside it.
+/// changes size, when a stream cap or the Auto signal changes, and when the
+/// local pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a
+/// pinch or a pan, and never a kind 15 alongside it.
 struct MirrorViewportMessage: Encodable, Equatable {
   var width: Double
   var height: Double
   var localCursor: Bool?
   var fps: Int?
   var maxStreamLongEdge: Int?
+  var autoFPS: Bool?
   var mirrorPictureScope: String?
 
   enum CodingKeys: String, CodingKey {
-    case width, height, localCursor, fps, maxStreamLongEdge, mirrorPictureScope
+    case width, height, localCursor, fps, maxStreamLongEdge, autoFPS, mirrorPictureScope
   }
 }
 
-/// Composes the kind 9 the module sends. Nil while the pane has no size.
+/// Pane geometry may outlive a connection. Stream choices cannot.
 func mirrorViewportMessage(
-  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int, maxStreamLongEdge: Int = 0
-) -> MirrorViewportMessage? {
-  guard pane.width.isFinite, pane.height.isFinite, pane.width > 0, pane.height > 0 else {
-    return nil
-  }
-  return MirrorViewportMessage(
-    width: min(max(pane.width, 1), 16384),
-    height: min(max(pane.height, 1), 16384),
-    localCursor: localCursor,
-    fps: min(max(fps, 24), 120),
-    maxStreamLongEdge: [1280, 1920, 2560, 3840].contains(maxStreamLongEdge) ? maxStreamLongEdge : nil
-  )
+  pane: MirrorGeometry.Size, localCursor: Bool, displayFPS: Int, preferences: MirrorStreamPreferences
+) -> MirrorViewportMessage {
+  MirrorViewportMessage(
+    width: pane.width, height: pane.height, localCursor: localCursor,
+    fps: preferences.fps(on: displayFPS), maxStreamLongEdge: preferences.longEdge,
+    autoFPS: preferences.autoFPS)
 }
 
 /// Kind 202, the one choice message a v2 window request sends: the Mac's

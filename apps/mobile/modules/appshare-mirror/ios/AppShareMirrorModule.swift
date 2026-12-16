@@ -24,6 +24,12 @@ public final class AppShareMirrorModule: Module {
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
+  @MainActor private var displayFPS: Int {
+    if let screen = session.liveViewHost?.window?.screen { return screen.maximumFramesPerSecond }
+    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive }
+    return (scene as? UIWindowScene)?.screen.maximumFramesPerSecond ?? 60
+  }
+
   @MainActor private var ownsSession: Bool {
     let store = MirrorSessionStore.shared
     return store.home == nil || (store.moduleOwner == ownerID && Self.lifecycle.isOwner(ownerID))
@@ -197,7 +203,9 @@ public final class AppShareMirrorModule: Module {
           switch selection["target"] as? String {
           case "screen":
             try await self.session.shareScreen(
-              displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
+              displayId: selection["displayId"] as? String,
+              preferences: MirrorStreamPreferences(selection: selection),
+              displayFPS: self.displayFPS, expectedOwner: owner, focus: focus,
               isAppActive: { UIApplication.shared.applicationState == .active })
           case "macWindow":
             guard selection.count == 1 else { throw MirrorModuleError.notOffered }
@@ -235,7 +243,10 @@ public final class AppShareMirrorModule: Module {
           guard self.ownsSession, MirrorSessionStore.shared.home == nil else { throw MirrorModuleError.cancelled }
           let displayId = options?["displayId"] as? String
           let control = options?["control"] as? Bool
-          try await self.session.shareScreen(displayId: displayId, control: control)
+          try await self.session.shareScreen(
+            displayId: displayId, control: control,
+            preferences: options.flatMap { MirrorStreamPreferences(selection: $0) },
+            displayFPS: self.displayFPS)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -463,10 +474,10 @@ public final class AppShareMirrorModule: Module {
         view.pinchEnabled = value ?? true
       }
       Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
-        view.maxFrameRate = value ?? 0
+        view.maxFrameRate = value
       }
       Prop("maxStreamLongEdge") { (view: AppShareMirrorView, value: Int?) in
-        view.maxStreamLongEdge = value ?? 0
+        view.maxStreamLongEdge = value
       }
       AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
         view.currentViewport()

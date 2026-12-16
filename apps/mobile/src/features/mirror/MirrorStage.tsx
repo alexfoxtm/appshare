@@ -256,6 +256,8 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const {
     isReady: preferencesReady,
+    preferencesLoadState,
+    retryPreferencesLoad,
     mirrorGatherOnMatch,
     setMirrorGatherOnMatch,
     mirrorFrameRate,
@@ -305,6 +307,12 @@ export function MirrorStage(props: {
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
 
+  const streamPreferences = preferencesReady
+    ? {
+        maxFrameRate: mirrorFrameRateCap(mirrorFrameRate),
+        maxStreamLongEdge: mirrorMaxStreamLongEdge,
+      }
+    : undefined;
   const session = useMirrorSession(
     props.macId,
     props.revision,
@@ -315,6 +323,10 @@ export function MirrorStage(props: {
     AccessibilityInfo.announceForAccessibility,
     props.intent,
     props.foreground,
+    streamPreferences,
+    !preferencesReady && preferencesLoadState?.status === "failed"
+      ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
+      : undefined,
   );
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);
@@ -1981,15 +1993,22 @@ export function MirrorStage(props: {
                   : null
               }
               resolution={
-                session.share?.phase === "sharing" && session.share.target === "screen"
-                  ? { value: mirrorMaxStreamLongEdge ?? 0, onChange: setMirrorMaxStreamLongEdge }
+                preferencesReady &&
+                (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
+                session.share.target === "screen"
+                  ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
                   : undefined
               }
-              frameRate={{
-                value: mirrorFrameRate,
-                disabled: session.share?.phase === "sharing" && session.share.target === "window",
-                onChange: setMirrorFrameRate,
-              }}
+              frameRate={
+                preferencesReady
+                  ? {
+                      value: mirrorFrameRate,
+                      disabled:
+                        session.share?.phase === "sharing" && session.share.target === "window",
+                      onChange: setMirrorFrameRate,
+                    }
+                  : null
+              }
               audio={
                 session.sources.screen.mirrorAudio &&
                 session.share?.phase === "sharing" &&
@@ -2277,8 +2296,7 @@ export function MirrorStage(props: {
             startAt="fit"
             pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
-            maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
-            maxStreamLongEdge={mirrorMaxStreamLongEdge ?? 0}
+            {...streamPreferences}
             accessible={!waitingForWindow && !dropdownOpen}
             accessibilityElementsHidden={waitingForWindow || dropdownOpen}
             importantForAccessibility={

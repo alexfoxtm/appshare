@@ -174,14 +174,23 @@ class MirrorSession internal constructor(
     val deadline: Long,
     val deferred: CompletableDeferred<Unit>,
     val timeout: Job,
-    val focus: MirrorModuleLifetime.RouteFocus?,
+    val admitted: MirrorModuleLifetime.Foreground?,
+    val route: RouteShare?,
     var sent: Boolean = false,
     var grant: PictureGrant? = null,
+    var initialStream: MirrorStreamPreferences? = null,
+    var sentUpdate: MirrorStreamPreferences? = null,
     /** The version 2 window choice this operation committed, if any. */
     var choiceSent: String? = null,
     /** The choice caller waiting for the Mac's handoff of the exact window. */
     var choiceWaiter: CompletableDeferred<Unit>? = null,
   ) {
+    fun needsUpdate(stream: MirrorStreamPreferences): Boolean {
+      val last = sentUpdate ?: initialStream ?: return false
+      return !stream.sameChoice(last)
+    }
+
+    val focus get() = route?.focus
     val singleWindowVersion: Int get() = request.singleWindow ?: 1
   }
 
@@ -305,7 +314,10 @@ class MirrorSession internal constructor(
   private var unwatchOwner: (() -> Unit)? = null
   @Volatile private var revokedEpoch: Int? = null
   private var reservedGeneration: String? = null
-  private var desiredViewport: MirrorViewportMessage? = null
+  internal val streamEpoch get() = connectEpoch
+  private var streamPreferences: MirrorStreamPreferences? = null
+  private var measuredPane: MirrorGeometry.Size? = null
+  private var localCursor = true
   private var committedViewport: MirrorViewportMessage? = null
 
   // MARK: - Host settings (kind 16/17: quality)
@@ -1296,6 +1308,7 @@ class MirrorSession internal constructor(
           return
         }
         pending.grant = mirror.pictureScope?.let { PictureGrant(owner, pending.generation, it, display = mirror.display) }
+        if (grant == null && pending.grant != null) enqueueViewportLocked(replay = true)
       } else if (modes.note != null) {
         val picture = runningPicture
         if (mirror != null && (picture == null || mirror.pictureScope != picture.scope ||
@@ -1450,7 +1463,7 @@ class MirrorSession internal constructor(
         mirror?.display == ask.display && mirror.pictureScope == ask.picture.scope
       ) return true
       if (!ask.sent || !beforeDeadline(ask.deadline) || ask.focus?.isCurrent == false ||
-        (ask.readiness != currentReadiness() && controlGrant?.let(::canResumeDesktopLocked) != true) ||
+        (ask.readiness != currentReadiness() && !canKeepDesktopAskLocked(ask)) ||
         mirror == null || mirror.display != ask.display ||
         mirror.pictureScope != ask.picture.scope || mirror.canControl != true ||
         mirror.inputPaused == true || mirror.automaticControl == true ||
@@ -1703,6 +1716,20 @@ class MirrorSession internal constructor(
     onControlInputMode?.invoke(next)
   }
 
+  // The decoder can advance before either the pending receipt or the grant. Keep the
+  // sent ask at its original readiness so a later loss still fences the entire wait.
+  private fun canKeepDesktopAskLocked(ask: ControlAsk): Boolean {
+    controlGrant?.let { return canResumeDesktopLocked(it) }
+    val binding = pictureBinding ?: return false
+    val mirror = controlDesktopLocked() ?: return false
+    return ask.sent && beforeDeadline(ask.deadline) && !closing && !controlRetiring &&
+      controlWithdrawal == null && publishedLease == null && ask.focus?.isCurrent == true &&
+      ask.readiness < binding.readiness && ask.readiness >= binding.uninterruptedSince &&
+      ask.presentation === binding.presentation && ask.presentation?.focused == true &&
+      ask.picture.window == null && ask.picture == pictureGrantLocked(ask.picture.owner) &&
+      mirror.canControl && mirror.display == ask.display && mirror.pictureScope == ask.picture.scope
+  }
+
   // A clean parameter change can precede the first frame ack. Keep the original ask and deadline.
   // A held input needs its original release or a wire Stop, never a replacement lease.
   private fun canResumeDesktopLocked(grant: ControlGrant): Boolean {
@@ -1799,6 +1826,7 @@ class MirrorSession internal constructor(
       ) throw error("notOffered")
       reservedGeneration = next.generation
       if (queued.window) {
+        if (streamPreferences == null) throw error("notOffered")
         beginShareLocked(queued.id, next, queued.deferred, queued.admitted, route)
       } else {
         beginRegrantLocked(queued.id, next, requireNotNull(queued.picture), queued.deferred, queued.admitted, route)
@@ -2577,7 +2605,7 @@ class MirrorSession internal constructor(
 
   /**
    * Every displacement retires input. Only a clean format change can keep
-   * a host approval for a fresh render. A delayed notification
+   * a sent ask or host approval for a fresh render. A delayed notification
    * must not retire a newer decision or render.
    */
   internal fun readinessDisplaced(presentation: MirrorPresentation, displaced: Long) {
@@ -2593,13 +2621,13 @@ class MirrorSession internal constructor(
           retireFocusKeyboard()
           hideControlKeyboardLocked()
         }
-        val askLost = controlAsk?.let { it.presentation === presentation && it.readiness == displaced }
+        val ask = controlAsk?.takeIf { it.presentation === presentation && it.readiness <= displaced }
         val grant = controlGrant?.takeIf { it.presentation === presentation && it.readiness <= displaced }
         if (grant != null && canResumeDesktopLocked(grant)) {
           publishedLease = null
           retireFocusKeyboard()
           hideControlKeyboardLocked()
-        } else if (askLost == true || grant != null) {
+        } else if (grant != null || (ask != null && !canKeepDesktopAskLocked(ask))) {
           if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
@@ -2942,10 +2970,14 @@ class MirrorSession internal constructor(
     }
   }
 
-  suspend fun shareScreen(displayId: String?, control: Boolean? = null) = shareScreen(displayId, control, null)
+  internal suspend fun shareScreen(
+    displayId: String?, control: Boolean? = null, preferences: MirrorStreamPreferences? = null,
+  ) = shareScreen(displayId, control, null, preferences, connectEpoch)
 
-  internal suspend fun shareScreenRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?) =
-    shareScreen(displayId, null, RouteShare(owner, focus))
+  internal suspend fun shareScreenRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?,
+    preferences: MirrorStreamPreferences?, epoch: Int = connectEpoch,
+  ) = shareScreen(displayId, null, RouteShare(owner, focus), preferences, epoch)
 
   internal suspend fun shareMacWindowRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) =
     performShareOperation { id, deferred ->
@@ -3071,8 +3103,11 @@ class MirrorSession internal constructor(
     ) throw error("superseded")
   }
 
-  private suspend fun shareScreen(displayId: String?, control: Boolean?, route: RouteShare?) =
+  private suspend fun shareScreen(
+    displayId: String?, control: Boolean?, route: RouteShare?, preferences: MirrorStreamPreferences?, epoch: Int,
+  ) =
     performShareOperation { id, deferred ->
+      if (connectEpoch != epoch) throw error("superseded")
       if (windowFocus != null) throw error("notOffered")
       route?.let {
         requireRouteShareLocked(it)
@@ -3099,6 +3134,8 @@ class MirrorSession internal constructor(
         reservedGeneration = request.generation
         beginRegrantLocked(id, request, picture, deferred, admitted, route)
       } else {
+        if (queuedSelection != null) throw error("notOffered")
+        if (request.control != true) streamPreferences = preferences ?: throw error("notOffered")
         reservedGeneration = request.generation
         beginShareLocked(id, request, deferred, admitted, route)
       }
@@ -3225,22 +3262,38 @@ class MirrorSession internal constructor(
         }
       }
     }
-    pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, route?.focus)
+    val pending = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, admitted, route)
+    pendingShare = pending
     if (audioSession != null) publishControlSourcesLocked()
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
     if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
-    val payload = request.payload(initialStream = !window, viewport = desiredViewport)
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route, authorize = { committing ->
-      val pending = pendingShare
-      if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
-        pending.request.generation != windowList?.viewerModes?.generation
+    enqueueStartLocked(pending)
+  }
+
+  private fun enqueueStartLocked(pending: PendingShare) {
+    val route = pending.route
+    val owner = connectEpoch
+    val request = pending.request
+    val stream = if (request.mode == "mirror" && request.control != true) {
+      streamPreferences ?: return
+    } else null
+    val payload = request.payload(stream, measuredPane)
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, pending.admitted, route, authorize = { committing ->
+      if (pendingShare !== pending || pending.sent || !beforeDeadline(pending.deadline) ||
+        pending.request.generation != windowList?.viewerModes?.generation ||
+        (stream != null && streamPreferences != stream)
       ) return@enqueueWriteLocked false
-      if (committing) pending.sent = true
+      if (committing) {
+        pending.sent = true
+        pending.initialStream = stream
+      }
       true
     }, onFailure = {
       settleRevokedRouteFocusLocked(route?.focus)
-      if (pendingShare?.id == id) closeConnectionLocked(owner, "timeout", failure = error("timeout"))
+      if (pendingShare === pending && (stream == null || streamPreferences == stream)) {
+        closeConnectionLocked(owner, "timeout", failure = error("timeout"))
+      }
     })
   }
 
@@ -3399,6 +3452,7 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
+    streamPreferences = null
     pendingControlMove = null
     inputFence.reset()
     lastPointerPoint = null
@@ -3724,15 +3778,27 @@ class MirrorSession internal constructor(
     }
   }
 
-  fun paneDidChange(
-    pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean, maxStreamLongEdge: Int = 0,
+  internal fun paneDidChange(
+    pane: MirrorGeometry.Size, preferences: MirrorStreamPreferences?, localCursor: Boolean,
   ) {
     val owner = connectEpoch
-    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge) ?: return
     scope.launch {
       shareMutex.withLock {
-        if (connectEpoch != owner || desiredViewport == message) return@withLock
-        desiredViewport = message
+        if (connectEpoch != owner) return@withLock
+        val changed = streamPreferences != preferences
+        if (!changed && measuredPane == pane && this@MirrorSession.localCursor == localCursor) return@withLock
+        streamPreferences = preferences
+        if (pane.width.isFinite() && pane.height.isFinite()) {
+          measuredPane = pane.takeIf { it.width > 0 && it.height > 0 }
+          this@MirrorSession.localCursor = localCursor
+        }
+        val pending = pendingShare
+        if (pending != null && !pending.sent && pending.request.mode == "mirror" &&
+          pending.request.control != true
+        ) {
+          if (changed && preferences != null) enqueueStartLocked(pending)
+          return@withLock
+        }
         enqueueViewportLocked()
       }
     }
@@ -3897,10 +3963,16 @@ class MirrorSession internal constructor(
 
   private fun enqueueViewportLocked(replay: Boolean = false) {
     if (replay) committedViewport = null
-    if (pendingShare != null) return
-    val picture = runningPicture ?: return
-    if (picture.window != null) return
-    val message = desiredViewport ?: return
+    val pending = pendingShare
+    val picture = pictureGrantLocked(connectEpoch) ?: return
+    if (picture.window != null || pending?.focus?.isCurrent == false) return
+    val stream = streamPreferences ?: return
+    val pane = measuredPane ?: return
+    // A pane change alone waits for the first frame. A second pick may undo the first update.
+    if (pending != null && !pending.needsUpdate(stream)) return
+    val message = mirrorViewportMessage(
+      pane, localCursor, stream.fps, stream.maxStreamLongEdge, stream.autoFPS,
+    ) ?: return
     if (committedViewport == message) return
     val payload = JSONObject()
       .put("width", message.width)
@@ -3909,13 +3981,17 @@ class MirrorSession internal constructor(
       .put("fps", message.fps)
       .put("maxStreamLongEdge", message.maxStreamLongEdge)
       .put("mirrorPictureScope", picture.scope)
-      .toString()
-      .toByteArray()
-    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->
-      if (pendingShare != null || pictureGrantLocked(picture.owner) != picture ||
-        desiredViewport != message || committedViewport == message
+    if (message.autoFPS) payload.put("autoFPS", true)
+    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload.toString().toByteArray(), authorize = { committing ->
+      if (pendingShare !== pending || pending?.focus?.isCurrent == false ||
+        pictureGrantLocked(picture.owner) != picture || streamPreferences != stream ||
+        measuredPane != pane || localCursor != message.localCursor || committedViewport == message ||
+        (pending != null && !pending.needsUpdate(stream))
       ) return@enqueueWriteLocked false
-      if (committing) committedViewport = message
+      if (committing) {
+        committedViewport = message
+        pending?.sentUpdate = stream
+      }
       true
     })
   }

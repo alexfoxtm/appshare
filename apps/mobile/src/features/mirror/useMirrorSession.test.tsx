@@ -301,6 +301,7 @@ function setup(options: { posture?: boolean } = {}) {
       undefined,
       // Undefined keeps the hook's own default (foreground follows active).
       api.flags.foreground,
+      { maxFrameRate: 0, maxStreamLongEdge: 0 },
     );
   function PlainProbe() {
     latest = open();

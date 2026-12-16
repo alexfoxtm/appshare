@@ -30,10 +30,23 @@ final class AppShareMirrorView: ExpoView {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
   }
   var pinchEnabled = true
-  /// The wanted frame-rate cap; zero follows the display.
-  var maxFrameRate = 0
-  /// Encoded pixels on the longer side. Zero leaves the stream size to the host.
-  var maxStreamLongEdge = 0
+  // Only a new prop batch may publish choices. Layout and rehosting can
+  // reuse the pane across a reconnect, but never the previous epoch's caps.
+  private var rateOwner: Int?
+  private var edgeOwner: Int?
+  private var preferencesChanged = false
+  var maxFrameRate: Int? {
+    didSet {
+      rateOwner = session.ownerEpoch
+      preferencesChanged = true
+    }
+  }
+  var maxStreamLongEdge: Int? {
+    didSet {
+      edgeOwner = session.ownerEpoch
+      preferencesChanged = true
+    }
+  }
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
@@ -610,7 +623,19 @@ final class AppShareMirrorView: ExpoView {
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
       session.paneDidChange(
-        next, fps: preferredFPS, localCursor: true, maxStreamLongEdge: maxStreamLongEdge)
+        next, displayFPS: window?.screen.maximumFramesPerSecond ?? 60, localCursor: true)
+    }
+    if publishForHost, preferencesChanged {
+      preferencesChanged = false
+      let owner = session.ownerEpoch
+      guard rateOwner == owner || edgeOwner == owner else { return }
+      // React may send just one changed prop after retry. Its sibling comes
+      // from this connection's selection, never from an older view update.
+      let current = session.streamPreferences
+      let rate = rateOwner == nil || rateOwner == owner ? maxFrameRate : current?.maxFrameRate
+      let edge = edgeOwner == nil || edgeOwner == owner ? maxStreamLongEdge : current?.maxStreamLongEdge
+      session.streamPreferencesDidChange(
+        MirrorStreamPreferences(maxFrameRate: rate, maxStreamLongEdge: edge), owner: owner)
     }
   }
 
@@ -721,17 +746,6 @@ final class AppShareMirrorView: ExpoView {
         raw.pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
     }
     return raw
-  }
-
-  /// The display's own maximum, capped by the person's choice when they set one.
-  private var preferredFPS: Int {
-    let displayMaximum: Int
-    if #available(iOS 15.0, *) {
-      displayMaximum = window?.screen.maximumFramesPerSecond ?? 60
-    } else {
-      displayMaximum = 60
-    }
-    return maxFrameRate > 0 ? min(displayMaximum, maxFrameRate) : displayMaximum
   }
 
   // MARK: - Touches

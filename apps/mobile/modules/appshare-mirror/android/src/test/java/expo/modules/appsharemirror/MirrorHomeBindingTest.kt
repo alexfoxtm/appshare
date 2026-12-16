@@ -44,6 +44,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
 class MirrorHomeBindingTest {
+  private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
   fun authenticatedUnavailableCatalogClosesTheHomeRouteWithAnExactReason() = onMain {
     listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
@@ -122,7 +123,7 @@ class MirrorHomeBindingTest {
         val contender = session.prepareRoute("second", foreground)
         expectError("superseded") { session.connectRoute("second", contender, foreground) }
         expectError("cancelled") { session.connectRoute("second", contender, foreground) }
-        expectError("superseded") { session.shareScreenRoute(contender, focus, null) }
+        expectError("superseded") { session.shareScreenRoute(contender, focus, null, stream) }
         expectError("notOffered") { session.rejectWindowShareRoute(first, focus) }
         assertEquals(listOf("first"), captured.map { it.first })
 
@@ -135,7 +136,7 @@ class MirrorHomeBindingTest {
         }
         firstPeer.list(granted = true)
         offered.await()
-        val sharing = async { runCatching { session.shareScreenRoute(first, focus, null) } }
+        val sharing = async { runCatching { session.shareScreenRoute(first, focus, null, stream) } }
         assertFalse(withContext(Dispatchers.IO) { firstPeer.read(216) }.getBoolean("control"))
         session.stopSharingRoute(contender)
         session.disconnectRoute(contender)
@@ -265,7 +266,7 @@ class MirrorHomeBindingTest {
       peer.list(granted = false)
       offered.await()
       assertTrue(sink.submitted.tryReceive().isFailure)
-      val share = async { runCatching { session.shareScreen(null, control = true) } }
+      val share = async { runCatching { session.shareScreen(null, control = true, preferences = stream) } }
       // Let the Main writer request enqueue before the blocking loopback read.
       val request = withContext(Dispatchers.IO) { peer.read(216) }
       assertFalse(request.getBoolean("control"))
@@ -327,7 +328,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) oldOffer.complete(Unit) }
           oldPeer.list(granted = false)
           oldOffer.await()
-          val oldShare = async { runCatching { session.shareScreen(null) } }
+          val oldShare = async { runCatching { session.shareScreen(null, preferences = stream) } }
           withContext(Dispatchers.IO) { oldPeer.read(216) }
           oldPeer.list(granted = true)
           oldPeer.send(1, byteArrayOf(9))
@@ -360,7 +361,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) newOffer.complete(Unit) }
           newPeer.list(granted = false)
           newOffer.await()
-          val newShare = async { runCatching { session.shareScreen(null) } }
+          val newShare = async { runCatching { session.shareScreen(null, preferences = stream) } }
           withContext(Dispatchers.IO) { newPeer.read(216) }
           newPeer.list(granted = true)
           newPeer.send(1, byteArrayOf(11))
@@ -398,7 +399,7 @@ class MirrorHomeBindingTest {
         session.onSources = { if (it.screenOffered) offered.complete(Unit) }
         peer.list(granted = false)
         offered.await()
-        val starting = async { runCatching { session.shareScreen(null) } }
+        val starting = async { runCatching { session.shareScreen(null, preferences = stream) } }
         withContext(Dispatchers.IO) { peer.read(216) }
         peer.list(granted = true)
 
@@ -556,7 +557,7 @@ class MirrorHomeBindingTest {
             expectError("superseded") { a.session.shareMacWindowRoute("wrong", a.focus) }
             val start = requestWindow(a, first, packets)
             a.session.stopSharingRoute("wrong")
-            expectError("notOffered") { a.session.shareScreenRoute(a.owner, a.focus, null) }
+            expectError("notOffered") { a.session.shareScreenRoute(a.owner, a.focus, null, stream) }
             first.send(1, byteArrayOf(5))
             a.now.set(30_000_000_000L)
             val ack = a.approve(first, packets)
@@ -1059,7 +1060,7 @@ class MirrorHomeBindingTest {
           offered.await()
 
           // A share request is on the wire when the network change kills the socket.
-          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null, stream) } }
           withContext(Dispatchers.IO) { first.read(216) }
 
           val events = mutableListOf<MirrorSession.Connection>()
@@ -1134,7 +1135,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) offered.complete(Unit) }
           first.list(granted = false)
           offered.await()
-          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null, stream) } }
           withContext(Dispatchers.IO) { first.read(216) }
 
           val reconnecting = CompletableDeferred<MirrorSession.Connection.Reconnecting>()
@@ -1270,7 +1271,19 @@ class MirrorHomeBindingTest {
   fun approvedDesktopStopsOnSyncLossBeforeItsFirstAck() =
     desktopChangeBeforeFirstAck(syncLoss = true)
 
-  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean) = onMain {
+  @Test
+  fun pendingDesktopWaitsForFreshPixelsWhetherGrantOrResizeCallbackArrivesFirst() {
+    desktopChangeBeforeFirstAck(syncLoss = false, resize = Resize.BEFORE_GRANT)
+    desktopChangeBeforeFirstAck(syncLoss = false, resize = Resize.DELAYED_CALLBACK)
+  }
+
+  @Test
+  fun pendingDesktopStopsOnSyncLossAfterCleanResize() =
+    desktopChangeBeforeFirstAck(syncLoss = true, resize = Resize.BEFORE_GRANT)
+
+  private enum class Resize { AFTER_GRANT, BEFORE_GRANT, DELAYED_CALLBACK }
+
+  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean, resize: Resize = Resize.AFTER_GRANT) = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1324,10 +1337,10 @@ class MirrorHomeBindingTest {
       }
       try {
         viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
-        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
         val selection = withContext(Dispatchers.IO) { peer.read(216) }
-        assertEquals(1280, selection.getInt("maxStreamLongEdge"))
-        assertEquals(30, selection.getInt("fps"))
+        assertFalse(selection.has("maxStreamLongEdge") || selection.has("autoFPS"))
+        assertEquals(60, selection.getInt("fps"))
         catalog("offered", packets.waitingId)
         render(1280.0)
         start.await()
@@ -1335,23 +1348,43 @@ class MirrorHomeBindingTest {
         assertNull(session.sources.onlyDisplay)
         session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
         val ask = withContext(Dispatchers.IO) { peer.read(216) }
-        assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
+        assertFalse(ask.has("fps") || ask.has("autoFPS") || ask.has("maxStreamLongEdge"))
         val beforeGrant = session.controlRenderRevision
         catalog("pending", packets.generation)
-        catalog("granted", packets.fresh)
-        // The grant is processed before this frame reaches the decoder. Hold its render.
-        peer.send(1, byteArrayOf(1))
-        sink.submitted.receive()
-        assertTrue(session.controlRenderRevision > beforeGrant)
-        assertNull(session.controlLease)
+        suspend fun holdFrame() {
+          // Drain preceding catalogs through the wire reader without delivering a render.
+          peer.send(1, byteArrayOf(1))
+          sink.submitted.receive()
+        }
+        suspend fun grant() {
+          catalog("granted", packets.fresh)
+          holdFrame()
+          assertTrue(session.controlRenderRevision > beforeGrant)
+          assertNull(session.controlLease)
+        }
         viewer.notice = CompletableDeferred()
-        if (syncLoss) sink.uninterruptedSince = sink.readinessGeneration + 1
-        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
+        if (resize == Resize.AFTER_GRANT) {
+          grant()
+        } else {
+          holdFrame()
+          val displaced = sink.readinessGeneration++
+          if (resize == Resize.DELAYED_CALLBACK) grant()
+          sink.onSyncLoss!!.invoke(displaced)
+          settle()
+          assertEquals("pending", session.sources.controlState)
+          assertNull(session.controlLease)
+          if (resize == Resize.BEFORE_GRANT && !syncLoss) grant()
+        }
+        if (syncLoss || resize == Resize.AFTER_GRANT) {
+          if (syncLoss) sink.uninterruptedSince = sink.readinessGeneration + 1
+          sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
+        }
         settle()
         assertNull(session.controlLease)
         if (syncLoss) {
           val stop = withContext(Dispatchers.IO) { peer.read(216) }
-          assertEquals(packets.fresh, stop.getString("generation"))
+          val expected = if (resize == Resize.AFTER_GRANT) packets.fresh else packets.generation
+          assertEquals(expected, stop.getString("generation"))
           assertFalse(stop.getBoolean("control"))
           render(5120.0)
           settle()
@@ -1444,7 +1477,7 @@ class MirrorHomeBindingTest {
         assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
         assertEquals(packets.fresh, stop.getString("generation"))
         assertFalse(stop.getBoolean("control"))
-        assertFalse(stop.has("fps") || stop.has("maxStreamLongEdge"))
+        assertFalse(stop.has("fps") || stop.has("autoFPS") || stop.has("maxStreamLongEdge"))
       } finally {
         session.disconnect()
       }
@@ -1509,7 +1542,7 @@ class MirrorHomeBindingTest {
       }
       try {
         viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
-        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
         read(216)
         catalog()
         barrier()

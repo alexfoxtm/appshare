@@ -56,6 +56,8 @@ data class MirrorViewportMessage(
   val localCursor: Boolean?,
   val fps: Int?,
   val maxStreamLongEdge: Int?,
+  /** A manual rate equal to the display ceiling still differs from Auto. */
+  val autoFPS: Boolean = false,
 )
 
 /** Composes the kind 9 the module sends. Null while the pane has no size. */
@@ -64,6 +66,7 @@ fun mirrorViewportMessage(
   localCursor: Boolean,
   fps: Int,
   maxStreamLongEdge: Int = 0,
+  autoFPS: Boolean = false,
 ): MirrorViewportMessage? {
   if (!pane.width.isFinite() || !pane.height.isFinite() || pane.width <= 0 || pane.height <= 0) {
     return null
@@ -77,6 +80,7 @@ fun mirrorViewportMessage(
       1280, 1920, 2560, 3840 -> maxStreamLongEdge
       else -> null
     },
+    autoFPS = autoFPS,
   )
 }
 
@@ -553,14 +557,15 @@ data class MirrorViewerModeRequest(
   /** The singleWindow marker: the negotiated version for a windows request. */
   val singleWindow: Int? = null,
 ) {
-  fun payload(initialStream: Boolean = false, viewport: MirrorViewportMessage? = null): ByteArray {
+  internal fun payload(stream: MirrorStreamPreferences? = null, pane: MirrorGeometry.Size? = null): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
-    if (initialStream && mode == "mirror" && control != true) {
-      json.put("fps", viewport?.fps ?: 30)
-      json.put("maxStreamLongEdge", if (viewport == null) 1280 else viewport.maxStreamLongEdge)
-      if (display == VIRTUAL_DISPLAY_ID && viewport != null) {
-        json.put("w", viewport.width.roundToInt().coerceIn(1, 16384))
-        json.put("h", viewport.height.roundToInt().coerceIn(1, 16384))
+    if (stream != null && mode == "mirror" && control != true) {
+      json.put("fps", stream.fps)
+      if (stream.autoFPS) json.put("autoFPS", true)
+      if (stream.maxStreamLongEdge > 0) json.put("maxStreamLongEdge", stream.maxStreamLongEdge)
+      if (display == VIRTUAL_DISPLAY_ID && pane != null) {
+        json.put("w", pane.width.roundToInt().coerceIn(1, 16384))
+        json.put("h", pane.height.roundToInt().coerceIn(1, 16384))
       }
     }
     if (mode == "windows") {

@@ -27,6 +27,7 @@ import {
   type MirrorStartOutcome,
   type QualityChange,
   type QualityField,
+  type MirrorStreamPreferences,
   type RouteShareSelection,
   type ShareState,
   type Sources,
@@ -505,7 +506,16 @@ export function useMirrorSession(
   announce?: (text: string) => void,
   directStart?: ViewIntent | undefined,
   foreground: boolean = active,
+  streamPreferences?: MirrorStreamPreferences,
+  loadFailure?: { retry: (() => void) | undefined },
 ) {
+  const preferencesRef = useRef({ streamPreferences, loadFailure });
+  const preferencesError = useCallback(() => {
+    const failure = preferencesRef.current.loadFailure;
+    if (!failure) return m(msg("Loading settings…"));
+    failure.retry?.();
+    return m(msg("Couldn't load settings."));
+  }, []);
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
     sources: null,
@@ -796,7 +806,9 @@ export function useMirrorSession(
   useLayoutEffect(() => {
     interactiveRef.current = active;
     foregroundRef.current = foreground;
-  }, [active, foreground]);
+    // Ownership checks can suspend across a picker change.
+    preferencesRef.current = { streamPreferences, loadFailure };
+  }, [active, foreground, streamPreferences, loadFailure]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React can batch a blur and refocus, so also retire at the event
   useLayoutEffect(() => {
@@ -1602,7 +1614,12 @@ export function useMirrorSession(
     getOptionalAppShareMirrorView() !== null;
 
   const shareRoute = useCallback(
-    async (selection: RouteShareSelection, label?: string): Promise<MirrorActionResult | null> => {
+    async (
+      selection:
+        | Exclude<RouteShareSelection, { target: "screen" }>
+        | { target: "screen"; displayId?: string },
+      label?: string,
+    ): Promise<MirrorActionResult | null> => {
       // Any explicit action (including a direct dispatch) takes the press.
       retireDirectStart();
       if (shareRef.current || teardownRef.current || macWindowRef.current) return null;
@@ -1642,6 +1659,14 @@ export function useMirrorSession(
         const blocked = await checkOwnership(token, macWindow);
         if (shareRef.current !== request || !eligible()) return null;
         if (blocked !== null) return finish({ ok: false, message: blocked });
+        let target: RouteShareSelection;
+        if (selection.target === "screen") {
+          const preferences = preferencesRef.current.streamPreferences;
+          if (!preferences) return finish({ ok: false, message: preferencesError() });
+          target = { target: "screen", displayId: selection.displayId, ...preferences };
+        } else {
+          target = selection;
+        }
         const api = getAppShareMirror();
         const focus = routeFocusRef.current ?? api.beginRouteFocus(token.macId);
         if (shareRef.current !== request || !eligible()) {
@@ -1676,7 +1701,7 @@ export function useMirrorSession(
             share: { phase: "starting", target: "window" },
           }));
         }
-        await api.shareRoute(owner, focus, macWindow ? { target: "macWindow" } : selection);
+        await api.shareRoute(owner, focus, macWindow ? { target: "macWindow" } : target);
         // Native resolves after surface acceptance or a regrant of the running picture.
         if (shareRef.current !== request) return null;
         if (macWindow) {
@@ -1728,6 +1753,7 @@ export function useMirrorSession(
       canRequestWindow,
       captureToken,
       checkOwnership,
+      preferencesError,
       retireDirect,
       retireDirectStart,
       retireWindow,
@@ -1771,6 +1797,13 @@ export function useMirrorSession(
       return;
     }
     if (snapshot.sources !== decision.sources) return;
+    if (decision.intent === "screen" && !streamPreferences) {
+      if (loadFailure) {
+        directDecisionRef.current = null;
+        setDirectError(preferencesError());
+      }
+      return;
+    }
     if (decision.intent === "window" && !canRequestWindow) {
       if (shareRef.current !== null || macWindowRef.current !== null || teardownRef.current) {
         directDecisionRef.current = null;
@@ -1810,6 +1843,9 @@ export function useMirrorSession(
     isCurrentShareResult,
     macId,
     mayAct,
+    loadFailure,
+    preferencesError,
+    streamPreferences,
     shareRoute,
     snapshot.connection,
     snapshot.displaced,

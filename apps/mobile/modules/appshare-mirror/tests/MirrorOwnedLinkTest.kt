@@ -27,6 +27,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MirrorOwnedLinkTest {
+  private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   private val displayA = "22222222-2222-4222-8222-222222222222"
   private val displayB = "33333333-3333-4333-8333-333333333333"
   private val picture = "55555555-5555-4555-8555-555555555555"
@@ -143,13 +144,110 @@ class MirrorOwnedLinkTest {
   }
 
   @Test
+  fun startUsesCurrentPairAndOnlyAChangedChoicePrecedesTheFirstFrame() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, _, link) = connected()
+      val auto = requireNotNull(MirrorStreamPreferences.resolve(0, 0, 120f, powerSave = true))
+      val manual = requireNotNull(MirrorStreamPreferences.resolve(30, 3840, 120f))
+      assertEquals(60, MirrorStreamPreferences.resolve(120, 0, 60f)?.fps)
+      assertEquals(60, MirrorStreamPreferences.resolve(0, 0)?.fps)
+      link.list(offer(1, active = false))
+      val hold = CompletableDeferred<Unit>().also { link.writeHold = it }
+      val start = async { session.shareScreen(null, preferences = manual) }
+      runCurrent()
+      session.paneDidChange(pane, auto, true)
+      runCurrent()
+      hold.complete(Unit)
+      runCurrent()
+      val selection = JSONObject(String(requireNotNull(link.writes.single().second)))
+      assertTrue(selection.getBoolean("autoFPS"))
+      assertEquals(60, selection.getInt("fps"))
+      assertFalse(selection.has("maxStreamLongEdge"))
+      session.paneDidChange(pane, manual, true)
+      runCurrent()
+      assertTrue(link.viewportWidths().isEmpty())
+      link.list(offer(2))
+      runCurrent()
+      val early = JSONObject(String(requireNotNull(link.writes.last().second)))
+      assertEquals(listOf(700), link.viewportWidths())
+      assertEquals(picture, early.getString("mirrorPictureScope"))
+      assertEquals(30, early.getInt("fps"))
+      assertEquals(3840, early.getInt("maxStreamLongEdge"))
+      assertFalse(early.has("autoFPS") || early.has("control"))
+      assertFalse(start.isCompleted)
+      assertNull(session.lastFrame)
+      assertNull(session.sources.controlState)
+      session.paneDidChange(pane, auto, true)
+      runCurrent()
+      val restored = JSONObject(String(requireNotNull(link.writes.last().second)))
+      assertTrue(restored.getBoolean("autoFPS"))
+      assertFalse(restored.has("maxStreamLongEdge"))
+      assertFalse(start.isCompleted)
+      session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
+      start.await()
+      runCurrent()
+      assertEquals(listOf(700, 700, 700), link.viewportWidths())
+      session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun unknownChoicesAndRetiredPendingWritesStayOffTheWire() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      for (retire in listOf("stop", "deadline", "scope", "connection", "unknown")) {
+        var now = 0L
+        val transport = FakeTransport()
+        val session = MirrorSession(UnavailableFrameDecoder(), { now }).also { it.transport = transport }
+        session.connect("A", "A")
+        val link = transport.links.single()
+        link.list(offer(1, active = false))
+        for (invalid in listOf(null to 0, 30 to null, 60.5 to 1280, 0 to 720)) {
+          val missing = MirrorStreamPreferences.resolve(invalid.first, invalid.second)
+          assertNull(missing)
+          assertTrue(runCatching { session.shareScreen(null, preferences = missing) }.isFailure)
+        }
+        assertTrue(link.attempts.isEmpty())
+        session.paneDidChange(pane, stream, true)
+        val start = async { runCatching { session.shareScreen(null, preferences = stream) } }
+        runCurrent()
+        link.list(offer(2))
+        runCurrent()
+        assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST), link.attempts)
+        val hold = CompletableDeferred<Unit>().also { link.writeHold = it }
+        session.paneDidChange(pane, MirrorStreamPreferences.resolve(0, 0), true)
+        runCurrent()
+        assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+        when (retire) {
+          "stop" -> session.stopSharing()
+          "deadline" -> now = 10_000_000_001L
+          "scope" -> link.list(offer(3, scopeID = secondPicture))
+          "connection" -> { session.disconnect(); session.connect("B", "B") }
+          "unknown" -> session.paneDidChange(pane, null, true)
+        }
+        runCurrent()
+        hold.complete(Unit)
+        runCurrent()
+        assertTrue(retire, link.viewportWidths().isEmpty())
+        session.disconnect()
+        assertTrue(start.await().isFailure)
+      }
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
   fun mainPathPreservesPictureAndClosesOnlyTheRetiredLink() = runTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {
       val (session, transport, link) = connected()
-      session.paneDidChange(MirrorGeometry.Size(600.0, 500.0), 60, true)
+      session.paneDidChange(MirrorGeometry.Size(600.0, 500.0), stream, true)
       link.list(offer(1, active = false))
-      val start = async { session.shareScreen(null) }
+      val start = async { session.shareScreen(null, preferences = stream) }
       runCurrent()
       val request = link.writes.single()
       assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, request.first)
@@ -167,8 +265,8 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
       assertTrue(link.viewportWidths().isEmpty())
-      session.paneDidChange(MirrorGeometry.Size(640.0, 500.0), 60, true)
-      session.paneDidChange(MirrorGeometry.Size(Double.POSITIVE_INFINITY, 500.0), 60, true)
+      session.paneDidChange(MirrorGeometry.Size(640.0, 500.0), stream, true)
+      session.paneDidChange(MirrorGeometry.Size(Double.POSITIVE_INFINITY, 500.0), stream, true)
       initialHold.complete(Unit)
       runCurrent()
       link.writeHold = null
@@ -183,10 +281,10 @@ class MirrorOwnedLinkTest {
       assertEquals(frame, session.lastFrame)
       assertEquals(grant, session.pictureGrant(link.owner))
 
-      val change = async { runCatching { session.shareScreen(displayB) } }
+      val change = async { runCatching { session.shareScreen(displayB, preferences = stream) } }
       runCurrent()
       val deferredPane = MirrorGeometry.Size(680.0, 540.0)
-      session.paneDidChange(deferredPane, 60, true)
+      session.paneDidChange(deferredPane, stream, true)
       session.surfaceAccepted(grant, 2, pane)
       runCurrent()
       assertEquals(listOf(640), link.viewportWidths())
@@ -196,9 +294,9 @@ class MirrorOwnedLinkTest {
       assertEquals(grant, session.pictureGrant(link.owner))
       runCurrent()
       assertEquals(listOf(640, 680), link.viewportWidths())
-      session.paneDidChange(deferredPane, 60, true)
+      session.paneDidChange(deferredPane, stream, true)
 
-      val accepted = async { session.shareScreen(displayB) }
+      val accepted = async { session.shareScreen(displayB, preferences = stream) }
       runCurrent()
       link.list(offer(5, display = displayB, scopeID = secondPicture))
       val newGrant = requireNotNull(session.pictureGrant(link.owner))
@@ -212,7 +310,7 @@ class MirrorOwnedLinkTest {
       assertEquals(listOf(640, 680, 680), link.viewportWidths())
 
       val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
-      session.paneDidChange(pane, 60, true)
+      session.paneDidChange(pane, stream, true)
       runCurrent()
       assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
       session.sendInput(byteArrayOf(1))
@@ -274,7 +372,7 @@ class MirrorOwnedLinkTest {
         val link = transport.links.single()
 
         link.list(offer(1, active = false))
-        val start = async { session.shareScreenRoute(owner, focus, null) }
+        val start = async { session.shareScreenRoute(owner, focus, null, stream) }
         runCurrent()
         val (kind, payload) = link.writes.single()
         assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, kind)
@@ -284,11 +382,11 @@ class MirrorOwnedLinkTest {
         start.await()
 
         val previousWrite = CompletableDeferred<Unit>().also { link.writeHold = it }
-        session.paneDidChange(size, 60, true)
+        session.paneDidChange(size, stream, true)
         runCurrent()
         assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
         val display = if (revokeBeforePreviousWrite) displayB else displayA
-        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display) } }
+        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display, stream) } }
         runCurrent()
         assertFalse(queued.isCompleted)
         assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
@@ -338,7 +436,7 @@ class MirrorOwnedLinkTest {
 
       val focusId = requireNotNull(lifetime.beginRouteFocus(module, "A"))
       val focus = lifetime.routeFocus(module, focusId)
-      val sharing = async { session.shareScreenRoute(owner, focus, null) }
+      val sharing = async { session.shareScreenRoute(owner, focus, null, stream) }
       runCurrent()
       val (kind, payload) = link.writes.single()
       assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, kind)
@@ -375,19 +473,19 @@ class MirrorOwnedLinkTest {
         val owner = requireNotNull(session.ownerToken)
         val link = transport.links.single()
         link.list(offer(1, active = false))
-        val start = async { session.shareScreen(null) }
+        val start = async { session.shareScreen(null, preferences = stream) }
         runCurrent()
         link.list(offer(2))
         session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
         start.await()
         val previous = CompletableDeferred<Unit>().also { link.writeHold = it }
-        session.paneDidChange(pane, 60, true)
+        session.paneDidChange(pane, stream, true)
         runCurrent()
         assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
 
         val focusId = requireNotNull(lifetime.beginRouteFocus(module, "A"))
         val focus = lifetime.routeFocus(module, focusId)
-        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display) } }
+        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display, stream) } }
         runCurrent()
         assertFalse(queued.isCompleted)
         val finalAdmission = CompletableDeferred<Unit>()
@@ -412,7 +510,7 @@ class MirrorOwnedLinkTest {
         assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
         assertEquals(MirrorSession.Share.SharingScreen(displayA, size), session.share)
 
-        val retry = async { session.shareScreenRoute(owner, newFocus, displayA) }
+        val retry = async { session.shareScreenRoute(owner, newFocus, displayA, stream) }
         runCurrent()
         assertEquals(2, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
         session.retireRouteFocus(retired.single())
@@ -442,7 +540,7 @@ class MirrorOwnedLinkTest {
       link.list(legacyList)
       assertFalse(session.sources.screenOffered)
       assertFalse(session.sources.windowOffered)
-      assertEquals("notOffered", (runCatching { session.shareScreen(null) }
+      assertEquals("notOffered", (runCatching { session.shareScreen(null, preferences = stream) }
         .exceptionOrNull() as MirrorModuleError).code)
       runCurrent()
       assertTrue(link.attempts.isEmpty())
@@ -450,14 +548,14 @@ class MirrorOwnedLinkTest {
       unsupportedHold.complete(Unit)
       link.writeHold = null
       link.list(offer(1, active = false))
-      val start = launch { session.shareScreen(null) }
+      val start = launch { session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
       start.join()
 
       val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
-      session.paneDidChange(pane, 60, true)
+      session.paneDidChange(pane, stream, true)
       runCurrent()
       assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
       val control = async { runCatching { session.shareScreen(displayA, true) } }
@@ -465,7 +563,7 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(10_001)
       runCurrent()
       assertEquals("timeout", (control.await().exceptionOrNull() as MirrorModuleError).code)
-      session.paneDidChange(MirrorGeometry.Size(800.0, 600.0), 60, true)
+      session.paneDidChange(MirrorGeometry.Size(800.0, 600.0), stream, true)
       runCurrent()
       writeHold.complete(Unit)
       runCurrent()
@@ -481,7 +579,7 @@ class MirrorOwnedLinkTest {
       val (expiring, _, expiringLink) = connected()
       val closeHold = CompletableDeferred<Unit>().also { expiringLink.closeHold = it }
       expiringLink.list(offer(1, active = false))
-      val request = async { runCatching { expiring.shareScreen(null) } }
+      val request = async { runCatching { expiring.shareScreen(null, preferences = stream) } }
       runCurrent()
       advanceTimeBy(10_001)
       runCurrent()
@@ -535,6 +633,8 @@ class MirrorOwnedLinkTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {
       val (session, transport, _) = reconnecting()
+      session.paneDidChange(pane, MirrorStreamPreferences.resolve(30, 3840), true)
+      runCurrent()
       transport.links.single().goodbye(mayReconnect = true)
       runCurrent()
       assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
@@ -542,7 +642,18 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
       assertEquals(2, transport.openCount)
+      val next = transport.links.last()
+      next.list(offer(1, active = false))
+      assertTrue(runCatching { session.shareScreen(null) }.isFailure)
+      assertTrue(next.attempts.isEmpty())
+      val start = async { runCatching { session.shareScreen(null, preferences = MirrorStreamPreferences.resolve(0, 1920)) } }
+      runCurrent()
+      val request = JSONObject(String(requireNotNull(next.writes.single().second)))
+      assertTrue(request.getBoolean("autoFPS"))
+      assertEquals(60, request.getInt("fps"))
+      assertEquals(1920, request.getInt("maxStreamLongEdge"))
       session.disconnect()
+      assertTrue(start.await().isFailure)
       advanceUntilIdle()
     } finally {
       Dispatchers.resetMain()

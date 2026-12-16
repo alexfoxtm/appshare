@@ -25,6 +25,7 @@ import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
 class MirrorPictureBindingSessionTest {
+  private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
   fun heldRenderCannotSettleReplacementAndEqualSizeRemountWaitsForLayout() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
@@ -33,9 +34,9 @@ class MirrorPictureBindingSessionTest {
       val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
       val link = rig.connect()
       val old = rig.mount("A")
-      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1920)
+      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(60, 1920), localCursor = true)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = MirrorStreamPreferences.resolve(60, 1920)) }
       runCurrent()
       link.list(offer(2))
       val ingress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
@@ -82,13 +83,13 @@ class MirrorPictureBindingSessionTest {
       assertEquals(size.width, initial.getDouble("width"), 0.0)
       assertEquals(size.height, initial.getDouble("height"), 0.0)
 
-      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1280)
+      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(60, 1280), localCursor = true)
       runCurrent()
       assertEquals(1280, link.viewports.last().getInt("maxStreamLongEdge"))
-      rig.session.paneDidChange(size, fps = 30, localCursor = true, maxStreamLongEdge = 1280)
+      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(30, 1280), localCursor = true)
       runCurrent()
       assertEquals(30, link.viewports.last().getInt("fps"))
-      rig.session.paneDidChange(size, fps = 30, localCursor = true)
+      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(30, 0), localCursor = true)
       runCurrent()
       assertEquals(4, link.viewports.size)
       assertFalse(link.viewports.last().has("maxStreamLongEdge"))
@@ -102,7 +103,7 @@ class MirrorPictureBindingSessionTest {
       assertEquals(resized, replacement.notices.single().size)
       val frame = rig.session.lastFrame
 
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
       runCurrent()
       assertNull(rig.binding.pictureSink.capture(link.owner))
       assertTrue(replacement.shown)
@@ -159,7 +160,7 @@ class MirrorPictureBindingSessionTest {
 
       val first = rig.connect()
       first.list(offer(1, granted = false))
-      val opening = async { rig.session.shareScreen(null) }
+      val opening = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       first.list(offer(2))
       val oldIngress = requireNotNull(rig.binding.pictureSink.capture(first.owner))
@@ -178,7 +179,7 @@ class MirrorPictureBindingSessionTest {
 
       val second = rig.connect()
       second.list(offer(1, granted = false))
-      val reopening = async { rig.session.shareScreen(null) }
+      val reopening = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       second.list(offer(2))
       rig.binding.pictureSink.accept(
@@ -220,7 +221,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val mounted = rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -243,7 +244,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue("the resize was accepted and its delivery is queued", main.hasHeld)
       assertEquals(listOf(staged), mounted.delivered)
 
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
       runCurrent()
       assertTrue(rig.binding.isCurrent(staged))
       val beforeRevoke = mounted.hides
@@ -290,7 +291,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val original = rig.mount("A")
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -299,7 +300,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue(original.shown)
 
       val heldIngress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
       runCurrent()
       assertNull(rig.session.pictureAccess.ingress)
       assertTrue("the host still authorizes the original picture", original.shown)
@@ -328,7 +329,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue(rig.sink.render(size))
       main.hold = false
       assertTrue(main.hasHeld)
-      val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
       runCurrent()
       link.list(offer(4, rejected = true))
       assertEquals("notOffered", (secondRefusal.await().exceptionOrNull() as MirrorModuleError).code)
@@ -360,7 +361,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -398,7 +399,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val first = rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -444,7 +445,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -505,7 +506,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val first = rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null) }
+      val starting = async { rig.session.shareScreen(null, preferences = stream) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)

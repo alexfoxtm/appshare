@@ -154,11 +154,12 @@ struct MirrorRouteOwnerProbe {
       check(failure.code == "superseded", "Replacement rejects the retired owner's share choice")
     }
     check(session.ownerToken == replacement && newLink.closes == 0, "Stale choice leaves the replacement intact")
+    let auto = MirrorStreamPreferences(maxFrameRate: 0, maxStreamLongEdge: 0)!
     let blurred = MirrorRouteFocus(macId: "A")
     let holdWrite = RouteSignal()
     newLink.holdWrite = holdWrite
     let delayedShare = Task {
-      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: blurred)
+      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: blurred)
     }
     await newLink.enteredWrite.wait()
     blurred.retire()
@@ -177,7 +178,7 @@ struct MirrorRouteOwnerProbe {
     let foreignFocus = MirrorRouteFocus(macId: "B")
     for (focus, code) in [(blurred, "cancelled"), (foreignFocus, "superseded")] {
       do {
-        try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: focus)
+        try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: focus)
         preconditionFailure("A retired focus or foreign peer was admitted")
       } catch let failure as MirrorModuleError {
         check(failure.code == code, "Admission rejects the retired focus and the wrong peer")
@@ -185,7 +186,7 @@ struct MirrorRouteOwnerProbe {
     }
 
     let share = Task {
-      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: refocused)
+      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: refocused)
     }
     await newLink.wrote.wait()
     check(newLink.writeCount == 1, "The new focus can use the original unspent offer")
@@ -202,7 +203,7 @@ struct MirrorRouteOwnerProbe {
     let finalFocus = MirrorRouteFocus(macId: "A")
     newLink.wrote = RouteSignal()
     let regrant = Task {
-      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: finalFocus)
+      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: finalFocus)
     }
     await newLink.wrote.wait()
 

@@ -76,9 +76,14 @@ export type MirrorInputModeSnapshot = {
   available: MirrorInputMode[];
 };
 
+export type MirrorStreamPreferences = {
+  maxFrameRate: number;
+  maxStreamLongEdge: number;
+};
+
 export type RouteShareSelection =
   | { target: "macWindow" }
-  | { target: "screen"; displayId?: string }
+  | ({ target: "screen"; displayId?: string } & MirrorStreamPreferences)
   | { target: "windowId"; windowId: number }
   | { target: "windowChoice"; offerId: string; choiceId: string };
 
@@ -187,7 +192,9 @@ export type AppShareMirrorModule = {
   ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
-  shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
+  shareScreen: (
+    opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
+  ) => Promise<void>;
   requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
     query?: string;
@@ -488,13 +495,8 @@ export type AppShareMirrorViewProps = ViewProps & {
    */
   startAt?: StartAt;
   pinchEnabled?: boolean;
-  /**
-   * The frame rate to ask the Mac for, 24–120. Zero or absent means Auto:
-   * follow the display. Only a screen share sends a viewport; a window
-   * share ignores it.
-   */
+  /** Screen shares only. Zero means Auto, absence means preferences are still unknown. */
   maxFrameRate?: number;
-  /** Pixel limit for the encoded picture’s longer edge. Zero leaves the source size unchanged. */
   maxStreamLongEdge?: number;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */

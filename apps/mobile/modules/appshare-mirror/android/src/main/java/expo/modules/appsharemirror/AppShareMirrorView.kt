@@ -29,7 +29,6 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 /**
  * The native view that draws the picture and takes touches (§4.4). Its
@@ -55,31 +54,30 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   var pinchEnabled: Boolean = true
 
-  var maxFrameRate = 0
-  var maxStreamLongEdge = 0
+  var maxFrameRate: Int? = null
+  var maxStreamLongEdge: Int? = null
 
   private val displayListener = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(displayId: Int) = Unit
     override fun onDisplayRemoved(displayId: Int) = Unit
     override fun onDisplayChanged(displayId: Int) {
-      if (maxFrameRate <= 0 && displayId == display?.displayId) sendStreamPreferences()
+      if (displayId == display?.displayId) sendStreamPreferences()
     }
   }
 
   private val powerListener = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (maxFrameRate <= 0) sendStreamPreferences()
+      if (maxFrameRate == 0) sendStreamPreferences()
     }
   }
 
   internal fun sendStreamPreferences() {
-    if (!isAttachedToWindow || pane.width <= 0 || pane.height <= 0) return
-    val frameRate = if (maxFrameRate > 0) maxFrameRate else {
-      val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
-      if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) minOf(refresh, 60)
-      else refresh
-    }
-    session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)
+    if (!isAttachedToWindow) return
+    val preferences = MirrorStreamPreferences.resolve(
+      maxFrameRate, maxStreamLongEdge, display?.refreshRate,
+      context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
+    )
+    session.paneDidChange(pane, preferences, localCursor = true)
   }
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
