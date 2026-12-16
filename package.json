@@ -6,8 +6,12 @@
     "prepare": "vp config --no-agent",
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "check:changed": "node scripts/check-changed.ts",
     "lint": "vp lint --report-unused-disable-directives",
+    "knip": "knip --preprocessor ./scripts/knip-schemas.ts",
+    "knip:check": "node scripts/knip-check.ts",
     "test": "vp run -r test",
+    "i18n:check": "node scripts/i18n-check.ts",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist apps/*/dist-electron packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus"
