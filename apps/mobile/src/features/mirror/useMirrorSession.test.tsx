@@ -1170,11 +1170,22 @@ it("pins the keyboard and Keys through Stop and a fresh approval, then one tap e
   // but disabled: the row never jumps while the person aims.
   expect(harness.latest().control.keyboardVisible).toBe(false);
   expect(harness.latest().control.keys).toMatchObject({ disabled: true });
-  // A keyboard press during Stop belongs to the grant being stopped: refused.
+  // Showing during Stop belongs to the grant being stopped: refused. Hiding is
+  // local to the phone, so it still goes through.
+  await act(async () => {
+    expect(await harness.latest().control.setKeyboard(true)).toBeNull();
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
   await act(async () => {
     expect(await harness.latest().control.setKeyboard(false)).toBeNull();
   });
-  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(2);
+  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    false,
+    revision1,
+  );
 
   // The Stop settles; the new display shares and the Mac approves it fresh.
   await act(async () => {

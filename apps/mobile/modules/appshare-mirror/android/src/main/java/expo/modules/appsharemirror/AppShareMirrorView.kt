@@ -1777,10 +1777,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * Hide the IME and retire this view's editor. A newer view's keyboard is
    * left alone: only held edges of this view are balanced. A forced hide is
    * the session asking for the person's own keyboard to go away, so it drops
-   * the IME even when this view no longer owns the presentation.
+   * the IME even when this view no longer owns the presentation, unless
+   * another field in the window took focus and the IME is that field's.
    */
   private fun hideKeyboard(force: Boolean = false) {
-    if (!force && !ownsKeyboardPresentation()) {
+    val focused = rootView.findFocus()
+    val imeMayBeOurs = focused == null || focused === this
+    if (!(force && imeMayBeOurs) && !ownsKeyboardPresentation()) {
       balanceHeldKeys()
       invalidateEditor()
       return

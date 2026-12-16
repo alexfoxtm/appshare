@@ -2263,6 +2263,8 @@ class MirrorSession internal constructor(
   ) {
     shareMutex.withLock {
       if (!visible) {
+        // A Stop can close the link and leave no owner; only a newer one refuses.
+        if (ownerToken != null && ownerToken != owner) throw error("superseded")
         // Hiding the phone's own IME is local: a spent grant or revision must
         // not leave the keyboard stuck. Held keys are balanced by the view,
         // and a stale lease fails closed there.

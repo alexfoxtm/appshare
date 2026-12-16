@@ -2478,14 +2478,16 @@ final class MirrorSession {
     owner: String, focus: MirrorRouteFocus?, visible: Bool, revision: String,
     isAppActive: @escaping @MainActor () -> Bool
   ) throws {
-    guard ownerToken == owner else { throw MirrorModuleError.notOffered }
     guard visible else {
+      // A Stop can close the link and leave no owner; only a newer one refuses.
+      guard ownerToken == nil || ownerToken == owner else { throw MirrorModuleError.superseded }
       // Hiding the phone's own IME is local: a spent grant, focus or revision
       // must not leave the keyboard stuck.
       dismissLocalKeyboard()
       return
     }
-    guard focus?.isActive != false, isAppActive() else { throw MirrorModuleError.notOffered }
+    guard ownerToken == owner, focus?.isActive != false, isAppActive()
+    else { throw MirrorModuleError.notOffered }
     guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
       issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
     else { throw MirrorModuleError.superseded }

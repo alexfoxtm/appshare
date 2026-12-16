@@ -964,6 +964,11 @@ class MirrorHomeBindingTest {
         val revision = requireNotNull(viewer.session.sources.controlRevision)
         viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, true, revision)
         assertTrue(viewer.keyboard.receive())
+        val stranger = runCatching {
+          viewer.session.setControlKeyboardRoute("another-owner", viewer.focus, false, revision)
+        }
+        assertTrue("a replaced connection cannot hide", stranger.isFailure)
+        assertTrue(viewer.keyboard.tryReceive().isFailure)
         viewer.session.stopControlRoute(viewer.owner, viewer.focus, revision)
         assertFalse("the grant's own hide", viewer.keyboard.receive())
         assertNull(viewer.session.controlLease)
