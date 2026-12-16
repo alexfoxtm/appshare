@@ -2219,6 +2219,7 @@ export function MirrorStage(props: {
                           ownership={spacesOwnership}
                           onSelect={onSelectSpace}
                           availableWidth={Math.max(0, menuWidth - 24)}
+                          switching={session.sources.screen.switchingSpace}
                         />
                       ),
                     }

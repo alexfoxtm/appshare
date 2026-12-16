@@ -146,21 +146,28 @@ private let displayA = "22222222-2222-4222-8222-222222222222"
 private let displayB = "33333333-3333-4333-8333-333333333333"
 private let picture = "55555555-5555-4555-8555-555555555555"
 private let secondPicture = "66666666-6666-4666-8666-666666666666"
+private let spacesRevision = "77777777-7777-4777-8777-777777777777"
+private let controlScope = "44444444-4444-4444-8444-444444444444"
 private let legacyList = #"{"macName":"Fixture","windows":[]}"#
 private let size = MirrorGeometry.Size(width: 1440, height: 900)
 
 private func offer(
   _ revision: Int, active: Bool = true, note: Bool = false, control: Bool = false,
-  display: String = displayA, scopeID: String = picture, consent: String? = nil
+  display: String = displayA, scopeID: String = picture, consent: String? = nil,
+  scope: String = controlScope, inputPaused: Bool = false, spaces: Bool = false
 ) -> String {
-  let scope = control ? #""controlScope":"44444444-4444-4444-8444-444444444444","# : ""
+  let controlScopeField = control ? #""controlScope":"\#(scope)","# : ""
   let phase = control ? "granted" : consent
   let request = phase == "offered" ? "" : #","request":"11111111-1111-4111-8111-111111111112""#
   let approval = phase.map { #""controlConsent":{"version":1,"phase":"\#($0)"\#(request)},"# } ?? ""
+  let paused = inputPaused ? #""inputPaused":true,"# : ""
+  let spacesOffer = spaces
+    ? #""spaces":{"revision":"\#(spacesRevision)","current":"2","ids":["1","2","3"],"consentSwitch":1},"#
+    : ""
   let grant = """
     "active":"mirror",
     "mirror":{"displays":[{"id":"\(displayA)","name":"Built-in"},{"id":"\(displayB)","name":"External"}],
-      "display":"\(display)","canControl":true,\(scope)\(approval)"pictureScope":"\(scopeID)"},
+      "display":"\(display)","canControl":true,\(controlScopeField)\(approval)\(paused)\(spacesOffer)"pictureScope":"\(scopeID)"},
     """
   return """
     {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},"viewerModes":{
@@ -1058,10 +1065,81 @@ struct MirrorOwnedLinkProbe {
     check(transport.links.allSatisfy { $0.attempts.isEmpty && $0.closes == 1 }, "No stale writes or leaked links")
   }
 
+  /// Our own desktop switch: the pending list suspends the lease instead of
+  /// ending it, and the Mac's renewed scope waits for a new frame before
+  /// input returns.
+  private static func spaceSwitch() async throws {
+    let (session, _, link) = try await connected()
+    let focus = MirrorRouteFocus(macId: "A")
+    session.registerControlFocus(focus)
+    session.viewCallbackOwner = UUID()
+    session.canPresentControl = { true }
+    check(session.installAdmissionSource { 3 }, "Sequence 3 is the next decoder admission")
+    func body() -> NSDictionary {
+      try! JSONSerialization.jsonObject(with: link.writes.last!.1!) as! NSDictionary
+    }
+
+    let grant = try await runShare(session, on: link)
+    link.list(offer(2, consent: "offered", spaces: true))
+    let owner = session.ownerToken!
+    let revision = session.sources.controlRevision!
+    try await session.requestControl(
+      owner: owner, focus: focus, revision: revision, isAppActive: { true })
+    link.list(offer(3, consent: "pending"))
+    link.list(offer(4, control: true, spaces: true))
+    session.surfaceAccepted(grant, sequence: 2, size: size)
+    session.surfaceAccepted(grant, sequence: 3, size: size)
+    check(session.controlInputArmed, "A post-grant frame arms input")
+    check(session.sources.canSelectSpaces, "A marked offer under a live lease is selectable")
+    check(session.sources.switchingSpace == nil, "Nothing is switching yet")
+    let ownership = session.sources.spacesOwnership!
+    let spaceRevision = session.sources.spaces!.revision
+
+    // One switch, stamped with the live scope and only the Mac's fields.
+    let wrote = Signal()
+    link.didWrite = { kind in if kind == .trackpadGesture { wrote.fire() } }
+    let admission = try session.selectSpace(
+      owner: owner, focus: focus, ownership: ownership, revision: spaceRevision, space: "3")
+    check(admission == "sent", "One switch is admitted")
+    await wrote.wait()
+    check(
+      link.writes.last?.0 == .trackpadGesture && body()["gesture"] as? String == "selectSpace"
+        && body()["space"] as? String == "3"
+        && body()["spaceRevision"] as? String == spaceRevision
+        && body()["scopedWindowSwitch"] as? String == controlScope,
+      "The switch carries the live scope and only the Mac's fields")
+    // A second tap is refused while it runs.
+    check(
+      try session.selectSpace(
+        owner: owner, focus: focus, ownership: ownership, revision: spaceRevision, space: "1")
+        == "unavailable",
+      "A second switch is refused, never queued")
+
+    // The Mac starts: pending with the same R, no scope, input paused.
+    link.list(offer(5, consent: "pending", inputPaused: true, spaces: true))
+    check(session.sources.controlState == "pending", "A running switch is pending, never ended")
+    check(session.sources.switchingSpace == "3", "The row marks the desktop it is leaving for")
+    check(!session.controlInputArmed, "No input during the switch")
+    check(session.sources.spacesOwnership == ownership, "The attachment stays for the row")
+
+    // The Mac renews with a fresh scope: no input until the new desktop frame.
+    let renewedScope = "99999999-9999-4999-8999-999999999999"
+    link.list(offer(6, control: true, scope: renewedScope, spaces: true))
+    check(session.sources.controlState == "pending", "A renewed grant waits for its frame")
+    check(!session.controlInputArmed, "No input before the new desktop is drawn")
+    check(session.sources.switchingSpace == nil, "The switch is over once renewed")
+    check(session.sources.spacesOwnership != ownership, "A renewed grant is a new attachment")
+    session.surfaceAccepted(grant, sequence: 4, size: size)
+    check(session.controlInputArmed, "A frame after the renewal gives input back")
+    check(session.sources.canSelectSpaces, "The renewed offer is selectable again")
+    await session.disconnect()
+  }
+
   static func main() async throws {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
     try await streamChoices()
+    try await spaceSwitch()
     try await keyboardOwnerRule()
     try await retiredChoices()
     try await retryRows()

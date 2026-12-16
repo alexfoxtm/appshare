@@ -1,7 +1,8 @@
 import Foundation
 
 /// Offline proof for the Mirror Spaces rules: the Mac's offer validity,
-/// opaque per-attachment ownership and the one admitted switch.
+/// opaque per-attachment ownership, the one admitted switch, and the
+/// suspended lease while the Mac switches desktops.
 @main
 struct MirrorSpacesProbe {
   static func main() {
@@ -9,16 +10,25 @@ struct MirrorSpacesProbe {
     wireDecode()
     ownership()
     selection()
+    switchAnswer()
     gesturePayload()
-    print("MIRROR SPACES PROBE: offer, ownership, one switch passed")
+    print("MIRROR SPACES PROBE: offer, ownership, one switch, suspended lease passed")
   }
 
   private static let revision = "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f"
+  private static let request = "aaaaaaaa-1111-4111-8111-111111111111"
+  private static let scope = "bbbbbbbb-2222-4222-8222-222222222222"
+  private static let nextScope = "cccccccc-3333-4333-8333-333333333333"
+  private static let generation = "dddddddd-4444-4444-8444-444444444444"
+  private static let nextGeneration = "eeeeeeee-5555-4555-8555-555555555555"
+  private static let display = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+  private static let picture = "ffffffff-6666-4666-8666-666666666666"
 
-  private static func offer(_ ids: [String] = ["1", "2", "3"], current: String = "2")
-    -> MirrorSpacesOffer?
-  {
-    MirrorSpacesOffer.valid(revision: revision, current: current, ids: ids)
+  private static func offer(
+    _ ids: [String] = ["1", "2", "3"], current: String = "2", consent: Bool = true
+  ) -> MirrorSpacesOffer? {
+    MirrorSpacesOffer.valid(
+      revision: revision, current: current, ids: ids, consentSwitch: consent)
   }
 
   private static func attachment(
@@ -31,6 +41,16 @@ struct MirrorSpacesProbe {
     ownership: String, revision: String = MirrorSpacesProbe.revision, space: String = "3"
   ) -> MirrorSpaceRequest {
     MirrorSpaceRequest(ownership: ownership, revision: revision, space: space)
+  }
+
+  private static func facts(
+    phase: MirrorSpaceConsentFacts.Phase = .granted, request: String? = MirrorSpacesProbe.request,
+    scope: String? = MirrorSpacesProbe.scope, generation: String? = MirrorSpacesProbe.generation,
+    display: String = MirrorSpacesProbe.display, picture: String = MirrorSpacesProbe.picture
+  ) -> MirrorSpaceConsentFacts {
+    MirrorSpaceConsentFacts(
+      phase: phase, request: request, scope: scope, generation: generation, display: display,
+      picture: picture)
   }
 
   private static func offerValidity() {
@@ -58,6 +78,10 @@ struct MirrorSpacesProbe {
     precondition(offer(["9223372036854775808", "2"]) != nil)
     // No ids can never name a current desktop.
     precondition(MirrorSpacesOffer.valid(revision: revision, current: "1", ids: []) == nil)
+    // The switch marker is separate from validity: an unmarked offer is a
+    // valid offer this viewer may not act on.
+    precondition(offer(consent: false)?.consentSwitch == false)
+    precondition(offer()?.consentSwitch == true)
   }
 
   private struct Wire: Decodable {
@@ -75,6 +99,22 @@ struct MirrorSpacesProbe {
       """
     let goodDecoded = try? JSONDecoder().decode(Wire.self, from: Data(good.utf8))
     precondition(goodDecoded?.spaces != nil)
+    precondition(goodDecoded?.spaces?.consentSwitch == false)
+    // Exactly the integer 1 marks the viewer; anything else is not a marker.
+    let marked = """
+      {"spaces":{"revision":"\(revision)","current":"2","ids":["1","2","3"],"consentSwitch":1}}
+      """
+    precondition(
+      (try? JSONDecoder().decode(Wire.self, from: Data(marked.utf8)))?.spaces?.consentSwitch == true)
+    for other in ["0", "true", "\"1\"", "2"] {
+      let json = """
+        {"spaces":{"revision":"\(revision)","current":"2","ids":["1","2"],"consentSwitch":\(other)}}
+        """
+      let decoded = try? JSONDecoder().decode(Wire.self, from: Data(json.utf8))
+      // A malformed marker is no marker, never a rejected offer.
+      precondition(decoded?.spaces != nil, "rejected \(other)")
+      precondition(decoded?.spaces?.consentSwitch == false, "accepted \(other)")
+    }
     // A bad offer is no offer, not a failed decode of the whole list.
     for bad in [
       "{\"spaces\":{\"revision\":\"\(revision)\",\"current\":\"9\",\"ids\":[\"1\",\"2\"]}}",
@@ -123,6 +163,11 @@ struct MirrorSpacesProbe {
   private static func selection() {
     var state = MirrorSpacesState(makeID: { "own-1" })
     state.attach(attachment())
+    state.publish(offer(consent: false))
+    // An unmarked offer is never selectable, however good it is.
+    precondition(!state.canSelect)
+    precondition(
+      state.begin(request(ownership: "own-1"), attached: true, wholeDisplay: true) == .unavailable)
     state.publish(offer())
     precondition(state.canSelect)
     // No control or no whole-display share: unavailable, never queued.
@@ -165,7 +210,8 @@ struct MirrorSpacesProbe {
     // A new offer revision settles an old switch.
     precondition(state.begin(first, attached: true, wholeDisplay: true) == .sent)
     let nextRevision = UUID().uuidString.lowercased()
-    state.publish(MirrorSpacesOffer(revision: nextRevision, current: "2", ids: ["1", "2", "3"]))
+    state.publish(
+      MirrorSpacesOffer(revision: nextRevision, current: "2", ids: ["1", "2", "3"], consentSwitch: true))
     precondition(state.inFlight == nil)
     // A changed attachment settles it too.
     let next = request(ownership: "own-1", revision: nextRevision)
@@ -177,16 +223,121 @@ struct MirrorSpacesProbe {
     precondition(state.offer == nil && state.ownership == nil && state.inFlight == nil)
   }
 
+  private static func switchAnswer() {
+    let now = ContinuousClock.now
+    func waiting() -> MirrorSpacesState {
+      var state = MirrorSpacesState(makeID: { "own-1" })
+      state.attach(attachment())
+      state.publish(offer())
+      precondition(state.begin(request(ownership: "own-1"), attached: true, wholeDisplay: true) == .sent)
+      state.settle(request(ownership: "own-1"))
+      state.expect(
+        MirrorSpaceSwitch(
+          request: request, display: display, picture: picture, scope: scope,
+          generation: generation, space: "3", now: now))
+      return state
+    }
+
+    // No ask of ours: the offer is judged as today, nothing is suspended.
+    var none = MirrorSpacesState()
+    precondition(none.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .none)
+
+    // Our ask, then pending with the same R, display and picture: switching.
+    var good = waiting()
+    precondition(good.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .switching)
+    precondition(good.switchingSpace == "3")
+    // A repeat of the held grant before the Mac starts changes nothing.
+    precondition(good.observeSwitch(facts(), now: now) == .unchanged)
+    precondition(good.switchingSpace == "3")
+    // Another pending repeat stays switching, never a renewal.
+    precondition(good.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .switching)
+    // Granted with the same R, display and picture and a new C2: renewed.
+    let renewed = good.observeSwitch(
+      facts(scope: nextScope, generation: nextGeneration), now: now)
+    precondition(renewed == .renewed(scope: nextScope, generation: nextGeneration, pending: generation))
+    precondition(good.switchWait == nil && good.switchingSpace == nil)
+
+    // The same lists with no ask of ours: no suspension at all.
+    var unasked = MirrorSpacesState(makeID: { "own-1" })
+    unasked.attach(attachment())
+    unasked.publish(offer())
+    precondition(unasked.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .none)
+
+    // Granted before pending ends it.
+    var early = waiting()
+    precondition(early.observeSwitch(facts(scope: nextScope, generation: nextGeneration), now: now) == .ended)
+    precondition(early.switchWait == nil)
+
+    // Wrong request, display or picture ends it.
+    for wrong in [
+      facts(phase: .pending, request: nextGeneration, scope: nil),
+      facts(phase: .pending, scope: nil, display: "fbdc8d6e-97a2-4d23-9401-0d3a77bb7232"),
+      facts(phase: .pending, scope: nil, picture: nextGeneration),
+    ] {
+      var state = waiting()
+      precondition(state.observeSwitch(wrong, now: now) == .ended)
+    }
+
+    // C2 equal to C is not a renewal: a repeat under the same generation,
+    // a conflict under a new one.
+    var sameScope = waiting()
+    precondition(sameScope.observeSwitch(facts(), now: now) == .unchanged)
+    precondition(
+      sameScope.observeSwitch(facts(generation: nextGeneration), now: now) == .ended)
+
+    // A pending that still carries a scope is not the switch marker.
+    var scoped = waiting()
+    precondition(scoped.observeSwitch(facts(phase: .pending), now: now) == .ended)
+
+    // An offered list withdrew the grant.
+    var offered = waiting()
+    precondition(offered.observeSwitch(facts(phase: .offered, scope: nil), now: now) == .ended)
+
+    // 12 s without a result ends it; 11 s is still waiting.
+    var late = waiting()
+    precondition(
+      late.observeSwitch(facts(phase: .pending, scope: nil), now: now + .seconds(11)) == .switching)
+    precondition(
+      late.observeSwitch(facts(phase: .pending, scope: nil), now: now + .seconds(12)) == .ended)
+    precondition(late.switchWait == nil && late.switchingSpace == nil)
+
+    // A second tap is refused while the switch runs, and the attachment
+    // stays (so the row can mark it).
+    var second = waiting()
+    precondition(second.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .switching)
+    precondition(
+      second.begin(request(ownership: "own-1"), attached: true, wholeDisplay: true)
+        == .unavailable)
+    precondition(second.ownership == "own-1")
+
+    // Attaching a changed grant ends it and a late granted renews nothing.
+    var detached = waiting()
+    detached.attach(attachment(grant: nextScope))
+    precondition(detached.switchWait == nil)
+    precondition(
+      detached.observeSwitch(facts(scope: nextScope, generation: nextGeneration), now: now)
+        == .none)
+  }
+
   private static func gesturePayload() {
-    let gesture = MirrorSpaceGesture(space: "7", revision: revision)
-    guard let payload = gesture.payload(),
+    let gesture = MirrorSpaceGesture(space: "7", revision: revision, scopedWindowSwitch: scope)
+    guard let gesture, let payload = gesture.payload(),
       let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
     else {
       preconditionFailure("no payload")
     }
-    precondition(Set(object.keys) == ["gesture", "space", "spaceRevision"])
+    precondition(Set(object.keys) == ["gesture", "space", "spaceRevision", "scopedWindowSwitch"])
     precondition(object["gesture"] as? String == "selectSpace")
     precondition(object["space"] as? String == "7")
     precondition(object["spaceRevision"] as? String == revision)
+    precondition(object["scopedWindowSwitch"] as? String == scope)
+    // No live scope, no gesture: it is never encoded without one.
+    precondition(MirrorSpaceGesture(space: "7", revision: revision, scopedWindowSwitch: "") == nil)
+    precondition(
+      MirrorSpaceGesture(space: "7", revision: revision, scopedWindowSwitch: "not-a-uuid") == nil)
+    precondition(
+      MirrorSpaceGesture(
+        space: "7", revision: revision,
+        scopedWindowSwitch: "00000000-0000-0000-0000-000000000000") == nil)
   }
 }

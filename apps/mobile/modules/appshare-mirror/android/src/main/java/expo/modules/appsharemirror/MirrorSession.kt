@@ -82,6 +82,8 @@ class MirrorSession internal constructor(
     val canSelectSpaces: Boolean = false,
     /** Opaque identity of one attachment (session, display, grant); never the grant. */
     val spacesOwnership: String? = null,
+    /** The desktop our running switch is leaving for, once the Mac showed it. */
+    val switchingSpace: String? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
     val deniedPermission: String? = null,
@@ -481,6 +483,16 @@ class MirrorSession internal constructor(
   @Volatile private var inputMode: String = MirrorInputMode.DIRECT_TOUCH
   /** Mirror Spaces: the Mac's offer, the attachment's opaque ownership and the one switch. */
   private val spaces = MirrorSpacesState()
+
+  /**
+   * Our own desktop switch is running: input is off while the lease and its
+   * attachment stay, so the Mac's pending and renewal read as one suspended
+   * consent, never a withdrawal.
+   */
+  private var controlSuspendedForSwitch = false
+
+  /** Bounds the wait for the Mac's renewal; cancelled by every end. */
+  private var switchTimeout: Job? = null
   private class PendingControlMove(
     val lease: MirrorControlLease,
     var pointer: MirrorControlEvent.Pointer,
@@ -1325,6 +1337,7 @@ class MirrorSession internal constructor(
       spaces = spaces.offer,
       canSelectSpaces = spaces.canSelect,
       spacesOwnership = spaces.ownership,
+      switchingSpace = spaces.switchingSpace,
       hostVersion = list.hostVersion,
       deniedPermission = list.viewerModes?.deniedPermission.takeUnless { reservedGeneration == list.viewerModes?.generation },
     )
@@ -1336,7 +1349,9 @@ class MirrorSession internal constructor(
    * a dedicated window picture has no desktop authority.
    */
   private fun syncSpacesLocked() {
-    val lease = publishedLease?.takeIf { leaseCurrentLocked(it) }
+    val lease = publishedLease?.takeIf {
+      it.owner == connectEpoch && !closing && (controlSuspendedForSwitch || leaseCurrentLocked(it))
+    }
     val attachment = lease?.takeIf { it.picture.window == null }?.let {
       MirrorSpacesAttachment(session = connectEpoch.toString(), display = it.display, grant = it.scope)
     }
@@ -1528,6 +1543,24 @@ class MirrorSession internal constructor(
       }
       return true
     }
+    // Our own desktop switch: the Mac suspends the grant, then renews it with
+    // a fresh scope. Only a switch this phone sent is read that way; anything
+    // else falls through to today's decisions.
+    val switchMirror = modes.mirror
+    val switchFacts = spaceConsentFacts(switchMirror, switchMirror?.controlConsent, modes.generation)
+    val switchAnswer = spaces.observeSwitch(switchFacts, nanoTime())
+    when (switchAnswer) {
+      MirrorSpaceSwitchAnswer.SWITCHING -> {
+        suspendControlForSwitchLocked()
+        return true
+      }
+      is MirrorSpaceSwitchAnswer.RENEWED -> {
+        if (renewControlForSwitchLocked(switchAnswer.scope, switchAnswer.generation, switchAnswer.pending)) {
+          return true
+        }
+      }
+      else -> {}
+    }
     // A paused host refuses input while it may keep its scope: never arm on it.
     if (modes.mirror?.inputPaused == true) {
       if (controlGrant != null || controlAsk != null) {
@@ -1662,6 +1695,118 @@ class MirrorSession internal constructor(
     return true
   }
 
+  /** The consent fields a desktop switch reads, from the catalog. */
+  private fun spaceConsentFacts(
+    mirror: MirrorMirrorGrant?,
+    consent: MirrorControlConsent?,
+    generation: String,
+  ): MirrorSpaceConsentFacts {
+    val phase = when (consent) {
+      is MirrorControlConsent.Pending -> MirrorSpaceConsentFacts.Phase.PENDING
+      is MirrorControlConsent.Granted -> MirrorSpaceConsentFacts.Phase.GRANTED
+      else -> MirrorSpaceConsentFacts.Phase.OFFERED
+    }
+    val request = when (consent) {
+      is MirrorControlConsent.Pending -> consent.request
+      is MirrorControlConsent.Granted -> consent.request
+      else -> null
+    }
+    return MirrorSpaceConsentFacts(
+      phase = phase, request = request, scope = mirror?.controlScope,
+      generation = generation, display = mirror?.display ?: "",
+      picture = mirror?.pictureScope ?: "",
+    )
+  }
+
+  /**
+   * The Mac started our switch: input goes off now, while the lease, its
+   * attachment and the offer stay. The keyboard is retired once, not once per
+   * pending repeat.
+   */
+  private fun suspendControlForSwitchLocked() {
+    if (controlSuspendedForSwitch) return
+    controlSuspendedForSwitch = true
+    retireFocusKeyboard()
+    hideControlKeyboardLocked()
+    fenceInputLocked()
+    publishControlSourcesLocked()
+  }
+
+  /**
+   * The Mac renewed our switch: the same request, display and picture under a
+   * fresh scope and generation. The renewed lease waits for the frame that
+   * shows the new desktop before it is current again, so no tap lands early.
+   */
+  private fun renewControlForSwitchLocked(
+    scope: String,
+    generation: String,
+    pending: String,
+  ): Boolean {
+    val lease = publishedLease ?: return false
+    val grant = controlGrant ?: return false
+    val mirror = controlDesktopLocked() ?: return false
+    val presentation = pictureBinding?.presentation
+    if (lease.picture.window != null) return false
+    if (presentation == null || presentation !== lease.presentation ||
+      !presentationDisplayedLocked(presentation)
+    ) return false
+    if (lease.focus?.isCurrent == false) return false
+    if (mirror.display != lease.display || mirror.pictureScope != lease.picture.scope ||
+      mirror.canControl != true || mirror.inputPaused == true
+    ) return false
+    val consent = mirror.controlConsent
+    if (consent !is MirrorControlConsent.Granted || consent.request != lease.request) return false
+    if (!MirrorSpacesRules.isNonzeroUUID(scope) || !MirrorSpacesRules.isNonzeroUUID(generation)) {
+      return false
+    }
+    if (scope == lease.scope || scope == lease.request || scope == lease.display ||
+      scope == lease.picture.scope || scope == generation || scope == pending
+    ) return false
+    if (generation == lease.request || generation == lease.display ||
+      generation == lease.picture.scope || generation == lease.generation ||
+      generation == pending
+    ) return false
+    if (scope in consumedControl || generation in consumedControl) return false
+    consumedControl += scope
+    consumedControl += generation
+    endControlSwitchLocked()
+    controlRevision += 1
+    controlGrant = ControlGrant(
+      scope, grant.request, generation, grant.display, grant.picture, grant.presentation,
+      grant.focus, controlRevision, currentReadiness(), grant.selectedInputMode,
+    )
+    controlAckRevision = Long.MAX_VALUE
+    val renewed = MirrorControlLease(
+      lease.owner, scope, controlRevision, lease.request, generation, lease.display,
+      lease.picture, lease.focus, lease.presentation, currentReadiness(),
+    )
+    renewed.awaitingFrame = true
+    publishedLease = renewed
+    publishControlSourcesLocked()
+    return true
+  }
+
+  /** Forget our switch wait and its bound. The lease is untouched. */
+  private fun endControlSwitchLocked() {
+    switchTimeout?.cancel()
+    switchTimeout = null
+    controlSuspendedForSwitch = false
+    spaces.endSwitch()
+  }
+
+  /** Bound the renewal wait from the write that sent the switch. */
+  private fun beginSwitchTimeoutLocked() {
+    switchTimeout?.cancel()
+    switchTimeout = scope.launch(Dispatchers.Main) {
+      delay(MirrorSpaceSwitch.WAIT_NANOS / 1_000_000)
+      shareMutex.withLock {
+        if (spaces.switchWait == null) return@withLock
+        endControlSwitchLocked()
+        retireControlLinkLocked(connectEpoch)
+      }
+    }
+  }
+
   /**
    * True when a fresh, unambiguous view-only catalog proves the stop: the same
    * link, display and picture, no control scope, no pending or granted consent,
@@ -1696,6 +1841,13 @@ class MirrorSession internal constructor(
     val mirror = modes?.mirror ?: return true
     val scope = mirror.controlScope ?: return true
     val consent = mirror.controlConsent
+    // Our own desktop switch renews under a fresh scope: the pending list
+    // promised it, and the full identity proof runs when it is answered.
+    val switch = spaces.switchWait
+    if (switch != null && consent is MirrorControlConsent.Granted &&
+      consent.request == switch.request && mirror.display == switch.display &&
+      mirror.pictureScope == switch.picture && mirror.inputPaused != true
+    ) return true
     val stop = controlWithdrawal
     if (stop != null) {
       return mirror.inputPaused != true && modes.generation == stop.generation &&
@@ -1802,7 +1954,7 @@ class MirrorSession internal constructor(
       sources.controlKeyboard == keyboard && sources.windowOffer == offer &&
       sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked) && sources.mirrorAudio == syncAudioLocked() &&
       sources.spaces == spaces.offer && sources.canSelectSpaces == spaces.canSelect &&
-      sources.spacesOwnership == spaces.ownership
+      sources.spacesOwnership == spaces.ownership && sources.switchingSpace == spaces.switchingSpace
     ) return
     publishSourcesLocked()
   }
@@ -1883,6 +2035,7 @@ class MirrorSession internal constructor(
     controlRevision += 1
     pendingControlMove = null
     publishedLease = null
+    endControlSwitchLocked()
     spaces.clear()
     retireFocusKeyboard()
     hideControlKeyboardLocked()
@@ -2039,6 +2192,8 @@ class MirrorSession internal constructor(
     if (foreground?.isCurrent == false) return false
     if (controlWithdrawal != null) return false
     if (publishedLease !== lease) return false
+    // A renewed switch waits for the frame that shows the new desktop.
+    if (lease.awaitingFrame) return false
     if (lease.focus?.isCurrent == false) return false
     if (lease.readiness != currentReadiness()) return false
     if (lease.picture.window != null) {
@@ -2375,11 +2530,27 @@ class MirrorSession internal constructor(
       wholeDisplay = lease.picture.window == null,
     )
     if (admission != MirrorSpaceAdmission.SENT) return@withLock admission
+    val payload = mirrorSpaceGesture(spaceId, revision, lease.scope)
     val caller = coroutineContext[Job]
     val queued = enqueueWriteLocked(
-      MirrorWireKind.TRACKPAD_GESTURE, mirrorSpaceGesture(spaceId, revision), route = route,
-      authorize = {
-        caller?.isActive != false && publishedLease === lease && leaseCurrentLocked(lease)
+      MirrorWireKind.TRACKPAD_GESTURE, payload, route = route,
+      authorize = { committing ->
+        if (caller?.isActive == false || publishedLease !== lease || !leaseCurrentLocked(lease)) {
+          false
+        } else {
+          if (committing) {
+            spaces.settle(request)
+            spaces.expect(
+              MirrorSpaceSwitch(
+                request = lease.request, display = lease.display, picture = lease.picture.scope,
+                scope = lease.scope, generation = lease.generation, space = spaceId,
+                deadline = nanoTime() + MirrorSpaceSwitch.WAIT_NANOS,
+              ),
+            )
+            beginSwitchTimeoutLocked()
+          }
+          true
+        }
       },
       onSkipped = { spaces.settle(request) },
       onFailure = { spaces.settle(request) },
@@ -3895,6 +4066,17 @@ class MirrorSession internal constructor(
         publishDesktopLeaseLocked(armed)
         publishControlSourcesLocked()
       }
+      // A renewed switch lease becomes current only on the fresh frame that
+      // shows the new desktop; the Mac already holds the new scope.
+      val renewed = publishedLease
+      if (renewed != null && renewed.awaitingFrame && freshSequence && renewed.picture == grant &&
+        presentation != null && presentation === binding?.presentation &&
+        renewed.presentation === presentation && renewed.focus?.isCurrent != false
+      ) {
+        renewed.awaitingFrame = false
+        mountFocusKeyboard(renewed)
+        publishControlSourcesLocked()
+      }
       if (pendingShare != null) {
         val window = grant.window?.let { approved ->
           windowList?.windows?.singleOrNull()?.takeIf { it.id == approved.windowId } ?: return
@@ -4290,6 +4472,12 @@ internal class MirrorControlLease(
   val heldKeys = mutableSetOf<Int>()
   var heldEdges = 0
   val owesRelease get() = heldEdges != 0 || heldKeys.isNotEmpty()
+
+  /**
+   * A switch renewed the grant but the frame that shows the new desktop has
+   * not been accepted yet: input stays off until it is.
+   */
+  var awaitingFrame = false
 }
 
 /** Rejected promises carry a code and a line safe to show. */
