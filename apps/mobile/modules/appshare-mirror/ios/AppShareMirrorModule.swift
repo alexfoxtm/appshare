@@ -591,6 +591,15 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // An owned confirmation (leave/end Alert) is an app window over the
+    // Terminal, not a leave: while it holds, the 120s foreground bound never
+    // runs under a pending answer. Each opening owns its token.
+    Function("holdHomeTerminalConfirmation") { (owner: String, token: Double, held: Bool) in
+      Task { @MainActor in
+        HomeTerminalView.holdConfirmation(owner: owner, token: token, held: held)
+      }
+    }
+
     // Read-only reconciliation when RN focus and native view events arrive in
     // a different order. Never opens or resumes an attachment.
     AsyncFunction("currentHomeTerminalInputPresentation") {

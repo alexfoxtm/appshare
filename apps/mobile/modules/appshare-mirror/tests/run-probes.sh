@@ -172,6 +172,9 @@ probe_sources() {
     HomeTerminalSuspensionProbe)
       printf '%s\n' HomeTerminalWire.swift HomeTerminalSuspension.swift
       ;;
+    HomeTerminalConfirmationProbe)
+      printf '%s\n' HomeTerminalConfirmation.swift
+      ;;
     HomeTerminalViewerFocusProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
