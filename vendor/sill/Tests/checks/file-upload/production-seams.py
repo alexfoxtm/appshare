@@ -83,6 +83,7 @@ with out.open("w") as target:
     emit(declaration(coordinator, "server.onUpload ="))
     emit("}")
     for name in ["refreshFilesConsent", "sendFilesList", "refreshUploadGrant", "advertiseUpload",
-                 "finishDepartedInput", "buttonHandoffSuccessor"]:
+                 "finishDepartedInput", "buttonHandoffSuccessor", "noteInputHello", "cutOff", "endFileLinks",
+                 "filesLockChanged"]:
         emit(declaration(coordinator, "func " + name + "(").replace("private func", "func", 1))
     emit("}")

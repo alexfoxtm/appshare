@@ -252,26 +252,46 @@ func run() async throws {
     let queue = DispatchQueue(label: "fixture.sockets")
     let a = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
     let b = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+    let c = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
     a.stateUpdateHandler = { _ in }
     b.stateUpdateHandler = { _ in }
-    a.start(queue: queue); b.start(queue: queue)
-    defer { a.cancel(); b.cancel() }
-    do { try await until("two live fixture connections") { a.state == .ready && b.state == .ready } }
-    catch { print("Fixture socket states: \(a.state), \(b.state)"); throw error }
+    c.stateUpdateHandler = { _ in }
+    a.start(queue: queue); b.start(queue: queue); c.start(queue: queue)
+    defer { a.cancel(); b.cancel(); c.cancel() }
+    do { try await until("three live fixture connections") { a.state == .ready && b.state == .ready && c.state == .ready } }
+    catch { print("Fixture socket states: \(a.state), \(b.state), \(c.state)"); throw error }
     let gate = LockGate(), wire = StreamServer(gate: gate)
     let receiver = HostFileReceiver(server: wire, gate: gate)
     do {
         let fixture = ConsentFixture(server: wire, fileReceiver: receiver)
-        let key = Data([7]), id = ObjectIdentifier(b), owner = ObjectIdentifier(a)
+        let key = Data([7]), id = ObjectIdentifier(b), terminal = ObjectIdentifier(c), owner = ObjectIdentifier(a)
         fixture.routes[id] = .init(fingerprint: key)
         fixture.connections[id] = b
         fixture.injector.owner = owner
         fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
         require(fixture.injector.owner == nil, "pre-Hello successor inherited a held drag")
-        fixture.inputHellos.insert(id)
+        // A single-window viewer is an input link again: the Hello notes it, as onClientHello does.
+        fixture.noteInputHello(id, modes: HostViewerModeSession(singleWindow: 1))
         fixture.injector.owner = owner
         fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
-        require(fixture.injector.owner == id, "identified viewer lost a held drag")
+        require(fixture.injector.owner == id, "single-window viewer lost a held drag")
+        // The dedicated Terminal link carries no pointer input: beside the viewer it must not make
+        // the successor ambiguous.
+        fixture.routes[terminal] = .init(fingerprint: key)
+        fixture.connections[terminal] = c
+        fixture.noteInputHello(terminal, modes: HostViewerModeSession(terminalConsent: ViewerTerminalConsent.version))
+        fixture.injector.owner = owner
+        fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
+        require(fixture.injector.owner == id, "a Terminal link made the successor ambiguous")
+        // A files link never reaches onClientHello; beside the viewer the handoff is still the viewer's.
+        fixture.fileLinks[terminal] = (c, .init(fingerprint: key), 1)
+        fixture.fileSendHellos[terminal] = (c, true)
+        fixture.injector.owner = owner
+        fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
+        require(fixture.injector.owner == id, "a files link took or blocked the held drag")
+        fixture.fileLinks[terminal] = nil
+        fixture.fileSendHellos[terminal] = nil
+        // A files link alone, with no viewer Hello, inherits no held drag.
         fixture.connections.removeAll()
         fixture.routes.removeAll()
         fixture.inputHellos.removeAll()
@@ -284,7 +304,7 @@ func run() async throws {
         require(fixture.pickers.isEmpty && wire.lastList.flatMap { Wire.decode(UploadWire.Status.self, from: $0.payload) }
             == .init(locked: false, grant: nil), "disabled upload published a picker or lost status")
         wire.lists.removeAll()
-        print("PASS surviving drag released for pre-Hello and Files, transferred to a viewer; disabled Files status only")
+        print("PASS surviving drag released for pre-Hello and Files, transferred to a single-window viewer over a Terminal link; disabled Files status only")
     }
     let grant = UUID()
     // Give both sockets the same synthetic token so the receiver must compare socket identity.
@@ -687,6 +707,41 @@ func run() async throws {
     guard case .offer(let otherOffer) = pathViewer.sent.last else { fatalError("other offer") }
     pathSender.receive(.cancel(.init(id: otherOffer.id, reason: "timeout")), on: a)
     require(pathSender.status == "The Mac stopped this transfer (timeout).", "a non-folder failure kept its words")
+    // The files loops of a removal and of a lock, through the coordinator's own code.
+    do {
+        let fixture = ConsentFixture(server: wire, fileReceiver: receiver)
+        let keptKey = Data([8]), cutKey = Data([9])
+        let keptID = ObjectIdentifier(b), cutID = ObjectIdentifier(c)
+        fixture.fileLinks[keptID] = (b, .init(fingerprint: keptKey), 1)
+        fixture.fileLinks[cutID] = (c, .init(fingerprint: cutKey), 1)
+        fixture.cutOff { $0.fingerprint == cutKey }
+        require(fixture.endedFileLinks.count == 1 && fixture.endedFileLinks[0] === c,
+                "cutOff did not end exactly the matching files link")
+        print("PASS a removed device ends its files link and leaves another's")
+
+        fixture.fileLinks = [keptID: (b, .init(fingerprint: keptKey), 1)]
+        fixture.fileSendHellos[keptID] = (b, true)
+        let lockOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "lock.bin", size: 4,
+                                          sha256: digest(Data([1, 2, 3, 4])))
+        await withCheckedContinuation { done in
+            receiver.receive(.offer(lockOffer), connection: b, grant: UUID(), folder: dest.path, lock: gate.snapshot,
+                             foreground: UploadForeground(foreground)!, authorized: { true }, done: { done.resume() })
+        }
+        guard case .receiving = receiver.status else { fatalError("lock fixture could not start") }
+        fixture.filesLockChanged(.screenLocked, changedToLocked: false)
+        require(receiver.status == .idle, "a lock left a files transfer running")
+        let coalesced = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "coalesced.bin", size: 4,
+                                          sha256: digest(Data([5, 6, 7, 8])))
+        await withCheckedContinuation { done in
+            receiver.receive(.offer(coalesced), connection: b, grant: UUID(), folder: dest.path, lock: gate.snapshot,
+                             foreground: UploadForeground(foreground)!, authorized: { true }, done: { done.resume() })
+        }
+        guard case .receiving = receiver.status else { fatalError("coalesced lock fixture could not start") }
+        // A lock and an unlock coalesced: the reading is unlocked, the change says it went locked.
+        fixture.filesLockChanged(.unlocked, changedToLocked: true)
+        require(receiver.status == .idle, "a coalesced lock left a files transfer running")
+        print("PASS a lock reading, and a coalesced lock change, cut a files transfer")
+    }
     print("PASS exact scene background retires transfer and saved path, preserves second scene, deduplicates reattachment and syncs a replacement socket")
     print("PASS paired upload fixture: HMAC handoff, deduplication, two-socket ownership, chunk ACK, exclusive placement, quarantine and receipt")
     print("PASS rejection fixture: bad proof, wrong direction, names, symlink, digest, revoked consent, lock and partial cleanup")

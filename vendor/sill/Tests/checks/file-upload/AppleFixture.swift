@@ -359,6 +359,18 @@ final class ConsentFixture {
     var pickers: [ObjectIdentifier] = []
     init(server: StreamServer, fileReceiver: HostFileReceiver) { self.server = server; self.fileReceiver = fileReceiver }
     func publishPicker(_ id: ObjectIdentifier) { pickers.append(id) }
+
+    // The rest of the coordinator `cutOff` reads; the files loop is what these tests watch.
+    typealias ClientRoute = Route
+    struct BackgroundHold { let route: Route }
+    var pickerHandoffRoute: (key: Data, route: Route, controls: Int?)?
+    var backgroundHold: BackgroundHold?
+    func cancelBackgroundHold() { backgroundHold = nil }
+    var endedFileLinks = [NWConnection]()
+    func endFileLink(_ connection: NWConnection) { endedFileLinks.append(connection) }
+    func markRevoked(_ id: ObjectIdentifier) { revoked.insert(id) }
+    var revokedPickerKeys = Set<Data>()
+    func revokePickerKeys(_ keys: Set<Data>) { revokedPickerKeys.formUnion(keys) }
     var remote: FolderFixture?
     func uploadFolder(_ connection: NWConnection) -> String? { remote?.fileFolder }
     var lockGate: LockGate { server.lockGate }

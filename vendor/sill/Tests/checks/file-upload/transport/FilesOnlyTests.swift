@@ -90,6 +90,10 @@ extension FileUploadTransportTests {
                 wait(for: [heard], timeout: 4)
                 send(.hello, Data(files.utf8), on: peer)
                 wait(for: [refused], timeout: 4)
+                // Closed with a goodbye, not a bare EOF: the phone can say why and dial again.
+                let (kind, payload) = try message(peer)
+                XCTAssertEqual(kind, .goodbye)
+                XCTAssertEqual(Wire.decode(Goodbye.self, from: payload)?.reason, Goodbye.busy)
             }
         }
     }
