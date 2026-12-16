@@ -1434,6 +1434,11 @@ struct MirrorOwnedLinkProbe {
     check(session.controlInputArmed, "A post-grant frame arms input")
     check(session.sources.canSelectSpaces, "A marked offer under a live lease is selectable")
     check(session.sources.switchingSpace == nil, "Nothing is switching yet")
+    // The person chose Touchpad; the switch must hold it on this revision.
+    _ = try session.setInputMode(
+      owner: owner, focus: focus, mode: "touchpad",
+      revision: session.sources.controlRevision!)
+    check(session.inputMode == .touchpad, "Touchpad is on")
     let ownership = session.sources.spacesOwnership!
     let spaceRevision = session.sources.spaces!.revision
 
@@ -1462,6 +1467,7 @@ struct MirrorOwnedLinkProbe {
     check(session.sources.controlState == "pending", "A running switch is pending, never ended")
     check(session.sources.switchingSpace == "3", "The row marks the desktop it is leaving for")
     check(!session.controlInputArmed, "No input during the switch")
+    check(session.inputMode == .directTouch, "Input off is Direct Touch on the wire")
     check(session.sources.spacesOwnership == ownership, "The attachment stays for the row")
 
     // The Mac renews with a fresh scope: no input until the new desktop frame.
@@ -1473,6 +1479,7 @@ struct MirrorOwnedLinkProbe {
     check(session.sources.spacesOwnership != ownership, "A renewed grant is a new attachment")
     session.surfaceAccepted(grant, sequence: 4, size: size)
     check(session.controlInputArmed, "A frame after the renewal gives input back")
+    check(session.inputMode == .touchpad, "The same revision restores Touchpad")
     check(session.sources.canSelectSpaces, "The renewed offer is selectable again")
     await session.disconnect()
   }
