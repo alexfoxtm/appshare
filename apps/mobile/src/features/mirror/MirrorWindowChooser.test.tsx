@@ -489,16 +489,16 @@ it("sends the live choice id on a pick and keeps Cancel reachable", async () => 
   expect(harness.cancelled).toBe(1);
 });
 
-it("keeps the picked window's icon over the dimmed picture while it opens", async () => {
+it("keeps the picked window's icon over the opaque wait while it opens", async () => {
   await using ui = await renderStage();
   await ui.arrive(icon("w1", "safari.png"));
   await ui.press("Safari, Pull request #294");
   current = session({ choosing: true });
   await ui.rerender();
-  // The last picture stays visible behind the wait, so the cover is a scrim,
-  // never opaque black.
-  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black/50"]')).not.toBeNull();
-  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black"]')).toBeNull();
+  // A window switch closes the connection first: no held picture can sit
+  // behind this wait, so the cover stays opaque black in both states.
+  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black"]')).not.toBeNull();
+  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black/50"]')).toBeNull();
   // The icon already on the phone still shows which window is opening.
   expect(ui.container.querySelector('img[src="safari.png"]')).not.toBeNull();
 });

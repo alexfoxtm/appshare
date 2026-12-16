@@ -269,7 +269,9 @@ export function MirrorWindowChooser(props: {
 
   return (
     <View
-      className={props.choosing ? "absolute inset-0 bg-black/50" : "absolute inset-0 bg-black"}
+      // Opaque even while a pick opens: a window switch closes the connection
+      // first, so there is never a held picture under this wait to show.
+      className="absolute inset-0 bg-black"
       style={{
         paddingTop: props.padding.top,
         paddingLeft: props.padding.left,
