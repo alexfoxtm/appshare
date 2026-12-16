@@ -318,6 +318,7 @@ describe("AppShare connection seam", () => {
       "camera-unconfigured",
       "duplicate",
       "re-pair-required",
+      "unavailable",
       "unconfirmed",
     ]) {
       expect(AppShare.decodePairingReply(JSON.stringify({ ok: false, error: code }))).toEqual({

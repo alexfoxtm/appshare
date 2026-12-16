@@ -30,7 +30,7 @@ class PairingScannerTest {
     assertEquals(PairingScanPrompt.Consent(MacId.make(pin)), scan.prompts.last())
     assertEquals(1, scan.camera.stops)
     assertEquals(0, fixture.preparations)
-    assertEquals(0, fixture.writes)
+    assertEquals(0, fixture.home.checks)
     scan.session.consent()
     fixture.admissions.drain()
     fixture.votes = {
@@ -43,12 +43,11 @@ class PairingScannerTest {
       assertEquals(emptyList<String>(), scan.replies)
     }
     fixture.afterSave = {
-      assertEquals(1, fixture.writes)
-      assertEquals(scanned.macID, fixture.store.find(PEER)?.macID)
+      assertEquals(scanned.macID, fixture.home.rows.single().macID)
       fixture.admission.cancelAll(fixture.coordinator, "stopped")
       scan.session.close()
       // The native caller must receive the saved record even if it is undone before UI delivery.
-      assertTrue(fixture.store.forget(PEER))
+      fixture.home.rows.clear()
     }
     fixture.exchanges.drain()
     scan.drain()
@@ -57,7 +56,7 @@ class PairingScannerTest {
       PairingScanUpdate.Admitted(1), PairingScanUpdate.Compare(1, "012345"),
       PairingScanUpdate.Saved(1, record),
     ), scan.updates)
-    assertTrue((scan.updates.last() as PairingScanUpdate.Saved).record === fixture.lastPersisted)
+    assertTrue((scan.updates.last() as PairingScanUpdate.Saved).record === record)
     assertEquals(1, scan.dismissed)
     assertEquals(listOf(
       """{"ok":true,"peer":"fixture-mac","appId":"000G40R40M30E209","macKey":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","environmentId":"appshare-fixture-mac"}""",
@@ -136,17 +135,18 @@ class PairingScannerTest {
     cancelWins.exchanges.drain()
     cancelled.drain()
     cancelled.assertFailed(1, "cancelled", "cancelled")
-    assertEquals(0, cancelWins.writes)
+    assertTrue(cancelWins.home.rows.isEmpty())
 
     val noVote = Fixture()
     val refused = noVote.start()
     noVote.exchanges.drain()
     refused.drain()
-    refused.assertFailed(1, "declined", "refused-declined")
-    assertEquals(0, noVote.writes)
+    // This Mac says it paired although nobody agreed here.
+    refused.assertFailed(1, "unconfirmed", "unconfirmed")
+    assertTrue(noVote.home.rows.isEmpty())
 
     val storage = Fixture()
-    storage.allowWrite = false
+    storage.home.afterCommit = { error("the disk is full") }
     val unsaved = storage.start()
     storage.votes = {
       unsaved.drain()
@@ -155,8 +155,8 @@ class PairingScannerTest {
     }
     storage.exchanges.drain()
     unsaved.drain()
-    unsaved.assertFailed(1, "storage", "refused")
-    assertNull(storage.store.find(PEER))
+    unsaved.assertFailed(1, "unconfirmed", "unconfirmed")
+    assertTrue(storage.home.rows.isEmpty())
 
     val expired = Fixture()
     val expiredScan = expired.open()
@@ -194,16 +194,18 @@ class PairingScannerTest {
   fun resetAndMatchingForgetRetireOriginalLeasesBeforeTheirWrites() {
     for (reason in listOf("reset", "forgotten")) {
       for (admitted in listOf(false, true)) {
-        val f = Fixture()
+        val f = Fixture(linked = false)
         val original = f.open(selectedPeer = null)
         val secret = original.camera.scan(PEER).secretForPairing()
         original.session.consent()
         if (admitted) f.admissions.drain()
         val id = if (admitted) 1L else null
+        var removed = 0
         val remove = {
           assertEquals(PairingScanUpdate.Failed(id, reason), original.updates.last())
           assertTrue(secret.all { it == 0.toByte() })
-          f.store.forgetAll()
+          removed++
+          true
         }
         val result = if (reason == "reset") {
           f.admission.reset(f.coordinator, remove) { true }
@@ -222,7 +224,7 @@ class PairingScannerTest {
         assertEquals(listOf(PairingScanUpdate.Admitted(successorId)), successor.updates)
         assertEquals(successorId, f.coordinator.snapshot().attempt)
         assertEquals(0, f.exchangeStarts)
-        assertEquals(1, f.writes)
+        assertEquals(1, removed)
         successor.session.close()
         f.actions.drain()
       }
@@ -231,7 +233,7 @@ class PairingScannerTest {
 
   @Test
   fun failedRemovalStillFencesItsPeerAndLeavesUnrelatedLeasesAlone() {
-    val f = Fixture()
+    val f = Fixture(linked = false)
     val scan = f.open()
     assertEquals(mapOf("ok" to true), f.admission.forget(f.coordinator, "unrelated") { true })
     assertTrue(scan.updates.isEmpty())
@@ -245,7 +247,6 @@ class PairingScannerTest {
     scan.assertFailed(null, "forgotten", "cancelled")
     assertTrue(held.all { it == 0.toByte() })
     assertEquals(0, f.exchangeStarts)
-    assertEquals(0, f.writes)
 
     val idle = f.open(selectedPeer = null)
     assertEquals(mapOf("ok" to false, "error" to "storage"), f.admission.reset(f.coordinator, { false }) {
@@ -262,16 +263,16 @@ class PairingScannerTest {
     val old = Any()
     val next = Any()
     val delivered = mutableListOf<Pair<Any, Map<String, Any?>>>()
-    events.replace(old, { delivered.add(old to it) }) {}
+    events.replace(old) { delivered.add(old to it) }
     queue.drain()
     events.publish(PairingState(PairingState.WAITING))
-    events.replace(next, { delivered.add(next to it) }) {}
+    events.replace(next) { delivered.add(next to it) }
     events.publish(PairingState(PairingState.FAILED, error = "storage"))
     queue.drain()
-    events.remove(old) { error("the old owner must not retire the new listener") }
+    events.remove(old)
     events.publish(PairingState(PairingState.COMPARING, "123456", "Mac", attempt = 1))
     queue.drain()
-    events.remove(next) {}
+    events.remove(next)
     events.publish(PairingState(PairingState.SUCCEEDED))
     queue.drain()
     assertEquals(listOf(old to mapOf("phase" to "waiting"), next to mapOf("phase" to "comparing")), delivered)
@@ -283,7 +284,6 @@ class PairingScannerTest {
     val exchange = Executors.newSingleThreadExecutor()
     val nativeActions = Executors.newSingleThreadExecutor()
     val voting = Hold()
-    val beforeVote = Hold()
     val save = Hold()
     val closing = Hold()
     val exchanging = Hold()
@@ -291,18 +291,14 @@ class PairingScannerTest {
       val saving = Fixture()
       val scan = saving.start()
       saving.votes = voting::block
-      saving.beforeWrite = save::block
+      saving.home.afterCommit = save::block
       val queuedSave = exchange.submit { saving.exchanges.drain() }
       voting.await()
-      val heldVote = nativeActions.submit { synchronized(saving.admission.lock) { beforeVote.block() } }
-      beforeVote.await()
       main.submit {
         scan.drain()
         scan.session.answer(1, true)
         assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
       }.get(2, TimeUnit.SECONDS)
-      beforeVote.release()
-      heldVote.get(2, TimeUnit.SECONDS)
       saving.actions.drain()
       voting.release()
       save.await()
@@ -317,7 +313,7 @@ class PairingScannerTest {
       queuedCancel.get(2, TimeUnit.SECONDS)
       scan.drain()
       assertEquals(1, scan.updates.filterIsInstance<PairingScanUpdate.Saved>().size)
-      assertEquals(1, saving.writes)
+      assertEquals(1, saving.home.rows.size)
       assertEquals(1, scan.replies.size)
 
       val cancelling = Fixture()
@@ -342,39 +338,36 @@ class PairingScannerTest {
       queuedExchange.get(2, TimeUnit.SECONDS)
       retiring.drain()
       retiring.assertFailed(1, "cancelled", "cancelled")
-      assertEquals(0, cancelling.writes)
+      assertTrue(cancelling.home.rows.isEmpty())
     } finally {
-      listOf(voting, beforeVote, save, closing, exchanging).forEach(Hold::release)
+      listOf(voting, save, closing, exchanging).forEach(Hold::release)
       listOf(main, exchange, nativeActions).forEach { it.shutdownNow() }
     }
   }
 
   @Test
-  fun pendingCancellationDoesNotWaitForPreparationOrTheCoordinator() {
+  fun pendingCancellationDoesNotWaitForPreparation() {
     val prepare = Hold()
     val worker = Executors.newSingleThreadExecutor()
     val main = Executors.newSingleThreadExecutor()
     try {
       val f = Fixture()
       f.duringPrepare = prepare::block
-      val queued = synchronized(f.admission.lock) {
-        val (scan, held) = main.submit<Pair<Scan, ByteArray>> {
-          val scan = f.open()
-          val held = scan.camera.scan(PEER).secretForPairing()
-          scan.session.consent()
-          assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
-          scan to held
-        }.get(2, TimeUnit.SECONDS)
-        val queued = worker.submit { f.admissions.drain() }
-        prepare.await()
-        main.submit {
-          scan.session.close()
-          scan.drain()
-          scan.assertFailed(null, "cancelled", "cancelled")
-        }.get(2, TimeUnit.SECONDS)
-        assertTrue(held.all { it == 0.toByte() })
-        queued
-      }
+      val (scan, held) = main.submit<Pair<Scan, ByteArray>> {
+        val scan = f.open()
+        val held = scan.camera.scan(PEER).secretForPairing()
+        scan.session.consent()
+        assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
+        scan to held
+      }.get(2, TimeUnit.SECONDS)
+      val queued = worker.submit { f.admissions.drain() }
+      prepare.await()
+      main.submit {
+        scan.session.close()
+        scan.drain()
+        scan.assertFailed(null, "cancelled", "cancelled")
+      }.get(2, TimeUnit.SECONDS)
+      assertTrue(held.all { it == 0.toByte() })
       prepare.release()
       queued.get(2, TimeUnit.SECONDS)
       assertEquals(0, f.exchangeStarts)
@@ -383,6 +376,114 @@ class PairingScannerTest {
       worker.shutdownNow()
       main.shutdownNow()
     }
+  }
+
+  /** Each ends the pairing from its own thread while the queued clean-up has not run yet. */
+  @Test
+  fun everyWayOutRevokesTheSaveBeforeItReturns() {
+    val exits = mapOf<String, (Fixture, Scan) -> Unit>(
+      "blur, stop or a lost anchor" to { _, scan -> scan.session.close() },
+      "a destroyed module" to { f, _ -> f.admission.removeModule(f.owner) },
+      "a replaced module" to { f, _ -> f.admission.replaceModule(Any()) },
+      "network stop" to { f, _ -> f.admission.cancelAll(f.coordinator, "stopped") },
+      "Forget" to { f, _ -> f.admission.capture()() },
+    )
+    for ((name, leave) in exits) {
+      val f = Fixture()
+      val scan = f.start()
+      f.votes = {
+        scan.drain()
+        scan.session.answer(1, true)
+        f.actions.drain()
+      }
+      // The grant has arrived and the store is about to write.
+      f.home.beforeCommit = { leave(f, scan) }
+      f.exchanges.drain()
+      assertTrue(name, f.home.rows.isEmpty())
+      f.actions.drain()
+      scan.drain()
+      scan.assertFailed(1, "unconfirmed", "unconfirmed")
+    }
+  }
+
+  @Test
+  fun anEndedAttemptSendsNothingWhileItsCleanUpIsStillQueued() {
+    val f = Fixture()
+    val scan = f.start()
+    var proof: Result<Any>? = null
+    f.votes = {
+      scan.session.close()
+      proof = runCatching { f.io.requireActive() }
+    }
+    f.exchanges.drain()
+    assertTrue(proof!!.exceptionOrNull() is AttemptCancelled)
+  }
+
+  @Test
+  fun aForgetThatStartedBeforeThisPairingLeavesItAlone() {
+    val f = Fixture()
+    val first = f.open()
+    val forget = f.admission.capture()
+    first.session.close()
+    val second = f.start()
+    f.votes = {
+      second.drain()
+      second.session.answer(1, true)
+      f.actions.drain()
+      forget()
+    }
+    f.exchanges.drain()
+    second.drain()
+    assertEquals(1, f.home.rows.size)
+    assertTrue(second.replies.single().startsWith("""{"ok":true"""))
+  }
+
+  @Test
+  fun aForgetWhileTheMacIsStillBeingDialledEndsTheAttemptBeforeItsKey() {
+    val f = Fixture()
+    val scan = f.start()
+    f.home.duringCheck = { f.admission.capture()() }
+    f.exchanges.drain()
+    f.actions.drain()
+    scan.drain()
+    scan.assertFailed(1, "forgotten", "cancelled")
+    assertEquals(0, f.home.admissions)
+  }
+
+  @Test
+  fun aCancelBetweenAdmissionAndRegistrationStillEndsTheAttempt() {
+    val exits = mapOf<String, (Fixture, Scan) -> Unit>(
+      "cancelled" to { _, scan -> scan.session.close() },
+      "stopped" to { f, _ -> f.admission.cancelAll(f.coordinator, "stopped") },
+    )
+    for ((reason, leave) in exits) {
+      val f = Fixture()
+      val scan = f.open()
+      scan.camera.scan(PEER)
+      scan.session.consent()
+      // The lease has handed the invite over; the coordinator has not registered it yet.
+      f.onClock = {
+        f.onClock = {}
+        leave(f, scan)
+        f.actions.drain()
+      }
+      f.admissions.drain()
+      f.exchanges.drain()
+      scan.drain()
+      scan.assertFailed(1, reason, "cancelled")
+      assertEquals(0, f.exchangeStarts)
+    }
+  }
+
+  @Test
+  fun aBuildThatSavesToHomeNeverDeletesTheSharedKey() {
+    val f = Fixture()
+    val scan = f.open()
+    assertEquals(
+      mapOf("ok" to false, "error" to "not-allowed"),
+      f.admission.reset(f.coordinator, { error("must not clear") }, { error("must not delete the key") }),
+    )
+    assertTrue(scan.updates.isEmpty())
   }
 
   private class Hold {
@@ -398,7 +499,8 @@ class PairingScannerTest {
     fun release() = resume.countDown()
   }
 
-  private class Fixture {
+  /** [linked] is false in a build without AppShareHome, where nothing can be paired or admitted. */
+  private class Fixture(linked: Boolean = true) {
     val owner = Any()
     val admissions = Queue()
     val exchanges = Queue()
@@ -407,61 +509,44 @@ class PairingScannerTest {
     var deadline: (() -> Unit)? = null
     var now = System.currentTimeMillis()
     var preparations = 0
-    var writes = 0
     var exchangeStarts = 0
-    var allowWrite = true
     var votes: () -> Unit = {}
     var afterSave: () -> Unit = {}
-    var beforeWrite: () -> Unit = {}
     var closeTransport: () -> Unit = {}
     var duringPrepare: (() -> Unit)? = null
-    var lastPersisted: PairedMac? = null
-
-    val store = PairedMacs(object : KeyValueStore {
-      private val values = mutableMapOf<String, String>()
-
-      override fun getString(key: String): String? = values[key]
-
-      override fun putString(key: String, value: String?): Boolean {
-        beforeWrite()
-        if (!allowWrite) return false
-        writes++
-        if (value == null) values.remove(key) else values[key] = value
-        return true
-      }
-    })
+    var onClock: () -> Unit = {}
+    val home = FakePairingHome()
+    lateinit var io: AttemptIo
     val coordinator = PairingCoordinator(
       executor = exchanges,
-      exchange = { _, compare, persist, _ ->
+      exchange = { _, compare, persist, io ->
         exchangeStarts++
+        this.io = io
+        io.mintIdentity()
         compare(PairComparison("012345", ByteArrayOutputStream(), Closeable { closeTransport() }))
         votes()
+        io.macGranted()
         persist(record)
         afterSave()
         PairResult(mapOf("ok" to true, "compared" to true))
       },
-      persist = {
-        store.save(it)
-        lastPersisted = it
-      },
-      identity = { error("must not mint a key") },
+      home = { home.takeIf { linked } },
       publish = {},
-      now = { now },
+      now = { onClock(); now },
       schedule = DeadlineScheduler { _, fire ->
         deadline = fire
         AutoCloseable { deadline = null }
       },
-      lock = admission.lock,
     )
 
     init {
       admission.replaceModule(owner)
     }
 
-    fun open(module: Any = owner, selectedPeer: String? = PEER): Scan = Scan(admission.provider(module) { peer ->
+    fun open(module: Any = owner, selectedPeer: String? = PEER): Scan = Scan(admission.provider(module) {
       preparations++
       duringPrepare?.also { duringPrepare = null }?.invoke()
-      PairingScanAdmission.Target(coordinator, store.find(peer)?.name)
+      coordinator
     }, selectedPeer)
 
     fun start(): Scan {

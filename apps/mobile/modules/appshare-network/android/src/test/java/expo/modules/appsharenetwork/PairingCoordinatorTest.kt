@@ -5,7 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
 import sill.protocol.NetBridge
 import sill.protocol.PairComparison
@@ -24,7 +23,15 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Attempt ownership, prompt binding, comparison, deadline and durable-save boundaries. */
 class PairingCoordinatorTest {
-  private val fingerprint = ByteArray(32) { (it + 3).toByte() }
+  private val fingerprint = ByteArray(32) { 0xab.toByte() }
+  private val home = FakePairingHome()
+
+  /** What a real exchange does around the two votes: admission first, then the Mac's yes. */
+  private fun grant(io: AttemptIo, persist: (PairedMac) -> Unit, mac: PairedMac = mac()) {
+    io.mintIdentity()
+    io.macGranted()
+    persist(mac)
+  }
 
   private fun mac(node: String = "node-1") = PairedMac(
     macID = MacId.make(fingerprint),
@@ -66,14 +73,15 @@ class PairingCoordinatorTest {
     fun runNext() = queue.removeFirst().run()
   }
 
-  private fun comparison(closed: AtomicBoolean = AtomicBoolean(false)): PairComparison =
-    PairComparison("123456", ByteArrayOutputStream(), Closeable { closed.set(true) })
+  private fun comparison(
+    closed: AtomicBoolean = AtomicBoolean(false),
+    sent: ByteArrayOutputStream = ByteArrayOutputStream(),
+  ): PairComparison = PairComparison("123456", sent, Closeable { closed.set(true) })
 
   private fun coordinator(
     executor: Executor = Executor { it.run() },
     exchange: (NetworkPairInvite, (PairComparison) -> Unit, (PairedMac) -> Unit, AttemptIo) -> PairResult,
-    persist: (PairedMac) -> Unit = {},
-    identity: () -> DeviceIdentity = { error("must not mint") },
+    home: NetworkPairingHome? = this.home,
     publish: (PairingState) -> Unit = {},
     releaseBridge: (NetBridge) -> Unit = {},
     schedule: DeadlineScheduler = RecordingScheduler(),
@@ -82,8 +90,7 @@ class PairingCoordinatorTest {
   ) = PairingCoordinator(
     executor = executor,
     exchange = exchange,
-    persist = persist,
-    identity = identity,
+    home = { home },
     publish = publish,
     releaseBridge = releaseBridge,
     now = now,
@@ -92,20 +99,17 @@ class PairingCoordinatorTest {
   )
 
   @Test
-  fun aComparedGrantSavesInsideTheFence() {
-    val saved = mutableListOf<PairedMac>()
+  fun aComparedGrantSavesInTheHomeList() {
     val states = mutableListOf<PairingState>()
     val scheduler = RecordingScheduler()
     val ref = AtomicReference<PairingCoordinator>()
     val coordinator = coordinator(
-      exchange = { _, compare, persist, _ ->
-        val line = comparison()
-        compare(line)
+      exchange = { _, compare, persist, io ->
+        compare(comparison())
         assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
-        persist(mac())
+        grant(io, persist)
         PairResult(mapOf("ok" to true, "compared" to true))
       },
-      persist = { saved += it },
       publish = { states += it },
       schedule = scheduler,
     )
@@ -114,14 +118,13 @@ class PairingCoordinatorTest {
     assertTrue(coordinator.start(invite(), "node-1", "Studio"))
 
     assertEquals(PairingState.SUCCEEDED, coordinator.snapshot().phase)
-    assertEquals(1, saved.size)
+    assertEquals(listOf(FakePairingHome.Row(mac().macID, "node-1", "Studio")), home.rows)
     assertEquals(1, scheduler.closed)
     assertTrue(states.any { it.phase == PairingState.COMPARING && it.code == "123456" && it.attempt != null })
   }
 
   @Test
   fun anEarlyDeclineSettlesOnceAndSavesNothing() {
-    val saved = mutableListOf<PairedMac>()
     val closed = AtomicBoolean(false)
     val ref = AtomicReference<PairingCoordinator>()
     val coordinator = coordinator(
@@ -130,7 +133,6 @@ class PairingCoordinatorTest {
         assertTrue(ref.get().decline(ref.get().snapshot().attempt!!))
         throw Pairing.Declined()
       },
-      persist = { saved += it },
     )
     ref.set(coordinator)
 
@@ -138,22 +140,22 @@ class PairingCoordinatorTest {
 
     assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
     assertEquals("declined", coordinator.snapshot().error)
-    assertTrue(saved.isEmpty())
+    assertTrue(home.rows.isEmpty())
     assertTrue(closed.get())
   }
 
   @Test
   fun aCancelBeforeTheSaveWinsAndSavesNothing() {
-    val saved = mutableListOf<PairedMac>()
     val ref = AtomicReference<PairingCoordinator>()
     val coordinator = coordinator(
-      exchange = { _, compare, persist, _ ->
+      exchange = { _, compare, persist, io ->
+        io.mintIdentity()
         compare(comparison())
         ref.get().cancel()
+        io.macGranted()
         persist(mac())
         PairResult(mapOf("ok" to true))
       },
-      persist = { saved += it },
     )
     ref.set(coordinator)
 
@@ -161,33 +163,34 @@ class PairingCoordinatorTest {
 
     assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
     assertEquals("cancelled", coordinator.snapshot().error)
-    assertTrue(saved.isEmpty())
+    assertTrue(home.rows.isEmpty())
   }
 
   @Test
   fun aFailedDurableWriteIsNotASuccess() {
     val states = mutableListOf<PairingState>()
+    val ref = AtomicReference<PairingCoordinator>()
+    home.afterCommit = { throw IOException("disk full") }
     val coordinator = coordinator(
-      exchange = { _, compare, persist, _ ->
-        val line = comparison()
-        compare(line)
-        persist(mac())
+      exchange = { _, compare, persist, io ->
+        compare(comparison())
+        assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
+        grant(io, persist)
         PairResult(mapOf("ok" to true))
       },
-      persist = { throw IOException("disk full") },
       publish = { states += it },
     )
+    ref.set(coordinator)
 
     assertTrue(coordinator.start(invite(), "node-1", "Studio"))
 
     assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
-    assertEquals("storage", coordinator.snapshot().error)
+    assertEquals("unconfirmed", coordinator.snapshot().error)
     assertFalse(states.any { it.phase == PairingState.SUCCEEDED })
   }
 
   @Test
   fun theDeadlineClosesTheAttemptOnce() {
-    val saved = mutableListOf<PairedMac>()
     val scheduler = RecordingScheduler()
     val coordinator = coordinator(
       exchange = { _, compare, _, _ ->
@@ -195,7 +198,6 @@ class PairingCoordinatorTest {
         scheduler.fire()
         PairResult(mapOf("ok" to true))
       },
-      persist = { saved += it },
       schedule = scheduler,
     )
 
@@ -203,12 +205,11 @@ class PairingCoordinatorTest {
 
     assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
     assertEquals("timeout", coordinator.snapshot().error)
-    assertTrue(saved.isEmpty())
+    assertTrue(home.rows.isEmpty())
   }
 
   @Test
   fun aBlockedOpenIsSettledByTheDeadlineAndMintsNothing() {
-    val saved = mutableListOf<PairedMac>()
     val entered = CountDownLatch(1)
     val release = CountDownLatch(1)
     val scheduler = RecordingScheduler()
@@ -219,11 +220,9 @@ class PairingCoordinatorTest {
         exchange = { _, _, persist, io ->
           entered.countDown()
           release.await(5, TimeUnit.SECONDS)
-          io.requireActive()
-          persist(mac())
+          grant(io, persist)
           PairResult(mapOf("ok" to true))
         },
-        persist = { saved += it },
         schedule = scheduler,
       )
       assertTrue(coordinator.start(invite(), "node-1", "Studio"))
@@ -233,7 +232,8 @@ class PairingCoordinatorTest {
       release.countDown()
       pool.shutdown()
       assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
-      assertTrue(saved.isEmpty())
+      assertEquals(0, home.admissions)
+      assertTrue(home.rows.isEmpty())
     } finally {
       pool.shutdownNow()
     }
@@ -338,25 +338,26 @@ class PairingCoordinatorTest {
 
   @Test
   fun aSupersededAttemptPublishesNoLateSuccess() {
-    val saved = mutableListOf<PairedMac>()
     val ref = AtomicReference<PairingCoordinator>()
     val superseded = AtomicBoolean(false)
     val coordinator = coordinator(
-      exchange = { _, compare, persist, _ ->
+      exchange = { _, compare, persist, io ->
+        io.mintIdentity()
         compare(comparison())
+        assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
         if (superseded.compareAndSet(false, true)) {
           ref.get().start(invite("cc".repeat(32)), "node-1", null)
         }
+        io.macGranted()
         persist(mac())
         PairResult(mapOf("ok" to true))
       },
-      persist = { saved += it },
     )
     ref.set(coordinator)
 
     coordinator.start(invite("dd".repeat(32)), "node-1", null)
 
-    assertEquals(1, saved.size)
+    assertEquals(1, home.rows.size)
     assertEquals(PairingState.SUCCEEDED, coordinator.snapshot().phase)
   }
 
@@ -391,5 +392,190 @@ class PairingCoordinatorTest {
     assertEquals(2, lines.size)
     assertFalse(lines[0].accepted)
     assertTrue(lines[0].declined)
+  }
+
+  @Test
+  fun withoutASavedMacListNothingIsContactedOrAdmitted() {
+    val coordinator = coordinator(home = null, exchange = { _, _, _, _ -> error("must not run") })
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals("unavailable", coordinator.snapshot().error)
+  }
+
+  @Test
+  fun aSavedMacIsRefusedBeforeTheNetworkIsAsked() {
+    for (code in listOf("duplicate", "re-pair-required", "unavailable")) {
+      home.duringCheck = { throw PairingRefused(code) }
+      val coordinator = coordinator(exchange = { _, _, _, _ -> error("must not run") })
+
+      assertTrue(coordinator.start(invite(), "node-1", null))
+
+      assertEquals(code, coordinator.snapshot().error)
+      assertEquals(code, PairingScanPolicy.safeFailure(code))
+      assertEquals(0, home.admissions)
+    }
+  }
+
+  @Test
+  fun anAttemptIsAdmittedOnce() {
+    var second: Result<Any>? = null
+    val coordinator = coordinator(exchange = { _, _, _, io ->
+      io.mintIdentity()
+      second = runCatching { io.mintIdentity() }
+      PairResult(emptyMap())
+    })
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+    assertTrue(second!!.isFailure)
+  }
+
+  @Test
+  fun codesMatchIsNotSentOnceTheAttemptEnded() {
+    val answers = QueuedExecutor()
+    val sent = ByteArrayOutputStream()
+    val ref = AtomicReference<PairingCoordinator>()
+    val coordinator = coordinator(
+      answers = answers,
+      exchange = { _, compare, _, _ ->
+        compare(comparison(sent = sent))
+        val id = ref.get().snapshot().attempt!!
+        assertTrue(ref.get().accept(id))
+        assertTrue(ref.get().cancel(id))
+        answers.runNext()
+        PairResult(emptyMap())
+      },
+    )
+    ref.set(coordinator)
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    // Nothing left the phone, so the Mac cannot trust it and the plain reason is true.
+    assertEquals(0, sent.size())
+    assertEquals("cancelled", coordinator.snapshot().error)
+  }
+
+  @Test
+  fun aLostResultAfterCodesMatchIsUnconfirmedAndARefusalIsNot() {
+    fun outcome(after: (PairingCoordinator, RecordingScheduler, AttemptIo) -> PairResult): String? {
+      val scheduler = RecordingScheduler()
+      val ref = AtomicReference<PairingCoordinator>()
+      val coordinator = coordinator(
+        schedule = scheduler,
+        exchange = { _, compare, _, io ->
+          compare(comparison())
+          assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
+          after(ref.get(), scheduler, io)
+        },
+      )
+      ref.set(coordinator)
+      assertTrue(coordinator.start(invite(), "node-1", null))
+      return coordinator.snapshot().error
+    }
+
+    assertEquals("unconfirmed", outcome { it, _, _ -> it.cancel(); throw IOException("closed") })
+    assertEquals("unconfirmed", outcome { _, timer, _ -> timer.fire(); throw IOException("closed") })
+    assertEquals("unconfirmed", outcome { _, _, _ -> throw IOException("connection reset") })
+    assertEquals("declined", outcome { _, _, _ -> PairResult(mapOf("ok" to false, "reason" to "declined")) })
+  }
+
+  @Test
+  fun aMacThatPairedWithoutOurYesIsUnconfirmedAndNeverSaved() {
+    val coordinator = coordinator(exchange = { _, compare, persist, io ->
+      compare(comparison())
+      grant(io, persist)
+      PairResult(mapOf("ok" to true))
+    })
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals("unconfirmed", coordinator.snapshot().error)
+    assertTrue(home.rows.isEmpty())
+  }
+
+  @Test
+  fun aGrantForAnotherMacIsNeverSaved() {
+    val ref = AtomicReference<PairingCoordinator>()
+    val coordinator = coordinator(exchange = { _, compare, persist, io ->
+      compare(comparison())
+      assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
+      val other = ByteArray(32) { 5 }
+      grant(io, persist, PairedMac(MacId.make(other), "Other", other, ByteArray(32) { 1 }, nodeID = "node-1"))
+      PairResult(mapOf("ok" to true))
+    })
+    ref.set(coordinator)
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals("unconfirmed", coordinator.snapshot().error)
+    assertTrue(home.rows.isEmpty())
+  }
+
+  @Test
+  fun theOwnershipLockIsFreeWhileTheListAndTheTransportBlock() {
+    val ref = AtomicReference<PairingCoordinator>()
+    val other = Executors.newSingleThreadExecutor()
+    var probes = 0
+    val probe = {
+      probes++
+      other.submit { ref.get().snapshot() }.get(5, TimeUnit.SECONDS)
+      Unit
+    }
+    try {
+      home.duringCheck = probe
+      home.duringAdmit = probe
+      home.beforeCommit = probe
+      home.afterCommit = probe
+      val coordinator = coordinator(
+        releaseBridge = { probe() },
+        exchange = { _, compare, persist, io ->
+          io.attachBridge(NetBridge(9, "handle", ByteArray(32) { 1 }))
+          compare(comparison())
+          assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
+          grant(io, persist)
+          PairResult(mapOf("ok" to true))
+        },
+      )
+      ref.set(coordinator)
+
+      assertTrue(coordinator.start(invite(), "node-1", null))
+
+      assertEquals(PairingState.SUCCEEDED, coordinator.snapshot().phase)
+      assertEquals(5, probes)
+    } finally {
+      other.shutdownNow()
+    }
+  }
+
+  @Test
+  fun whateverLosesToTheCommitChangesNothing() {
+    val states = mutableListOf<PairingState>()
+    val scheduler = RecordingScheduler()
+    val ref = AtomicReference<PairingCoordinator>()
+    home.afterCommit = {
+      assertFalse(ref.get().cancel())
+      assertFalse(ref.get().cancelAll("stopped"))
+      scheduler.fire()
+      assertFalse(ref.get().start(invite("bb".repeat(32)), "node-1", null))
+    }
+    val coordinator = coordinator(
+      schedule = scheduler,
+      publish = { states += it },
+      exchange = { _, compare, persist, io ->
+        compare(comparison())
+        assertTrue(ref.get().accept(ref.get().snapshot().attempt!!))
+        grant(io, persist)
+        PairResult(mapOf("ok" to true))
+      },
+    )
+    ref.set(coordinator)
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals(1, home.rows.size)
+    assertEquals(
+      listOf(PairingState.WAITING, PairingState.COMPARING, PairingState.SUCCEEDED),
+      states.map { it.phase },
+    )
   }
 }

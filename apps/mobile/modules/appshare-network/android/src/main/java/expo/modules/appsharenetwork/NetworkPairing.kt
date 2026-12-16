@@ -107,8 +107,8 @@ class NetworkPairInvite private constructor(
  */
 class PairingExchange(
   private val engine: PairingEngine,
+  /** A generic name. The Mac sees it before anyone has compared anything, so no model either. */
   private val deviceName: String,
-  private val model: String?,
   private val handshakeTimeoutMs: Int = Tls.EMBEDDED_HANDSHAKE_MS,
 ) {
   fun redeem(
@@ -124,9 +124,8 @@ class PairingExchange(
     io.requireActive()
     val bridge = engine.dial(invite.nodeID, io.dialTimeoutMs(), io.settlement) ?: throw NetError("no-path")
     io.attachBridge(bridge)
-    // The identity is minted here, after the bridge is held, under the
-    // attempt lock, never for an invalid invite, an offline peer, a session
-    // dial or a retired attempt.
+    // Admitted here, after the bridge is held and before a byte is sent, so
+    // an invalid invite, an offline peer or a retired attempt makes no key.
     val device = io.mintIdentity()
     val link = PairLink(
       invite.macID,
@@ -140,17 +139,22 @@ class PairingExchange(
       bridge = bridge,
       identity = device,
       deviceName = deviceName,
-      model = model,
+      model = null,
       link = link,
       compare = compare,
       persist = { mac -> persist(mac.copy(nodeID = invite.nodeID)) },
       beforeSend = { io.requireActive() },
+      onGrant = { io.macGranted() },
       onRawSocket = { raw -> io.attachSocket(raw) },
       handshakeTimeoutMs = handshakeTimeoutMs,
     )
     return result
   }
 }
+
+/** What the Mac calls this device. It is sent before the codes are compared. */
+internal fun pairingDeviceName(smallestWidthDp: Int): String =
+  if (smallestWidthDp >= 600) "Android tablet" else "Android phone"
 
 /** Safe codes for a pairing outcome. No Mac message, path or token passes through. */
 object PairingCodes {
@@ -174,6 +178,7 @@ object PairingCodes {
   fun failure(error: Throwable): String = when (error) {
     is AttemptCancelled -> "cancelled"
     is StorageUnreadable -> "storage"
+    is PairingRefused -> error.code
     is Pairing.Declined -> "declined"
     is Tls.PinRefused -> "identity-mismatch"
     is Tls.AlpnRefused -> "alpn-refused"

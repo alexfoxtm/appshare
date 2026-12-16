@@ -9,11 +9,8 @@ internal class PairingScanAdmission(
   /** Process-owned serial queue. Enqueuing a vote or cancellation never runs it inline. */
   private val actions: Executor,
 ) {
-  data class Target(val coordinator: PairingCoordinator, val label: String?)
-
-  val lock = Any()
-  // The UI only takes this monitor. The coordinator may take it while holding lock,
-  // but storage, transport, preparation and coordinator calls never run under leases.
+  // The UI and Forget only take this monitor. The coordinator may take it while holding its own
+  // lock, but storage, transport, preparation and coordinator calls never run under leases.
   private val leases = Any()
   private var module: Any? = null
   private var active: Lease? = null
@@ -32,30 +29,42 @@ internal class PairingScanAdmission(
     }
   }
 
-  fun cancelAll(coordinator: PairingCoordinator, reason: String) = synchronized(lock) {
-    retireBeforeAdmission(reason)
-    coordinator.cancelAll(reason)
+  /**
+   * The pairing that runs now, for a Forget that has not been validated yet. Calling the result
+   * ends exactly that pairing, never one opened later. Safe under the store lock.
+   */
+  fun capture(): () -> Unit {
+    val lease = synchronized(leases) { active } ?: return {}
+    return { synchronized(leases) { lease.cancelLocked("forgotten") } }
   }
 
-  fun forget(coordinator: PairingCoordinator, peer: String, remove: () -> Boolean) =
-    synchronized(lock) {
-      retireBeforeAdmission("forgotten", peer)
-      coordinator.forget(peer, remove)
-    }
+  fun cancelAll(coordinator: PairingCoordinator, reason: String): Boolean {
+    retire(reason)
+    return coordinator.cancelAll(reason)
+  }
 
-  fun reset(coordinator: PairingCoordinator, clear: () -> Boolean, forgetKey: () -> Boolean) =
-    synchronized(lock) {
-      retireBeforeAdmission("reset")
-      coordinator.reset(clear, forgetKey)
-    }
+  fun forget(coordinator: PairingCoordinator, peer: String, remove: () -> Boolean): Map<String, Any?> {
+    retire("forgotten", peer)
+    return coordinator.forget(peer, remove)
+  }
 
-  private fun retireBeforeAdmission(reason: String, peer: String? = null) = synchronized(leases) {
+  /** Refused once Home saves the Macs: its rows and Wi-Fi pairings depend on the same key. */
+  fun reset(coordinator: PairingCoordinator, clear: () -> Boolean, forgetKey: () -> Boolean): Map<String, Any?> {
+    if (coordinator.savesToHome) return PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
+    retire("reset")
+    return coordinator.reset(clear, forgetKey)
+  }
+
+  private fun retire(reason: String, peer: String? = null) = synchronized(leases) {
     active?.let { lease ->
-      if (peer == null || lease.peer == peer) lease.retirePendingLocked(reason)
+      if (peer == null || lease.peer == peer) {
+        lease.gate.revoke(reason)
+        lease.retirePendingLocked(reason)
+      }
     }
   }
 
-  fun provider(owner: Any, prepare: (peer: String) -> Target) = PairingScanProvider { peer, update ->
+  fun provider(owner: Any, prepare: () -> PairingCoordinator) = PairingScanProvider { peer, update ->
     synchronized(leases) {
       if (module !== owner) throw NetError("cancelled")
       if (active != null) throw NetError("busy")
@@ -65,9 +74,10 @@ internal class PairingScanAdmission(
 
   private inner class Lease(
     var peer: String?,
-    private val prepare: (peer: String) -> Target,
+    private val prepare: () -> PairingCoordinator,
     private val update: (PairingScanUpdate) -> Unit,
   ) : PairingScanAttempt {
+    val gate = AttemptGate()
     private var pending: NetworkPairInvite? = null
     private var attempt: Long? = null
     private var coordinator: PairingCoordinator? = null
@@ -96,19 +106,18 @@ internal class PairingScanAdmission(
     private fun admit(invite: NetworkPairInvite) {
       if (!synchronized(leases) { pending === invite }) return
       val target = try {
-        prepare(invite.nodeID)
+        prepare()
       } catch (error: Exception) {
         failPending(invite, PairingCodes.failure(error))
         return
       }
-      synchronized(lock) {
-        synchronized(leases) {
-          if (pending !== invite) return
-          pending = null
-          coordinator = target.coordinator
-        }
-        target.coordinator.startScanner(invite, target.label, ::publish)
+      synchronized(leases) {
+        if (pending !== invite) return
+        pending = null
+        coordinator = target
       }
+      // A cancel from here on finds the gate, whether or not the coordinator knows the attempt yet.
+      target.startScanner(invite, gate, ::publish)
     }
 
     private fun failPending(invite: NetworkPairInvite, reason: String) = synchronized(leases) {
@@ -124,8 +133,10 @@ internal class PairingScanAdmission(
 
     override fun cancel() = synchronized(leases) { cancelLocked("cancelled") }
 
+    /** Nothing can be saved once this returns, unless the save had already won. */
     fun cancelLocked(reason: String) {
       if (active !== this) return
+      gate.revoke(reason)
       if (coordinator == null) retirePendingLocked(reason)
       else onAdmitted { target, id -> target.cancel(id, reason) }
     }
@@ -139,15 +150,13 @@ internal class PairingScanAdmission(
 
     private fun onAdmitted(action: (PairingCoordinator, Long) -> Unit) {
       actions.execute {
-        synchronized(lock) {
-          val (target, id) = synchronized(leases) {
-            if (active !== this) return@execute
-            val target = coordinator ?: return@execute
-            val id = attempt ?: return@execute
-            target to id
-          }
-          action(target, id)
+        val (target, id) = synchronized(leases) {
+          if (active !== this) return@execute
+          val target = coordinator ?: return@execute
+          val id = attempt ?: return@execute
+          target to id
         }
+        action(target, id)
       }
     }
 

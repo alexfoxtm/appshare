@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import expo.modules.appsharenetwork.LanInputs
+import expo.modules.appsharenetwork.NetworkPairingHome
 import expo.modules.appsharenetwork.AppShareHomeTransport
 import expo.modules.appsharenetwork.startHomeComposition
 import expo.modules.core.interfaces.ApplicationLifecycleListener
@@ -21,6 +22,7 @@ class AppShareHomePackage : Package {
           info.metaData?.getBoolean("AppShareHomePairingEnabled", false) != true) return
         val store = HomePairingStore(application)
         if (!installed.compareAndSet(null, store)) return
+        NetworkPairingHome.register(HomeNetworkPairing(store))
         startHomeComposition(application) {
           LanInputs(store, store::identityIfPresent, AppShareHomeTransport.pairedFallback(application))
         }

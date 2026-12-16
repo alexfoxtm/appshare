@@ -46,9 +46,11 @@ internal fun checkedResult(
   require(matches(canonicalBytes(recognition, 32)))
   val label = if ("name" in fields) fields["name"] as String else ""
   require(label.encodeToByteArray(throwOnInvalidSequence = true).size <= 4096)
-  val name = label.replace(unsafeText, " ").trim().takeIf { it.isNotEmpty() && it.length <= 64 } ?: "Mac"
-  return HomeRecord(link.id, B64u.encode(link.pin), name, recognition, B64u.encode(device))
+  return HomeRecord(link.id, B64u.encode(link.pin), homeName(label), recognition, B64u.encode(device))
 }
+
+internal fun homeName(label: String) =
+  label.replace(unsafeText, " ").trim().takeIf { it.isNotEmpty() && it.length <= 64 } ?: "Mac"
 
 internal class HomePairing(
   private val store: HomePairingStore,
@@ -84,7 +86,7 @@ internal class HomePairing(
     withContext(Dispatchers.IO) {
       var expected = ByteArray(0)
       try {
-        val admission = store.prepare(link, ::current)
+        val admission = store.prepare(link.id, link.pin, null, ::current)
         val device = admission.identity.fingerprint
         check(current())
         val stream = service.channel(link.pin, admission.identity, deadline, ::current)

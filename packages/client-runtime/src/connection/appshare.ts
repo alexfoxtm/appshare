@@ -833,6 +833,7 @@ const SAFE_PAIRING_ERRORS: ReadonlySet<string> = new Set([
   "identity-mismatch",
   "duplicate",
   "re-pair-required",
+  "unavailable",
   "unconfirmed",
   "not-paired",
   "proof-rejected",

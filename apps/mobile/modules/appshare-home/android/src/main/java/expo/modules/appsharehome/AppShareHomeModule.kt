@@ -2,6 +2,7 @@ package expo.modules.appsharehome
 
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.common.LifecycleState
+import expo.modules.appsharenetwork.AppShareHomeTransport
 import expo.modules.appsharenetwork.LanEnrollment
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
@@ -71,8 +72,11 @@ class AppShareHomeModule : Module() {
     AsyncFunction("forgetHomeMac").Coroutine { id: String, revision: String ->
       val status = if (!id.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) || !token.matches(revision)) "stale"
       else {
+        val endNetwork = AppShareHomeTransport.captureNetworkPairing()
         val cancelPrevious = withContext(Dispatchers.Main) { HomePresentation.captureForget(this@AppShareHomeModule) }
-        withContext(Dispatchers.IO) { store()?.forget(id, revision, cancelPrevious) ?: "storage-failure" }
+        withContext(Dispatchers.IO) {
+          store()?.forget(id, revision) { cancelPrevious().also { if (it) endNetwork() } } ?: "storage-failure"
+        }
       }
       mapOf("status" to status)
     }

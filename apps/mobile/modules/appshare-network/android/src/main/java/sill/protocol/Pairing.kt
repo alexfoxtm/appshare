@@ -232,6 +232,7 @@ object Pairing {
                      link: PairLink, compare: ((PairComparison) -> Unit)? = null,
                      persist: ((PairedMac) -> Unit)? = null,
                      beforeSend: (() -> Unit)? = null,
+                     onGrant: (() -> Unit)? = null,
                      onRawSocket: ((java.net.Socket) -> Unit)? = null,
                      handshakeTimeoutMs: Int = Tls.EMBEDDED_HANDSHAKE_MS): Pair<PairedMac?, PairResult> {
         return redeeming(link.secret, persist) {
@@ -244,7 +245,7 @@ object Pairing {
                 conn.socket.use { s ->
                     val macFp = conn.macFingerprint ?: throw Failed("no Mac key")
                     if (!Crypto.equal(macFp, link.fingerprint)) throw Failed("The Mac's key does not match the code.")
-                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare, beforeSend)
+                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare, beforeSend, onGrant)
                 }
             } catch (e: Exception) {
                 try { raw.close() } catch (_: Exception) {}
@@ -309,7 +310,8 @@ object Pairing {
      */
     internal fun prove(s: java.net.Socket, method: String, key: ByteArray, macFp: ByteArray, identity: DeviceIdentity,
                       deviceName: String, model: String?, compare: ((PairComparison) -> Unit)?,
-                      beforeSend: (() -> Unit)? = null): Pair<PairedMac?, PairResult> {
+                      beforeSend: (() -> Unit)? = null,
+                      onGrant: (() -> Unit)? = null): Pair<PairedMac?, PairResult> {
         val out = s.getOutputStream()
         val proof = PairingProof.deviceProof(key, identity.fingerprint, macFp)
         try {
@@ -329,6 +331,8 @@ object Pairing {
             if (line?.declined == true) throw Declined()
             throw e
         }
+        // Before any check can refuse the answer: the Mac says it trusts this device.
+        if (r.ok) onGrant?.invoke()
         return settle(r, line, method) { finish(r, key, macFp, identity) } to r
     }
 

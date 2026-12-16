@@ -8,7 +8,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,8 +78,7 @@ class EmbeddedControllerDialTest {
     val allowReplacement = CountDownLatch(1)
     val replacementDial = LinkedBlockingQueue<Long>()
     val states = ConcurrentLinkedQueue<PairingState>()
-    val mints = AtomicInteger()
-    val saves = AtomicInteger()
+    val home = FakePairingHome()
     val pairingEngine = object : PairingEngine {
       override fun status() = NetStatus(
         state = "running",
@@ -103,12 +101,8 @@ class EmbeddedControllerDialTest {
     }
     val coordinator = PairingCoordinator(
       executor = worker,
-      exchange = PairingExchange(pairingEngine, "Fixture", null)::redeem,
-      persist = { saves.incrementAndGet() },
-      identity = {
-        mints.incrementAndGet()
-        error("Unexpected identity")
-      },
+      exchange = PairingExchange(pairingEngine, "Fixture")::redeem,
+      home = { home },
       publish = { states.add(it) },
       now = now::get,
       schedule = DeadlineScheduler { _, _ -> AutoCloseable {} },
@@ -141,8 +135,8 @@ class EmbeddedControllerDialTest {
       engine.assertClosed("bridge-late")
       assertEquals(listOf("cancelled"), states.filter { it.attempt == retired }.mapNotNull { it.error })
       assertEquals("no-path", coordinator.snapshot().error)
-      assertEquals(0, mints.get())
-      assertEquals(0, saves.get())
+      assertEquals(0, home.admissions)
+      assertTrue(home.rows.isEmpty())
     } finally {
       allowReplacement.countDown()
       engine.finishLate.countDown()

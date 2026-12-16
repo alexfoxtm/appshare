@@ -56,7 +56,7 @@ class NetworkPairingTest {
 
   /** A generous handshake bound: the shared machine may be busy during an offline run. */
   private fun exchange(port: Int) =
-    PairingExchange(engine(port), "Fixture Fold", null, handshakeTimeoutMs = 120_000)
+    PairingExchange(engine(port), pairingDeviceName(320), handshakeTimeoutMs = 120_000)
 
   private fun firstRequest(socket: Socket, secretHex: String, phone: DeviceIdentity, mac: DeviceIdentity): Map<String, Any?> {
     val request = requireNotNull(MessageReader(socket.getInputStream()).next())
@@ -65,6 +65,9 @@ class NetworkPairingTest {
     val key = requireNotNull(TokenProof.decode(secretHex))
     assertEquals("qr", fields["method"])
     assertEquals(true, fields["compare"])
+    // The Mac reads this before anyone compared anything: no personal name and no model.
+    assertEquals(setOf("v", "method", "proof", "name", "compare"), fields.keys)
+    assertEquals("Android phone", fields["name"])
     assertEquals(B64u.encode(PairingProof.deviceProof(key, phone.fingerprint, mac.fingerprint)), fields["proof"])
     return fields
   }
@@ -86,6 +89,9 @@ class NetworkPairingTest {
     var settled = false
     var identityCalls = 0
       private set
+    var grants = 0
+      private set
+    var duringHandshake: () -> Unit = {}
     val sockets = mutableListOf<Socket>()
 
     override val settlement = CompletableFuture<Unit>()
@@ -105,6 +111,7 @@ class NetworkPairingTest {
         throw AttemptCancelled()
       }
       sockets += socket
+      duringHandshake()
     }
 
     override fun requireActive(): AttemptActive {
@@ -116,6 +123,10 @@ class NetworkPairingTest {
       if (settled) throw AttemptCancelled()
       identityCalls += 1
       return phone
+    }
+
+    override fun macGranted() {
+      grants += 1
     }
   }
 
@@ -130,12 +141,15 @@ class NetworkPairingTest {
         firstRequest(socket, secretHex, phone, mac)
         socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = false)))
       }
+      val io = FixtureIo(phone)
       val refused = assertThrows(Pairing.Failed::class.java) {
         exchange(fixture.port)
-          .redeem(invitation(mac, secretHex), compare = {}, persist = { saved.set(it) }, io = FixtureIo(phone))
+          .redeem(invitation(mac, secretHex), compare = {}, persist = { saved.set(it) }, io = io)
       }
       door.get(20, TimeUnit.SECONDS)
       assertEquals(Pairing.UNCOMPARED, refused.message)
+      // This Mac already trusts the phone, so the attempt must know it.
+      assertEquals(1, io.grants)
       assertEquals(null, saved.get())
     }
   }
@@ -180,6 +194,24 @@ class NetworkPairingTest {
   }
 
   @Test
+  fun anAttemptEndedDuringTheHandshakeNeverSendsItsProof() {
+    val phone = DeviceIdentity.generate()
+    val mac = DeviceIdentity.generate()
+    TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
+      val door = fixture.serve { socket ->
+        assertEquals(null, MessageReader(socket.getInputStream()).next())
+      }
+      val io = FixtureIo(phone).apply { duringHandshake = { settled = true } }
+      assertThrows(AttemptCancelled::class.java) {
+        exchange(fixture.port)
+          .redeem(invitation(mac, "d5".repeat(32)), compare = {}, persist = { error("saved") }, io = io)
+      }
+      door.get(20, TimeUnit.SECONDS)
+      assertEquals(1, io.identityCalls)
+    }
+  }
+
+  @Test
   fun anEarlyRefusalEndsWhileTheComparisonIsShown() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
@@ -190,10 +222,12 @@ class NetworkPairingTest {
         firstRequest(socket, secretHex, phone, mac)
         socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, linkedMapOf("ok" to false, "reason" to "busy")))
       }
+      val io = FixtureIo(phone)
       val result = exchange(fixture.port)
-        .redeem(invitation(mac, secretHex), compare = { shown.set(it.code) }, persist = { error("saved") }, io = FixtureIo(phone))
+        .redeem(invitation(mac, secretHex), compare = { shown.set(it.code) }, persist = { error("saved") }, io = io)
       door.get(20, TimeUnit.SECONDS)
       assertFalse(result.ok)
+      assertEquals(0, io.grants)
       assertEquals("busy", result.reason)
       assertEquals(6, shown.get()!!.length)
     }
@@ -282,7 +316,7 @@ class NetworkPairingTest {
     val pool = Executors.newSingleThreadExecutor()
     try {
       val future = pool.submit<PairResult> {
-        PairingExchange(engine, "Fixture Fold", null, handshakeTimeoutMs = 120_000)
+        PairingExchange(engine, pairingDeviceName(600), handshakeTimeoutMs = 120_000)
           .redeem(invitation(mac, "d4".repeat(32)), compare = {}, persist = { error("saved") }, io = io)
       }
       assertTrue(entered.await(5, TimeUnit.SECONDS))
@@ -302,7 +336,7 @@ class NetworkPairingTest {
     val mac = DeviceIdentity.generate()
     val engine = FixtureEngine(9, TokenProof.decode(bridgeProofHex)!!, runningStatus("another-node"))
     val error = assertThrows(NetError::class.java) {
-      PairingExchange(engine, "Fixture Fold", null, handshakeTimeoutMs = 120_000)
+      PairingExchange(engine, pairingDeviceName(600), handshakeTimeoutMs = 120_000)
         .redeem(invitation(mac, "d2".repeat(32)), compare = {}, persist = { error("saved") }, io = FixtureIo(phone))
     }
     assertEquals("peer-offline", error.code)
