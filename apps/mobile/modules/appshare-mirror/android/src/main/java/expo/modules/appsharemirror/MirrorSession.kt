@@ -1091,7 +1091,9 @@ class MirrorSession internal constructor(
       blocked != null -> blocked
       failure == null -> "networkLost"
       failure.code == "cancelled" || failure.code == "superseded" -> "userDisconnected"
-      failure.code in setOf("homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable") -> "refused"
+      // A Mac that said it sleeps or restarts is expected to have no route.
+      failure.code == "homeRouteUnavailable" -> retryHostReason ?: "refused"
+      failure.code in setOf("homeRouteAmbiguous", "homeRouteAuthenticationUnavailable") -> "refused"
       // A retry that began with the Mac's own reason ends still saying it,
       // when the failure itself is only a lost path.
       else -> retryHostReason ?: "networkLost"
@@ -1192,27 +1194,9 @@ class MirrorSession internal constructor(
         return
       }
       if (home && routeOwner != null && list != null && (list.locked == true || list.offConsole == true)) {
-        // A drawn picture or a window share retires with the exact reason;
-        // a waiting viewer keeps its pinned link and publishes why it waits,
-        // so the stage names the Mac's lock instead of a generic offer.
+        // Report only the current pinned Home link's catalog, after retiring the picture and input.
         val reason = if (list.offConsole == true) "macSessionUnavailable" else "macLocked"
-        if (pendingShare != null || runningPicture != null || windowFocus != null) {
-          closeConnectionLocked(
-            inbound.owner, reason, failure = error("notOffered"),
-            startOutcomeCode = if (windowList == null && pendingShare == null && runningPicture == null) {
-              "screenLocked"
-            } else {
-              null
-            },
-          )
-          return
-        }
-        windowList = null
-        reservedGeneration = null
-        withdrawControlLocked()
-        sources = Sources(
-          unavailable = if (list.offConsole == true) "otherUserOnScreen" else "macLocked",
-        )
+        closeConnectionLocked(inbound.owner, reason, failure = error("notOffered"))
         return
       }
       if (home && routeOwner != null && modes != null && currentCatalog != modes.generation) {

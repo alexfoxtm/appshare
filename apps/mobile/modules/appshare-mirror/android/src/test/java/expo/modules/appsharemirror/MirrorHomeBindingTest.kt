@@ -46,8 +46,8 @@ import org.junit.Test
 class MirrorHomeBindingTest {
   private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
-  fun authenticatedUnavailableCatalogNamesTheLockOfAWaitingHomeRoute() = onMain {
-    listOf(false to "macLocked", true to "otherUserOnScreen").forEach { (offConsole, unavailable) ->
+  fun authenticatedUnavailableCatalogClosesTheHomeRouteWithAnExactReason() = onMain {
+    listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
       Peer().use { peer ->
         val ticket = Ticket(peer)
         val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
@@ -63,16 +63,16 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) offer.complete(Unit) }
           peer.list(granted = false)
           offer.await()
-          val said = CompletableDeferred<MirrorSession.Sources>()
-          session.onSources = { if (it.unavailable != null) said.complete(it) }
+          val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+          session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
           peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
-          val sources = said.await()
-          // A waiting viewer stays: the pinned link is kept and the reason named.
-          assertEquals(unavailable, sources.unavailable)
-          assertFalse(sources.screenOffered)
-          assertFalse(sources.canControl)
-          assertNotNull(session.ownerToken)
-          assertTrue(session.connection is MirrorSession.Connection.Connected)
+          val state = closed.await()
+          assertEquals(reason, state.reason)
+          assertFalse(state.willRetry)
+          assertNull(session.ownerToken)
+          assertNull(session.lastFrame)
+          assertFalse(session.sources.screenOffered)
+          assertFalse(session.sources.canControl)
         } finally {
           session.disconnect()
         }
@@ -175,6 +175,34 @@ class MirrorHomeBindingTest {
         val state = closed.await()
         assertEquals("macSleeping", state.reason)
         assertFalse(state.willRetry)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  @Test
+  fun aSleepingMacWithNoRouteEndsTheRetrySayingItSleeps() = onMain {
+    Peer().use { peer ->
+      val ticket = Ticket(peer)
+      var asleep = false
+      val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ ->
+        if (asleep) throw MirrorModuleError("homeRouteUnavailable", "No route.") else ticket
+      })
+      session.reconnect = MirrorReconnectPolicy(maxAttempts = 1)
+      val lifetime = MirrorModuleLifetime { _, _ -> }
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      val foreground = lifetime.foreground(module)
+      val owner = session.prepareRoute("saved", foreground)
+      try {
+        session.connectRoute("saved", owner, foreground)
+        peer.read(23)
+        val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+        session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+        asleep = true
+        peer.send(22, """{"reason":"sleep","message":"The Mac went to sleep.","reconnect":true}""".toByteArray())
+        assertEquals("macSleeping", closed.await().reason)
       } finally {
         session.disconnect()
       }
