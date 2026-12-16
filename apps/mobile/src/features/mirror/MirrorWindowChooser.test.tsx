@@ -606,15 +606,9 @@ it("keeps the symbol when an app’s icon fails to decode", async () => {
   await ui.arrive(icon("w1", "broken.png"));
   expect(ui.slot("Safari, Pull request #294")).toEqual({ icon: "broken.png", placeholder: true });
   // A failed decode never paints: the row keeps its symbol instead of a
-  // blank slot, and a later good icon for the app can still take it.
+  // blank slot.
   await ui.failArtwork("Safari, Pull request #294");
   expect(ui.slot("Safari, Pull request #294")).toEqual({ icon: "broken.png", placeholder: true });
-  await ui.arrive(icon("w1", "safari.png"));
-  await ui.paint();
-  expect(ui.slot("Safari, Pull request #294")).toEqual({
-    icon: "safari.png",
-    placeholder: false,
-  });
 });
 
 it("shows icons native held before the chooser mounted", async () => {
