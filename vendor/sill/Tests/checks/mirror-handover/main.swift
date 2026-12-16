@@ -18,9 +18,11 @@ let keyB = Data("device-B".utf8)
 
 func viewer(_ connection: ObjectIdentifier, key: Data? = keyA, paired: Bool = true,
             encrypted: Bool = true, local: Bool = true, mirroring: Bool = true,
-            consent: Bool = true, automatic: Bool = false, askedAt: Double = 0) -> MirrorHandoverPolicy.Viewer {
+            consent: Bool = true, automatic: Bool = false, stopped: Bool = false,
+            askedAt: Double = 0) -> MirrorHandoverPolicy.Viewer {
     .init(connection: connection, fingerprint: key, paired: paired, encrypted: encrypted, local: local,
-          mirroring: mirroring, controlConsent: consent, automaticControl: automatic, askedAt: askedAt)
+          mirroring: mirroring, controlConsent: consent, automaticControl: automatic,
+          controlStopped: stopped, askedAt: askedAt)
 }
 
 // MARK: The same paired device's newer connection replaces the older owner
@@ -42,13 +44,6 @@ check(!MirrorHandoverPolicy.replacesOwner(viewer(ids[1], paired: false), owner: 
 check(!MirrorHandoverPolicy.replacesOwner(viewer(ids[1]), owner: viewer(ids[0], paired: false)),
       "an unpaired owner is not replaced")
 
-// MARK: Stop Control
-
-check(MirrorHandoverPolicy.carriesStopControl(.sameDeviceReplacement),
-      "a same-device replacement carries the person's Stop")
-check(!MirrorHandoverPolicy.carriesStopControl(.ownerDeparted),
-      "a departing owner's Stop never follows the slot to a survivor")
-
 // MARK: Who moves up when the owner leaves
 
 let waiters = [viewer(ids[2], askedAt: 10), viewer(ids[3], askedAt: 30), viewer(ids[4], askedAt: 20)]
@@ -66,11 +61,19 @@ check(MirrorHandoverPolicy.promoted([viewer(ids[2]), viewer(ids[3], automatic: t
       "an automatic-control spectator is never promoted")
 check(MirrorHandoverPolicy.promoted([viewer(ids[2]), viewer(ids[3], mirroring: false, askedAt: 99)], replacing: ids[0]) == ids[2],
       "a spectator with no running capture is never promoted")
+check(MirrorHandoverPolicy.promoted([viewer(ids[2]), viewer(ids[3], stopped: true, askedAt: 99)], replacing: ids[0]) == ids[2],
+      "a stopped spectator is never promoted: it would hold the slot with no control and no offer")
+check(MirrorHandoverPolicy.promoted([viewer(ids[3], stopped: true, askedAt: 99)], replacing: ids[0]) == nil,
+      "with only stopped waiters the slot stays empty")
 check(MirrorHandoverPolicy.promoted([viewer(ids[2], askedAt: 5), viewer(ids[0], askedAt: 99)], replacing: ids[0]) == ids[2],
       "the departing owner is not a candidate")
 check(MirrorHandoverPolicy.promoted([], replacing: ids[0]) == nil, "no waiting device, no promotion")
 check(MirrorHandoverPolicy.promoted([viewer(ids[2], local: false)], replacing: ids[0]) == nil,
       "only ineligible waiters, no promotion")
+check(MirrorHandoverPolicy.promoted([viewer(ids[2]), viewer(ids[3], stopped: true, askedAt: 99)], replacing: ids[0]) == ids[2],
+      "a stopped spectator is never promoted")
+check(MirrorHandoverPolicy.promoted([viewer(ids[3], stopped: true)], replacing: ids[0]) == nil,
+      "only a stopped waiter leaves the slot empty")
 
 // MARK: The device touched last takes control
 //
@@ -110,6 +113,7 @@ check(MirrorHandoverPolicy.takes(claim { $0.tookAt = 99 }, owner: ids[0]), "a se
 
 let screen = "4d5e6f70-8192-4dae-bfc0-3b4c5d6e7f80"
 final class Device {
+    let name: String
     let object = NSObject()
     var id: ObjectIdentifier { ObjectIdentifier(object) }
     let key: Data
@@ -120,24 +124,28 @@ final class Device {
     var listed: ViewerModeState?
     var granted = false
     var asks = 0
-    init(_ name: String) {
-        key = Data(name.utf8)
+    init(_ name: String, key: Data? = nil) {
+        self.name = name
+        self.key = key ?? Data(name.utf8)
         _ = session.offer([.mirror], at: 1, mirror: .init(displays: [.init(id: screen, name: "Screen")], display: screen,
                                                           canControl: false))
         guard let selection = session.begin(.init(generation: session.offerGeneration, mode: .mirror, display: screen), at: 1),
               session.activate(selection) else { fatalError("the Mirror must begin") }
     }
-    var viewer: MirrorHandoverPolicy.Viewer {
+    func viewer(stopped: Bool) -> MirrorHandoverPolicy.Viewer {
         .init(connection: id, fingerprint: key, paired: true, encrypted: true, local: true,
-              mirroring: session.activeMode == .mirror, controlConsent: true, automaticControl: false, askedAt: 0)
+              mirroring: session.activeMode == .mirror, controlConsent: true, automaticControl: false,
+              controlStopped: stopped, askedAt: 0)
     }
     var hold: String? { listed?.mirror?.controlHold }
 }
 final class Mac {
     let fence = ScopedPublication()
-    let devices: [Device]
-    var owner: Device
+    var devices: [Device]
+    var owner: Device?
     var moves = 0
+    /// The person's Stops by pairing identity, as the coordinator keeps them.
+    var stopHolds = MirrorControlPolicy.StopHolds()
     init(_ devices: [Device]) {
         self.devices = devices
         owner = devices[0]
@@ -145,11 +153,19 @@ final class Mac {
             check(fence.addIndependentMirror(device.id, display: 1, generation: device.picture, epoch: device.epoch),
                   "each device has its own running picture")
         }
-        promote(owner)
+        promote(devices[0])
         publish()
+    }
+    func stopped(_ device: Device) -> Bool {
+        stopHolds.holds(device.key) || device.session.mirrorControlIsStopped
     }
     func grant(_ device: Device) -> ScopedPublication.Grant {
         .init(generation: device.picture, recipient: device.id, clipboard: false, microphone: false, mirrorDisplay: 1)
+    }
+    func add(_ device: Device) {
+        devices.append(device)
+        check(fence.addIndependentMirror(device.id, display: 1, generation: device.picture, epoch: device.epoch),
+              "an added device has its own running picture")
     }
     func promote(_ device: Device) {
         check(fence.promoteIndependentMirror(device.id, grant: grant(device), epoch: device.epoch), "the new owner is promoted in place")
@@ -158,10 +174,10 @@ final class Mac {
     func scope(_ device: Device) -> String? { fence.mirrorInputScope(for: device.id, generation: device.picture) }
     func publish() {
         for device in devices {
-            let owns = device === owner, stopped = device.session.mirrorControlIsStopped
+            let owns = device === owner, stopped = stopped(device)
             let scope = owns ? self.scope(device) : nil
             let hold = owns ? (stopped ? MirrorControlHold.stopped : nil)
-                : MirrorHandoverPolicy.hold(device.viewer, owner: owner.id, controlStopped: stopped, accessibility: true)
+                : MirrorHandoverPolicy.hold(device.viewer(stopped: stopped), owner: owner?.id, accessibility: true)
             // A live grant is shown as "no offer": the model needs no second question object.
             let consent: MirrorControlConsent? = owns && !stopped && scope == nil ? .init(phase: .offered) : nil
             let state = ViewerMirrorState(displays: [.init(id: screen, name: "Screen")], display: screen, canControl: owns && !stopped,
@@ -185,22 +201,77 @@ final class Mac {
         guard device.hold == "taken" else { return }
         let answers = (generation ?? device.session.offerGeneration) == device.session.offerGeneration
         guard answers, MirrorHandoverPolicy.takes(
-            .init(viewer: device.viewer, answersList: true, controlStopped: device.session.mirrorControlIsStopped,
+            .init(viewer: device.viewer(stopped: stopped(device)), answersList: true, controlStopped: stopped(device),
                   foreground: true, unlocked: true, accessibility: true, captureAllowed: true, promptShowing: false,
-                  tookAt: device.tookAt, now: now), owner: owner.id) else {
+                  tookAt: device.tookAt, now: now), owner: owner?.id) else {
             if answers { device.session.refusedMirrorClaim() }
             publish()
             return
         }
         device.tookAt = now
         moves += 1
-        let old = owner
+        let old = owner!
         check(fence.setMirrorInput(false, generation: old.picture, epoch: old.epoch), "the old scope ends first")
         check(fence.revoke(old.picture), "the old grant ends")
         fence.removeIndependentMirror(old.id, generation: old.picture)
         promote(device)
         check(fence.addIndependentMirror(old.id, display: 1, generation: old.picture, epoch: old.epoch),
               "the device that lost control keeps its picture under the same identity")
+        publish()
+    }
+    /// The person at the Mac presses Stop: it is kept for the device, not this socket.
+    func stop(_ device: Device) {
+        if device === owner, scope(device) != nil {
+            check(fence.setMirrorInput(false, generation: device.picture, epoch: device.epoch), "Stop ends the scope")
+        }
+        stopHolds.stop(device.key)
+        device.session.markMirrorControlStopped()
+        publish()
+    }
+    func allow(_ device: Device) {
+        stopHolds.allow(device.key)
+        _ = device.session.allowMirrorControl(device.session.identity)
+        if owner == nil { promote(device) }
+        publish()
+    }
+    func pairingRemoved(_ device: Device) {
+        stopHolds.pairingRemoved(device.key)
+    }
+    /// The same device comes back on a new connection: a new session and picture, the same key.
+    @discardableResult
+    func reconnect(_ old: Device) -> Device {
+        let next = Device(old.name, key: old.key)
+        if owner === old { owner = next }
+        devices.removeAll { $0 === old }
+        fence.removeIndependentMirror(old.id, generation: old.picture)
+        add(next)
+        publish()
+        return next
+    }
+    /// The owner leaves for good: a waiting Mirror takes the slot only if the policy allows it.
+    func depart() {
+        guard let device = owner else { return }
+        fence.removeIndependentMirror(device.id, generation: device.picture)
+        devices.removeAll { $0 === device }
+        owner = nil
+        let waiters = devices.map { $0.viewer(stopped: stopped($0)) }
+        if let successor = MirrorHandoverPolicy.promoted(waiters, replacing: device.id),
+           let next = devices.first(where: { $0.id == successor }) {
+            promote(next)
+        }
+        publish()
+    }
+    /// Both halves of a takeover fail; the model runs the coordinator's recovery.
+    func takeoverFailed(_ claimer: Device) {
+        guard let old = owner else { return }
+        fence.removeIndependentMirror(old.id, generation: old.picture)
+        devices.removeAll { $0 === old }
+        owner = nil
+        let waiters = devices.map { $0.viewer(stopped: stopped($0)) }
+        if let successor = MirrorHandoverPolicy.promoted(waiters, replacing: claimer.id),
+           let next = devices.first(where: { $0.id == successor }) {
+            promote(next)
+        }
         publish()
     }
 }
@@ -235,21 +306,49 @@ check(phone.granted, "a claim under an old list takes nothing")
 mac.touch(tablet, at: 101.5)
 check(tablet.granted && mac.moves == 3, "the next touch works")
 
-// Stop Control holds one connection, wherever the slot goes.
-tablet.session.markMirrorControlStopped()
-check(mac.fence.setMirrorInput(false, generation: tablet.picture, epoch: tablet.epoch), "Stop ends the scope")
-mac.publish()
+// Stop Control holds the device, wherever the slot goes, and a reconnect does not undo it.
+mac.stop(tablet)
 check(tablet.hold == "stopped" && !tablet.granted && phone.hold == "taken", "a Stop is named to the device it stopped")
 mac.touch(phone, at: 110)
-check(phone.granted && !phone.session.mirrorControlIsStopped, "a Stop on one device never moves to the other")
+check(phone.granted && !mac.stopped(phone), "a Stop on one device never moves to the other")
 check(tablet.hold == "stopped", "a stopped device that only watches still says so")
 mac.touch(tablet, at: 120)
 check(phone.granted && mac.moves == 4, "a stopped device cannot take control")
-check(tablet.session.allowMirrorControl(tablet.session.identity), "Allow Control at the Mac")
-mac.publish()
-check(tablet.hold == "taken" && phone.granted, "Allow Control lets it take control again, with a touch")
-mac.touch(tablet, at: 130)
-check(tablet.granted, "and it does")
+
+let reconnected = mac.reconnect(tablet)
+check(mac.stopped(reconnected) && reconnected.hold == "stopped", "a reconnect of the stopped device starts stopped")
+let asksAfterReconnect = (phone.asks, reconnected.asks)
+for _ in 0..<600 { mac.publish() }
+check((phone.asks, reconnected.asks) == asksAfterReconnect, "a stopped device is never offered, so it never asks by itself")
+mac.touch(reconnected, at: 121)
+check(phone.granted && mac.moves == 4, "a touch on the reconnected stopped device takes nothing")
+mac.pairingRemoved(reconnected)
+check(!mac.stopped(reconnected), "removing the pairing starts the device clean")
+mac.stop(reconnected)
+mac.allow(reconnected)
+check(reconnected.hold == "taken" && phone.granted, "Allow Control lets it take control again, with a touch")
+mac.touch(reconnected, at: 130)
+check(reconnected.granted, "and it does")
+
+// A stopped waiter is never installed in a slot the owner left; Allow on the empty slot
+// puts it back, since no touch or offer could reach it there.
+let third = Device("third")
+mac.add(third)
+mac.stop(phone)
+mac.stop(reconnected)
+mac.stop(third)
+mac.depart()
+check(mac.owner == nil, "only stopped waiters: the slot stays empty")
+check(third.hold == "stopped", "the stopped waiter still says why")
+mac.allow(third)
+check(mac.owner === third, "Allow Control on an empty slot puts the device back without a touch")
+
+// Both halves of a takeover fail: an eligible waiter takes the slot, never nobody.
+let fourth = Device("fourth"), fifth = Device("fifth")
+mac.add(fourth)
+mac.add(fifth)
+mac.takeoverFailed(fourth)
+check(mac.owner === fifth, "a double failure hands the slot to an eligible waiter")
 
 // MARK: The wire
 
@@ -258,14 +357,16 @@ check(String(decoding: Wire.encode(held), as: UTF8.self).contains(#""controlHold
 check(Wire.decode(ViewerMirrorState.self, from: Wire.encode(held)) == held, "it round-trips")
 check(!ViewerMirrorState(displays: [.init(id: screen, name: "Screen")], display: screen, canControl: true,
                          controlConsent: .init(phase: .offered), controlHold: .taken).valid, "a hold never rides beside an offer")
-check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB, consent: false), owner: ids[0], controlStopped: true, accessibility: true) == nil,
+check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB, consent: false, stopped: true), owner: ids[0], accessibility: true) == nil,
       "a viewer that never negotiated control is told nothing")
-check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: ids[0], controlStopped: false, accessibility: false) == nil,
+check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: ids[0], accessibility: false) == nil,
       "without Accessibility no touch could be granted, so none is invited")
-check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: ids[1], controlStopped: false, accessibility: true) == nil,
+check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: ids[1], accessibility: true) == nil,
       "the owner is never told another device has control")
-check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: nil, controlStopped: false, accessibility: true) == nil,
+check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB), owner: nil, accessibility: true) == nil,
       "nobody has control, so nothing is taken")
+check(MirrorHandoverPolicy.hold(viewer(ids[1], key: keyB, stopped: true), owner: ids[0], accessibility: true) == .stopped,
+      "a stopped device is told control is off")
 
 // MARK: The coordinator's order, read as text: no check can hold a real key down
 
@@ -291,6 +392,22 @@ check(ordered(body("private func takeMirrorControl("),
               ["MirrorHandoverPolicy.takes(", "session.refusedMirrorClaim()", "return", "mirrorTookAt[key] = now",
                "moveMirrorOwnership(from: owner, to: id)", "promoteMirror(id)", "keepWatching(mirror, running: running)"]),
       "a takeover is judged, then ends the old authority, then promotes, then keeps the old picture")
+check(ordered(body("private func takeMirrorControl("),
+              ["keepWatching(mirror, running: running)", "if viewerModeOwner == nil, mirrorCapture == nil",
+               "waitingMirrorSuccessor(replacing: id)", "resetViewerMode(id)"]),
+      "a double failure hands the slot on or starts the claimer over, never leaves it ownerless")
+check(body("private func takeMirrorControl(").contains("mirrorControlStopped(id)"),
+      "a takeover reads the device's Stop, not one connection's")
+check(body("package func stopMirrorControl(").contains("mirrorStopHolds.stop(key)"),
+      "Stop Control keeps the person's answer by pairing key")
+check(body("package func allowMirrorControl(").contains("mirrorStopHolds.allow(key)"),
+      "Allow Control clears it for that device")
+check(body("private func pairingInvalidated(").contains("mirrorStopHolds.pairingRemoved(key)"),
+      "removing a pairing starts that device clean")
+check(body("package var mirrorStopTarget").contains("mirrorControlStopped(mirror.recipient)"),
+      "the Allow Control row reads the device's Stop")
+check(coordinator.contains("Self.namesControlHold ? hold : nil"),
+      "one switch decides whether a hold is named to phones")
 check(ordered(body("package func moveMirrorOwnership("), ["retireMirrorControl(capture: mirror)", "viewerModeOwner = nil",
                                                           "stopMirror(for: previous)", "viewerModeOwner = next"]),
       "the old control is retired before the slot moves")
@@ -301,7 +418,21 @@ check(ordered(body("private func retireMirrorControl("),
 check(ordered(body("private func requestViewerMode("),
               ["request.mirrorControlConsent != nil, viewerModeOwner != id,", "takeMirrorControl(", "askMirrorControl("]),
       "a watching device's marked ask is a claim, never an ordinary ask")
-check(!body("private func takeMirrorControl(").contains("carryMirrorControlStopped"), "a takeover carries no Stop")
+check(body("private func takeMirrorControl(").contains("mirrorControlStopped(id)"),
+      "a takeover reads the device's Stop, not one connection's")
+check(ordered(body("private func takeMirrorControl("),
+              ["keepWatching(mirror, running: running)", "if viewerModeOwner == nil, mirrorCapture == nil",
+               "waitingMirrorSuccessor(replacing: id)", "resetViewerMode(id)"]),
+      "a takeover that fails both ways hands the slot on or starts the claimer over")
+check(body("package func stopMirrorControl(").contains("mirrorStopHolds.stop(key)"),
+      "Stop Control keeps the answer by pairing key")
+check(body("package func allowMirrorControl(").contains("mirrorStopHolds.allow(key)"),
+      "Allow Control clears it for that device")
+check(body("private func pairingInvalidated(").contains("mirrorStopHolds.pairingRemoved(key)"),
+      "removing the pairing starts the device clean")
+check(coordinator.contains("mirrorStopHolds.holds(key)"), "the stop is read by pairing key")
+check(coordinator.contains("Self.namesControlHold ? hold : nil"),
+      "one switch decides whether any hold is named to phones")
 
 print("Mirror handover: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

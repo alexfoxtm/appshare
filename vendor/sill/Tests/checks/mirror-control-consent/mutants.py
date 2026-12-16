@@ -25,13 +25,18 @@ MUTANTS = [
     ("Allow acts on another connection", SESSION,
      "guard connection == identity, mirrorControlStopped else { return false }",
      "guard mirrorControlStopped else { return false }"),
-    ("a replaced connection loses the Stop hold", SESSION,
-     """        guard previous.mirrorControlIsStopped else { return }
-        lock.withLock {
-            mirrorControlStopped = true""",
-     """        guard previous.mirrorControlIsStopped else { return }
-        lock.withLock {
-            mirrorControlStopped = false"""),
+    ("Stop Control is not kept for the device", POLICY,
+     "mutating func stop(_ key: Data) { stopped.insert(key) }",
+     "mutating func stop(_ key: Data) { }"),
+    ("Allow Control does not clear the device's Stop", POLICY,
+     "mutating func allow(_ key: Data) { stopped.remove(key) }",
+     "mutating func allow(_ key: Data) { }"),
+    ("a removed pairing keeps the Stop", POLICY,
+     "mutating func pairingRemoved(_ key: Data) { stopped.remove(key) }",
+     "mutating func pairingRemoved(_ key: Data) { }"),
+    ("the Stop is read from another device's key", POLICY,
+     "func holds(_ key: Data) -> Bool { stopped.contains(key) }",
+     "func holds(_ key: Data) -> Bool { !stopped.contains(key) }"),
     ("a Space change's retirement sets the mark", SESSION,
      """            guard mirrorControlConsent, mirrorControl == nil, active == .mirror else { return }
             generation = UUID()""",

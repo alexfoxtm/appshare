@@ -23,9 +23,9 @@ MUTANTS = [
     ("an unpaired newcomer replaces", POLICY,
      "&& newcomer.paired && owner.paired",
      "&& owner.paired"),
-    ("a departure carries the Stop hold", POLICY,
-     "handover == .sameDeviceReplacement",
-     "handover == .ownerDeparted"),
+    ("a stopped spectator is promoted", POLICY,
+     "&& $0.controlConsent && !$0.automaticControl && !$0.controlStopped",
+     "&& $0.controlConsent && !$0.automaticControl"),
     ("an unpaired spectator is promoted", POLICY,
      "$0.connection != departed && $0.paired && $0.encrypted && $0.local && $0.mirroring",
      "$0.connection != departed && $0.encrypted && $0.local && $0.mirroring"),
@@ -52,7 +52,7 @@ MUTANTS += [
     ("a device in the background takes control", POLICY, "&& claim.foreground && claim.unlocked", "&& claim.unlocked"),
     ("an unpaired viewer takes control", POLICY, "viewer.paired && viewer.fingerprint != nil && viewer.encrypted",
      "viewer.fingerprint != nil && viewer.encrypted"),
-    ("a stopped device is told it may take control", POLICY, "if controlStopped { return .stopped }", "if controlStopped { return .taken }"),
+    ("a stopped device is told it may take control", POLICY, "if viewer.controlStopped { return .stopped }", "if viewer.controlStopped { return .taken }"),
     ("the owner is told another device has control", POLICY, "guard let owner, owner != viewer.connection, accessibility",
      "guard owner != nil, accessibility"),
     ("a refused claim leaves its list answerable", SESSION, "lock.withLock { generation = UUID() }\n    }\n\n    /// Drops",
@@ -72,6 +72,21 @@ TEXT = [
      "        moveMirrorOwnership(from: owner, to: id)\n        autoStreams[owner] = lane\n        matchingDisplays[owner] = matching\n        promoteMirror(id)\n",
      "        promoteMirror(id)\n        moveMirrorOwnership(from: owner, to: id)\n        autoStreams[owner] = lane\n        matchingDisplays[owner] = matching\n"),
     ("the device that lost control loses its picture", "        keepWatching(mirror, running: running)\n", ""),
+]
+
+TEXT += [
+    ("a reconnect starts controlling again", "mirrorStopHolds.holds(key)", "false"),
+    ("Stop Control is kept only for the connection",
+     "            mirrorStopHolds.stop(key)\n", "            viewerModes[mirror.recipient]?.markMirrorControlStopped()\n"),
+    ("Allow Control leaves the device stopped", "        if let key = routes[id]?.fingerprint { mirrorStopHolds.allow(key) }\n", ""),
+    ("a removed pairing keeps the Stop", "        mirrorStopHolds.pairingRemoved(key)\n", ""),
+    ("the double failure is left ownerless",
+     "            if let successor = waitingMirrorSuccessor(replacing: id) {\n"
+     "                viewerModeOwner = successor\n"
+     "                promoteMirror(successor)\n"
+     "            }\n"
+     "            if viewerModeOwner == nil { resetViewerMode(id) }\n", ""),
+    ("a hold is named without its switch", "Self.namesControlHold ? hold : nil", "hold"),
 ]
 
 root = sys.argv[1]

@@ -30,7 +30,7 @@ struct MenuEntry: Equatable {
         case cancelWindowChoice
         /// Ends the Mac's approved Mirror control (input and consent); the display keeps sharing.
         case stopMirrorControl(StreamCoordinator.MirrorStopTarget)
-        /// Gives that same connection control again after Stop Control at the Mac.
+        /// Gives that device control again after Stop Control at the Mac.
         case allowMirrorControl(StreamCoordinator.MirrorStopTarget)
         case stopTerminal(StreamCoordinator.TerminalStopTarget)
         case setDesktopMode(Bool)
