@@ -527,31 +527,36 @@ enum MenuBuilder {
 }
 
 /// The first item of the status menu: the status line, one ordinary disabled item that AppKit
-/// draws in the menu's own font, inset and colours, or, with more to say, the card. Each new
-/// presentation reaches the card at once (`show`), so its size is measured on what it shows, not on
-/// the one before. While the menu is open the item follows too (`refresh`): the line's words change,
-/// the card's height does, and a change between the line and the card replaces the item.
+/// draws in the menu's own font, inset and colours, or, with more to say, the card. A new
+/// presentation is kept, not drawn: the card is rebuilt when the menu shows it (`makeItem`,
+/// `refresh`), so a device's once-a-second stats cost nothing while the menu is closed. While the
+/// menu is open the item follows too (`refresh`): the line's words change, the card's height does,
+/// and a change between the line and the card replaces the item.
 @MainActor
 final class StatusMenuTop {
     private(set) var presentation: StatusPresentation
     let card: NSHostingView<StatusCard>
+    /// What `card` shows: `presentation` once the menu has been given it. The newest presentation
+    /// waits while the menu is closed, where nobody sees the card.
+    private var cardShows: StatusPresentation?
 
     init(_ presentation: StatusPresentation) {
         self.presentation = presentation
         card = NSHostingView(rootView: StatusCard(presentation: presentation))
+        cardShows = presentation
         card.autoresizingMask = [.width]
     }
 
     func show(_ p: StatusPresentation) {
         guard p != presentation else { return }
         presentation = p
-        card.rootView = StatusCard(presentation: p)
     }
 
     /// `entry` is `MenuBuilder.statusEntry`'s.
     func makeItem(_ entry: MenuEntry) -> NSMenuItem {
         if entry.kind == .card {
             let item = NSMenuItem()
+            showCard()
             card.frame = NSRect(origin: .zero, size: card.fittingSize)
             item.view = card
             return item
@@ -573,6 +578,7 @@ final class StatusMenuTop {
         let entry = MenuBuilder.statusEntry(presentation)
         switch (entry.kind, first.view === card) {
         case (.card, true):
+            showCard()
             // A device joining makes the card taller; the menu keeps the width it gave the view.
             card.frame.size.height = card.fittingSize.height
         case (.status, false):
@@ -583,6 +589,14 @@ final class StatusMenuTop {
             menu.removeItem(at: 0)
             menu.insertItem(makeItem(entry), at: 0)
         }
+    }
+
+    /// Gives the card the newest presentation, if it does not show it yet. Only where the menu is
+    /// about to show the card: a closed menu's card is nobody's to redraw.
+    private func showCard() {
+        guard cardShows != presentation else { return }
+        cardShows = presentation
+        card.rootView = StatusCard(presentation: presentation)
     }
 }
 
