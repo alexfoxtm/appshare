@@ -13220,7 +13220,8 @@ extension StreamCoordinator {
             @MainActor func current() -> Bool {
                 !Task.isCancelled && foreground() && self.lockGate.snapshot == lock &&
                     self.viewerModeOwner == id && self.viewerModes[id] === session &&
-                    self.scopedRecipientIsCurrent(recipient) && self.captureAllowed()
+                    self.scopedRecipientIsCurrent(recipient) && self.captureAllowed() &&
+                    session.iconsDue
             }
             for source in sources {
                 guard current() else { return }
