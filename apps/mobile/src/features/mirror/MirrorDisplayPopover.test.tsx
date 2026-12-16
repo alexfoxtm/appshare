@@ -225,7 +225,6 @@ const connected = () => ({
   phase: "connected",
   macId: "fixture-mac",
   macName: "Studio",
-  route: "network",
   owner,
 });
 

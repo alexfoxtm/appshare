@@ -20,7 +20,6 @@ const connected: ConnectionState = {
   phase: "connected",
   macId: MAC,
   macName: "Studio",
-  route: "network",
 };
 
 const emptyCatalog: Sources = {

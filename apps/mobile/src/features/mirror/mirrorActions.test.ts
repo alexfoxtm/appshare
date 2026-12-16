@@ -13,7 +13,6 @@ const connectedA: ConnectionState = {
   phase: "connected",
   macId: MAC_A,
   macName: "Studio",
-  route: "network",
 };
 
 describe("isConnectionActionable", () => {

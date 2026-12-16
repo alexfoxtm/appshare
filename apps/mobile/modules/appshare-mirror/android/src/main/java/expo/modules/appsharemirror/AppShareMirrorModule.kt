@@ -616,7 +616,6 @@ class AppShareMirrorModule : Module() {
         "phase" to "connected",
         "macId" to current.macId,
         "macName" to current.macName,
-        "route" to current.route,
       )
       is MirrorSession.Connection.Reconnecting -> mapOf(
         "phase" to "reconnecting", "macId" to current.macId, "attempt" to current.attempt,

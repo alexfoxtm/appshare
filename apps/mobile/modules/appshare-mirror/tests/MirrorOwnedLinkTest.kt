@@ -343,7 +343,7 @@ class MirrorOwnedLinkTest {
           MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT),
         link.writes.map { it.first },
       )
-      assertEquals(MirrorSession.Connection.Connected("B", "B", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("B", "B"), session.connection)
     } finally {
       Dispatchers.resetMain()
     }
@@ -617,7 +617,7 @@ class MirrorOwnedLinkTest {
       assertEquals(
         listOf(
           MirrorSession.Connection.Reconnecting("A", 1),
-          MirrorSession.Connection.Connected("A", "A", "nearby"),
+          MirrorSession.Connection.Connected("A", "A"),
         ),
         events,
       )
@@ -640,7 +640,7 @@ class MirrorOwnedLinkTest {
       assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
       advanceTimeBy(1_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       assertEquals(2, transport.openCount)
       val next = transport.links.last()
       next.list(offer(1, active = false))
@@ -673,7 +673,7 @@ class MirrorOwnedLinkTest {
       assertEquals(MirrorSession.Connection.Reconnecting("A", 2), session.connection)
       advanceTimeBy(2_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       assertEquals(3, transport.openCount)
       assertEquals(listOf(1, 2), events.filterIsInstance<MirrorSession.Connection.Reconnecting>().map { it.attempt })
       session.disconnect()
@@ -760,7 +760,7 @@ class MirrorOwnedLinkTest {
       assertEquals(
         listOf(
           MirrorSession.Connection.Reconnecting("A", 1),
-          MirrorSession.Connection.Connected("A", "A", "nearby"),
+          MirrorSession.Connection.Connected("A", "A"),
         ),
         events,
       )
@@ -893,7 +893,7 @@ class MirrorOwnedLinkTest {
       runCurrent()
       advanceTimeBy(1_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       // Five seconds up is not a stable link: the next drop keeps the budget.
       advanceTimeBy(5_000)
       runCurrent()
@@ -902,7 +902,7 @@ class MirrorOwnedLinkTest {
       assertEquals(MirrorSession.Connection.Reconnecting("A", 2), session.connection)
       advanceTimeBy(2_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       // A full stable window resets the budget, so the next drop starts at 1.
       advanceTimeBy(30_000)
       runCurrent()
@@ -926,7 +926,7 @@ class MirrorOwnedLinkTest {
       runCurrent()
       advanceTimeBy(1_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       transport.failNext = 100
       advanceTimeBy(4_000)
       runCurrent()
@@ -957,7 +957,7 @@ class MirrorOwnedLinkTest {
       runCurrent()
       advanceTimeBy(1_000)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       session.disconnect()
       val terminal = session.connection as MirrorSession.Connection.Closed
       assertEquals("userDisconnected", terminal.reason)

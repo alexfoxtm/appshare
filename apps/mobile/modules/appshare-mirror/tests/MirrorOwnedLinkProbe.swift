@@ -252,7 +252,7 @@ struct MirrorOwnedLinkProbe {
       scheduler.fire()
       await waitFor(session, isConnected)
       check(transport.openCount == 2, "S9 one open per attempt")
-      check(session.connection == .connected(macId: "A", macName: "A", route: "nearby"), "S9 retry succeeds")
+      check(session.connection == .connected(macId: "A", macName: "A"), "S9 retry succeeds")
     }
 
     // S1: the old link closed before the replacement opened, and inherited no writes.
@@ -860,7 +860,7 @@ struct MirrorOwnedLinkProbe {
     check(replacement.writes.isEmpty && link.writes.map { $0.0 } == [
       .viewerModeRequest, .viewport, .viewerModeRequest, .viewerModeRequest, .viewport, .viewerModeRequest, .viewport
     ], "No stale viewport, input, or global none")
-    check(session.connection == .connected(macId: "B", macName: "B", route: "nearby"), "Old close cannot publish on B")
+    check(session.connection == .connected(macId: "B", macName: "B"), "Old close cannot publish on B")
   }
 
   private static func failurePath() async throws {

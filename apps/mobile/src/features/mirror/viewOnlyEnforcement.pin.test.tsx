@@ -92,7 +92,6 @@ const connectedA: ConnectionState = {
   macId: MAC_A,
   macName: "Studio",
   owner: "attempt-a",
-  route: "network",
 };
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },

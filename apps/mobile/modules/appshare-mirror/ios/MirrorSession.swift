@@ -6,7 +6,7 @@ final class MirrorSession {
   enum Connection: Equatable {
     case idle
     case connecting(macId: String)
-    case connected(macId: String, macName: String, route: String)
+    case connected(macId: String, macName: String)
     case reconnecting(macId: String, attempt: Int)
     case closed(macId: String, reason: String, message: String?, willRetry: Bool)
   }
@@ -666,7 +666,7 @@ final class MirrorSession {
         }
         offerWait = (deadline, timeout)
       }
-      connection = .connected(macId: macId, macName: macName, route: "nearby")
+      connection = .connected(macId: macId, macName: macName)
       if retrying {
         armStable()
         retryHostReason = nil
@@ -758,7 +758,7 @@ final class MirrorSession {
     cancelRetry()
     let macId: String
     switch connection {
-    case let .connecting(id), let .connected(id, _, _), let .reconnecting(id, _): macId = id
+    case let .connecting(id), let .connected(id, _), let .reconnecting(id, _): macId = id
     case .idle, .closed: return nil
     }
     let retiring = connectionOwner.withLock { $0 }
@@ -1556,7 +1556,7 @@ final class MirrorSession {
       if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
       if let focus {
         guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
-        guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+        guard case let .connected(macId, _) = connection, macId == focus.macId else {
           throw MirrorModuleError.superseded
         }
       }
@@ -1590,7 +1590,7 @@ final class MirrorSession {
   ) async throws {
     try await performShareOperation { id, continuation in
       guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
-      guard ownerToken == expectedOwner, case let .connected(macId, _, _) = connection,
+      guard ownerToken == expectedOwner, case let .connected(macId, _) = connection,
         macId == focus.macId else { throw MirrorModuleError.superseded }
       guard canRequestWindow, let generation = windowList?.viewerModes?.generation
       else { throw MirrorModuleError.notOffered }
@@ -1614,7 +1614,7 @@ final class MirrorSession {
     guard ownerToken == expectedOwner else { throw MirrorModuleError.superseded }
     guard let focus else { throw MirrorModuleError.notOffered }
     guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
-    guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+    guard case let .connected(macId, _) = connection, macId == focus.macId else {
       throw MirrorModuleError.superseded
     }
     guard let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
@@ -1700,7 +1700,7 @@ final class MirrorSession {
 
   private var eligibleControlFocus: MirrorRouteFocus? {
     guard let focus = registrationFocus, focus.isActive,
-      case let .connected(macId, _, _) = connection, macId == focus.macId else { return nil }
+      case let .connected(macId, _) = connection, macId == focus.macId else { return nil }
     return focus
   }
 
@@ -2425,7 +2425,7 @@ final class MirrorSession {
       guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
       // Control is for the Mac this route was opened to, not merely any
       // connected Mac.
-      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
         throw MirrorModuleError.superseded
       }
     }
@@ -2519,7 +2519,7 @@ final class MirrorSession {
     guard ownerToken == owner else { throw MirrorModuleError.superseded }
     if let focus {
       guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
-      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
         throw MirrorModuleError.superseded
       }
     }
@@ -2629,7 +2629,7 @@ final class MirrorSession {
     else { throw MirrorModuleError.superseded }
     if let focus {
       guard focus.isActive else { throw MirrorModuleError.cancelled }
-      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
         throw MirrorModuleError.superseded
       }
     }
@@ -2721,7 +2721,7 @@ final class MirrorSession {
       issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
     else { throw MirrorModuleError.superseded }
     if let focus {
-      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
         throw MirrorModuleError.superseded
       }
     }
@@ -2855,7 +2855,7 @@ final class MirrorSession {
       issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
     else { throw MirrorModuleError.superseded }
     if let focus {
-      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      guard case let .connected(macId, _) = connection, macId == focus.macId else {
         throw MirrorModuleError.superseded
       }
     }

@@ -67,7 +67,6 @@ function session(overrides: Record<string, unknown> = {}) {
       macId: "mac-1",
       macName: "Studio",
       owner: "attempt-a",
-      route: "network",
     },
     control: {
       phase: "idle",
