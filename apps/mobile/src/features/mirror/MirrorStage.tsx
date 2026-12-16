@@ -2399,6 +2399,7 @@ export function MirrorStage(props: {
             padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
+            actionable={actionable}
             canRetry={!actionable || session.windowDeadEnd}
             waitRetry={startRetry ?? undefined}
             opening={session.openingTo}
@@ -2465,6 +2466,8 @@ export function InactiveMirrorPanel(props: {
   readonly problem: MirrorProblem | null;
   /** Native owns the retry: its Reconnecting line admits no competing action. */
   readonly retrying: boolean;
+  /** Whether this route can act on the connection at all (the chrome gate). */
+  readonly actionable: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
   /** The display or window this start is opening, from the pick itself. */
@@ -2497,8 +2500,10 @@ export function InactiveMirrorPanel(props: {
         ? problem.action === "retry" && props.canRetry
         : props.error !== null || props.closedReason !== null));
   // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry, a stalled start) or a terminal line. The plain
-  // connected wait has the chrome's own controls and stays quiet.
+  // opening, a native retry, a stalled start), a terminal line, or a link no
+  // chrome can act on (a stalled connect or retry behind iOS's disabled
+  // swipe-back). The plain connected wait has the chrome's own controls and
+  // stays quiet.
   const exit =
     props.loading ||
     opening !== null ||
@@ -2507,7 +2512,8 @@ export function InactiveMirrorPanel(props: {
     props.error !== null ||
     props.closedReason !== null ||
     problem !== null ||
-    props.waitRetry !== undefined;
+    props.waitRetry !== undefined ||
+    !props.actionable;
   const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView
