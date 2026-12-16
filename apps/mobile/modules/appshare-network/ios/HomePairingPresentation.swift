@@ -206,6 +206,7 @@ final class HomePresentation: NSObject, ObservableObject {
                     self.resumePermission()
                 }
             }
+        case .restricted: fail("camera-restricted")
         default: fail("camera-denied")
         }
     }

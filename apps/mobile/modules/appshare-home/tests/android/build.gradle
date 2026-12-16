@@ -20,6 +20,7 @@ def moduleRoot = file('../..')
 def sources = files(
   file("${moduleRoot}/android/src/main/java/expo/modules/appsharehome/HomePairingWindow.kt"),
   file("${moduleRoot}/android/src/test/java/expo/modules/appsharehome/HomePairingWindowTest.kt"),
+  file("${moduleRoot}/../appshare-network/android/src/main/java/expo/modules/appsharenetwork/PairingWindowGeometry.kt"),
 )
 
 tasks.register('compileRegression', JavaExec) {

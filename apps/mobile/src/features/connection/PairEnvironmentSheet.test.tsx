@@ -675,6 +675,22 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
   b[Symbol.dispose]();
 });
 
+networkTest("hands the scanner the permission copy it can translate", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  // Hold the native presentation open: this checks what was sent, not how it ended.
+  harness.pending = new Promise(() => {});
+  using sheet = setup();
+  await sheet.press("Scan AppShare Network QR");
+  expect(harness.scanCalls).toHaveLength(1);
+  expect(harness.scanCalls[0]!.copy).toMatchObject({
+    permission: "Allow camera access to scan your Mac’s QR code.",
+    allowCamera: "Allow Camera",
+    cameraPermission: "Allow camera access in Settings, then reopen the scanner.",
+    openSettings: "Open Settings",
+  });
+});
+
 it("blur and refocus cannot revive a held presentation", async () => {
   harness.local = true;
   harness.anchorTag = 42;

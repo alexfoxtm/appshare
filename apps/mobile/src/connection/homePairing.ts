@@ -12,7 +12,7 @@ export type Copy = Readonly<Record<"choose" | "unverified" | "scan" | "cancel" |
   "permission" | "compare" | "accept" | "decline" | "waiting" | "discovering" | "unconfirmed", string>>;
 type Request = { anchorTag: number; mountToken: string; requestId: string; copy: Copy };
 const failures = ["local-denied", "no-wifi", "none", "ambiguous", "camera-denied",
-  "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
+  "camera-restricted", "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
   "unavailable", "unconfirmed", "duplicate", "re-pair-required", "route-lost"] as const;
 export type Failure = typeof failures[number];
 type Result = { status: "saved"; macId: string } | { status: "cancelled" } |

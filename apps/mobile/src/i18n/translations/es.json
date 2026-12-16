@@ -14377,5 +14377,7 @@
   "7ab3adbed753b695": "Conectado a AppShare Network.",
   "961d9b0d4d142bea": "El estado de la red no está disponible.",
   "1f5413d1cbf89939": "Red local · Directo",
-  "a9371a20ad94da14": "Ruta al Mac no disponible"
+  "a9371a20ad94da14": "Ruta al Mac no disponible",
+  "6eb2691e00d260f9": "Permitir cámara",
+  "2ebe50bd366c3c23": "El acceso a la cámara está restringido en este dispositivo. Revisa Tiempo de uso o la gestión del dispositivo e inténtalo de nuevo."
 }
