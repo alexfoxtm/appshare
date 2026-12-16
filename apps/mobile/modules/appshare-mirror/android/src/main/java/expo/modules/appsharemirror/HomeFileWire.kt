@@ -62,7 +62,8 @@ internal object HomeFileWire {
   private fun flag(value: Any?): Boolean = value == 1 || value == true
 
   fun isGrant(value: String): Boolean = runCatching {
-    UUID.fromString(value).toString() == value
+    // The Mac writes its UUID in uppercase; the string is kept as sent.
+    UUID.fromString(value).toString().equals(value, ignoreCase = true)
   }.getOrDefault(false)
 
   fun isToken(value: String): Boolean =
@@ -127,8 +128,9 @@ internal object HomeFileWire {
     val budget = MAX_NAME_BYTES - (extension?.let { it.utf8Bytes() + 1 } ?: 0)
     val kept = StringBuilder()
     var used = 0
-    for (character in base) {
-      val length = character.toString().utf8Bytes()
+    for (code in base.codePoints()) {
+      val character = String(Character.toChars(code))
+      val length = character.utf8Bytes()
       if (used + length > budget) break
       kept.append(character)
       used += length
@@ -139,11 +141,13 @@ internal object HomeFileWire {
 
   /** A clean MIME type, or null: the Mac rejects a type it would have to sanitize. */
   fun cleanMimeType(raw: String?): String? {
-    val value = raw?.trim() ?: return null
+    val value = raw?.trim()?.lowercase() ?: return null
     if (value.isEmpty() || value.utf8Bytes() > MAX_MIME_TYPE_BYTES) return null
-    if (value.any { it.code < 0x20 || it.code > 0x7e || it == ';' || it == '"' }) return null
     val slash = value.indexOf('/')
-    if (slash <= 0 || slash == value.length - 1) return null
+    if (slash <= 0 || slash != value.lastIndexOf('/') || slash == value.length - 1) return null
+    if (!value.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' || it == '+' || it == '_' || it == '/' }) {
+      return null
+    }
     return value
   }
 
