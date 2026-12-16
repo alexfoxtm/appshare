@@ -1,4 +1,4 @@
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 
@@ -86,6 +86,7 @@ export function MirrorOverflowMenu(props: {
   readonly help?: (() => void) | null;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const setPage = props.onPage;
   const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
@@ -104,7 +105,7 @@ export function MirrorOverflowMenu(props: {
   // leads to an empty page.
   const qualitySection = props.quality?.settings?.supported === true;
   const qualityValue = props.quality?.settings
-    ? qualitySummary(props.quality.settings)?.current
+    ? qualitySummary(props.quality.settings, resolve)?.current
     : undefined;
   const spacesRow = props.spaces?.row ?? null;
   // Only a live screen share supplies the device's viewport resolution.

@@ -5,7 +5,7 @@
  * touches the picture's size, the display or the connection.
  */
 
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { ActivityIndicator, View } from "react-native";
 
 import type { HostSettings, QualityField } from "../../../modules/appshare-mirror/src/index.ts";
@@ -15,6 +15,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import {
   captureScaleName,
   maxFPSName,
+  mbps,
   qualityFieldChoices,
   qualityFieldCurrentReason,
   qualityFieldPending,
@@ -63,7 +64,7 @@ function QualityRow(props: {
         <AppText className="text-xs text-foreground-muted">{props.subtitle}</AppText>
       </View>
       {props.waiting ? (
-        <ActivityIndicator accessibilityLabel="Waiting for the Mac" size="small" />
+        <ActivityIndicator accessibilityLabel={gt`Waiting for the Mac`} size="small" />
       ) : props.trailing !== undefined ? (
         <AppText className="text-xs text-foreground-muted">{props.trailing}</AppText>
       ) : null}
@@ -94,10 +95,11 @@ export function MirrorQualitySection(props: {
   readonly remembered?: MirrorQualityMemory;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const settings = props.settings;
   if (settings === null || !settings.supported) return null;
   const selection: QualitySelection = qualitySelection(settings);
-  const summary = qualitySummary(settings);
+  const summary = qualitySummary(settings, resolve);
   const presets = qualityPresets(settings);
   const locked = props.busy || props.disabled;
   const pending = settings.pendingBitrate;
@@ -111,15 +113,17 @@ export function MirrorQualitySection(props: {
     const choices = qualityFieldChoices(settings, field);
     const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
     const waiting = qualityFieldPending(settings, field);
-    const name = field === "maxFPS" ? maxFPSName : captureScaleName;
-    const title = field === "maxFPS" ? "Frame rate" : "Resolution";
+    const isFrameRate = field === "maxFPS";
+    const name = (value: number) =>
+      isFrameRate ? maxFPSName(value) : captureScaleName(value, resolve);
+    const title = isFrameRate ? gt`Frame rate` : gt`Resolution`;
     const scope = props.screenShare
       ? field === "maxFPS"
         ? gt`Mac frame rate (all devices)`
         : gt`Mac capture scale (all devices)`
       : undefined;
     const currentName = current === null ? null : name(current);
-    const currentReason = qualityFieldCurrentReason(settings, field);
+    const currentReason = qualityFieldCurrentReason(settings, field, resolve);
     return (
       <View className="gap-2">
         <AppText
@@ -135,14 +139,20 @@ export function MirrorQualitySection(props: {
               ? gt`Auto`
               : scope
                 ? gt`Auto (${{ currentName }})`
-                : `Auto. The Mac's now: ${currentName}`
+                : gt`Auto. The Mac's now: ${{ currentName }}`
           }
           subtitle={
             scope || currentName === null
               ? gt`Follows the Mac’s setting`
-              : `Follows the Mac: ${currentName}`
+              : gt`Follows the Mac: ${{ currentName }}`
           }
-          hint={scope ? undefined : `Keeps the ${title.toLowerCase()} chosen on the Mac`}
+          hint={
+            scope
+              ? undefined
+              : isFrameRate
+                ? gt`Keeps the frame rate chosen on the Mac`
+                : gt`Keeps the resolution chosen on the Mac`
+          }
           selected={selected === "auto"}
           disabled={locked}
           onPress={() => onChangeField(field, null)}
@@ -153,7 +163,13 @@ export function MirrorQualitySection(props: {
             scope={scope}
             label={name(value)}
             subtitle={value === current ? gt`Current Mac setting` : gt`Sets it for every device`}
-            hint={scope ? undefined : `Sets the ${title.toLowerCase()} on the Mac for every device`}
+            hint={
+              scope
+                ? undefined
+                : isFrameRate
+                  ? gt`Sets the frame rate on the Mac for every device`
+                  : gt`Sets the resolution on the Mac for every device`
+            }
             selected={selected === value}
             disabled={locked}
             waiting={waiting === value}
@@ -163,7 +179,7 @@ export function MirrorQualitySection(props: {
         {currentName !== null && currentReason !== null ? (
           <QualityRow
             scope={scope}
-            label={`${currentName}, not offered`}
+            label={gt`${{ currentName }}, not offered`}
             subtitle={currentReason}
             selected={false}
             disabled
@@ -180,17 +196,25 @@ export function MirrorQualitySection(props: {
           accessibilityRole="header"
           className="text-xs font-t3-bold uppercase text-[#BFC1C7]"
         >
-          Quality
+          {gt`Quality`}
         </AppText>
         {props.busy ? (
-          <ActivityIndicator accessibilityLabel="Changing quality" size="small" />
+          <ActivityIndicator accessibilityLabel={gt`Changing quality`} size="small" />
         ) : null}
       </View>
 
       <QualityRow
-        label={summary === null ? "Auto" : `Auto. The Mac's quality now: ${summary.current}`}
-        subtitle={summary === null ? "Follows the Mac" : `Follows the Mac: ${summary.current}`}
-        hint="Keeps the quality chosen on the Mac"
+        label={
+          summary === null
+            ? gt`Auto`
+            : gt`Auto. The Mac's quality now: ${{ current: summary.current }}`
+        }
+        subtitle={
+          summary === null
+            ? gt`Follows the Mac`
+            : gt`Follows the Mac: ${{ current: summary.current }}`
+        }
+        hint={gt`Keeps the quality chosen on the Mac`}
         selected={selection === "auto"}
         disabled={locked}
         onPress={() => props.onChange(null)}
@@ -199,9 +223,12 @@ export function MirrorQualitySection(props: {
       {presets.map((bitrate) => (
         <QualityRow
           key={bitrate}
-          label={`${qualityName(bitrate)}, ${bitrate / 1_000_000} Mbps`}
-          subtitle={`${bitrate / 1_000_000} Mbps`}
-          hint="Sets the quality on the Mac for every device"
+          label={gt`${{ name: qualityName(bitrate, resolve) }}, ${{ rate: mbps(bitrate) }} Mbps`}
+          subtitle={
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- Mbps is a unit
+            `${mbps(bitrate)} Mbps`
+          }
+          hint={gt`Sets the quality on the Mac for every device`}
           selected={selection === bitrate}
           disabled={locked}
           waiting={pending === bitrate}
@@ -216,10 +243,12 @@ export function MirrorQualitySection(props: {
         <AppText className="px-2 text-xs text-[#BFC1C7]">{summary.away}</AppText>
       ) : null}
       {summary?.running ? (
-        <AppText className="px-2 text-xs text-[#BFC1C7]">{`Running: ${summary.running}`}</AppText>
+        <AppText className="px-2 text-xs text-[#BFC1C7]">
+          {gt`Running: ${{ running: summary.running }}`}
+        </AppText>
       ) : null}
       <AppText className="px-2 text-xs text-[#BFC1C7]">
-        Sets the quality on the Mac for every device. The stream restarts for a moment.
+        {gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`}
       </AppText>
       {props.note !== null ? (
         <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#FF8A8D]">

@@ -1414,7 +1414,7 @@ export function useMirrorSession(
         loading: false,
         error:
           connection === null || sources === null || share === null
-            ? "Could not load the session. Some controls may be stale."
+            ? m(msg("Could not load the session. Some controls may be stale."))
             : null,
         unavailableNotice: null,
       }));
@@ -1549,23 +1549,23 @@ export function useMirrorSession(
   const checkOwnership = useCallback(
     async (token: MirrorActionToken, requireConnected = false): Promise<string | null> => {
       if (!isActionCurrent(token)) {
-        return "The connection changed. Nothing was sent.";
+        return m(msg("The connection changed. Nothing was sent."));
       }
       let current: ConnectionState;
       try {
         current = await getAppShareMirror().getConnectionState();
       } catch {
-        return "Could not confirm the connection. Nothing was sent.";
+        return m(msg("Could not confirm the connection. Nothing was sent."));
       }
       if (
         !isConnectionActionable(current, token.macId) ||
         token.owner === undefined ||
         (requireConnected && current.phase !== "connected")
       ) {
-        return "This Mac is no longer connected. Nothing was sent.";
+        return m(msg("This Mac is no longer connected. Nothing was sent."));
       }
       if (!isActionCurrent(token) || ownerOf(current) !== token.owner) {
-        return "The connection changed. Nothing was sent.";
+        return m(msg("The connection changed. Nothing was sent."));
       }
       return null;
     },
@@ -1681,7 +1681,7 @@ export function useMirrorSession(
         if (focus === undefined || (macWindow && (typeof focus !== "string" || !focus.trim()))) {
           return finish({
             ok: false,
-            message: "Could not confirm the connection. Nothing was sent.",
+            message: m(msg("Could not confirm the connection. Nothing was sent.")),
           });
         }
         routeFocusRef.current = focus;
@@ -1954,13 +1954,13 @@ export function useMirrorSession(
 
   const stopAndDisconnect = useCallback(
     async (token = captureToken()): Promise<string | null> => {
-      if (token.macId !== macId) return "The connection changed. Nothing was sent.";
+      if (token.macId !== macId) return m(msg("The connection changed. Nothing was sent."));
       const blocked = await checkOwnership(token);
       if (blocked !== null) return blocked;
       const { owner } = token;
-      if (owner === undefined) return "This Mac is no longer connected. Nothing was sent.";
+      if (owner === undefined) return m(msg("This Mac is no longer connected. Nothing was sent."));
       if (!isActionCurrent(token) || teardownRef.current) {
-        return "The connection changed. Nothing was sent.";
+        return m(msg("The connection changed. Nothing was sent."));
       }
       teardownRef.current = true;
       retireDirect();
