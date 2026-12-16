@@ -101,7 +101,6 @@ const foreignB: ConnectionState = {
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },
   window: { offered: false },
-  siblings: [],
 };
 
 function makeApi() {
@@ -788,7 +787,6 @@ function screenSources(input: {
       ...input,
     },
     window: { offered: false },
-    siblings: [],
   };
 }
 
@@ -1773,7 +1771,6 @@ it("retires control when an equal-sized display switch carries a distinct displa
 const windowPickerSources: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
   window: { offered: false, devicePicker: true },
-  siblings: [],
 };
 
 async function openWindowChooser(harness: ReturnType<typeof setup>) {
@@ -1889,7 +1886,6 @@ it("says the Mac's refusal once instead of looping the window request", async ()
     api.emit("onSourcesChanged", {
       screen: { offered: true, canControl: false, displays: [] },
       window: { offered: false },
-      siblings: [],
       unavailable: "macLocked",
     } as Sources),
   );

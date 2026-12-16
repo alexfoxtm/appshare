@@ -96,7 +96,6 @@ const connectedA: ConnectionState = {
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },
   window: { offered: false },
-  siblings: [],
 };
 
 function makeApi() {
@@ -310,7 +309,6 @@ function screenSources(input: {
       ...input,
     },
     window: { offered: false },
-    siblings: [],
   };
 }
 
@@ -339,7 +337,6 @@ it("a no-grant session sends no key or pointer and asks for no control", async (
     harness.api.emit("onSourcesChanged", {
       screen: { offered: true, canControl: false, displays: controlDisplays },
       window: { offered: false },
-      siblings: [],
     }),
   );
   const control = harness.latest().control;
