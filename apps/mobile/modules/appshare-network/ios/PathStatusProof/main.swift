@@ -230,6 +230,37 @@ HomePathStatus.begin(HomePathObservation(
 check("lan-record-has-no-engine-owner", HomePathStatus.enginePeer() == nil)
 HomePathStatus.resetForProof()
 
+// The address and endpoint grammar is the Settings parser's, not inet_pton's:
+// a spelling it would drop never projects. Leading-zero IPv4 and an embedded
+// IPv4 tail are valid to inet_pton but refused by the JS bound, so emitting
+// them would silently lose the fact on the way to the UI.
+HomePathStatus.begin(HomePathObservation(
+    kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil,
+    generation: 35, peer: peerA))
+if let parityOwner = HomePathStatus.enginePeer() {
+    let laxReply: [String: Any] = [
+        "ok": true,
+        "interface": ["tailscaleIPs": ["::ffff:100.64.0.9"]],
+        "peerStatus": ["id": peerA, "path": "direct", "endpoint": "010.0.0.1:41641"],
+    ]
+    let lax = HomePathStatus.payload(
+        currentGeneration: 35, engine: EnginePathReport(status: laxReply, owner: parityOwner))
+    check("address-grammar-matches-settings",
+          lax?["tailnetAddress"] == nil && lax?["peerEndpoint"] == nil)
+
+    let strictReply: [String: Any] = [
+        "ok": true,
+        "interface": ["tailscaleIPs": ["100.64.0.2"]],
+        "peerStatus": ["id": peerA, "path": "direct", "endpoint": "[fd00::20]:41641"],
+    ]
+    let strict = HomePathStatus.payload(
+        currentGeneration: 35, engine: EnginePathReport(status: strictReply, owner: parityOwner))
+    check("address-grammar-keeps-strict",
+          strict?["tailnetAddress"] as? String == "100.64.0.2"
+            && strict?["peerEndpoint"] as? String == "[fd00::20]:41641")
+}
+HomePathStatus.resetForProof()
+
 if failures > 0 {
     print("\(failures) FAILED")
     exit(1)

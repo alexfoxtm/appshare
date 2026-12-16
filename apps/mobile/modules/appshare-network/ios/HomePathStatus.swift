@@ -68,14 +68,37 @@ struct EnginePathFacts: Equatable, CustomStringConvertible {
     }
 
     /// Strict numeric IPv4/IPv6 literal: no host name, zone, port or token.
+    /// Exactly the grammar the Settings parser accepts: dotted IPv4 without a
+    /// leading zero, and hex IPv6 groups with at most one `::` and no embedded
+    /// IPv4 shorthand. `inet_pton` is laxer than both (it takes `010.0.0.1`
+    /// and `::ffff:1.2.3.4`), so a value projected here would be dropped there.
     static func numericAddress(_ value: String?) -> String? {
-        guard let value, !value.isEmpty, value.utf8.count <= 45,
-              !value.contains("%") else { return nil }
-        var v4 = in_addr()
-        var v6 = in6_addr()
-        let is4 = value.withCString { inet_pton(AF_INET, $0, &v4) } == 1
-        let is6 = value.withCString { inet_pton(AF_INET6, $0, &v6) } == 1
-        return is4 || is6 ? value : nil
+        guard let value, !value.isEmpty, value.utf8.count <= 45 else { return nil }
+        func isDigit(_ byte: UInt8) -> Bool { (48...57).contains(byte) }
+        func isHex(_ byte: UInt8) -> Bool {
+            isDigit(byte) || (65...70).contains(byte) || (97...102).contains(byte)
+        }
+        if value.contains(".") {
+            let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 4 else { return nil }
+            for part in parts {
+                let digits = Array(part.utf8)
+                guard (1...3).contains(digits.count), digits.allSatisfy(isDigit),
+                      let octet = Int(part), octet <= 255,
+                      part == "0" || digits.first != 48 else { return nil }
+            }
+            return value
+        }
+        guard value.contains(":"), value.utf8.allSatisfy({ isHex($0) || $0 == 58 }) else { return nil }
+        let halves = value.components(separatedBy: "::")
+        guard halves.count <= 2 else { return nil }
+        let groups = halves.flatMap { $0.isEmpty ? [] : $0.components(separatedBy: ":") }
+        guard groups.allSatisfy({ group in
+            let hex = Array(group.utf8)
+            return (1...4).contains(hex.count) && hex.allSatisfy(isHex)
+        }) else { return nil }
+        let validGroups = halves.count == 1 ? groups.count == 8 : groups.count <= 7
+        return validGroups ? value : nil
     }
 
     /// A numeric peer endpoint with an optional port, mirroring the JS bound:
