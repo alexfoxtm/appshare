@@ -47,41 +47,6 @@ sealed class MirrorTrackpadEvent {
   data class Scroll(val x: Double, val y: Double, val dx: Double, val dy: Double) : MirrorTrackpadEvent()
 }
 
-/** Only hover crosses a frame boundary. A click or wheel sample supersedes it. */
-internal class MirrorHardwarePointer<L : Any> {
-  private var pending: Pair<L, MirrorGeometry.Point>? = null
-
-  fun cancel() { pending = null }
-
-  fun sample(
-    lease: L?, direct: Boolean, raw: MirrorGeometry.Point?,
-    picture: MirrorGeometry.Size, secondary: Boolean = false, wheelEnd: MirrorGeometry.Point? = null,
-  ): List<MirrorTrackpadEvent> {
-    cancel()
-    if (lease == null || raw == null || !MirrorGeometry.isInsideFrame(raw)) return emptyList()
-    val at = MirrorGeometry.clampToFrame(raw, picture)
-    if (secondary) return listOf(
-      MirrorTrackpadEvent.Pointer("rightDown", at), MirrorTrackpadEvent.Pointer("rightUp", at),
-    )
-    if (wheelEnd != null) {
-      val dx = wheelEnd.x - raw.x
-      val dy = wheelEnd.y - raw.y
-      if (!dx.isFinite() || !dy.isFinite() || (dx == 0.0 && dy == 0.0)) return emptyList()
-      return listOf(MirrorTrackpadEvent.Scroll(at.x, at.y, dx, dy))
-    }
-    if (direct) pending = lease to at
-    return emptyList()
-  }
-
-  val hasHover get() = pending != null
-
-  fun take(lease: L?): MirrorGeometry.Point? {
-    val sample = pending
-    cancel()
-    return sample?.second?.takeIf { sample.first === lease }
-  }
-}
-
 /**
  * The relative cursor over one mirror picture, in frame fractions.
  *
@@ -115,10 +80,6 @@ class MirrorTrackpadInterpreter {
 
   var cursor: MirrorGeometry.Point? = null
     private set
-
-  fun mouseReleased(at: MirrorGeometry.Point) {
-    cursor = at
-  }
 
   private var lastPoint: MirrorGeometry.Point? = null
   /** Where this stroke first touched: slop is measured from here, never per sample. */

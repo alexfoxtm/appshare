@@ -41,8 +41,6 @@ describe("describeCloseGuidance", () => {
       expect(describeCloseReason(reason)).not.toBeNull();
     }
     expect(describeCloseGuidance(null)).toBeNull();
-    expect(describeCloseReason("windowClosed")).toBe("The shared window closed.");
-    expect(describeCloseReason("futureReason")).toBe("The connection closed.");
   });
 
   test("splits the foreign route into a title and one action", () => {

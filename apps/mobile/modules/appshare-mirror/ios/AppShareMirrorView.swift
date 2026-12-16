@@ -30,33 +30,10 @@ final class AppShareMirrorView: ExpoView {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
   }
   var pinchEnabled = true
-  // Only a new prop batch may publish choices. Layout and rehosting can
-  // reuse the pane across a reconnect, but never the previous epoch's caps.
-  private var rateOwner: Int?
-  private var edgeOwner: Int?
-  private var preferencesChanged = false
-  var maxFrameRate: Int? {
-    didSet {
-      rateOwner = session.ownerEpoch
-      preferencesChanged = true
-    }
-  }
-  var maxStreamLongEdge: Int? {
-    didSet {
-      edgeOwner = session.ownerEpoch
-      preferencesChanged = true
-    }
-  }
-  private var matchSizeOwner: Int?
-  private var matchSizeChanged = false
-  /// The resting picture slot from JS. It sizes a fresh Match display only;
-  /// the live pane still sizes input.
-  var matchRequestSize: MirrorGeometry.Size? {
-    didSet {
-      matchSizeOwner = session.ownerEpoch
-      matchSizeChanged = true
-    }
-  }
+  /// The wanted frame-rate cap; zero follows the display.
+  var maxFrameRate = 0
+  /// Encoded pixels on the longer side. Zero leaves the stream size to the host.
+  var maxStreamLongEdge = 0
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
@@ -122,15 +99,6 @@ final class AppShareMirrorView: ExpoView {
     return mark
   }()
   private var aimVisible = false
-
-  // Touch feedback over the picture: the marks Android draws, on a canvas
-  // that never takes a touch. Its frame is the drawn picture rectangle.
-  private lazy var touchFeedback: MirrorTouchFeedbackLayer = {
-    let feedback = MirrorTouchFeedbackLayer()
-    layer.addSublayer(feedback)
-    return feedback
-  }()
-  private var touchFeedbackFrame = CGRect.zero
 
   private func showAim(_ fraction: MirrorGeometry.Point) {
     guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
@@ -198,8 +166,6 @@ final class AppShareMirrorView: ExpoView {
     // A host call is a fresh presentation of this surface: another view may
     // have placed the picture since this one last did, so start the gate over.
     placement = MirrorGeometry.PicturePlacement()
-    // Marks belong to the picture that was on screen, not a reused pane.
-    touchFeedback.clear()
     liveSurface = surface
     liveSession = session
     attach()
@@ -238,7 +204,6 @@ final class AppShareMirrorView: ExpoView {
       // Two contacts must both reach this view so a second finger can
       // cancel a pending tap instead of being swallowed by UIKit.
       isMultipleTouchEnabled = true
-      installHardwareInput()
       // A presentation is the mounted view lifetime, not one props update:
       // keep the registration while this view still owns it.
       let registration: UUID
@@ -487,27 +452,6 @@ final class AppShareMirrorView: ExpoView {
   /// The native matrix alone: the picture follows the fingers with no JS roundtrip.
   private func applyTransform() {
     syncLivePictureGeometry()
-    syncTouchFeedbackGeometry()
-  }
-
-  /// The feedback layer is exactly the drawn picture rectangle, and marks are
-  /// stored by picture fraction, so zoom, pan, letterboxing and rotation place
-  /// them right by construction. A rectangle that moved drops the marks that
-  /// belonged to the picture as it was; a zero one has nothing to draw on.
-  private func syncTouchFeedbackGeometry() {
-    let rect = picture.flatMap {
-      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
-    } ?? .zero
-    let frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
-    if frame != touchFeedbackFrame {
-      touchFeedbackFrame = frame
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      touchFeedback.frame = frame
-      CATransaction.commit()
-      touchFeedback.clear()
-    }
-    if frame.width <= 0 || frame.height <= 0 { touchFeedback.clear() }
   }
 
   private func emitViewportChange() {
@@ -650,7 +594,6 @@ final class AppShareMirrorView: ExpoView {
       // cached fractions belong to the old drawing.
       if pane != previous, !activeTouches.isEmpty { cancelLiveStroke() }
       liveSurface?.reevaluateReady()
-      syncTouchFeedbackGeometry()
     }
   }
 
@@ -667,25 +610,7 @@ final class AppShareMirrorView: ExpoView {
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
       session.paneDidChange(
-        next, displayFPS: window?.screen.maximumFramesPerSecond ?? 60, localCursor: true)
-    }
-    if publishForHost, preferencesChanged {
-      preferencesChanged = false
-      let owner = session.ownerEpoch
-      guard rateOwner == owner || edgeOwner == owner else { return }
-      // React may send just one changed prop after retry. Its sibling comes
-      // from this connection's selection, never from an older view update.
-      let current = session.streamPreferences
-      let rate = rateOwner == nil || rateOwner == owner ? maxFrameRate : current?.maxFrameRate
-      let edge = edgeOwner == nil || edgeOwner == owner ? maxStreamLongEdge : current?.maxStreamLongEdge
-      session.streamPreferencesDidChange(
-        MirrorStreamPreferences(maxFrameRate: rate, maxStreamLongEdge: edge), owner: owner)
-    }
-    if publishForHost, matchSizeChanged {
-      matchSizeChanged = false
-      let owner = session.ownerEpoch
-      guard matchSizeOwner == nil || matchSizeOwner == owner else { return }
-      session.matchRequestSizeDidChange(matchRequestSize, owner: owner)
+        next, fps: preferredFPS, localCursor: true, maxStreamLongEdge: maxStreamLongEdge)
     }
   }
 
@@ -798,101 +723,15 @@ final class AppShareMirrorView: ExpoView {
     return raw
   }
 
-  // MARK: - Mouse and trackpad
-
-  private var hardware = MirrorHardwarePointer<MirrorControlLease>()
-  private var hoverLink: CADisplayLink?
-  private var wheelLease: MirrorControlLease?
-  private weak var secondaryTouch: UITouch?
-  private var mousePrimary = false
-  private var mouseDragged = false
-  private lazy var wheel = UIPanGestureRecognizer(target: self, action: #selector(wheelChanged))
-
-  private func installHardwareInput() {
-    guard wheel.view == nil else { return }
-    wheel.allowedScrollTypesMask = .all
-    wheel.allowedTouchTypes = []
-    wheel.cancelsTouchesInView = false
-    addGestureRecognizer(wheel)
-    let hover = UIHoverGestureRecognizer(target: self, action: #selector(hoverChanged))
-    hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-    hover.cancelsTouchesInView = false
-    addGestureRecognizer(hover)
-  }
-
-  private func cancelHardwareInput() {
-    wheelLease = nil
-    hardware.cancel()
-    hoverLink?.invalidate()
-    hoverLink = nil
-  }
-
-  private var pointerLease: MirrorControlLease? {
-    session.currentPointerLease(from: self, registration: callbackRegistration)
-  }
-
-  @objc private func wheelChanged(_ recognizer: UIPanGestureRecognizer) {
-    hardware.cancel()
-    let delta = recognizer.translation(in: self)
-    recognizer.setTranslation(.zero, in: self)
-    if recognizer.state == .began { wheelLease = pointerLease }
-    defer {
-      if recognizer.state != .began && recognizer.state != .changed { wheelLease = nil }
+  /// The display's own maximum, capped by the person's choice when they set one.
+  private var preferredFPS: Int {
+    let displayMaximum: Int
+    if #available(iOS 15.0, *) {
+      displayMaximum = window?.screen.maximumFramesPerSecond ?? 60
+    } else {
+      displayMaximum = 60
     }
-    guard recognizer.state == .began || recognizer.state == .changed || recognizer.state == .ended,
-          let wheelLease, wheelLease == pointerLease else { return }
-    hardwareSample(recognizer.location(in: self), delta: delta)
-  }
-
-  @objc private func hoverChanged(_ recognizer: UIHoverGestureRecognizer) {
-    hardware.cancel()
-    guard recognizer.state == .began || recognizer.state == .changed,
-          wheelLease == nil, secondaryTouch == nil else { return }
-    hardwareSample(recognizer.location(in: self))
-    if hardware.hasHover && hoverLink == nil {
-      let link = CADisplayLink(target: self, selector: #selector(flushHover))
-      hoverLink = link
-      link.add(to: .main, forMode: .common)
-    }
-  }
-
-  @objc private func flushHover() {
-    hoverLink?.invalidate()
-    hoverLink = nil
-    guard let at = hardware.take(lease: pointerLease),
-          let stroke = session.beginControlStroke(from: self, registration: callbackRegistration, hover: true)
-    else { return }
-    stroke.send(.pointer(action: "move", x: at.x, y: at.y))
-    stroke.end()
-  }
-
-  private func hardwareSample(_ at: CGPoint, secondary: Bool = false, delta: CGPoint? = nil) {
-    guard activeTouches.isEmpty, let picture, let lease = pointerLease else { return }
-    let point = MirrorGeometry.Point(x: at.x, y: at.y)
-    var end: MirrorGeometry.Point?
-    if let delta {
-      end = frameFraction(at: .init(x: at.x + delta.x, y: at.y + delta.y), picture: picture)
-      guard end != nil else { return }
-    }
-    let events = hardware.sample(
-      lease: lease,
-      direct: session.inputMode == .directTouch && !lease.singleWindow,
-      raw: frameFraction(at: point, picture: picture), picture: picture, secondary: secondary, wheelEnd: end)
-    guard !events.isEmpty,
-          let stroke = session.beginControlStroke(from: self, registration: callbackRegistration) else { return }
-    for event in events {
-      switch event {
-      case let .pointer(action, fraction):
-        stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
-        if action == "rightUp" {
-          if session.inputMode == .touchpad { trackpad.mouseReleased(at: fraction) }
-          touchFeedback.secondaryTap(at: fraction)
-        }
-      case let .scroll(x, y, dx, dy):
-        stroke.send(.scroll(x: x, y: y, dx: dx, dy: dy))
-      }
-    }
-    stroke.end()
+    return maxFrameRate > 0 ? min(displayMaximum, maxFrameRate) : displayMaximum
   }
 
   // MARK: - Touches
@@ -938,19 +777,6 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    hardware.cancel()
-    var touches = touches
-    if event?.buttonMask.contains(.secondary) == true,
-       let mouse = touches.first(where: { $0.type == .indirectPointer }) {
-      secondaryTouch = mouse
-      hardwareSample(mouse.location(in: self), secondary: true)
-      touches.remove(mouse)
-      if touches.isEmpty { return }
-    }
-    // Never interpret a mouse button as a second finger (or vice versa).
-    let mouse = (activeTouches.keys.first ?? touches.first)?.type == .indirectPointer
-    touches = touches.filter { ($0.type == .indirectPointer) == mouse }
-    guard !touches.isEmpty else { return }
     // The first contact owns the gesture. A later grant or a replacement
     // finger cannot convert an ongoing local stroke into remote input.
     if activeTouches.isEmpty {
@@ -965,7 +791,7 @@ final class AppShareMirrorView: ExpoView {
       return
     }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
-    if !mouse && (trackpadActive || canStartTrackpad) {
+    if trackpadActive || canStartTrackpad {
       if trackpadBegan(time: touches.first?.timestamp ?? 0) { return }
     }
     switch activeTouches.count {
@@ -975,7 +801,7 @@ final class AppShareMirrorView: ExpoView {
       twoFinger = nil
       strokeStart = Stroke(zoom: zoom, pan: pan)
       if let touch = touches.first {
-        beginPointer(at: point(touch), mouse: mouse)
+        beginPointer(at: point(touch))
       }
     case 2 where strokeMode == .pinch || strokeMode == .scroll:
       // A finger came back down mid-stroke: re-baseline the spacing and
@@ -1008,8 +834,6 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    let touches = touches.filter { activeTouches[$0] != nil }
-    guard !touches.isEmpty else { return }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
     if trackpadActive {
       trackpadMoved(touches)
@@ -1065,10 +889,6 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    var touches = touches
-    if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
-    touches = touches.filter { activeTouches[$0] != nil }
-    guard !touches.isEmpty else { return }
     let lifted = touches.first.map { point($0) }
     for touch in touches { activeTouches.removeValue(forKey: touch) }
     if trackpadActive {
@@ -1079,10 +899,6 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-    var touches = touches
-    if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
-    touches = touches.filter { activeTouches[$0] != nil }
-    guard !touches.isEmpty else { return }
     if trackpadActive {
       for touch in touches { activeTouches.removeValue(forKey: touch) }
       discardTrackpad()
@@ -1100,7 +916,6 @@ final class AppShareMirrorView: ExpoView {
     twoFingerLease = nil
     scrollRemote = false
     releasePointer(at: nil)
-    touchFeedback.clear()
     for touch in touches { activeTouches.removeValue(forKey: touch) }
     if activeTouches.isEmpty {
       endStroke()
@@ -1247,7 +1062,6 @@ final class AppShareMirrorView: ExpoView {
     scrollInFrame = false
     cancelHoldTimer()
     cancelTrailingDelivery()
-    touchFeedback.clear()
     sendViewportChange()
   }
 
@@ -1255,7 +1069,6 @@ final class AppShareMirrorView: ExpoView {
   /// sends a click: a committed press is balanced once, and fingers still
   /// down stay latched out until they lift.
   private func discardGesture(balancePress: Bool) {
-    cancelHardwareInput()
     cancelHoldTimer()
     cancelTrailingDelivery()
     pinch = nil
@@ -1276,7 +1089,6 @@ final class AppShareMirrorView: ExpoView {
       strokeLease = nil
     }
     panAnchor = nil
-    touchFeedback.clear()
     if !activeTouches.isEmpty { strokeMode = .cancelled }
   }
 
@@ -1342,10 +1154,8 @@ final class AppShareMirrorView: ExpoView {
   // MARK: - Input (mapped back through zoom and pan, then normalized to
   // frame fractions; the caller converts nothing)
 
-  private func beginPointer(at point: MirrorGeometry.Point, mouse: Bool) {
+  private func beginPointer(at point: MirrorGeometry.Point) {
     releasePointer(at: nil)
-    mousePrimary = mouse
-    mouseDragged = false
     pendingStroke?.end()
     pendingStroke = nil
     downPoint = point
@@ -1366,13 +1176,10 @@ final class AppShareMirrorView: ExpoView {
       panAnchor = point
       return
     }
-    // Capture the lease now. Only fingers wait for gesture classification.
+    // Buffer the press: nothing travels until lift (tap), slop or hold. The
+    // lease is captured now, so a later grant can never adopt this touch.
     pendingStroke = stroke
     pendingFraction = MirrorGeometry.clampToFrame(frac, picture: picture)
-    if mouse {
-      commitPointer()
-      return
-    }
     holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
       guard let self, self.strokeMode == .pointer, !self.press.isDown else { return }
       self.holdFired = true
@@ -1396,7 +1203,6 @@ final class AppShareMirrorView: ExpoView {
     pendingStroke = nil
     strokeLease = stroke
     stroke.send(MirrorInput.pointer(action: "leftDown", x: started.x, y: started.y))
-    touchFeedback.beginHold(at: started)
   }
 
   private func movePointer(at point: MirrorGeometry.Point) {
@@ -1406,14 +1212,9 @@ final class AppShareMirrorView: ExpoView {
       // Every move updates the cache, before the slop test: a nil conversion
       // sends nothing and keeps the cache.
       guard let frac = press.move(raw, picture: picture) else { return }
-      if mousePrimary && hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop {
-        mouseDragged = true
-      }
       showAim(frac)
       cancelHoldTimer()
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
-      touchFeedback.beginDrag()
-      touchFeedback.moveHold(at: frac)
       return
     }
     guard pendingFraction != nil else { return }
@@ -1446,15 +1247,9 @@ final class AppShareMirrorView: ExpoView {
       raw = nil
     }
     guard let frac = press.release(raw, picture: picture) else { return }
-    let mouseUp = mousePrimary && raw != nil
-    if mouseUp, session.inputMode == .touchpad, let strokeLease, strokeLease.lease == pointerLease {
-      trackpad.mouseReleased(at: frac)
-    }
-    strokeLease?.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y),
-      tapRelease: mouseUp && !mouseDragged)
+    strokeLease?.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y))
     strokeLease?.end()
     strokeLease = nil
-    touchFeedback.endHold()
   }
 
   private func cancelPendingTap() {
@@ -1478,7 +1273,6 @@ final class AppShareMirrorView: ExpoView {
     hideAim()
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y), tapRelease: true)
-    touchFeedback.tap(at: frac)
     stroke.end()
   }
 
@@ -1493,7 +1287,6 @@ final class AppShareMirrorView: ExpoView {
     let frac = MirrorGeometry.clampToFrame(raw, picture: picture)
     stroke.send(MirrorInput.pointer(action: "rightDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "rightUp", x: frac.x, y: frac.y))
-    touchFeedback.secondaryTap(at: frac)
     stroke.end()
     twoFingerLease = nil
   }
@@ -1505,10 +1298,8 @@ final class AppShareMirrorView: ExpoView {
   /// later Touchpad seeds from its first valid point.
   func inputModeChanged() {
     MainActor.assumeIsolated {
-      cancelHardwareInput()
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
-      touchFeedback.clear()
       if session.inputMode == .directTouch { trackpad = MirrorTrackpadInterpreter() }
     }
   }
@@ -1659,7 +1450,6 @@ final class AppShareMirrorView: ExpoView {
   /// clears here; the matching release moment is the only other place.
   func capturePointerRelease() -> Data? {
     cancelHoldTimer()
-    touchFeedback.clear()
     pendingFraction = nil
     pendingStroke?.end()
     pendingStroke = nil
@@ -1676,7 +1466,6 @@ final class AppShareMirrorView: ExpoView {
   /// releases on revocation).
   private func controlChanged() {
     guard !session.controlInputArmed else { return }
-    cancelHardwareInput()
     mayControlStroke = false
     discardTrackpad()
     pendingFraction = nil
@@ -1690,13 +1479,11 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
-    touchFeedback.clear()
     hideKeyboard()
   }
 
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
-    cancelHardwareInput()
     hideAim(immediate: true)
     mayControlStroke = false
     discardTrackpad()
@@ -1711,7 +1498,6 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
-    touchFeedback.clear()
     hideKeyboard()
   }
 

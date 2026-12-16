@@ -1,7 +1,6 @@
 /**
- * The inactive panel's recovery actions: this phone's permission offers Open
- * Settings (which opens the system Settings), a Mac permission names the Mac
- * place without a phone button that cannot fix it, and retry and display
+ * The inactive panel's recovery actions: a permission diagnosis offers Open
+ * Settings (which opens the system Settings), while retry and display
  * diagnoses keep exactly their old buttons.
  */
 
@@ -133,18 +132,6 @@ const permissionProblem: MirrorProblem = {
   action: "openPermissions",
 };
 
-const macPermissionProblem: MirrorProblem = {
-  kind: "permissionDenied",
-  title: "Allow access to continue",
-  detail: "Turn on the missing permission for AppShare, then try again.",
-  steps: [
-    {
-      label: "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
-      state: "blocked",
-    },
-  ],
-};
-
 const retryProblem: MirrorProblem = {
   kind: "macUnreachable",
   title: "Can’t reach this Mac",
@@ -168,10 +155,6 @@ async function renderPanel(
     onOpenDisplay?: () => void;
     guidance?: string | null;
     padding?: { top: number; right: number; bottom: number; left: number };
-    opening?: string | null;
-    recovery?: "macLocked" | "macSessionUnavailable" | null;
-    retrying?: boolean;
-    title?: string;
   } = {},
 ) {
   const container = document.createElement("div");
@@ -180,18 +163,17 @@ async function renderPanel(
   await act(async () =>
     root.render(
       <InactiveMirrorPanel
-        title={options.title ?? "Mirror"}
+        title="Mirror"
         guidance={options.guidance ?? null}
         loading={false}
         error={null}
         foreignMac={false}
         closedReason={null}
-        recovery={options.recovery ?? null}
+        recovery={null}
         padding={options.padding ?? { top: 0, right: 0, bottom: 0, left: 0 }}
         problem={problem}
-        retrying={options.retrying ?? false}
+        retrying={false}
         canRetry={options.canRetry ?? true}
-        opening={options.opening ?? null}
         onOpenDisplay={options.onOpenDisplay}
         onRetry={() => {}}
         onExit={() => {}}
@@ -235,16 +217,6 @@ it("a permission diagnosis offers neither Retry nor Display", async () => {
   const panel = await renderPanel(permissionProblem, { onOpenDisplay: () => {} });
   expect(panel.button("Retry")).toBeNull();
   expect(panel.button("Display")).toBeNull();
-  panel.unmount();
-});
-
-it("a Mac permission names the Mac place and draws no phone Settings button", async () => {
-  const panel = await renderPanel(macPermissionProblem);
-  expect(panel.button("Open Settings")).toBeNull();
-  expect(panel.button("Back")).not.toBeNull();
-  expect(panel.container.textContent).toContain(
-    "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
-  );
   panel.unmount();
 });
 
@@ -295,41 +267,5 @@ it("centres inside the slot and keeps the padding of every edge", async () => {
   expect(style.paddingBottom).toBe(60);
   expect(style.paddingLeft).toBe(12 + 32);
   expect(style.paddingRight).toBe(10 + 32);
-  panel.unmount();
-});
-
-it("names the display being opened in place of the generic start line", async () => {
-  const panel = await renderPanel(null, { title: "Starting the share…", opening: "Desk" });
-  expect(panel.container.textContent).toContain("Opening Desk");
-  expect(panel.container.textContent).not.toContain("Starting the share…");
-  // The opening is a wait: it keeps its exit while it runs.
-  expect(panel.button("Back")).not.toBeNull();
-  panel.unmount();
-});
-
-it("lets a diagnosis outrank an opening name", async () => {
-  const panel = await renderPanel(permissionProblem, { opening: "Desk" });
-  expect(panel.container.textContent).toContain("Allow access to continue");
-  expect(panel.container.textContent).not.toContain("Opening Desk");
-  panel.unmount();
-});
-
-it("keeps the Mac-side instruction under a native retry, with an exit and no Retry", async () => {
-  const panel = await renderPanel(null, {
-    title: "Reconnecting…",
-    retrying: true,
-    recovery: "macLocked",
-  });
-  expect(panel.container.textContent).toContain(
-    "After unlocking on the Mac, try connecting again.",
-  );
-  expect(panel.button("Retry")).toBeNull();
-  expect(panel.button("Cancel")).not.toBeNull();
-  panel.unmount();
-});
-
-it("offers a way out of a native retry that has no diagnosis", async () => {
-  const panel = await renderPanel(null, { title: "Reconnecting…", retrying: true });
-  expect(panel.button("Back")).not.toBeNull();
   panel.unmount();
 });

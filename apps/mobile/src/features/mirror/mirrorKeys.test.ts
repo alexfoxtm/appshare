@@ -4,8 +4,7 @@ import { isMirrorKeyUsage, MIRROR_KEY_ROW, mirrorKeyRowState } from "./mirrorKey
 
 test("the row carries the exact HID usages the native key path sends", () => {
   // MirrorHID (iOS) and MirrorHid (Android): Esc 41, Tab 43, ← 80, ↓ 81,
-  // ↑ 82, → 79, Return 40, forward Delete 76, Home 74, End 77, Page Up 75,
-  // Page Down 78. The Mac translates the usage; order is reading order.
+  // ↑ 82, → 79, Return 40. The Mac translates the usage; order is reading order.
   expect(MIRROR_KEY_ROW.map((entry) => [entry.name, entry.usage])).toEqual([
     ["escape", 41],
     ["tab", 43],
@@ -14,16 +13,11 @@ test("the row carries the exact HID usages the native key path sends", () => {
     ["up", 82],
     ["right", 79],
     ["return", 40],
-    ["forwardDelete", 76],
-    ["home", 74],
-    ["end", 77],
-    ["pageUp", 75],
-    ["pageDown", 78],
   ]);
   expect(new Set(MIRROR_KEY_ROW.map((entry) => entry.usage)).size).toBe(MIRROR_KEY_ROW.length);
   for (const entry of MIRROR_KEY_ROW) expect(isMirrorKeyUsage(entry.usage)).toBe(true);
   // Outside the fixed set: no arbitrary HID usage can ride the row.
-  for (const usage of [0, 4, 42, 44, 45, 73, 83, 255, 1.5, Number.NaN]) {
+  for (const usage of [0, 4, 42, 44, 76, 78, 83, 255, 1.5, Number.NaN]) {
     expect(isMirrorKeyUsage(usage)).toBe(false);
   }
 });

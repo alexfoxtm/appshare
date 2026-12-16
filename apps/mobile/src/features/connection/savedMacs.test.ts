@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { beginView, consumeView, deviceFavoriteKey, filterSavedMacRows, isOnlineNow } from "./savedMacs";
+import { beginView, consumeView, deviceFavoriteKey, filterSavedMacRows } from "./savedMacs";
 
 const row = {
   macId: "0123456789ABCDEF",
@@ -101,20 +101,4 @@ it("hides a saved nonfavorite from a favorites search miss", () => {
       favorites: new Set([deviceFavoriteKey(studio)]),
     }),
   ).toEqual([studio]);
-});
-
-it("shows Online now only for the row's own peer, never a name", () => {
-  const network = { ...studio, source: "network", peer: "peer-one" } as const;
-  expect(isOnlineNow(network, new Set(["peer-one"]))).toBe(true);
-  // A different peer online does not light this row.
-  expect(isOnlineNow(network, new Set(["peer-two"]))).toBe(false);
-  // The matching is by ID: a set built from the row's name is not presence.
-  expect(isOnlineNow(network, new Set([network.name]))).toBe(false);
-  // A row with no peer exposes none, even when a peer is online.
-  expect(isOnlineNow(studio, new Set(["peer-one"]))).toBe(false);
-  // A cleared set (blur, a failed read or a stopped engine) shows nothing.
-  expect(isOnlineNow(network, null)).toBe(false);
-  expect(isOnlineNow(network, new Set())).toBe(false);
-  // Only a saved row may claim it.
-  expect(isOnlineNow({ ...network, state: "re-pair-required" }, new Set(["peer-one"]))).toBe(false);
 });

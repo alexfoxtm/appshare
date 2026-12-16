@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "Zezwól AppShare na znajdowanie sparowanego Maca i łączenie się z nim w sieci lokalnej.",
-    "NSPhotoLibraryAddUsageDescription": "Zezwól AppShare na zapisywanie obrazów i filmów w bibliotece zdjęć.",
-    "NSCameraUsageDescription": "Zezwól AppShare na używanie aparatu do skanowania kodów QR parowania i robienia zdjęć do załączenia.",
-    "NSMicrophoneUsageDescription": "Zezwól AppShare na używanie mikrofonu do dyktowania."
-  }
-}

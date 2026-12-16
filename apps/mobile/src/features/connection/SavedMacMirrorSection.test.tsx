@@ -28,15 +28,9 @@ const harness = vi.hoisted(() => ({
     source: "wifi" | "network" | "legacy";
     state: "saved" | "re-pair-required";
     revision: string;
-    peer?: string;
   }>,
   snapshot: null as null | { status: "locked" | "unreadable" | "unavailable" },
   reads: 0,
-  /** Status reads and what each one answers; a held read resolves later. */
-  peerReads: 0,
-  peerOnline: null as ReadonlySet<string> | null,
-  holdPeerRead: false,
-  peerResolvers: [] as Array<(online: ReadonlySet<string> | null) => void>,
   access: "unknown" as "granted" | "denied" | "unknown",
   pairing: true,
   scan: false,
@@ -47,21 +41,12 @@ const harness = vi.hoisted(() => ({
   rtl: false,
   translations: [] as number[],
   focused: true,
-  navigation: {
-    isFocused: () => harness.focused,
-    addListener: (event: string, callback: () => void) => {
-      (harness.navigationListeners[event] ??= []).push(callback);
-      return () => {};
-    },
-    navigate: vi.fn(),
-  },
-  navigationListeners: {} as Record<string, Array<() => void>>,
+  navigation: { isFocused: () => harness.focused, addListener: () => () => {}, navigate: vi.fn() },
   launchTerminal: vi.fn(),
   mirrorAvailable: true,
   savePreferences: vi.fn(),
   toggleFavorite: vi.fn(),
   focus: vi.fn(),
-  announce: vi.fn(),
   symbols: [] as Array<unknown>,
   onLayout: null as
     | null
@@ -105,7 +90,6 @@ vi.mock("react-native", async () => {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
       setAccessibilityFocus: harness.focus,
-      announceForAccessibility: harness.announce,
     },
     // A row's root View is a distinct native node, so a focus handoff can be
     // traced to the row it lands on.
@@ -288,12 +272,6 @@ vi.mock("./savedMacsNative", () => ({
       ? { status: "ready", rows: [] }
       : { status: "ready", rows: harness.rows };
   },
-  readSavedMacPeers: () => {
-    harness.peerReads += 1;
-    if (harness.holdPeerRead)
-      return new Promise((resolve) => harness.peerResolvers.push(resolve));
-    return Promise.resolve(harness.peerOnline);
-  },
 }));
 vi.mock("./terminalSelection", () => ({ launchTerminal: harness.launchTerminal }));
 vi.mock("./DeviceArtwork", async () => {
@@ -398,10 +376,6 @@ afterEach(() => {
   harness.rows = [];
   harness.snapshot = null;
   harness.reads = 0;
-  harness.peerReads = 0;
-  harness.peerOnline = null;
-  harness.holdPeerRead = false;
-  harness.peerResolvers = [];
   harness.access = "unknown";
   harness.pairing = true;
   harness.scan = false;
@@ -414,7 +388,6 @@ afterEach(() => {
   harness.rtl = false;
   harness.translations = [];
   harness.focused = true;
-  harness.navigationListeners = {};
   harness.navigation.navigate.mockClear();
   harness.launchTerminal.mockClear();
   harness.mirrorAvailable = true;
@@ -745,107 +718,6 @@ it("draws nothing before the first read answers, and explains an unavailable rea
   expect(unavailable.button("Add Mac")).toBeNull();
 });
 
-it("shows Online now only for the row's own peer and clears when the read says otherwise", async () => {
-  vi.useFakeTimers();
-  try {
-    harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-    harness.peerOnline = new Set(["peer-one"]);
-    using section = await setup();
-    // The first read runs as soon as the list has a peer row.
-    expect(harness.peerReads).toBe(1);
-    expect(section.text()).toContain("Online now");
-
-    // A later read replaces the set whole; another peer is not this row.
-    harness.peerOnline = new Set(["peer-two"]);
-    await act(async () => {
-      vi.advanceTimersByTime(15_000);
-    });
-    expect(harness.peerReads).toBe(2);
-    expect(section.text()).not.toContain("Online now");
-
-    // Presence returns when the row's own peer is listed again.
-    harness.peerOnline = new Set(["peer-one"]);
-    await act(async () => {
-      vi.advanceTimersByTime(15_000);
-    });
-    expect(section.text()).toContain("Online now");
-
-    // A failed read or a stopped engine clears; it never claims Offline.
-    harness.peerOnline = null;
-    await act(async () => {
-      vi.advanceTimersByTime(15_000);
-    });
-    expect(section.text()).not.toContain("Online now");
-    expect(section.text()).not.toContain("Offline");
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("reads status only while the list has a peer row, and stops on blur", async () => {
-  vi.useFakeTimers();
-  try {
-    harness.rows = [{ ...studio, source: "network" }];
-    using noPeer = await setup();
-    expect(harness.peerReads).toBe(0);
-    await act(async () => {
-      vi.advanceTimersByTime(30_000);
-    });
-    expect(harness.peerReads).toBe(0);
-
-    harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-    using withPeer = await setup();
-    expect(harness.peerReads).toBe(1);
-    await act(async () => {
-      vi.advanceTimersByTime(15_000);
-    });
-    expect(harness.peerReads).toBe(2);
-
-    harness.focused = false;
-    await act(async () => {
-      for (const listener of harness.navigationListeners.blur ?? []) listener();
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(30_000);
-    });
-    expect(harness.peerReads).toBe(2);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("drops a status reply that outlived blur and a newer read", async () => {
-  harness.rows = [{ ...studio, source: "network", peer: "peer-one" }];
-  harness.holdPeerRead = true;
-  using section = await setup();
-  expect(harness.peerReads).toBe(1);
-
-  // Blur clears the list and retires the pending read.
-  harness.focused = false;
-  await act(async () => {
-    for (const listener of harness.navigationListeners.blur ?? []) listener();
-  });
-  // Focus brings the rows back and starts a fresh read.
-  harness.focused = true;
-  await act(async () => {
-    for (const listener of harness.navigationListeners.focus ?? []) listener();
-  });
-  expect(section.text()).toContain("Mac Studio");
-  expect(harness.peerReads).toBe(2);
-
-  // The first reply arrives late: it must not light the row.
-  await act(async () => {
-    harness.peerResolvers.shift()?.(new Set(["peer-one"]));
-  });
-  expect(section.text()).not.toContain("Online now");
-
-  // The reply for the current read does.
-  await act(async () => {
-    harness.peerResolvers.shift()?.(new Set(["peer-one"]));
-  });
-  expect(section.text()).toContain("Online now");
-});
-
 it("explains an unavailable saved-Mac read on every tab", async () => {
   for (const tab of ["devices", "favorites", "windows"] as const) {
     harness.snapshot = { status: "unavailable" };
@@ -970,13 +842,6 @@ it("forgets the display and quality through the reactive preferences command", a
     mirrorQualityByMac: { other: { maxFPS: 60 } },
   });
   expect(section.text()).toContain("Forgotten on this device.");
-  // iOS ignores the live region, so the same line is announced once there;
-  // Android leaves it to the region and must not speak it twice.
-  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") {
-    expect(harness.announce).not.toHaveBeenCalled();
-  } else {
-    expect(harness.announce).toHaveBeenCalledExactlyOnceWith("Forgotten on this device.");
-  }
 });
 
 it("surfaces a preferences save failure instead of keeping a stale pick silently", async () => {

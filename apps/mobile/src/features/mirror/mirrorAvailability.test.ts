@@ -62,10 +62,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
 vi.mock("../connection/DeviceArtwork", () => ({ DeviceArtwork: () => null }));
-vi.mock("../connection/savedMacsNative", () => ({
-  readSavedMacs: expo.readSavedMacs,
-  readSavedMacPeers: async () => null,
-}));
+vi.mock("../connection/savedMacsNative", () => ({ readSavedMacs: expo.readSavedMacs }));
 
 async function loadMirror() {
   vi.resetModules();
@@ -153,13 +150,7 @@ it("passes required route arguments to a supporting native module", async () => 
   const focus = api.beginRouteFocus("mac-1");
   expect(focus).toBe("focus-1");
   if (focus === undefined) throw new Error("The supporting bridge returned no focus");
-  const screen = {
-    target: "screen",
-    displayId: "display-1",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 1920,
-  } as const;
-  await api.shareRoute("owner-1", focus, screen);
+  await api.shareRoute("owner-1", focus, { target: "screen", displayId: "display-1" });
   api.endRouteFocus(focus);
   await api.stopSharingRoute("owner-1");
   await api.disconnectRoute("owner-1");
@@ -168,7 +159,9 @@ it("passes required route arguments to a supporting native module", async () => 
   expect(releaseRoute.mock.calls).toEqual([["attempt-1"]]);
   expect(beginRouteFocus.mock.calls).toEqual([["mac-1"]]);
   expect(endRouteFocus.mock.calls).toEqual([["focus-1"]]);
-  expect(shareRoute.mock.calls).toEqual([["owner-1", "focus-1", screen]]);
+  expect(shareRoute.mock.calls).toEqual([
+    ["owner-1", "focus-1", { target: "screen", displayId: "display-1" }],
+  ]);
   expect(stopSharingRoute.mock.calls).toEqual([["owner-1"]]);
   expect(disconnectRoute.mock.calls).toEqual([["owner-1"]]);
   Reflect.deleteProperty(native, "prepareHomeRoute");

@@ -76,14 +76,9 @@ export type MirrorInputModeSnapshot = {
   available: MirrorInputMode[];
 };
 
-export type MirrorStreamPreferences = {
-  maxFrameRate: number;
-  maxStreamLongEdge: number;
-};
-
 export type RouteShareSelection =
   | { target: "macWindow" }
-  | ({ target: "screen"; displayId?: string } & MirrorStreamPreferences)
+  | { target: "screen"; displayId?: string }
   | { target: "windowId"; windowId: number }
   | { target: "windowChoice"; offerId: string; choiceId: string };
 
@@ -93,11 +88,6 @@ export type MirrorNativeEvents = {
   onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
   onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
   onHostSettingsChanged: (event: NativeSyntheticEvent<HostSettings>) => void;
-  /**
-   * The native slow-link verdict changed. An older native build never emits
-   * it, so its listener stays silent and nothing is shown.
-   */
-  onSlowLinkChanged: (event: NativeSyntheticEvent<{ slow: boolean }>) => void;
 };
 
 export type MirrorStartOutcome =
@@ -172,11 +162,6 @@ export type AppShareMirrorModule = {
     revision: string,
   ) => Promise<void>;
   /**
-   * Hide the phone's own keyboard. Local: it needs no Mac control and sends
-   * no input to the Mac. Absent from native builds without the local path.
-   */
-  dismissKeyboard?: (owner: string | null) => Promise<void>;
-  /**
    * Send one HID key tap (down then up) on the exact active grant, with the
    * sticky modifier bits the key event carries. The usage is one of the
    * command strip's fixed set; the Mac translates it. Never asks for control.
@@ -188,7 +173,6 @@ export type AppShareMirrorModule = {
     hidUsage: number,
     modifiers: number,
     revision: string,
-    repeat?: AbortSignal,
   ) => Promise<void>;
   /**
    * Select the input mode for this exact owner, focus and revision. Never
@@ -203,14 +187,7 @@ export type AppShareMirrorModule = {
   ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
-  /**
-   * The native slow-link verdict for the live share. Absent on a native build
-   * before it; the facade resolves false then.
-   */
-  getSlowLink?: () => Promise<boolean>;
-  shareScreen: (
-    opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
-  ) => Promise<void>;
+  shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
   requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
     query?: string;
@@ -244,19 +221,16 @@ export type AppShareMirrorModule = {
   ) => { remove: () => void };
 };
 
-type NativeMirror = AppShareMirrorModule & {
-  beginKeyRepeat?: () => string;
-  endKeyRepeat?: (id: string) => void;
-};
-let cachedNativeModule: NativeMirror | null | undefined;
+let cachedNativeModule: AppShareMirrorModule | null | undefined;
 
 /**
  * The Expo module, resolved at most once. Null when this build did not link
  * it, so importing this file never throws and every call stays inert.
  */
-function optionalNativeModule(): NativeMirror | null {
+function optionalNativeModule(): AppShareMirrorModule | null {
   if (cachedNativeModule === undefined) {
-    cachedNativeModule = requireOptionalNativeModule<NativeMirror>("AppShareMirror") ?? null;
+    cachedNativeModule =
+      requireOptionalNativeModule<AppShareMirrorModule>("AppShareMirror") ?? null;
   }
   return cachedNativeModule;
 }
@@ -364,38 +338,12 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("setMirrorAudio", [owner, focusId, revision, feature, enabled]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
-    dismissKeyboard: (owner) =>
-      typeof optionalNativeModule()?.dismissKeyboard === "function"
-        ? invoke("dismissKeyboard", [owner])
-        : Promise.resolve(),
-    sendRouteKey: async (owner, focus, hidUsage, modifiers, revision, repeat) => {
-      const native = optionalNativeModule();
-      const args = [owner, focus, hidUsage, modifiers, revision];
-      if (!native?.beginKeyRepeat || !native.endKeyRepeat) {
-        if (!repeat) await invoke("sendRouteKey", args);
-        return;
-      }
-      if (!repeat) return invoke<void>("sendRouteKey", [...args, ""]);
-      if (repeat.aborted) return;
-      const id = native.beginKeyRepeat();
-      const cancel = () => native.endKeyRepeat?.(id);
-      repeat.addEventListener("abort", cancel);
-      try {
-        await invoke("sendRouteKey", [...args, id]);
-      } finally {
-        repeat.removeEventListener("abort", cancel);
-        cancel();
-      }
-    },
+    sendRouteKey: (owner, focus, hidUsage, modifiers, revision) =>
+      invoke("sendRouteKey", [owner, focus, hidUsage, modifiers, revision]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
-    getSlowLink: () => {
-      const native = optionalNativeModule();
-      if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);
-      return call(() => native.getSlowLink!());
-    },
     shareScreen: (opts) => invoke("shareScreen", [opts]),
     requestWindowChoices: (opts) => invoke("requestWindowChoices", [opts]),
     shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),
@@ -540,15 +488,14 @@ export type AppShareMirrorViewProps = ViewProps & {
    */
   startAt?: StartAt;
   pinchEnabled?: boolean;
-  /** Screen shares only. Zero means Auto, absence means preferences are still unknown. */
-  maxFrameRate?: number;
-  maxStreamLongEdge?: number;
   /**
-   * The picture slot at rest, for a "Match this device" request: the virtual
-   * display is created in this shape, while the live pane still bounds input.
-   * Absent means the native side sizes it from the current pane.
+   * The frame rate to ask the Mac for, 24–120. Zero or absent means Auto:
+   * follow the display. Only a screen share sends a viewport; a window
+   * share ignores it.
    */
-  matchRequestSize?: Size;
+  maxFrameRate?: number;
+  /** Pixel limit for the encoded picture’s longer edge. Zero leaves the source size unchanged. */
+  maxStreamLongEdge?: number;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;

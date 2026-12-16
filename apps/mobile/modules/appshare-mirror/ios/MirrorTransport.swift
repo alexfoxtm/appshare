@@ -168,9 +168,6 @@ struct MirrorWindowList: Decodable {
     let bodyKeys = Set(body.allKeys.map(\.stringValue))
     var modeKeys: Set<String> = ["generation", "offered", "singleWindow"]
     if single.phase == .granted { modeKeys.insert("active") }
-    if single.version == 2, single.phase == .pending, single.choices?.isEmpty == true,
-      modes.offered == ["windows"], modes.deniedPermission == "screenRecording"
-    { modeKeys.insert("note") }
     guard Set(catalog.allKeys.map(\.stringValue)).isSubset(of: [
       "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
       "viewerModes", "locked", "offConsole"
@@ -229,13 +226,6 @@ struct MirrorViewerModeState: Decodable, Equatable {
   var offered: [String]
   var active: String?
   var note: String?
-  var deniedPermission: String? {
-    switch note {
-    case "permission:screenRecording": return "screenRecording"
-    case "permission:accessibility": return "accessibility"
-    default: return nil
-    }
-  }
   var mirror: MirrorMirrorGrant?
   var singleWindow: SingleWindow?
   /// Presence-only marker for a sibling Terminal approval. The Mirror
@@ -359,37 +349,6 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   }
 }
 
-/// Both choices must be known. Zero means Auto independently for each one.
-struct MirrorStreamPreferences: Equatable {
-  let maxFrameRate: Int
-  let maxStreamLongEdge: Int
-
-  init?(maxFrameRate: Int?, maxStreamLongEdge: Int?) {
-    guard let maxFrameRate, [0, 30, 60, 120].contains(maxFrameRate),
-      let maxStreamLongEdge, [0, 1280, 1920, 2560, 3840].contains(maxStreamLongEdge)
-    else { return nil }
-    self.maxFrameRate = maxFrameRate
-    self.maxStreamLongEdge = maxStreamLongEdge
-  }
-
-  init?(selection: [String: Any]) {
-    func number(_ key: String) -> Int? {
-      guard let value = selection[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID()
-      else { return nil }
-      return value as? Int
-    }
-    self.init(maxFrameRate: number("maxFrameRate"), maxStreamLongEdge: number("maxStreamLongEdge"))
-  }
-
-  func fps(on display: Int) -> Int {
-    let ceiling = min(120, max(24, display > 0 ? display : 60))
-    return maxFrameRate == 0 ? ceiling : min(ceiling, maxFrameRate)
-  }
-
-  var autoFPS: Bool? { maxFrameRate == 0 ? true : nil }
-  var longEdge: Int? { maxStreamLongEdge == 0 ? nil : maxStreamLongEdge }
-}
-
 /// Kind 216 `ViewerModeRequest` as the host parses it (`ViewerModeRequest.parse`):
 /// a lowercase UUID generation and only the fields for the requested mode.
 struct MirrorViewerModeRequest: Encodable, Equatable {
@@ -403,7 +362,6 @@ struct MirrorViewerModeRequest: Encodable, Equatable {
   var mirrorControlConsent: Int?
   var fps: Int?
   var maxStreamLongEdge: Int?
-  var autoFPS: Bool?
   var w: Int?
   var h: Int?
 }
@@ -500,46 +458,35 @@ enum MirrorStreamSource: Equatable {
 /// A kind 9 `Viewport` as this module sends it (§6). `scale`,
 /// `fitSharedWindow` and `virtualDesktopCustom` are left out of the JSON:
 /// nothing in this contract resizes a Mac window. The pane goes out when it
-/// changes size, when a stream cap or the Auto signal changes, and when the
-/// local pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a
-/// pinch or a pan, and never a kind 15 alongside it.
+/// changes size, when a stream cap changes, and when the local
+/// pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or
+/// a pan, and never a kind 15 alongside it.
 struct MirrorViewportMessage: Encodable, Equatable {
   var width: Double
   var height: Double
   var localCursor: Bool?
   var fps: Int?
   var maxStreamLongEdge: Int?
-  var autoFPS: Bool?
   var mirrorPictureScope: String?
 
   enum CodingKeys: String, CodingKey {
-    case width, height, localCursor, fps, maxStreamLongEdge, autoFPS, mirrorPictureScope
+    case width, height, localCursor, fps, maxStreamLongEdge, mirrorPictureScope
   }
 }
 
-/// Pane geometry may outlive a connection. Stream choices cannot.
+/// Composes the kind 9 the module sends. Nil while the pane has no size.
 func mirrorViewportMessage(
-  pane: MirrorGeometry.Size, localCursor: Bool, displayFPS: Int, preferences: MirrorStreamPreferences
-) -> MirrorViewportMessage {
-  MirrorViewportMessage(
-    width: pane.width, height: pane.height, localCursor: localCursor,
-    fps: preferences.fps(on: displayFPS), maxStreamLongEdge: preferences.longEdge,
-    autoFPS: preferences.autoFPS)
-}
-
-/// The `w`/`h` one initial screen request carries: only "Match this device"
-/// takes a size, the resting slot when JS laid one out and the live pane
-/// otherwise. An unusable size composes nothing, so the Mac keeps its refusal.
-func matchRequestWH(
-  _ match: MirrorGeometry.Size?, pane: MirrorGeometry.Size?, for display: String?
-) -> (w: Int, h: Int)? {
-  guard display == MirrorMirrorGrant.virtualDisplayID else { return nil }
-  guard let size = match ?? pane,
-    size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
-  else { return nil }
-  return (
-    w: Int(min(max(size.width, 1), 16384).rounded()),
-    h: Int(min(max(size.height, 1), 16384).rounded())
+  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int, maxStreamLongEdge: Int = 0
+) -> MirrorViewportMessage? {
+  guard pane.width.isFinite, pane.height.isFinite, pane.width > 0, pane.height > 0 else {
+    return nil
+  }
+  return MirrorViewportMessage(
+    width: min(max(pane.width, 1), 16384),
+    height: min(max(pane.height, 1), 16384),
+    localCursor: localCursor,
+    fps: min(max(fps, 24), 120),
+    maxStreamLongEdge: [1280, 1920, 2560, 3840].contains(maxStreamLongEdge) ? maxStreamLongEdge : nil
   )
 }
 
@@ -702,14 +649,6 @@ extension MirrorLink {
   }
 }
 
-/// Optional link capability: each matched ping round trip, in monotonic
-/// milliseconds, reported from the reader as it is measured. A link that
-/// never probes (the dedicated Terminal) does not conform.
-@MainActor
-protocol MirrorRoundTripLink: AnyObject {
-  var onRoundTrip: ((_ at: Int, _ rttMillis: Int) -> Void)? { get set }
-}
-
 struct MirrorHomeSelection: Sendable {
   let revision: String
   let current: @Sendable () -> Bool
@@ -761,7 +700,6 @@ struct MirrorGoodbye {
   /// True when this link died before the host said anything (read failure,
   /// EOF, protocol error). A host goodbye is always false.
   var transportLost: Bool = false
-  var windowClosed: Bool = false
 }
 
 /// The HEVC decoder seam. The native HEVC decoder is not in this repo: the
@@ -782,13 +720,6 @@ protocol MirrorFrameDecoder: AnyObject {
   var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)? { get set }
   func requestKeyframe() async
   var onFirstFrame: ((MirrorGeometry.Size) -> Void)? { get set }
-}
-
-/// Optional decoder capability: waiting for its own keyframe after a reference
-/// loss or at start. The slow-link rule stays silent while it is true: the
-/// link is not what froze the picture.
-protocol MirrorRecoveryReporting: AnyObject {
-  var isWaitingForKeyframe: Bool { get }
 }
 
 /// Round 1 stand-in: no decoder, no picture, no drawing. `getViewport()`

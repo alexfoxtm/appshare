@@ -230,7 +230,7 @@ export function ConnectionEnvironmentRow(props: {
             onPress={() =>
               props.onSetPinned?.(props.environment.environmentId, !props.environment.isPinned)
             }
-            className="min-h-11 min-w-11 items-center justify-center rounded-xl active:opacity-65 android:min-h-12 android:min-w-12"
+            className="min-h-10 min-w-10 items-center justify-center rounded-xl active:opacity-65"
           >
             <SymbolView
               name="pin"
@@ -337,7 +337,7 @@ export function ConnectionEnvironmentRow(props: {
               {props.environment.isRelayManaged ? null : (
                 <Pressable
                   accessibilityRole="button"
-                  className="min-h-11 flex-1 android:min-h-12 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
+                  className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}
                 >
                   <SymbolView
@@ -356,7 +356,7 @@ export function ConnectionEnvironmentRow(props: {
                 accessibilityRole="button"
                 accessibilityLabel={gt`Reconnect environment`}
                 accessibilityState={{ disabled: !enabled }}
-                className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
+                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               >
@@ -371,7 +371,7 @@ export function ConnectionEnvironmentRow(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt`Remove environment`}
-                className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
+                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
                 onPress={() => props.onRemove(props.environment.environmentId)}
               >
                 <SymbolView

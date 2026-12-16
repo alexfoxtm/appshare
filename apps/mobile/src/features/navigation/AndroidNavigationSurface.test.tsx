@@ -12,13 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
-const device = vi.hoisted(() => ({
-  width: 400,
-  height: 800,
-  floating: true,
-  scale: 2,
-  fontScale: 1,
-}));
+const device = vi.hoisted(() => ({ width: 400, height: 800, floating: true }));
 const insets = vi.hoisted(() => ({ top: 24, bottom: 12, left: 6, right: 4 }));
 const sizing = vi.hoisted(() => ({ scale: 1, fabSize: 56 }));
 
@@ -58,8 +52,8 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({
     width: device.width,
     height: device.height,
-    scale: device.scale,
-    fontScale: device.fontScale,
+    scale: 2,
+    fontScale: 1,
   }),
   View: ({
     children,
@@ -347,56 +341,6 @@ it("uses the bottom bar when a short wide split cannot fit the rail", async () =
   expect(query(screen.container, "material-navigation-rail")).toBeNull();
   expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
   await screen.unmount();
-});
-
-it("moves a fitting rail to the bar once enlarged system fonts no longer fit", async () => {
-  device.floating = false;
-  device.width = 800;
-  device.height = 380;
-  try {
-    const screen = await mount(surface());
-    const route = query(screen.container, "route-content");
-    expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
-
-    device.fontScale = 2;
-    await screen.renderAgain(surface());
-    expect(query(screen.container, "material-navigation-rail")).toBeNull();
-    expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
-    // Same destinations and active tab; only the chrome changes.
-    expect(
-      query(screen.container, "navigation-destination-devices")?.getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(query(screen.container, "route-content")).toBe(route);
-    await screen.unmount();
-  } finally {
-    device.width = 400;
-    device.height = 800;
-    device.fontScale = 1;
-  }
-});
-
-it("pins the rail to the 337/338dp boundary of the physical pixel line", async () => {
-  device.floating = false;
-  device.width = 800;
-  device.height = 337;
-  device.scale = 2.75;
-  try {
-    const screen = await mount(surface());
-    // 15sp at 2.75x is 41.25 px: the line takes 42 px (15.27dp), so 337dp is
-    // one pixel short of four labelled rows and the bar takes over.
-    expect(query(screen.container, "material-navigation-rail")).toBeNull();
-    expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
-
-    device.height = 338;
-    await screen.renderAgain(surface());
-    expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
-    expect(query(screen.container, "material-navigation-bar")).toBeNull();
-    await screen.unmount();
-  } finally {
-    device.width = 400;
-    device.height = 800;
-    device.scale = 2;
-  }
 });
 
 it("renders no chrome when the surface is hidden, but keeps the route mounted", async () => {

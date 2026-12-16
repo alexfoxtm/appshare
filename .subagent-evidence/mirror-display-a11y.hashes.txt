@@ -1,0 +1,12 @@
+# Mirror only-display accessibility patch - SHA-256
+
+## Baseline: current read-only working files in /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-07-push (HEAD 1e3305cd)
+0850c83e3857b165825fe73d83f2c0bda3a80d02fb6c7bb3497910b8c9b02924  /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-07-push/apps/mobile/src/features/mirror/MirrorDisplayPopover.tsx
+1c38b3ec6042cd6171c8c63891259674642852d8cc58294078fa663336496839  /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-07-push/apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
+
+## Result: this checkout, branch t3/mirror-display-accessibility
+20556e53ba99ed6b322c09b892763e5e0bb5e6d74f352c4d993123a6840b85b5  apps/mobile/src/features/mirror/MirrorDisplayPopover.tsx
+d84ecfb462505643530c57e8fd46d5316b3c1c32c92a2fb1257169ceb823ae5b  apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
+
+## Patch
+c0c33c10bddfe0c7875b920de8837f94145d7ac43b6329cce611206778adae7f  .subagent-evidence/mirror-display-a11y.patch

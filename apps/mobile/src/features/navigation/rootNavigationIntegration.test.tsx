@@ -11,7 +11,7 @@ import { act, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const device = vi.hoisted(() => ({ width: 400, height: 800, scale: 2, fontScale: 1 }));
+const device = vi.hoisted(() => ({ width: 400 }));
 const manufacturer = vi.hoisted(() => ({ name: "Google" as string | null }));
 const store = vi.hoisted(() => ({
   atom: null as unknown,
@@ -89,12 +89,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({
-    width: device.width,
-    height: device.height,
-    scale: device.scale,
-    fontScale: device.fontScale,
-  }),
+  useWindowDimensions: () => ({ width: device.width, height: 800, scale: 2, fontScale: 1 }),
   View: ({
     children,
     testID,
@@ -245,9 +240,6 @@ beforeEach(() => {
   navigation.actions.length = 0;
   navigation.setRoute("Connections");
   device.width = 400;
-  device.height = 800;
-  device.scale = 2;
-  device.fontScale = 1;
   manufacturer.name = "Google";
 });
 
@@ -376,48 +368,5 @@ it("returns to existing routes instead of pushing duplicates", async () => {
     type: "POP_TO",
     payload: { name: "Connections", params: { compose: expect.any(Number) } },
   });
-  await screen.unmount();
-});
-
-it("switches a short wide rail to the bar and reserves the bar clearance at high font scale", async () => {
-  const probe = newProbe();
-  const screen = await mountApp(probe);
-
-  device.width = 800;
-  await screen.renderAgain();
-  expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
-  // The rail leaves the gesture area to the FAB.
-  expect(probe.clearance).toBe(56 + 32 + 12);
-
-  // Enlarged system text no longer fits four labelled rows in 380dp: the
-  // surface falls back to its in-flow bar, so the reserve drops the inset too.
-  device.height = 380;
-  device.fontScale = 2;
-  await screen.renderAgain();
-  expect(query(screen.container, "material-navigation-rail")).toBeNull();
-  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
-  expect(probe.clearance).toBe(56 + 32);
-  await screen.unmount();
-});
-
-it("reserves rail clearance only above the 337dp physical pixel boundary", async () => {
-  const probe = newProbe();
-  const screen = await mountApp(probe);
-
-  device.width = 800;
-  device.height = 337;
-  device.scale = 2.75;
-  await screen.renderAgain();
-  // 15sp at 2.75x takes 42 whole pixels (15.27dp), so four rows need 337.09dp:
-  // the surface draws the bar and the reserve follows it.
-  expect(query(screen.container, "material-navigation-rail")).toBeNull();
-  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
-  expect(probe.clearance).toBe(56 + 32);
-
-  device.height = 338;
-  await screen.renderAgain();
-  expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
-  expect(query(screen.container, "material-navigation-bar")).toBeNull();
-  expect(probe.clearance).toBe(56 + 32 + 12);
   await screen.unmount();
 });

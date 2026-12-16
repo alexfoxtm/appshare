@@ -123,7 +123,6 @@ offline=()
 if [[ "${APPSHARE_OFFLINE:-0}" == 1 ]]; then offline+=(--offline); fi
 "$vp_bin" install --frozen-lockfile ${offline[@]+"${offline[@]}"} >"$pending/dependencies.log" 2>&1
 cmp pnpm-lock.yaml ../source.lock
-python3 "$root/scripts/appshare-home-verify-patches.py" pnpm-lock.yaml node_modules/.pnpm/lock.yaml
 case "$platform" in
     android)
         export APPSHARE_HOME_MIRROR=1 APPSHARE_NETWORK_LIBS_MODE=required APPSHARE_NETWORK_LIBS="$engine/android"

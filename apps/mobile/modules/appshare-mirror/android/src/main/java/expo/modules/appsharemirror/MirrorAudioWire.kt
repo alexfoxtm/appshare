@@ -16,15 +16,13 @@ data class MirrorAudioOffer(
       if (!MirrorMirrorGrant.isDisplayID(scope)) return null
       val sound = audio.opt("sound") as? String ?: return null
       val mic = audio.opt("mic") as? String ?: return null
-      val states = setOf("off", "pending", "on", "denied", "unavailable")
-      if (sound !in states || mic !in states) return null
+      val states = setOf("off", "pending", "on", "denied")
+      if (sound !in states || mic !in states && mic != "unavailable") return null
       val speaker = audio.opt("soundRequest") as? String
       val recorder = audio.opt("micRequest") as? String
       if (speaker != null && (!MirrorMirrorGrant.isDisplayID(speaker) || speaker == scope || speaker == recorder)) return null
       if (recorder != null && (!MirrorMirrorGrant.isDisplayID(recorder) || recorder == scope)) return null
-      if (sound != "off" && sound != "unavailable" && speaker == null ||
-        mic != "off" && mic != "unavailable" && recorder == null
-      ) return null
+      if (sound != "off" && speaker == null || mic != "off" && mic != "unavailable" && recorder == null) return null
       if (sound == "on" && list.opt("scopedAudio") != scope) return null
       if (mic == "on" && (list.opt("microphone") != 1 || list.opt("scopedMic") != recorder)) return null
       return MirrorAudioOffer(scope, sound, mic, speaker, recorder)

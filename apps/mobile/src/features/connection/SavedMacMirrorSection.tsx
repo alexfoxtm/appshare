@@ -46,10 +46,10 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { DeviceArtwork } from "./DeviceArtwork";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SetupChecklistSection } from "./SetupChecklistSection";
-import { beginView, deviceFavoriteKey, filterSavedMacRows, isOnlineNow } from "./savedMacs";
+import { beginView, deviceFavoriteKey, filterSavedMacRows } from "./savedMacs";
 import type { SavedMacsLayout, SavedMacsTab } from "./savedMacs";
 import { deriveSetupChecklist } from "./setupChecklist";
-import { readSavedMacs, readSavedMacPeers } from "./savedMacsNative";
+import { readSavedMacs } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
 import {
   forgetMirrorDisplayAfterRemoval,
@@ -253,8 +253,6 @@ function SavedMacRow(props: {
   readonly anyOpen: boolean;
   readonly palette: SavedMacsPalette;
   readonly favorite: boolean;
-  /** Online peers from the last status read; null when cleared. */
-  readonly onlinePeers: ReadonlySet<string> | null;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onOpenTerminal: (row: Row) => void;
   readonly onOpen: () => void;
@@ -401,11 +399,8 @@ function SavedMacRow(props: {
   const rowPress = usePressIntent(actionToken("row"), pressRow);
 
   const saved = props.row.state === "saved";
-  const onlineNow = isOnlineNow(props.row, props.onlinePeers);
   const status = saved
-    ? onlineNow
-      ? gt`Saved on this device · Online now`
-      : gt`Saved on this device`
+    ? gt`Saved on this device`
     : props.row.source === "network"
       ? gt`Pair again to view.`
       : gt`Forget the old pairing on this device before pairing again.`;
@@ -861,7 +856,6 @@ function SavedMacsContent(props: {
   readonly openKey: string | null;
   readonly reduceMotion: boolean;
   readonly viewable: boolean | null;
-  readonly onlinePeers: ReadonlySet<string> | null;
   readonly onOpen: (row: Row) => void;
   readonly onClose: (row: Row) => void;
   readonly onDismiss: (row: Row) => void;
@@ -972,7 +966,6 @@ function SavedMacsContent(props: {
         anyOpen={props.openKey !== null}
         palette={palette}
         favorite={props.favorites.has(deviceFavoriteKey(row))}
-        onlinePeers={props.onlinePeers}
         presentation={props.presentation}
         maySwipe={() => props.eligible(row) && row.source !== "network"}
         onToggleFavorite={props.onToggleFavorite ? toggleFavorite : undefined}
@@ -1047,7 +1040,6 @@ export function SavedMacMirrorSection({
   const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
   const [snapshot, publish] = useState<Snapshot | null>(null);
   const [viewable, setViewable] = useState<boolean | null>(null);
-  const [onlinePeers, setOnlinePeers] = useState<ReadonlySet<string> | null>(null);
   const [notice, report] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -1066,20 +1058,6 @@ export function SavedMacMirrorSection({
     () => navigation.isFocused() && AppState.currentState === "active",
     [navigation],
   );
-
-  // The notice is a live region on Android; iOS ignores it, so announce a new
-  // one once there. The row it is about has already changed underneath.
-  const announcedNotice = useRef<string | null>(null);
-  useEffect(() => {
-    if (!notice) {
-      announcedNotice.current = null;
-      return;
-    }
-    if (announcedNotice.current === notice) return;
-    announcedNotice.current = notice;
-    if (Platform.OS !== "ios" || !active()) return;
-    AccessibilityInfo.announceForAccessibility(notice);
-  }, [notice, active]);
 
   const invalidate = useCallback(() => {
     generation.current++;
@@ -1191,44 +1169,6 @@ export function SavedMacMirrorSection({
   }, [navigation, invalidate, refresh]);
 
   useLayoutEffect(refresh, [refresh, refreshVersion]);
-
-  const hasPeer = rows.some((row) => row.peer !== undefined);
-
-  // Presence is a local read, not a push: one status read when the list
-  // becomes usable, then every 15 s only while it stays focused, the app is
-  // active and a row has a peer. A reply that outlives blur, background or a
-  // newer read is dropped; a failed read or a stopped engine clears the claim.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the engine's peer list is external state read on a timer
-  useEffect(() => {
-    if (!hasPeer) {
-      setOnlinePeers(null);
-      return;
-    }
-    let live = true;
-    let reading = false;
-    let request = 0;
-    const read = async () => {
-      if (!live || reading || !active()) return;
-      reading = true;
-      const mine = ++request;
-      let online: ReadonlySet<string> | null = null;
-      try {
-        online = await readSavedMacPeers();
-      } catch {
-        online = null;
-      }
-      reading = false;
-      if (!live || mine !== request || !active()) return;
-      setOnlinePeers(online);
-    };
-    void read();
-    const timer = setInterval(() => void read(), 15_000);
-    return () => {
-      live = false;
-      request += 1;
-      clearInterval(timer);
-    };
-  }, [active, hasPeer]);
 
   const eligible = (row: Row) =>
     committed.current === presentation &&
@@ -1402,7 +1342,6 @@ export function SavedMacMirrorSection({
             openKey={openKey}
             reduceMotion={reduceMotion}
             viewable={viewable}
-            onlinePeers={onlinePeers}
             onOpen={(row) => {
               if (eligible(row) && row.source !== "network") reveal(row);
             }}

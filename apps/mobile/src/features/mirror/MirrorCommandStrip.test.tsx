@@ -1,7 +1,9 @@
 /**
- * The command strip's contract: one-key modifiers, exact HID usages, paste
- * gating, a disabled strip refusing everything, and a hold that repeats only
- * after the last send settled and ends on every exit.
+ * The command strip's contract: sticky modifiers ride exactly one key and
+ * clear, the function row reports its exact HID usages, the shortcut letters
+ * show only while a modifier is latched, paste is refused
+ * without a text sender or a live grant, and a disabled strip refuses every
+ * press.
  */
 
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -9,16 +11,8 @@ import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
 const clipboardRead = vi.hoisted(() => vi.fn<() => Promise<string>>());
-const appState = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: () => clipboardRead() }));
 vi.mock("react-native", () => ({
-  AppState: {
-    currentState: "active",
-    addEventListener: (_type: string, listener: (state: string) => void) => {
-      appState.listeners.add(listener);
-      return { remove: () => appState.listeners.delete(listener) };
-    },
-  },
   View: ({
     children,
     accessibilityRole,
@@ -43,8 +37,6 @@ vi.mock("react-native", () => ({
     className,
     disabled,
     onPress,
-    onPressIn,
-    onPressOut,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -55,8 +47,6 @@ vi.mock("react-native", () => ({
     className?: string;
     disabled?: boolean;
     onPress?: () => void;
-    onPressIn?: () => void;
-    onPressOut?: () => void;
   }) => (
     <button
       role={accessibilityRole}
@@ -67,8 +57,6 @@ vi.mock("react-native", () => ({
       aria-valuetext={accessibilityValue?.text}
       data-target={className}
       disabled={disabled}
-      onMouseDown={disabled ? undefined : onPressIn}
-      onMouseUp={disabled ? undefined : onPressOut}
       onClick={disabled ? undefined : onPress}
     >
       {children}
@@ -85,7 +73,6 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  let mounted = true;
   const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button")];
   const button = (label: string) => {
     const found = buttons().find((entry) => entry.getAttribute("aria-label") === label);
@@ -109,33 +96,11 @@ function setup() {
       return found;
     },
     async dispose() {
-      if (!mounted) return;
-      mounted = false;
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     },
   };
 }
-
-const COMMAND = 1 << 20;
-
-/** A finger down on the key: the strip starts its hold clock. */
-const pressIn = async (button: HTMLButtonElement) =>
-  act(async () => {
-    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-  });
-
-/** A finger up: RN fires the press-out, then the gesture's press. */
-const release = async (button: HTMLButtonElement) =>
-  act(async () => {
-    button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    button.click();
-  });
-
-const advance = async (ms: number) =>
-  act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
 
 test("latches modifiers onto exactly one key and clears them", async () => {
   const onPress = vi.fn();
@@ -224,26 +189,6 @@ test("reports the exact HID usage of every function key", async () => {
   }
 });
 
-test("reports the exact HID usage of the navigation keys", async () => {
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    for (const [label, usage] of [
-      ["Forward delete key", 76],
-      ["Home key", 74],
-      ["End key", 77],
-      ["Page up key", 75],
-      ["Page down key", 78],
-    ] as const) {
-      act(() => screen.button(label).click());
-      expect(onPress).toHaveBeenLastCalledWith(usage, 0);
-    }
-  } finally {
-    await screen.dispose();
-  }
-});
-
 test("gates paste off when no text sender exists", async () => {
   clipboardRead.mockReset().mockResolvedValue("hello");
   const screen = setup();
@@ -310,251 +255,5 @@ test("a disabled strip refuses every press and latches nothing", async () => {
     expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
   } finally {
     await screen.dispose();
-  }
-});
-
-test("a quick tap sends one key and starts no repeat", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(200);
-    await release(left);
-    expect(onPress.mock.calls).toEqual([[80, 0]]);
-    // Past the hold delay: the released tap left no timer behind.
-    await advance(2000);
-    expect(onPress).toHaveBeenCalledTimes(1);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("a held navigation key repeats with its latched modifier until release", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    act(() => screen.button("Command key").click());
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    // A slow tap is still one press: nothing before the hold delay.
-    await advance(399);
-    expect(onPress).not.toHaveBeenCalled();
-    await advance(1);
-    const signal = expect.any(AbortSignal);
-    expect(onPress.mock.calls).toEqual([[80, COMMAND, signal]]);
-    await advance(82);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await advance(1);
-    await advance(83);
-    // Every repeat is a complete tap carrying the same latch.
-    expect(onPress.mock.calls).toEqual([
-      [80, COMMAND, signal],
-      [80, COMMAND, signal],
-      [80, COMMAND, signal],
-    ]);
-    await release(left);
-    // The release is not a second tap, and the hold spent the latch once.
-    expect(onPress).toHaveBeenCalledTimes(3);
-    expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
-    await advance(2000);
-    expect(onPress).toHaveBeenCalledTimes(3);
-    // A key outside the repeating row still works after a hold.
-    await act(async () => screen.button("Function key").click());
-    expect(onPress).toHaveBeenCalledTimes(4);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("waits for a slow send before the next repeat instead of queueing", async () => {
-  vi.useFakeTimers();
-  const pending: Array<(value: string | null) => void> = [];
-  const onPress = vi.fn(
-    () =>
-      new Promise<string | null>((resolve) => {
-        pending.push(resolve);
-      }),
-  );
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(400);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    // The Mac has not answered: no second send is stacked behind the first.
-    await advance(500);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await act(async () => pending[0]?.(null));
-    await advance(83);
-    expect(onPress).toHaveBeenCalledTimes(2);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("release drops a stalled repeat down but completes an owed up", async () => {
-  vi.useFakeTimers();
-  const screen = setup();
-  try {
-    for (const stallDown of [true, false]) {
-      const edges: string[] = [];
-      const gate = Promise.withResolvers<void>();
-      const onPress = vi.fn(async (_usage: number, _modifiers: number, signal?: AbortSignal) => {
-        if (stallDown) await gate.promise;
-        if (signal?.aborted) return null;
-        edges.push("down");
-        if (!stallDown) await gate.promise;
-        edges.push("up");
-        return null;
-      });
-      await screen.mount({ onPress });
-      const key = screen.button("Forward delete key");
-      await pressIn(key);
-      await advance(1000);
-      expect(onPress).toHaveBeenCalledTimes(1);
-      await release(key);
-      gate.resolve();
-      await advance(500);
-      expect(edges).toEqual(stallDown ? [] : ["down", "up"]);
-      expect(onPress).toHaveBeenCalledTimes(1);
-    }
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("a late answer to the last hold leaves the next hold running", async () => {
-  vi.useFakeTimers();
-  const pending: Array<(value: string | null) => void> = [];
-  const onPress = vi.fn(
-    (_usage: number) => new Promise<string | null>((resolve) => pending.push(resolve)),
-  );
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(400);
-    await release(left);
-    await pressIn(screen.button("Arrow right key"));
-    await act(async () => pending[0]?.(null));
-    await advance(400);
-    expect(onPress.mock.calls.map(([usage]) => usage)).toEqual([80, 79]);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("a failed send ends the repeat", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn(async () => "The Mac refused the key");
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    act(() => screen.button("Command key").click());
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(400);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await advance(1000);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await release(left);
-    expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("a hold ends when the app leaves the foreground or the row disables", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(400);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    act(() => {
-      for (const listener of appState.listeners) listener("background");
-    });
-    await advance(1000);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    // Back in front: a new hold repeats...
-    act(() => {
-      for (const listener of appState.listeners) listener("active");
-    });
-    await pressIn(left);
-    await advance(400);
-    expect(onPress).toHaveBeenCalledTimes(2);
-    // ...and stops the moment the row is disabled.
-    await screen.mount({ onPress, disabled: true });
-    await advance(1000);
-    expect(onPress).toHaveBeenCalledTimes(2);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("unmounting the strip ends the hold", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(400);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await screen.dispose();
-    await advance(1000);
-    expect(onPress).toHaveBeenCalledTimes(1);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
-  }
-});
-
-test("Return, and every key under a screen reader, stay one press", async () => {
-  vi.useFakeTimers();
-  const onPress = vi.fn();
-  const screen = setup();
-  try {
-    await screen.mount({ onPress });
-    const back = screen.button("Return key");
-    await pressIn(back);
-    await advance(2000);
-    expect(onPress).not.toHaveBeenCalled();
-    await release(back);
-    expect(onPress.mock.calls).toEqual([[40, 0]]);
-    // A screen reader drives the arrows one press at a time too.
-    await screen.mount({ onPress, screenReader: true });
-    const left = screen.button("Arrow left key");
-    await pressIn(left);
-    await advance(2000);
-    expect(onPress).toHaveBeenCalledTimes(1);
-    await release(left);
-    expect(onPress.mock.calls).toEqual([
-      [40, 0],
-      [80, 0],
-    ]);
-    await advance(2000);
-    expect(onPress).toHaveBeenCalledTimes(2);
-  } finally {
-    await screen.dispose();
-    vi.useRealTimers();
   }
 });

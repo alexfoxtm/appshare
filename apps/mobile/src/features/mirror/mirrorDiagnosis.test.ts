@@ -111,37 +111,15 @@ describe("one vector per failure class", () => {
   });
 
   test.each([
-    [
-      "screenRecording",
-      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
-      undefined,
-    ],
-    [
-      "accessibility",
-      "Allow Accessibility on your Mac in System Settings › Privacy & Security",
-      undefined,
-    ],
-    ["localNetwork", "Allow Local Network", "openPermissions"],
-  ] as const)("permission denied: %s", (name, label, action) => {
+    ["screenRecording", "Allow Screen Recording"],
+    ["accessibility", "Allow Accessibility"],
+    ["localNetwork", "Allow Local Network"],
+  ] as const)("permission denied: %s", (name, label) => {
     const result = problem({ permissions: { [name]: "denied" } });
     expect(result.kind).toBe("permissionDenied");
     expect(result.title).toBe("Allow access to continue");
     expect(result.steps).toEqual([{ label, state: "blocked" }]);
-    expect(result.action).toBe(action);
-  });
-
-  test.each(["screenRecording", "accessibility"] as const)("live Mac denial: %s", (name) => {
-    const sources = { ...base.sources!, deniedPermission: name };
-    expect(problem({ sources, permissions: null }).steps).toEqual(
-      problem({ permissions: { [name]: "denied" } }).steps,
-    );
-    expect(classify({ sources, connection: closed("timeout") })?.kind).toBe("macUnreachable");
-  });
-
-  test("Mac permission recovery offers Retry on an ownerless route", () => {
-    expect(
-      problem({ connection: closed("timeout"), permissions: { screenRecording: "denied" } }).action,
-    ).toBe("retry");
+    expect(result.action).toBe("openPermissions");
   });
 
   test("permission denied: discovery's own policy denial names Local Network", () => {
@@ -150,18 +128,6 @@ describe("one vector per failure class", () => {
     });
     expect(result.kind).toBe("permissionDenied");
     expect(result.steps).toEqual([{ label: "Allow Local Network", state: "blocked" }]);
-    expect(result.action).toBe("openPermissions");
-  });
-
-  test("a Mac permission beside this phone's keeps the Settings action", () => {
-    const result = problem({
-      permissions: { screenRecording: "denied", localNetwork: "denied" },
-    });
-    expect(result.action).toBe("openPermissions");
-    expect(result.steps.map((step) => step.label)).toEqual([
-      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
-      "Allow Local Network",
-    ]);
   });
 
   test("window not offered: the shared window closed", () => {
@@ -306,7 +272,7 @@ describe("precedence when several apply", () => {
 
 describe("the action always names an affordance that can exist", () => {
   const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
-    ["permissionDenied", { permissions: { localNetwork: "denied" } }],
+    ["permissionDenied", { permissions: { accessibility: "denied" } }],
     ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
     ["macUnreachable", { connection: closed("timeout") }],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
@@ -404,8 +370,8 @@ describe("steps stay compact and honest", () => {
       },
     });
     expect(result.steps.map((step) => step.label)).toEqual([
-      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
-      "Allow Accessibility on your Mac in System Settings › Privacy & Security",
+      "Allow Screen Recording",
+      "Allow Accessibility",
       "Allow Local Network",
     ]);
   });

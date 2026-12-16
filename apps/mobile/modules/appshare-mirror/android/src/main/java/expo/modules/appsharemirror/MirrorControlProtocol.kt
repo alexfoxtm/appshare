@@ -182,11 +182,7 @@ internal object MirrorHid {
   const val ESCAPE = 41
   const val BACKSPACE = 42
   const val TAB = 43
-  const val HOME = 74
-  const val PAGE_UP = 75
   const val DELETE_FORWARD = 76
-  const val END = 77
-  const val PAGE_DOWN = 78
   const val RIGHT = 79
   const val LEFT = 80
   const val DOWN = 81
@@ -203,13 +199,9 @@ internal object MirrorHid {
   /** Bits 17..20: 0x20000, 0x40000, 0x80000 and 0x100000. */
   const val MODIFIER_MASK = 0x1E_0000L
 
-  /**
-   * The compact key row's fixed set: Esc, Tab, the four arrows, Return,
-   * forward Delete, Home, End, Page Up and Page Down.
-   */
+  /** The compact key row's fixed set: Esc, Tab, the four arrows and Return. */
   fun isKeyRowUsage(usage: Int): Boolean = usage == RETURN || usage == ESCAPE ||
-    usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP ||
-    usage == DELETE_FORWARD || usage == HOME || usage == END || usage == PAGE_UP || usage == PAGE_DOWN
+    usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP
 
   const val SPACE = 44
 

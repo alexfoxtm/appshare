@@ -20,7 +20,7 @@ import { ROOT_NAVIGATION_DESTINATIONS } from "./navigationDestinations";
  */
 export function useNavigationContentClearance(): number {
   const floatingTabs = useAndroidFloatingTabs();
-  const { width, height: windowHeight, fontScale, scale: density } = useWindowDimensions();
+  const { width, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { fabSize, scale } = useAndroidControlSizing();
   if (Platform.OS !== "android") return 0;
@@ -28,16 +28,12 @@ export function useNavigationContentClearance(): number {
     width,
     floatingTabs ? "one-ui" : "material",
   );
-  // Must match the surface, including the system font scale and display density:
-  // a short split uses the bar instead of a clipped rail, and the reserve
-  // follows that choice.
+  // Must match the surface: a short split uses the bar instead of a clipped rail.
   const layout =
     preferredLayout === "material-rail" &&
     !navigationRailFits({
       count: ROOT_NAVIGATION_DESTINATIONS.length,
       scale,
-      fontScale,
-      density,
       height: windowHeight,
       topInset: insets.top,
       bottomInset: insets.bottom,

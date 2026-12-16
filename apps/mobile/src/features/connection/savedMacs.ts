@@ -63,15 +63,6 @@ export function filterSavedMacRows(
   });
 }
 
-/** One saved row may say Online now only when its own peer ID is in the live
- * set, never a name. No peer, a non-saved row or a cleared set shows nothing. */
-export function isOnlineNow(
-  row: Pick<Row, "peer" | "state">,
-  online: ReadonlySet<string> | null,
-): boolean {
-  return row.state === "saved" && row.peer !== undefined && online !== null && online.has(row.peer);
-}
-
 // Navigation preserves the nested object. Restored parameters and links cannot recreate its identity.
 let pending: HomeSelection | null = null;
 let presses = 0;

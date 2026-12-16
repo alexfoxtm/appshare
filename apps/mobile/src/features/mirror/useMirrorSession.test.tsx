@@ -56,11 +56,8 @@ const mocks = vi.hoisted(() => ({
     attemptCalls: string[];
     currentAttempt: () => string | null;
     takeAttempt: (attempt: string) => void;
-    planNextAttempt: (attempt: string) => void;
     holdConnect: { value: boolean };
-    live: { connection: ConnectionState | null; share: ShareState | null };
-    windowRequests: { owner: string; focus: string }[];
-    autoConnect: { value: boolean };
+    live: { connection: ConnectionState | null };
     snapshot: {
       connection: Deferred<ConnectionState>;
       sources: Deferred<Sources>;
@@ -112,7 +109,6 @@ function makeApi() {
     onConnectionStateChanged: [],
     onSourcesChanged: [],
     onShareStateChanged: [],
-    onSlowLinkChanged: [],
   };
   /** Native subscriptions: a remove that actually detaches, so a leak shows. */
   const listenerStats = { added: 0, removed: 0 };
@@ -123,13 +119,7 @@ function makeApi() {
   const holdConnect = { value: false };
   const flags = { active: true, foreground: undefined as boolean | undefined };
   const rejectShare: { value: unknown } = { value: null };
-  const live: { connection: ConnectionState | null; share: ShareState | null } = {
-    connection: null,
-    share: null,
-  };
-  const windowRequests: { owner: string; focus: string }[] = [];
-  let nextAttempt: string | null = null;
-  const autoConnect = { value: false };
+  const live: { connection: ConnectionState | null } = { connection: null };
   const focus = { current: undefined as string | undefined, starts: 0, ends: [] as string[] };
   const snapshot = {
     connection: deferred<ConnectionState>(),
@@ -144,7 +134,6 @@ function makeApi() {
   const gates = {
     connect: deferred<void>(),
     shareScreen: deferred<void>(),
-    windowShare: deferred<void>(),
     stopSharing: deferred<void>(),
     disconnect: deferred<void>(),
   };
@@ -155,21 +144,11 @@ function makeApi() {
     startDiscovery: async () => {},
     stopDiscovery: async () => {},
     getMacs: async () => [],
-    prepareHomeRoute: vi.fn(async (_macId: string, _revision: string) => {
-      const attempt = nextAttempt ?? "attempt-a";
-      nextAttempt = null;
-      return attempt;
-    }),
+    prepareHomeRoute: vi.fn(async (_macId: string, _revision: string) => "attempt-a"),
     connectRoute: async (_macId: string, attempt: string) => {
       calls.push("connect");
       currentAttempt = attempt;
       if (holdConnect.value) await gates.connect.promise;
-      // Opt-in: model native publishing the connected event before the call
-      // resolves, which the restart's ordering depends on.
-      if (autoConnect.value) {
-        for (const listener of listeners.onConnectionStateChanged ?? [])
-          listener({ ...connectedA, owner: attempt } as never);
-      }
       return { macId: MAC_A, macName: "Studio" };
     },
     releaseRoute: async (attempt: string) => {
@@ -207,15 +186,8 @@ function makeApi() {
       };
     },
     blur: () => onRouteInactive?.(),
-    shareRoute: async (owner: string, focusId: string, selection?: { target?: string }) => {
+    shareRoute: async (owner: string, focusId: string) => {
       if (owner !== currentAttempt) throw { code: "superseded" };
-      if (selection?.target === "macWindow") {
-        calls.push("shareMacWindow");
-        windowRequests.push({ owner, focus: focusId });
-        // Native keeps this request open through the chooser.
-        await gates.windowShare.promise;
-        return;
-      }
       calls.push("shareScreen");
       if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
@@ -226,7 +198,6 @@ function makeApi() {
     setRouteKeyboard: vi.fn(
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
-    dismissKeyboard: vi.fn(async () => {}),
     sendRouteKey: vi.fn(
       async (
         _owner: string,
@@ -234,15 +205,6 @@ function makeApi() {
         _hidUsage: number,
         _modifiers: number,
         _revision: string,
-      ) => {},
-    ),
-    setMirrorAudio: vi.fn(
-      async (
-        _owner: string,
-        _focus: string,
-        _revision: string,
-        _feature: string,
-        _enabled: boolean,
       ) => {},
     ),
     setRouteInputMode: vi.fn(
@@ -268,7 +230,7 @@ function makeApi() {
       calls.push("stopSharing");
       await gates.stopSharing.promise;
     },
-    getShareState: () => (live.share ? Promise.resolve(live.share) : snapshot.share.promise),
+    getShareState: () => snapshot.share.promise,
     addListener: (event: string, listener: Listener) => {
       listeners[event]?.push(listener);
       listenerStats.added += 1;
@@ -303,11 +265,6 @@ function makeApi() {
     live,
     snapshot,
     gates,
-    windowRequests,
-    autoConnect,
-    planNextAttempt: (attempt: string) => {
-      nextAttempt = attempt;
-    },
   };
   mocks.api = api;
   return api;
@@ -344,7 +301,6 @@ function setup(options: { posture?: boolean } = {}) {
       undefined,
       // Undefined keeps the hook's own default (foreground follows active).
       api.flags.foreground,
-      { maxFrameRate: 0, maxStreamLongEdge: 0 },
     );
   function PlainProbe() {
     latest = open();
@@ -447,28 +403,6 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   // The share still completes afterwards instead of being cancelled.
   expect(shareResult).toEqual({ ok: true });
   expect(harness.api.calls).toEqual(["connect", "shareScreen", "stopSharing", "disconnect"]);
-  await harness.dispose();
-});
-
-it("names the picked display while its start runs and drops it when the request settles", async () => {
-  const harness = setup();
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api: harness.api });
-  harness.api.live.connection = connectedA;
-
-  await act(async () => {
-    void harness.latest().shareRoute({ target: "screen", displayId: "d1" }, "Desk");
-  });
-  // The name comes from the pick, not from a retained native share, and lives
-  // exactly as long as the request.
-  expect(harness.latest().openingTo).toBe("Desk");
-  await harness.settle(
-    (async () => {
-      harness.api.gates.shareScreen.resolve();
-    })(),
-  );
-  expect(harness.latest().openingTo).toBeNull();
   await harness.dispose();
 });
 
@@ -654,26 +588,6 @@ it("does not revive an inactive View on foreground", async () => {
   harness.api.flags.active = true;
   await harness.rerender();
   expect(harness.api.calls).not.toContain("connect");
-  await harness.dispose();
-});
-
-it("shows the native slow-link line only while the link is live", async () => {
-  const harness = setup();
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api: harness.api, share: sharingD1 });
-  expect(harness.latest().slowLink).toBe(false);
-  await act(async () => harness.api.emit("onSlowLinkChanged", { slow: true }));
-  expect(harness.latest().slowLink).toBe(true);
-  // A reconnect is a new link: the line clears even before native says so.
-  await act(async () =>
-    harness.api.emit("onConnectionStateChanged", {
-      phase: "reconnecting",
-      macId: MAC_A,
-      attempt: 1,
-    }),
-  );
-  expect(harness.latest().slowLink).toBe(false);
   await harness.dispose();
 });
 
@@ -1184,133 +1098,6 @@ it("sends the keyboard intent it drew instead of inverting at delivery", async (
     false,
     controlRevisionOf(1),
   );
-  expect(harness.api.dismissKeyboard).not.toHaveBeenCalled();
-  await harness.dispose();
-});
-
-it("dismisses the phone keyboard after control ends without asking the Mac", async () => {
-  const harness = setup();
-  await reachActiveControl(harness, controlRevisionOf(1));
-
-  // Stop, withdrawal or sync loss: the Mac no longer offers control.
-  await act(async () => {
-    harness.api.emit("onSourcesChanged", screenSources({ controlKeyboard: false }));
-  });
-  expect(harness.latest().control.phase).not.toBe("active");
-
-  const oldHide = harness.latest().control.setKeyboard;
-  harness.api.takeAttempt("attempt-b");
-  await act(async () => {
-    void oldHide(false);
-  });
-  expect(harness.api.dismissKeyboard).toHaveBeenCalledTimes(1);
-  expect(harness.api.dismissKeyboard).toHaveBeenCalledWith("attempt-a");
-  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
-
-  // Sending input still needs the Mac's grant: a Show does nothing here.
-  await act(async () => {
-    void harness.latest().control.setKeyboard(true);
-  });
-  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
-  await harness.dispose();
-});
-
-it("pins the keyboard and Keys through Stop and a fresh approval, then one tap enters", async () => {
-  const harness = setup();
-  const revision1 = controlRevisionOf(1);
-  const revision2 = controlRevisionOf(2);
-  await reachActiveControl(harness, revision1);
-
-  // The Mac confirmed its responder: the keyboard is mounted and Keys can act.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "active", controlRevision: revision1, controlKeyboard: true }),
-    ),
-  );
-  expect(harness.latest().control.keyboardVisible).toBe(true);
-  expect(harness.latest().control.keys).toMatchObject({ disabled: false });
-
-  // One tap on the mounted keyboard control sends exactly one native intent.
-  await act(async () => {
-    expect(await harness.latest().control.setKeyboard(true)).toBeNull();
-  });
-  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
-
-  // A display switch first Stops the active grant. Hold the native stop so the
-  // in-flight state is observable, exactly as it is between press and answer.
-  const stopped = deferred<void>();
-  harness.api.stopRouteControl.mockImplementationOnce(async () => {
-    await stopped.promise;
-  });
-  let switching: Promise<unknown> | undefined;
-  await act(async () => {
-    switching = harness.latest().selectDisplay("d2", "Desk", () => true);
-    await Promise.resolve();
-  });
-  expect(harness.api.stopRouteControl).toHaveBeenCalledExactlyOnceWith(
-    "attempt-a",
-    "focus-1",
-    revision1,
-  );
-  // Immediately after Stop the drawn keyboard is off, and Keys stays present
-  // but disabled: the row never jumps while the person aims.
-  expect(harness.latest().control.keyboardVisible).toBe(false);
-  expect(harness.latest().control.keys).toMatchObject({ disabled: true });
-  // Showing during Stop belongs to the grant being stopped: refused. Hiding is
-  // local to the phone, so it still goes through.
-  await act(async () => {
-    expect(await harness.latest().control.setKeyboard(true)).toBeNull();
-  });
-  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    expect(await harness.latest().control.setKeyboard(false)).toBeNull();
-  });
-  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(2);
-  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
-    "attempt-a",
-    "focus-1",
-    false,
-    revision1,
-  );
-
-  // The Stop settles; the new display shares and the Mac approves it fresh.
-  await act(async () => {
-    stopped.resolve();
-    await switching;
-  });
-  await act(async () => {
-    harness.api.emit("onShareStateChanged", { ...sharingD1, displayId: "d2" });
-  });
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "active", controlRevision: revision2, controlKeyboard: false }),
-    ),
-  );
-  // A fresh approval is fresh: it neither revives the old keyboard nor keeps
-  // Keys disabled from the old Stop.
-  expect(harness.latest().control.keyboardVisible).toBe(false);
-  expect(harness.latest().control.keys).toMatchObject({ disabled: false });
-
-  // The actual single tap: one press sends one intent for the fresh revision,
-  // and the Mac's answer mounts the keyboard again.
-  await act(async () => {
-    void harness.latest().control.setKeyboard(true);
-  });
-  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
-    "attempt-a",
-    "focus-1",
-    true,
-    revision2,
-  );
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "active", controlRevision: revision2, controlKeyboard: true }),
-    ),
-  );
-  expect(harness.latest().control.keyboardVisible).toBe(true);
   await harness.dispose();
 });
 
@@ -1330,7 +1117,7 @@ it("sends each key row usage through the HID key path and never asks for control
   const keys = harness.latest().control.keys;
   if (!keys) throw new Error("key row was not offered on an active grant");
   expect(keys.disabled).toBe(false);
-  const usages = [41, 43, 80, 81, 82, 79, 40, 76, 74, 77, 75, 78];
+  const usages = [41, 43, 80, 81, 82, 79, 40];
   for (const usage of usages) {
     await act(async () => {
       expect(await keys.send(usage)).toBeNull();
@@ -1596,57 +1383,6 @@ it("keeps the one session across a Fold posture change", async () => {
   await harness.dispose();
 });
 
-it("keeps the audio row and the microphone when the Mac cannot give sound", async () => {
-  const harness = setup();
-  try {
-    await harness.ready();
-    await harness.render();
-    await resolveSnapshot({ api: harness.api });
-    harness.api.live.connection = connectedA;
-    await act(async () => {
-      void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
-    });
-    const revision = controlRevisionOf(9);
-    await act(async () => {
-      harness.api.emit("onShareStateChanged", sharingD1);
-      harness.api.gates.shareScreen.resolve();
-    });
-    const live = {
-      ...screenSources({ controlState: "active" as const, controlRevision: revision }),
-      screen: {
-        ...screenSources({ controlState: "active" as const, controlRevision: revision }).screen,
-        mirrorAudio: {
-          revision: "audio-revision-1",
-          sound: "unavailable" as const,
-          mic: "off" as const,
-        },
-      },
-    };
-    await act(async () => harness.api.emit("onSourcesChanged", live));
-
-    // The row survives: sound says it cannot work, the microphone stays offered.
-    expect(harness.latest().sources.screen.mirrorAudio).toEqual({
-      revision: "audio-revision-1",
-      sound: "unavailable",
-      mic: "off",
-    });
-    expect(await harness.latest().setMirrorAudio("sound", true)).toBeNull();
-    expect(harness.api.setMirrorAudio).not.toHaveBeenCalled();
-    await act(async () => {
-      await harness.latest().setMirrorAudio("mic", true);
-    });
-    expect(harness.api.setMirrorAudio).toHaveBeenCalledExactlyOnceWith(
-      "attempt-a",
-      "focus-1",
-      "audio-revision-1",
-      "mic",
-      true,
-    );
-  } finally {
-    await harness.dispose();
-  }
-});
-
 it("explains a locked or borrowed Mac instead of naming the state", async () => {
   const harness = setup();
   await harness.ready();
@@ -1777,154 +1513,5 @@ it("retires control when an equal-sized display switch carries a distinct displa
   expect(harness.latest().share).toEqual({ ...first, displayId: "d2" });
   expect(harness.latest().control.phase).not.toBe("active");
   expect(harness.latest().sources.screen.controlState).toBeUndefined();
-  await harness.dispose();
-});
-
-const windowPickerSources: Sources = {
-  screen: { offered: true, canControl: false, displays: [] },
-  window: { offered: false, devicePicker: true },
-  siblings: [],
-};
-
-async function openWindowChooser(harness: ReturnType<typeof setup>) {
-  harness.api.live.connection = connectedA;
-  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
-  await act(async () => harness.api.emit("onSourcesChanged", windowPickerSources));
-  await act(async () => {
-    void harness.latest().shareRoute({ target: "macWindow" });
-  });
-}
-
-it("refreshes a window list once, only after the old owner released its link", async () => {
-  const harness = setup();
-  const { api } = harness;
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api });
-  api.autoConnect.value = true;
-  await openWindowChooser(harness);
-  expect(api.calls).toEqual(["connect", "shareMacWindow"]);
-  expect(harness.latest().pendingWindow).not.toBeNull();
-
-  // A double tap is one retry: the second press joins the first.
-  await act(async () => {
-    void harness.latest().restartWindow();
-    void harness.latest().restartWindow();
-  });
-  expect(harness.latest().restarting).toBe(true);
-  expect(api.attemptCalls).toEqual(["stopSharing:attempt-a"]);
-  expect(api.calls.filter((call) => call === "connect")).toHaveLength(1);
-  expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(1);
-
-  // No reconnect and no second request while the old owner still holds the link.
-  await act(async () => api.gates.stopSharing.resolve());
-  expect(api.attemptCalls).toEqual(["stopSharing:attempt-a", "disconnect:attempt-a"]);
-  expect(api.calls.filter((call) => call === "connect")).toHaveLength(1);
-  expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(1);
-
-  api.planNextAttempt("attempt-b");
-  await act(async () => api.gates.disconnect.resolve());
-  // The fresh attempt connected; the old owner's late events are fenced.
-  harness.api.live.connection = { ...connectedA, owner: "attempt-b" };
-  expect(api.calls.filter((call) => call === "connect")).toHaveLength(2);
-  await act(async () =>
-    api.emit("onShareStateChanged", {
-      phase: "ended",
-      reason: "stopped",
-      endedOwner: "attempt-a",
-    } as ShareState),
-  );
-  await act(async () => api.emit("onConnectionStateChanged", connectedA));
-  expect(harness.latest().share).toBeNull();
-  const connection = harness.latest().connection;
-  expect(connection?.phase === "connected" ? connection.owner : undefined).toBe("attempt-b");
-
-  // The fresh offer asks again exactly once, under the new owner.
-  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
-  expect(api.calls.filter((call) => call === "connect")).toHaveLength(2);
-  expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(2);
-  expect(api.windowRequests.map((request) => request.owner)).toEqual(["attempt-a", "attempt-b"]);
-  expect(harness.latest().pendingWindow?.owner).toBe("attempt-b");
-  expect(harness.latest().windowRestart).toBeNull();
-  await harness.dispose();
-});
-
-it("ends a restart cleanly when the route leaves before the old link is released", async () => {
-  const harness = setup();
-  const { api } = harness;
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api });
-  await openWindowChooser(harness);
-
-  await act(async () => {
-    void harness.latest().restartWindow();
-  });
-  expect(harness.latest().restarting).toBe(true);
-  // Leaving the route retires the attempt and the retry with it.
-  api.flags.active = false;
-  await harness.rerender();
-  expect(harness.latest().windowRestart).toBeNull();
-  const callsBefore = [...api.calls];
-  await act(async () => {
-    api.gates.stopSharing.resolve();
-    api.gates.disconnect.resolve();
-  });
-  // No late continuation reconnects or asks.
-  expect(api.calls).toEqual(callsBefore);
-  expect(api.calls).not.toContain("reconnect");
-  await harness.dispose();
-});
-
-it("says the Mac's refusal once instead of looping the window request", async () => {
-  const harness = setup();
-  const { api } = harness;
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api });
-  api.autoConnect.value = true;
-  await openWindowChooser(harness);
-
-  await act(async () => {
-    void harness.latest().restartWindow();
-  });
-  api.planNextAttempt("attempt-b");
-  await act(async () => {
-    api.gates.stopSharing.resolve();
-    api.gates.disconnect.resolve();
-  });
-  harness.api.live.connection = { ...connectedA, owner: "attempt-b" };
-  // A locked Mac is a definitive refusal: no window picker came with it.
-  await act(async () =>
-    api.emit("onSourcesChanged", {
-      screen: { offered: true, canControl: false, displays: [] },
-      window: { offered: false },
-      siblings: [],
-      unavailable: "macLocked",
-    } as Sources),
-  );
-  expect(harness.latest().windowRestart).toEqual({
-    phase: "failed",
-    message: "Mac is locked. Unlock it on the Mac, then try again.",
-  });
-  // Nothing retried by itself.
-  expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(1);
-  expect(api.prepareHomeRoute).toHaveBeenCalledTimes(2);
-  await harness.dispose();
-});
-
-it("keeps a manual Try again after a window request times out", async () => {
-  const harness = setup();
-  const { api } = harness;
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api });
-  await openWindowChooser(harness);
-  expect(harness.latest().windowDeadEnd).toBe(false);
-  await act(async () => api.gates.windowShare.reject({ code: "timeout" }));
-  expect(harness.latest().windowDeadEnd).toBe(true);
-  expect(harness.latest().pendingWindow).toBeNull();
-  // One dead end, no self-restart.
-  expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(1);
   await harness.dispose();
 });

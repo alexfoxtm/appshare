@@ -50,7 +50,6 @@ internal class MirrorAudioSession(
   private var focusValid = AtomicBoolean(false)
   private var nextEpoch = 0
   private var micUnavailable = false
-  private var soundUnavailable = false
   private var permissionTicket: Any? = null
   private val denied = mutableSetOf<String>()
   private var lastOffer: MirrorAudioOffer? = null
@@ -60,7 +59,6 @@ internal class MirrorAudioSession(
 
   private fun state(feature: String) = when {
     feature == "mic" && micUnavailable -> "unavailable"
-    feature == "sound" && soundUnavailable -> "unavailable"
     feature == "mic" && permissionTicket != null -> "pending"
     feature in denied -> "denied"
     requests[feature]?.confirmed == true -> "on"
@@ -114,7 +112,6 @@ internal class MirrorAudioSession(
     if (lastOffer === offer) return
     lastOffer = offer
     micUnavailable = offer.mic == "unavailable"
-    soundUnavailable = offer.sound == "unavailable"
     if (micUnavailable) permissionTicket = null
     if (offer.sound == "denied" && "sound" !in requests) denied.add("sound")
     if (offer.mic == "denied" && "mic" !in requests) denied.add("mic")

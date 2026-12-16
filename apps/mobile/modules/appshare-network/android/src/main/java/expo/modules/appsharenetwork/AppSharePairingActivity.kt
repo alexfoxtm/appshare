@@ -9,7 +9,6 @@ import android.provider.Settings
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -17,48 +16,18 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
-import androidx.window.layout.FoldingFeature
-import androidx.window.layout.WindowInfoTracker
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/**
- * Explicit, process-local entry point. The Intent carries only a one-use
- * session ID.
- *
- * The screen keeps its three jobs apart: the camera preview (only while the
- * person is allowed to scan), the scrolling prompt with the one action that
- * can move the camera permission forward, and Cancel, which is a fixed child
- * of [PairingPaneLayout] so it stays reachable in every posture and state.
- */
+/** Explicit, process-local entry point. The Intent carries only a one-use session ID. */
 class AppSharePairingActivity : ComponentActivity() {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var mounted: AppSharePairingPresentation.Mounted? = null
   private var camera: PairingCamera? = null
-  private lateinit var root: PairingPaneLayout
+  private lateinit var root: LinearLayout
   private lateinit var preview: PreviewView
   private lateinit var panel: LinearLayout
-  private lateinit var scroll: ScrollView
-  private lateinit var cancel: Button
   private var shown: PairingScanPrompt = PairingScanPrompt.Scan()
   private var status: TextView? = null
-  /** One camera request per activity; a denial then points at Settings. */
-  private var asked = false
-  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    if (granted) {
-      render(shown)
-      mounted?.session?.startCamera()
-    } else {
-      asked = true
-      render(shown)
-    }
-  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -80,12 +49,14 @@ class AppSharePairingActivity : ComponentActivity() {
       override fun handleOnBackPressed() = presentation.session.close()
     })
 
-    root = PairingPaneLayout(this).apply {
-      setOnApplyWindowInsetsListener { view, insets ->
-        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        view.setPadding(bars.left + dp(20), bars.top + dp(12), bars.right + dp(20), bars.bottom + dp(12))
-        insets
-      }
+    root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    root.setOnApplyWindowInsetsListener { view, insets ->
+      @Suppress("DEPRECATION")
+      view.setPadding(
+        insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+        insets.systemWindowInsetRight, insets.systemWindowInsetBottom,
+      )
+      insets
     }
     preview = PreviewView(this).apply {
       implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -93,26 +64,11 @@ class AppSharePairingActivity : ComponentActivity() {
     }
     panel = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(0, dp(4), 0, dp(12))
+      setPadding(dp(20), dp(16), dp(20), dp(16))
     }
-    scroll = ScrollView(this).apply { addView(panel) }
-    cancel = Button(this).apply {
-      text = copy("cancel", "Cancel")
-      isAllCaps = false
-      minHeight = dp(48)
-      setOnClickListener { mounted?.session?.close() }
-    }
-    root.addView(preview)
-    root.addView(scroll)
-    root.addView(cancel)
+    root.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+    root.addView(ScrollView(this).apply { addView(panel) }, LinearLayout.LayoutParams(-1, -2))
     setContentView(root)
-    scope.launch {
-      WindowInfoTracker.getOrCreate(this@AppSharePairingActivity)
-        .windowLayoutInfo(this@AppSharePairingActivity)
-        .collect { info ->
-          root.fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
-        }
-    }
     val reader = PairingCamera(preview, this)
     camera = reader
     presentation.session.attach(reader, ::render)
@@ -140,7 +96,6 @@ class AppSharePairingActivity : ComponentActivity() {
     camera?.close()
     camera = null
     mounted = null
-    scope.cancel()
     super.onDestroy()
   }
 
@@ -168,24 +123,8 @@ class AppSharePairingActivity : ComponentActivity() {
           accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
       } else {
-        when (PairingCameraAccess.action(this, asked)) {
-          PairingCameraAccess.Action.REQUEST -> {
-            text(copy("permission", "Allow camera access to scan your Mac’s QR code."))
-            button(copy("allowCamera", "Allow Camera")) {
-              asked = true
-              try {
-                permission.launch(Manifest.permission.CAMERA)
-              } catch (_: Exception) {
-                openSettings()
-              }
-            }
-          }
-          PairingCameraAccess.Action.SETTINGS -> {
-            text(copy("cameraPermission", "Allow camera access in Settings, then reopen the scanner."))
-            button(copy("openSettings", "Open Settings"), ::openSettings)
-          }
-          PairingCameraAccess.Action.ALLOWED -> Unit
-        }
+        text(copy("cameraPermission", "Allow camera access in Settings, then reopen the scanner."))
+        button(copy("openSettings", "Open Settings"), ::openSettings)
       }
       is PairingScanPrompt.Consent -> {
         text(copy("consentCaption", "Pair with this Mac?"))
@@ -211,6 +150,7 @@ class AppSharePairingActivity : ComponentActivity() {
         button(copy("dontMatch", "Don't Match")) { mounted?.session?.answer(next.attempt, false) }
       }
     }
+    button(copy("cancel", "Cancel")) { mounted?.session?.close() }
   }
 
   private fun cameraAllowed(): Boolean =

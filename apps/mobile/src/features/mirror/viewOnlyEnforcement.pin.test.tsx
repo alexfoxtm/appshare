@@ -248,18 +248,7 @@ function setup() {
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
   function Probe() {
-    latest = useMirrorSession(
-      MAC_A,
-      "revision-a",
-      true,
-      undefined,
-      api.subscribeToRouteInactive,
-      false,
-      undefined,
-      undefined,
-      true,
-      { maxFrameRate: 0, maxStreamLongEdge: 0 },
-    );
+    latest = useMirrorSession(MAC_A, "revision-a", true, undefined, api.subscribeToRouteInactive);
     return null;
   }
   return {
@@ -489,7 +478,5 @@ it("the initial share request still carries control:false end to end", () => {
     ),
     "utf8",
   );
-  expect(androidSession).toMatch(
-    /shareScreen\(displayId, null, RouteShare\(owner, focus\), preferences, epoch\)/,
-  );
+  expect(androidSession).toMatch(/shareScreen\(displayId, null, RouteShare\(owner, focus\)\)/);
 });

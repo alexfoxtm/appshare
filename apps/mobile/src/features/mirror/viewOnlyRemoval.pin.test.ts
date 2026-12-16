@@ -63,30 +63,30 @@ function lineOf(text: string, offset: number): number {
 }
 
 describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
-  it("keeps the removed view-only identifiers out of the mobile mirror source", () => {
-    const forbidden = [
-      /\bmirrorControlLabel\b/,
-      /\bMirrorControlLabel\b/,
-      /\bdescribeControlLabel\b/,
-      /\bControlAccessLabel\b/,
-      /\bcontrolLabel\b/,
-      /\bmirrorControlCopy\b/,
-    ];
-    const hits: string[] = [];
-    for (const file of collectSources(mobileSrc)) {
-      const text = readFileSync(file, "utf8");
-      for (const pattern of forbidden) {
-        const match = pattern.exec(text);
-        if (match && match.index !== undefined) {
-          hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}: ${match[0]}`);
+    it("keeps the removed view-only identifiers out of the mobile mirror source", () => {
+      const forbidden = [
+        /\bmirrorControlLabel\b/,
+        /\bMirrorControlLabel\b/,
+        /\bdescribeControlLabel\b/,
+        /\bControlAccessLabel\b/,
+        /\bcontrolLabel\b/,
+        /\bmirrorControlCopy\b/,
+      ];
+      const hits: string[] = [];
+      for (const file of collectSources(mobileSrc)) {
+        const text = readFileSync(file, "utf8");
+        for (const pattern of forbidden) {
+          const match = pattern.exec(text);
+          if (match && match.index !== undefined) {
+            hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}: ${match[0]}`);
+          }
         }
       }
-    }
-    expect(hits).toEqual([]);
-  });
+      expect(hits).toEqual([]);
+    });
 
-  it("keeps the view-only label module and its vectors deleted", () => {
-    expect(existsSync(join(here, "mirrorControlLabel.ts"))).toBe(false);
-    expect(existsSync(join(here, "mirrorControlLabel.test.ts"))).toBe(false);
-  });
+    it("keeps the view-only label module and its vectors deleted", () => {
+      expect(existsSync(join(here, "mirrorControlLabel.ts"))).toBe(false);
+      expect(existsSync(join(here, "mirrorControlLabel.test.ts"))).toBe(false);
+    });
 });

@@ -52,39 +52,6 @@ enum MirrorTrackpadEvent: Equatable {
   case scroll(x: Double, y: Double, dx: Double, dy: Double)
 }
 
-/// Only hover crosses a frame boundary. A click or wheel sample supersedes it.
-struct MirrorHardwarePointer<Lease: Equatable> {
-  private var pending: (Lease, MirrorGeometry.Point)?
-  var hasHover: Bool { pending != nil }
-
-  mutating func cancel() { pending = nil }
-
-  mutating func sample(
-    lease: Lease?, direct: Bool, raw: MirrorGeometry.Point?,
-    picture: MirrorGeometry.Size, secondary: Bool = false, wheelEnd: MirrorGeometry.Point? = nil
-  ) -> [MirrorTrackpadEvent] {
-    cancel()
-    guard let lease, let raw, MirrorGeometry.isInsideFrame(raw) else { return [] }
-    let at = MirrorGeometry.clampToFrame(raw, picture: picture)
-    if secondary {
-      return [.pointer(action: "rightDown", fraction: at), .pointer(action: "rightUp", fraction: at)]
-    }
-    if let wheelEnd {
-      let dx = wheelEnd.x - raw.x, dy = wheelEnd.y - raw.y
-      guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return [] }
-      return [.scroll(x: at.x, y: at.y, dx: dx, dy: dy)]
-    }
-    if direct { pending = (lease, at) }
-    return []
-  }
-
-  mutating func take(lease: Lease?) -> MirrorGeometry.Point? {
-    defer { cancel() }
-    guard let pending, pending.0 == lease else { return nil }
-    return pending.1
-  }
-}
-
 /// The relative cursor over one mirror picture, in frame fractions.
 ///
 /// Reference for the travel and clamping: Sill's Trackpad, Apache-2.0 (Sill
@@ -113,10 +80,6 @@ struct MirrorTrackpadInterpreter {
   static let minInterval: Double = 1.0 / 240.0
 
   private(set) var cursor: MirrorGeometry.Point?
-
-  mutating func mouseReleased(at point: MirrorGeometry.Point) {
-    cursor = point
-  }
 
   private var lastPoint: MirrorGeometry.Point?
   /// Where this stroke first touched: slop is measured from here, never per sample.

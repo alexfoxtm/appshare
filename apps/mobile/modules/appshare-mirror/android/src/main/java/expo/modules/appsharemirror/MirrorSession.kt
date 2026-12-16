@@ -1,6 +1,5 @@
 package expo.modules.appsharemirror
 
-import android.util.Log
 import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -53,7 +52,7 @@ class MirrorSession internal constructor(
     data class SharingScreen(val displayId: String?, val picture: MirrorGeometry.Size) : Share
     data class SharingWindow(val app: String, val title: String, val picture: MirrorGeometry.Size) : Share
     data object Switching : Share
-    data class Ended(val reason: String, val endedOwner: String) : Share
+    data class Ended(val reason: String) : Share
   }
 
   enum class ShareTarget { SCREEN, WINDOW }
@@ -78,7 +77,6 @@ class MirrorSession internal constructor(
     val mirrorAudio: MirrorAudioStatus? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
-    val deniedPermission: String? = null,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -99,11 +97,6 @@ class MirrorSession internal constructor(
     }
   var sources: Sources = Sources()
     set(value) {
-      // iOS publishes a Sources only when it differs from the held one
-      // (`didSet` equality); Android republished an equal catalog on every
-      // window list, which crossed the bridge and re-rendered the whole
-      // stage for nothing. Same rule here: content is the change.
-      if (value == field) return
       field = value
       onSources?.invoke(value)
     }
@@ -112,18 +105,6 @@ class MirrorSession internal constructor(
   var onShare: ((Share) -> Unit)? = null
   var onSources: ((Sources) -> Unit)? = null
   var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
-
-  /**
-   * The slow-link verdict changed. Fed by the live link's own ping round
-   * trips; only a change is published, never a periodic repeat.
-   */
-  var onSlowLink: ((Boolean) -> Unit)? = null
-
-  private val slowLink = MirrorSlowLinkRule()
-  @Volatile private var slowLinkValue = false
-
-  /** The last published verdict; the module's getter serves a late screen. */
-  internal val isSlowLink: Boolean get() = slowLinkValue
 
   /** One change's outcome: what was asked, whether the Mac took it, and the state it answered with. */
   data class MirrorQualityAnswer(
@@ -193,23 +174,14 @@ class MirrorSession internal constructor(
     val deadline: Long,
     val deferred: CompletableDeferred<Unit>,
     val timeout: Job,
-    val admitted: MirrorModuleLifetime.Foreground?,
-    val route: RouteShare?,
+    val focus: MirrorModuleLifetime.RouteFocus?,
     var sent: Boolean = false,
     var grant: PictureGrant? = null,
-    var initialStream: MirrorStreamPreferences? = null,
-    var sentUpdate: MirrorStreamPreferences? = null,
     /** The version 2 window choice this operation committed, if any. */
     var choiceSent: String? = null,
     /** The choice caller waiting for the Mac's handoff of the exact window. */
     var choiceWaiter: CompletableDeferred<Unit>? = null,
   ) {
-    fun needsUpdate(stream: MirrorStreamPreferences): Boolean {
-      val last = sentUpdate ?: initialStream ?: return false
-      return !stream.sameChoice(last)
-    }
-
-    val focus get() = route?.focus
     val singleWindowVersion: Int get() = request.singleWindow ?: 1
   }
 
@@ -253,8 +225,6 @@ class MirrorSession internal constructor(
     val revision: Long,
     /** Advances only on a fresh render after a clean parameter-set change. */
     var readiness: Long,
-    /** A clean resize replaces the lease, but keeps this grant's selection. */
-    var selectedInputMode: String = MirrorInputMode.DIRECT_TOUCH,
   )
 
   /**
@@ -333,15 +303,7 @@ class MirrorSession internal constructor(
   private var unwatchOwner: (() -> Unit)? = null
   @Volatile private var revokedEpoch: Int? = null
   private var reservedGeneration: String? = null
-  internal val streamEpoch get() = connectEpoch
-  private var streamPreferences: MirrorStreamPreferences? = null
-  private var measuredPane: MirrorGeometry.Size? = null
-  /**
-   * The resting picture slot JS laid out, with the connection it came from.
-   * It sizes a fresh Match display only; the live pane still sizes input.
-   */
-  @Volatile private var matchRequestSize: Pair<MirrorGeometry.Size, Int>? = null
-  private var localCursor = true
+  private var desiredViewport: MirrorViewportMessage? = null
   private var committedViewport: MirrorViewportMessage? = null
 
   // MARK: - Host settings (kind 16/17: quality)
@@ -461,7 +423,7 @@ class MirrorSession internal constructor(
   private val hostFocus = MirrorHostFocusGate { connectEpoch }
   var onControlKeyboard: ((Boolean) -> Unit)? = null
   /** One HID key tap admitted for the live grant; the view resolves its lease. */
-  internal var controlKeyLease: (() -> MirrorControlLease?)? = null
+  var onControlKey: ((Int, Long) -> Unit)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
    * The view applies it on the main thread and cancels any stroke it owns.
@@ -480,8 +442,6 @@ class MirrorSession internal constructor(
   )
   private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
-  @Volatile internal var lastControlStopReason: ControlStopReason? = null
-    private set
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
   /** The mode-change fence over the async input queue; reset per connection. */
@@ -636,25 +596,6 @@ class MirrorSession internal constructor(
   private fun connectionOwner(owner: Int, admitted: MirrorModuleLifetime.Foreground?): () -> Boolean =
     { connectEpoch == owner && revokedEpoch != owner && admitted?.isCurrent != false }
 
-  /**
-   * One measured round trip from the live link, on the main queue. Round trip
-   * only: a still desktop sends no frames but answers pings on time, so the
-   * picture's age is never the input. The decoder's own recovery and the
-   * absence of a live share suppress the verdict instead of blaming the link.
-   */
-  private fun judgeSlowLink(at: Long, rttMillis: Long) {
-    val sharing = share is Share.SharingScreen || share is Share.SharingWindow
-    val recovering = pictureBinding?.recovering == true
-    publishSlowLink(slowLink.sample(at, rttMillis, recovering, sharing))
-  }
-
-  /** One event per change, never a repeat of the same verdict. */
-  private fun publishSlowLink(value: Boolean) {
-    if (value == slowLinkValue) return
-    slowLinkValue = value
-    onSlowLink?.invoke(value)
-  }
-
   private suspend fun open(
     transport: MirrorTransport?, home: MirrorHomeOpen?, owner: Int, macId: String, macName: String,
     isCurrent: () -> Boolean, retrying: Boolean = false,
@@ -675,15 +616,12 @@ class MirrorSession internal constructor(
               // A host goodbye carries its own permission; a path that died
               // before the host spoke may retry only while the Home route
               // still admits one.
-              val mayRetry = !goodbye.windowClosed && !goodbye.removed && !stopRequested && if (goodbye.transportLost) {
+              val mayRetry = !goodbye.removed && !stopRequested && if (goodbye.transportLost) {
                 canReconnectTo(macId)
               } else {
                 goodbye.mayReconnect
               }
-              if (goodbye.windowClosed && !stopRequested && ownerToken != null &&
-                (pendingShare?.grant ?: runningPicture)?.window != null) {
-                closeConnectionLocked(owner, "windowClosed")
-              } else if (mayRetry) {
+              if (mayRetry) {
                 closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
               } else {
                 closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
@@ -715,11 +653,6 @@ class MirrorSession internal constructor(
         val publish = {
           pendingHome = null
           link = opened
-          (opened as? MirrorRoundTripLink)?.onRoundTrip = { at, rtt ->
-            scope.launch(Dispatchers.Main.immediate) {
-              if (link === opened) judgeSlowLink(at, rtt)
-            }
-          }
           connectionState = connected
           true
         }
@@ -826,12 +759,11 @@ class MirrorSession internal constructor(
     }
     if (closing || (expectedEpoch != null && connectEpoch != expectedEpoch)) return null
     val macId = (connection as? Connection.Live)?.macId ?: return null
-    val ended = if (reason == "windowClosed") ownerToken?.let { Share.Ended(reason, it) } else null
     cancelRetryLocked()
     advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
-    val close = retireConnectionLocked(failure, ended = ended)
+    val close = retireConnectionLocked(failure)
     return scope.launch(Dispatchers.Main) {
       close?.join()
       shareMutex.withLock {
@@ -844,9 +776,7 @@ class MirrorSession internal constructor(
   }
 
   /** Invalidate writes and claim their exact link before any suspension. */
-  private fun retireConnectionLocked(
-    failure: MirrorModuleError, keepOwner: Boolean = false, ended: Share.Ended? = null,
-  ): Job? {
+  private fun retireConnectionLocked(failure: MirrorModuleError, keepOwner: Boolean = false): Job? {
     // The stable window belongs to the link that was up: once it retires, a
     // late reset must never rewind the attempt sequence of the next one.
     stableJob?.cancel()
@@ -864,10 +794,6 @@ class MirrorSession internal constructor(
     if (!keepOwner) foreground = null
     val owned = link
     link = null
-    // A retired link takes its slow-link episode with it: the next sample
-    // starts over, and a note on screen never outlives the connection.
-    slowLink.reset()
-    publishSlowLink(false)
     wireTurn = null
     cancelKeyframeFlushLocked()
     keyframeThrottle.retire()
@@ -894,7 +820,7 @@ class MirrorSession internal constructor(
     lastFrame = null
     pictureSequence = null
     committedViewport = null
-    share = ended ?: Share.None
+    share = Share.None
     sources = Sources()
     settleShareLocked(failure)
     settleRegrantLocked(failure)
@@ -1082,13 +1008,12 @@ class MirrorSession internal constructor(
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
     if (home && (inbound.kind == MirrorWireKind.AUDIO || inbound.kind == MirrorWireKind.HOST_SETTINGS)) {
       shareMutex.withLock {
-        val audio = audioSession?.takeIf { inbound.owner == connectEpoch && audioCurrentLocked(it) }
-          ?: return@withLock
+        val audio = audioSession ?: return
+        if (inbound.owner != connectEpoch || !audioCurrentLocked(audio)) return
         if (inbound.kind == MirrorWireKind.AUDIO) audio.sound(inbound.payload) else audio.settings(inbound.payload)
         if (audio.status != sources.mirrorAudio) publishSourcesLocked()
       }
-      // Settings go on to the Quality state below: one message carries both.
-      if (inbound.kind == MirrorWireKind.AUDIO) return
+      return
     }
     if (inbound.kind == MirrorWireKind.SCOPED_FIELD_FOCUS) {
       if (!home) return
@@ -1164,12 +1089,6 @@ class MirrorSession internal constructor(
           return
         }
         windowList = list
-        if (modes?.deniedPermission == "screenRecording") {
-          publishSourcesLocked()
-          share = Share.None
-          settleShareLocked(error("notOffered"))
-          return
-        }
         publishPictureLocked()
         publishControlSourcesLocked()
         return
@@ -1307,21 +1226,19 @@ class MirrorSession internal constructor(
       displayId = eligibility.displayId, displays = eligibility.displays,
       canControl = homeTransport == null && eligibility.canControl, inputPaused = eligibility.inputPaused,
       devicePicker = canRequestWindowLocked(list) && offer == null,
-      windowOffer = offer.takeIf { list.viewerModes?.deniedPermission == null },
+      windowOffer = offer,
       controlState = controlStateLocked(),
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
       controlKeyboard = controlKeyboardLocked(),
       onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
       mirrorAudio = syncAudioLocked(),
       hostVersion = list.hostVersion,
-      deniedPermission = list.viewerModes?.deniedPermission.takeUnless { reservedGeneration == list.viewerModes?.generation },
     )
   }
 
   private fun acceptWindowStateLocked(list: MirrorWindowList, owner: Int): Boolean {
     val focus = windowFocus ?: return false
     if (!focus.isCurrent || ownerToken == null || list.launchID != windowList?.launchID) return false
-    if (windowList?.viewerModes?.deniedPermission != null) return windowList == list
     val next = list.singleWindow
     val pending = pendingShare
     val bound = pending?.grant ?: runningPicture
@@ -1377,7 +1294,6 @@ class MirrorSession internal constructor(
           return
         }
         pending.grant = mirror.pictureScope?.let { PictureGrant(owner, pending.generation, it, display = mirror.display) }
-        if (grant == null && pending.grant != null) enqueueViewportLocked(replay = true)
       } else if (modes.note != null) {
         val picture = runningPicture
         if (mirror != null && (picture == null || mirror.pictureScope != picture.scope ||
@@ -1507,9 +1423,7 @@ class MirrorSession internal constructor(
       if (controlGrant != null || controlAsk != null) {
         // A sent ask is unresolved consent: it gets a bounded stop, never a
         // silent local forget, and the link closes when no stop can be placed.
-        if (!stopControlLocked(null, ControlStopReason.CATALOG_PAUSE) && controlWithdrawal == null) {
-          return retireControlLinkLocked(owner)
-        }
+        if (!stopControlLocked(null) && controlWithdrawal == null) return retireControlLinkLocked(owner)
       }
       return true
     }
@@ -1534,7 +1448,7 @@ class MirrorSession internal constructor(
         mirror?.display == ask.display && mirror.pictureScope == ask.picture.scope
       ) return true
       if (!ask.sent || !beforeDeadline(ask.deadline) || ask.focus?.isCurrent == false ||
-        (ask.readiness != currentReadiness() && !canKeepDesktopAskLocked(ask)) ||
+        ask.readiness != currentReadiness() ||
         mirror == null || mirror.display != ask.display ||
         mirror.pictureScope != ask.picture.scope || mirror.canControl != true ||
         mirror.inputPaused == true || mirror.automaticControl == true ||
@@ -1617,10 +1531,7 @@ class MirrorSession internal constructor(
         }
         if (modes.mirror?.controlScope != null) {
           // The host still holds the scope: withdraw it on the wire, bounded.
-          val reason = if (grant.readiness != currentReadiness()) {
-            displacementReason(grant.readiness, publishedLease)
-          } else ControlStopReason.CATALOG_PAUSE
-          if (!stopControlLocked(null, reason) && controlWithdrawal == null) {
+          if (!stopControlLocked(null) && controlWithdrawal == null) {
             return retireControlLinkLocked(owner)
           }
         } else {
@@ -1783,35 +1694,19 @@ class MirrorSession internal constructor(
    * every grant, revoke, pause, replacement or mount change publishes here.
    */
   private fun refreshInputModeLocked() {
-    val lease = controlLease
-    val next = MirrorInputMode.effective(controlGrant?.selectedInputMode, lease != null, lease?.picture?.window != null)
+    val singleWindow = publishedLease?.picture?.window != null
+    val next = MirrorInputMode.effective(inputMode, publishedLease != null, singleWindow)
     if (next == inputMode) return
     inputMode = next
     onControlInputMode?.invoke(next)
   }
 
-  // The decoder can advance before either the pending receipt or the grant. Keep the
-  // sent ask at its original readiness so a later loss still fences the entire wait.
-  private fun canKeepDesktopAskLocked(ask: ControlAsk): Boolean {
-    controlGrant?.let { return canResumeDesktopLocked(it) }
-    val binding = pictureBinding ?: return false
-    val mirror = controlDesktopLocked() ?: return false
-    return ask.sent && beforeDeadline(ask.deadline) && !closing && !controlRetiring &&
-      controlWithdrawal == null && publishedLease == null && ask.focus?.isCurrent == true &&
-      ask.readiness < binding.readiness && ask.readiness >= binding.uninterruptedSince &&
-      ask.presentation === binding.presentation && ask.presentation?.focused == true &&
-      ask.picture.window == null && ask.picture == pictureGrantLocked(ask.picture.owner) &&
-      mirror.canControl && mirror.display == ask.display && mirror.pictureScope == ask.picture.scope
-  }
-
-  // A clean parameter change can precede the first frame ack. Keep the original ask and deadline.
+  // Only a previously acknowledged approval can survive a clean change of codec parameters.
   // A held input needs its original release or a wire Stop, never a replacement lease.
   private fun canResumeDesktopLocked(grant: ControlGrant): Boolean {
     val binding = pictureBinding ?: return false
     val mirror = controlDesktopLocked() ?: return false
-    val ask = controlAsk
-    if (ask != null && (controlAckRevision != grant.revision || !beforeDeadline(ask.deadline))) return false
-    return controlWithdrawal == null && !controlRetiring &&
+    return controlAsk == null && controlWithdrawal == null && !controlRetiring &&
       publishedLease?.owesRelease != true &&
       grant.readiness >= binding.uninterruptedSince && grant.readiness < binding.readiness &&
       grant.presentation === binding.presentation &&
@@ -1900,7 +1795,6 @@ class MirrorSession internal constructor(
       ) throw error("notOffered")
       reservedGeneration = next.generation
       if (queued.window) {
-        if (streamPreferences == null) throw error("notOffered")
         beginShareLocked(queued.id, next, queued.deferred, queued.admitted, route)
       } else {
         beginRegrantLocked(queued.id, next, requireNotNull(queued.picture), queued.deferred, queued.admitted, route)
@@ -1918,16 +1812,6 @@ class MirrorSession internal constructor(
     return false
   }
 
-  // A delayed callback can belong to a newer run. Compare the retired decision's own readiness.
-  private fun displacementReason(readiness: Long, lease: MirrorControlLease?): ControlStopReason {
-    val binding = pictureBinding ?: return ControlStopReason.SURFACE_LOSS
-    return when {
-      readiness < binding.uninterruptedSince -> ControlStopReason.DECODER_LOSS
-      lease?.owesRelease == true -> ControlStopReason.OWED_RELEASE
-      else -> ControlStopReason.PARAMETER_SWITCH
-    }
-  }
-
   /**
    * Clears control, then withdraws it on the wire with the exact pending or
    * approved generation. The withdrawal stays recorded until a fresh
@@ -1936,7 +1820,7 @@ class MirrorSession internal constructor(
    * caller must close the exact link instead.
    */
   private fun stopControlLocked(
-    route: RouteShare?, reason: ControlStopReason, admitted: MirrorModuleLifetime.Foreground? = null,
+    route: RouteShare?, admitted: MirrorModuleLifetime.Foreground? = null,
   ): Boolean {
     val ask = controlAsk
     val grant = controlGrant
@@ -1971,9 +1855,6 @@ class MirrorSession internal constructor(
     controlWithdrawal = ControlWithdrawal(
       id, request, inputScope, generation, display, pictureScope, epoch, deadline, timeout, consumed,
     )
-    // This marks the decision. The queued write can still be skipped or fail.
-    lastControlStopReason = reason
-    reason.log()
     val queued = enqueueWriteLocked(
       MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route,
       authorize = { _ ->
@@ -2143,7 +2024,7 @@ class MirrorSession internal constructor(
         publishControlSourcesLocked()
         return@withLock
       }
-      if (!stopControlLocked(RouteShare(owner, focus), ControlStopReason.USER_ACTION)) {
+      if (!stopControlLocked(RouteShare(owner, focus))) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
       }
       publishControlSourcesLocked()
@@ -2322,7 +2203,6 @@ class MirrorSession internal constructor(
   internal suspend fun setControlKeyboardRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, visible: Boolean, revision: String,
   ) {
-    if (!visible) return dismissLocalKeyboard(owner)
     shareMutex.withLock {
       requireRouteShareLocked(RouteShare(owner, focus))
       requireSelectedHomeLocked()
@@ -2336,40 +2216,27 @@ class MirrorSession internal constructor(
       } else if (lease.picture.window == null) {
         throw error("notOffered")
       }
-      if (controlKeyboardVisible && controlKeyboardResponder) return@withLock
-      controlKeyboardVisible = true
-      onControlKeyboard?.invoke(true)
-      // Explicit Show clears a manual Hide. It cannot open on its own here:
-      // the native path above already owns the keyboard action.
-      hostFocus.bridge?.recordExplicitShow()
+      lease.pendingFieldTap = null
+      if (!visible) {
+        // Bind the manual Hide before the view drops the keyboard lifetime, so
+        // it names the editor that was focused when the person hid it.
+        hostFocus.bridge?.recordManualHide()
+      }
+      if (controlKeyboardVisible == visible) {
+        // A wanted keyboard with no live responder is a failed show, not a
+        // settled state: ask again instead of ignoring the toggle.
+        if (!visible || controlKeyboardResponder) return@withLock
+      } else {
+        controlKeyboardVisible = visible
+      }
+      onControlKeyboard?.invoke(visible)
+      if (visible) {
+        // Explicit Show clears a manual Hide. It cannot open on its own here:
+        // the native path above already owns the keyboard action.
+        hostFocus.bridge?.recordExplicitShow()
+      }
       publishControlSourcesLocked()
     }
-  }
-
-  /**
-   * Hide the phone's IME on request. Local: it needs no control lease, sends
-   * no input to the Mac, and is safe to repeat.
-   */
-  internal suspend fun dismissLocalKeyboard(owner: String?) = shareMutex.withLock {
-    // A Stop can close the link and leave no owner; only a newer one refuses.
-    if (ownerToken != null && ownerToken != owner) throw error("superseded")
-    dismissControlKeyboardLocked()
-    publishControlSourcesLocked()
-  }
-
-  /**
-   * Retire the wanted keyboard and drive the view's own IME dismissal. Runs
-   * under [shareMutex]; the view balances held keys under their leases.
-   */
-  private fun dismissControlKeyboardLocked() {
-    publishedLease?.pendingFieldTap = null
-    if (publishedLease != null) {
-      // Bind the manual Hide before the view drops the keyboard lifetime, so
-      // it names the editor that was focused when the person hid it.
-      hostFocus.bridge?.recordManualHide()
-    }
-    controlKeyboardVisible = false
-    onControlKeyboard?.invoke(false)
   }
 
   /**
@@ -2478,11 +2345,9 @@ class MirrorSession internal constructor(
    */
   internal suspend fun sendControlKeyRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, usage: Int, modifiers: Long, revision: String,
-    repeating: (() -> Boolean)? = null,
   ) {
     if (!MirrorHid.admitsModifiers(modifiers)) throw error("notOffered")
-    val sent = repeating?.let { CompletableDeferred<Boolean>() }
-    shareMutex.withLock {
+    val send = shareMutex.withLock {
       requireRouteShareLocked(RouteShare(owner, focus))
       requireSelectedHomeLocked()
       requireControlRevisionLocked(revision)
@@ -2490,10 +2355,9 @@ class MirrorSession internal constructor(
       val lease = publishedLease ?: throw error("notOffered")
       if (!leaseCurrentLocked(lease)) throw error("notOffered")
       if (!MirrorHid.admitsKey(usage, modifiers)) throw error("notOffered")
-      if (controlKeyLease?.invoke() !== lease) throw error("notOffered")
-      sendControlKeyTaps(listOf(usage), lease, repeating ?: { true }, modifiers, sent)
+      onControlKey ?: throw error("notOffered")
     }
-    if (sent?.await() == false) throw error("notOffered")
+    send(usage, modifiers)
   }
 
   /**
@@ -2514,12 +2378,10 @@ class MirrorSession internal constructor(
         requireSelectedHomeLocked()
         requireControlRevisionLocked(revision)
         requireControlFocusLocked(focus)
-        val lease = controlLease
-        val armed = lease != null
-        val singleWindow = lease?.picture?.window != null
+        val armed = publishedLease != null
+        val singleWindow = publishedLease?.picture?.window != null
         val requested = MirrorInputMode.parse(mode)
         val next = MirrorInputMode.effective(requested, armed, singleWindow)
-        if (armed && !singleWindow) controlGrant?.selectedInputMode = next
         if (next != inputMode) {
           inputMode = next
           applied = next
@@ -2657,9 +2519,7 @@ class MirrorSession internal constructor(
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
         if (bound != null && bound !== pictureBinding?.presentation) {
-          if (controlWithdrawal == null &&
-            !stopControlLocked(null, ControlStopReason.SURFACE_LOSS) && controlWithdrawal == null
-          ) {
+          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (controlAsk == null && controlGrant == null && controlWithdrawal == null) {
@@ -2678,16 +2538,11 @@ class MirrorSession internal constructor(
    * one replaced it: hiding the preceding display during settlement is not
    * losing the frame that settlement just accepted. Main thread.
    */
-  internal fun withdrawControlForSurface(
-    presentation: MirrorPresentation, cause: ControlStopReason = ControlStopReason.SURFACE_LOSS,
-  ) {
+  internal fun withdrawControlForSurface(presentation: MirrorPresentation) {
     val displacedEpoch = readyEpoch
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         val readyDisplaced = readyEpoch == displacedEpoch && readyPresentation === presentation
-        // A render accepted after this withdrawal was posted re-arms control
-        // for the same surface: the hide that preceded it is not a loss.
-        val superseded = readyEpoch != displacedEpoch && readyPresentation === presentation
         if (readyDisplaced) clearReadyLocked()
         val lease = publishedLease
         if (readyDisplaced && lease != null && lease.picture.window != null && lease.presentation === presentation) {
@@ -2696,8 +2551,8 @@ class MirrorSession internal constructor(
           hideControlKeyboardLocked()
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
-        if (!superseded && bound === presentation && (controlAsk != null || controlGrant != null)) {
-          if (controlWithdrawal == null && !stopControlLocked(null, cause) && controlWithdrawal == null) {
+        if (bound === presentation && (controlAsk != null || controlGrant != null)) {
+          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (readyDisplaced && controlAsk == null && controlGrant == null &&
@@ -2716,7 +2571,7 @@ class MirrorSession internal constructor(
 
   /**
    * Every displacement retires input. Only a clean format change can keep
-   * a sent ask or host approval for a fresh render. A delayed notification
+   * a previously acknowledged grant for a new lease. A delayed notification
    * must not retire a newer decision or render.
    */
   internal fun readinessDisplaced(presentation: MirrorPresentation, displaced: Long) {
@@ -2732,15 +2587,14 @@ class MirrorSession internal constructor(
           retireFocusKeyboard()
           hideControlKeyboardLocked()
         }
-        val ask = controlAsk?.takeIf { it.presentation === presentation && it.readiness <= displaced }
+        val askLost = controlAsk?.let { it.presentation === presentation && it.readiness == displaced }
         val grant = controlGrant?.takeIf { it.presentation === presentation && it.readiness <= displaced }
         if (grant != null && canResumeDesktopLocked(grant)) {
           publishedLease = null
           retireFocusKeyboard()
           hideControlKeyboardLocked()
-        } else if (grant != null || (ask != null && !canKeepDesktopAskLocked(ask))) {
-          val reason = displacementReason(grant?.readiness ?: ask?.readiness ?: displaced, lease)
-          if (controlWithdrawal == null && !stopControlLocked(null, reason) && controlWithdrawal == null) {
+        } else if (askLost == true || grant != null) {
+          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (readyDisplaced && controlAsk == null && controlGrant == null &&
@@ -2798,14 +2652,13 @@ class MirrorSession internal constructor(
   /** Main thread only. Only adjacent moves waiting for their wire turn coalesce. */
   internal fun sendControlPointer(
     action: String, fraction: MirrorGeometry.Point, lease: MirrorControlLease, tap: Boolean = false,
-    hover: Boolean = false,
   ) {
     val pending = if (tap && action == "leftUp" && lease.picture.window == null && publishedLease === lease &&
       windowList?.viewerModes?.mirror?.fieldTap == true
     ) {
       MirrorControlLease.FieldTap(UUID.randomUUID().toString(), nanoTime() + FIELD_TAP_NANOS)
     } else null
-    if (!hover) lease.pendingFieldTap = pending
+    lease.pendingFieldTap = pending
     submitControlEvent(
       MirrorControlEvent.Pointer(action, fraction.x, fraction.y, pending?.token), lease,
       release = action == "leftUp" || action == "rightUp",
@@ -2813,8 +2666,6 @@ class MirrorSession internal constructor(
   }
 
   internal fun sendControlScroll(x: Double, y: Double, dx: Double, dy: Double, lease: MirrorControlLease) {
-    // Scrolling away retires the tap: its late answer must not open the keyboard.
-    lease.pendingFieldTap = null
     submitControlEvent(MirrorControlEvent.Scroll(x, y, dx, dy), lease)
   }
 
@@ -2871,13 +2722,9 @@ class MirrorSession internal constructor(
 
   private fun sendControlKeyTaps(
     usages: List<Int>, lease: MirrorControlLease, current: () -> Boolean, modifiers: Long = 0L,
-    sent: CompletableDeferred<Boolean>? = null,
   ) {
     val count = usages.size
-    if (count == 0 || controlRetiring || !current()) {
-      sent?.complete(false)
-      return
-    }
+    if (count == 0 || controlRetiring || !current()) return
     val downs = ArrayList<ByteArray>(count)
     val ups = ArrayList<ByteArray>(count)
     try {
@@ -2886,14 +2733,12 @@ class MirrorSession internal constructor(
         ups += MirrorControlEvent.Key(usage, false, modifiers).payload(lease.scope)
       }
     } catch (_: IllegalArgumentException) {
-      sent?.complete(false)
-      revokeControl(lease, ControlStopReason.INVALID_INPUT)
+      revokeControl(lease)
       return
     }
     if (controlWrites + count > MAX_CONTROL_WRITES) {
-      sent?.complete(false)
       // Bound admission per action, never per edge: one retirement.
-      revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
+      revokeControl(lease)
       return
     }
     pendingControlMove = null
@@ -2901,7 +2746,6 @@ class MirrorSession internal constructor(
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (!current() || !leaseCurrentLocked(lease) || link == null) {
-          sent?.complete(false)
           controlWrites -= count
           return@withLock
         }
@@ -2942,24 +2786,14 @@ class MirrorSession internal constructor(
               allowed
             },
             onSkipped = {
-              sent?.complete(false)
               if (committed > pairIndex && publishedLease === lease) {
                 closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
               }
             },
-            onFailure = {
-              sent?.complete(false)
-              closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
-            },
-            onFinished = {
-              finishOne()
-              sent?.complete(true)
-            },
+            onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
+            onFinished = { finishOne() },
           )
-          if (!upQueued) {
-            sent?.complete(false)
-            finishOne()
-          }
+          if (!upQueued) finishOne()
         }
       }
     }
@@ -2978,7 +2812,7 @@ class MirrorSession internal constructor(
     val payload = try {
       event.payload(lease.scope)
     } catch (_: IllegalArgumentException) {
-      if (release) revokeControl(lease, ControlStopReason.INVALID_INPUT)
+      if (release) revokeControl(lease)
       return
     }
     val pointer = event as? MirrorControlEvent.Pointer
@@ -2994,7 +2828,7 @@ class MirrorSession internal constructor(
     } else null
     if (controlWrites >= MAX_CONTROL_WRITES) {
       // Never queue without bound: revoke rather than lose a key pair or text.
-      revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
+      revokeControl(lease)
       return
     }
     // A press, release, scroll or key seals the preceding position in wire order.
@@ -3019,19 +2853,14 @@ class MirrorSession internal constructor(
       controlWrites -= 1
       if (move != null && pendingControlMove === move) pendingControlMove = null
     }
-    fun releaseSkipped() {
-      if (!release || publishedLease !== lease) return
-      // A clean resize can fence both edges before the down commits.
-      // Resumption already requires that no key or button is held.
-      if (controlGrant?.let(::canResumeDesktopLocked) == true) return
-      closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
-    }
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (!leaseCurrentLocked(lease) || link == null) {
           finishWrite()
-          releaseSkipped()
+          if (release && publishedLease === lease) {
+            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+          }
           return@withLock
         }
         if (gated && !current()) {
@@ -3063,13 +2892,19 @@ class MirrorSession internal constructor(
             }
           },
           onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
-          onSkipped = { if (!fenceRefused) releaseSkipped() },
+          onSkipped = {
+            if (!fenceRefused && release && publishedLease === lease) {
+              closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+            }
+          },
           onFinished = ::finishWrite,
           move = move,
         )
         if (!queued) {
           finishWrite()
-          releaseSkipped()
+          if (release && publishedLease === lease) {
+            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+          }
         }
       }
     }
@@ -3080,14 +2915,14 @@ class MirrorSession internal constructor(
    * control, and close the exact link when the stop cannot be placed. One
    * latch per lease, so many refused edges publish one retirement.
    */
-  private fun revokeControl(lease: MirrorControlLease, reason: ControlStopReason) {
+  private fun revokeControl(lease: MirrorControlLease) {
     if (controlRetiring) return
     controlRetiring = true
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         try {
           if (connectEpoch != lease.owner || publishedLease !== lease) return@withLock
-          if (!stopControlLocked(null, reason) && controlWithdrawal == null) {
+          if (!stopControlLocked(null) && controlWithdrawal == null) {
             retireControlLinkLocked(lease.owner)
           }
           // Publish the retirement now, not on the next catalog.
@@ -3101,14 +2936,10 @@ class MirrorSession internal constructor(
     }
   }
 
-  internal suspend fun shareScreen(
-    displayId: String?, control: Boolean? = null, preferences: MirrorStreamPreferences? = null,
-  ) = shareScreen(displayId, control, null, preferences, connectEpoch)
+  suspend fun shareScreen(displayId: String?, control: Boolean? = null) = shareScreen(displayId, control, null)
 
-  internal suspend fun shareScreenRoute(
-    owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?,
-    preferences: MirrorStreamPreferences?, epoch: Int = connectEpoch,
-  ) = shareScreen(displayId, null, RouteShare(owner, focus), preferences, epoch)
+  internal suspend fun shareScreenRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?) =
+    shareScreen(displayId, null, RouteShare(owner, focus))
 
   internal suspend fun shareMacWindowRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) =
     performShareOperation { id, deferred ->
@@ -3234,11 +3065,8 @@ class MirrorSession internal constructor(
     ) throw error("superseded")
   }
 
-  private suspend fun shareScreen(
-    displayId: String?, control: Boolean?, route: RouteShare?, preferences: MirrorStreamPreferences?, epoch: Int,
-  ) =
+  private suspend fun shareScreen(displayId: String?, control: Boolean?, route: RouteShare?) =
     performShareOperation { id, deferred ->
-      if (connectEpoch != epoch) throw error("superseded")
       if (windowFocus != null) throw error("notOffered")
       route?.let {
         requireRouteShareLocked(it)
@@ -3265,8 +3093,6 @@ class MirrorSession internal constructor(
         reservedGeneration = request.generation
         beginRegrantLocked(id, request, picture, deferred, admitted, route)
       } else {
-        if (queuedSelection != null) throw error("notOffered")
-        if (request.control != true) streamPreferences = preferences ?: throw error("notOffered")
         reservedGeneration = request.generation
         beginShareLocked(id, request, deferred, admitted, route)
       }
@@ -3324,9 +3150,7 @@ class MirrorSession internal constructor(
       return
     }
     if (controlAsk?.focus === focus || controlGrant?.focus === focus) {
-      if (!stopControlLocked(null, ControlStopReason.AUTHORITY_LOSS, focus.foreground) &&
-        controlWithdrawal == null
-      ) {
+      if (!stopControlLocked(null, focus.foreground) && controlWithdrawal == null) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
       }
       publishControlSourcesLocked()
@@ -3364,7 +3188,7 @@ class MirrorSession internal constructor(
     admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     if (controlAsk != null || controlGrant != null) {
-      if (!stopControlLocked(route, ControlStopReason.USER_ACTION, admitted)) {
+      if (!stopControlLocked(route, admitted)) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
         throw error("notOffered")
       }
@@ -3395,41 +3219,22 @@ class MirrorSession internal constructor(
         }
       }
     }
-    val pending = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, admitted, route)
-    pendingShare = pending
+    pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, route?.focus)
     if (audioSession != null) publishControlSourcesLocked()
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
-    if (window) sources = Sources()
-    else if (sources.devicePicker || sources.deniedPermission != null) {
-      sources = sources.copy(devicePicker = false, deniedPermission = null)
-    }
-    enqueueStartLocked(pending)
-  }
-
-  private fun enqueueStartLocked(pending: PendingShare) {
-    val route = pending.route
-    val owner = connectEpoch
-    val request = pending.request
-    val stream = if (request.mode == "mirror" && request.control != true) {
-      streamPreferences ?: return
-    } else null
-    val payload = request.payload(stream, measuredPane, matchRequestSizeForRequest())
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, pending.admitted, route, authorize = { committing ->
-      if (pendingShare !== pending || pending.sent || !beforeDeadline(pending.deadline) ||
-        pending.request.generation != windowList?.viewerModes?.generation ||
-        (stream != null && streamPreferences != stream)
+    if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
+    val payload = request.payload(initialStream = !window, viewport = desiredViewport)
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route, authorize = { committing ->
+      val pending = pendingShare
+      if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
+        pending.request.generation != windowList?.viewerModes?.generation
       ) return@enqueueWriteLocked false
-      if (committing) {
-        pending.sent = true
-        pending.initialStream = stream
-      }
+      if (committing) pending.sent = true
       true
     }, onFailure = {
       settleRevokedRouteFocusLocked(route?.focus)
-      if (pendingShare === pending && (stream == null || streamPreferences == stream)) {
-        closeConnectionLocked(owner, "timeout", failure = error("timeout"))
-      }
+      if (pendingShare?.id == id) closeConnectionLocked(owner, "timeout", failure = error("timeout"))
     })
   }
 
@@ -3438,7 +3243,7 @@ class MirrorSession internal constructor(
     admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     if (controlAsk != null || controlGrant != null) {
-      if (!stopControlLocked(route, ControlStopReason.REGRANT, admitted)) {
+      if (!stopControlLocked(route, admitted)) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
         throw error("notOffered")
       }
@@ -3588,7 +3393,6 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
-    streamPreferences = null
     pendingControlMove = null
     inputFence.reset()
     lastPointerPoint = null
@@ -3812,8 +3616,8 @@ class MirrorSession internal constructor(
       val ask = controlAsk
       if (ack != Long.MAX_VALUE && armed != null && ask != null && armed.picture == grant &&
         ask.picture == grant && renderedRevision == ack && freshSequence &&
-        ask.readiness == armed.readiness && renderedReadiness == currentReadiness() &&
-        (armed.readiness == renderedReadiness || canResumeDesktopLocked(armed)) &&
+        ask.readiness == armed.readiness && armed.readiness == renderedReadiness &&
+        renderedReadiness == currentReadiness() &&
         beforeDeadline(ask.deadline) && ask.focus?.isCurrent != false &&
         presentation != null && presentation === binding?.presentation &&
         armed.presentation === presentation && controlDesktopLocked() != null
@@ -3821,7 +3625,6 @@ class MirrorSession internal constructor(
         controlAckRevision = Long.MAX_VALUE
         ask.timeout.cancel()
         controlAsk = null
-        armed.readiness = renderedReadiness
         publishDesktopLeaseLocked(armed)
         publishControlSourcesLocked()
       }
@@ -3863,7 +3666,7 @@ class MirrorSession internal constructor(
         val rehost = presentation !== readyPresentation || renderedReadiness != readyReadiness
         if (rehost) markReadyLocked(presentation, renderedReadiness)
         val previousLease = publishedLease
-        if (ask == null && armed != null && armed.picture == grant && armed.presentation === presentation &&
+        if (armed != null && armed.picture == grant && armed.presentation === presentation &&
           armed.readiness < renderedReadiness && renderedReadiness == currentReadiness() &&
           armed.revision == renderedRevision && canResumeDesktopLocked(armed)
         ) {
@@ -3914,36 +3717,15 @@ class MirrorSession internal constructor(
     }
   }
 
-  /** The resting picture slot from JS, kept for this connection only. */
-  internal fun matchRequestSizeDidChange(size: MirrorGeometry.Size?) {
-    val owner = connectEpoch
-    matchRequestSize = size?.let { it to owner }
-  }
-
-  private fun matchRequestSizeForRequest(): MirrorGeometry.Size? =
-    matchRequestSize?.takeIf { it.second == connectEpoch }?.first
-
-  internal fun paneDidChange(
-    pane: MirrorGeometry.Size, preferences: MirrorStreamPreferences?, localCursor: Boolean,
+  fun paneDidChange(
+    pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean, maxStreamLongEdge: Int = 0,
   ) {
     val owner = connectEpoch
+    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge) ?: return
     scope.launch {
       shareMutex.withLock {
-        if (connectEpoch != owner) return@withLock
-        val changed = streamPreferences != preferences
-        if (!changed && measuredPane == pane && this@MirrorSession.localCursor == localCursor) return@withLock
-        streamPreferences = preferences
-        if (pane.width.isFinite() && pane.height.isFinite()) {
-          measuredPane = pane.takeIf { it.width > 0 && it.height > 0 }
-          this@MirrorSession.localCursor = localCursor
-        }
-        val pending = pendingShare
-        if (pending != null && !pending.sent && pending.request.mode == "mirror" &&
-          pending.request.control != true
-        ) {
-          if (changed && preferences != null) enqueueStartLocked(pending)
-          return@withLock
-        }
+        if (connectEpoch != owner || desiredViewport == message) return@withLock
+        desiredViewport = message
         enqueueViewportLocked()
       }
     }
@@ -4108,16 +3890,10 @@ class MirrorSession internal constructor(
 
   private fun enqueueViewportLocked(replay: Boolean = false) {
     if (replay) committedViewport = null
-    val pending = pendingShare
-    val picture = pictureGrantLocked(connectEpoch) ?: return
-    if (picture.window != null || pending?.focus?.isCurrent == false) return
-    val stream = streamPreferences ?: return
-    val pane = measuredPane ?: return
-    // A pane change alone waits for the first frame. A second pick may undo the first update.
-    if (pending != null && !pending.needsUpdate(stream)) return
-    val message = mirrorViewportMessage(
-      pane, localCursor, stream.fps, stream.maxStreamLongEdge, stream.autoFPS,
-    ) ?: return
+    if (pendingShare != null) return
+    val picture = runningPicture ?: return
+    if (picture.window != null) return
+    val message = desiredViewport ?: return
     if (committedViewport == message) return
     val payload = JSONObject()
       .put("width", message.width)
@@ -4126,17 +3902,13 @@ class MirrorSession internal constructor(
       .put("fps", message.fps)
       .put("maxStreamLongEdge", message.maxStreamLongEdge)
       .put("mirrorPictureScope", picture.scope)
-    if (message.autoFPS) payload.put("autoFPS", true)
-    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload.toString().toByteArray(), authorize = { committing ->
-      if (pendingShare !== pending || pending?.focus?.isCurrent == false ||
-        pictureGrantLocked(picture.owner) != picture || streamPreferences != stream ||
-        measuredPane != pane || localCursor != message.localCursor || committedViewport == message ||
-        (pending != null && !pending.needsUpdate(stream))
+      .toString()
+      .toByteArray()
+    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->
+      if (pendingShare != null || pictureGrantLocked(picture.owner) != picture ||
+        desiredViewport != message || committedViewport == message
       ) return@enqueueWriteLocked false
-      if (committing) {
-        committedViewport = message
-        pending?.sentUpdate = stream
-      }
+      if (committing) committedViewport = message
       true
     })
   }
@@ -4165,31 +3937,6 @@ class MirrorSession internal constructor(
       },
       cause,
     )
-  }
-}
-
-// Explicit labels keep the diagnostic vocabulary stable under R8.
-internal enum class ControlStopReason(private val label: String) {
-  DECODER_LOSS("DECODER_LOSS"),
-  PARAMETER_SWITCH("PARAMETER_SWITCH"),
-  OWED_RELEASE("OWED_RELEASE"),
-  SURFACE_LOSS("SURFACE_LOSS"),
-  WINDOW_FOCUS_LOSS("WINDOW_FOCUS_LOSS"),
-  VIEW_HIDDEN("VIEW_HIDDEN"),
-  PANE_COLLAPSED("PANE_COLLAPSED"),
-  REGRANT("REGRANT"),
-  CATALOG_PAUSE("CATALOG_PAUSE"),
-  USER_ACTION("USER_ACTION"),
-  QUEUE_SATURATION("QUEUE_SATURATION"),
-  INVALID_INPUT("INVALID_INPUT"),
-  AUTHORITY_LOSS("AUTHORITY_LOSS");
-
-  fun log() {
-    try {
-      Log.i("AppShareMirror", "control withdrawal $label")
-    } catch (_: RuntimeException) {
-      // Local JVM tests have no Android log service.
-    }
   }
 }
 

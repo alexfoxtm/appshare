@@ -6,13 +6,7 @@
 
 import { expect, test } from "vite-plus/test";
 
-import {
-  duoRailLanePadding,
-  duoRailPanelStyle,
-  resolveDuoRail,
-  resolveDuoRailForOwner,
-  type DuoRailInput,
-} from "./duoRail";
+import { resolveDuoRail, type DuoRailInput } from "./duoRail";
 
 const SAVED = {
   width: 951,
@@ -336,64 +330,4 @@ test("an unconfirmed band keeps one flush surface and clears the photographed ca
   expect(narrow.panel).toEqual({ x: 617, y: 0, width: 56, height: 841 });
   expect(narrow.contentReservation).toBe(56);
   expect(narrow.first.y - 2).toBe(0);
-});
-
-test("one owner resolution: the owner's bounds and safe area, the observer's limits", () => {
-  const owner = { width: 951, height: 669 };
-  const insets = { top: 0, right: 84, bottom: 34, left: 0 };
-  const metrics = {
-    rightBarInsets: { top: 60, right: 36, bottom: 0, left: 0 },
-    reservedRegions: [{ kind: "occlusion" as const, x: 867, y: 0, width: 84, height: 214 }],
-  };
-  const layout = resolveDuoRailForOwner({
-    metrics,
-    insets,
-    owner,
-    targetSize: 44,
-    footerSize: 44,
-  });
-  // The owner's bounds and safe area, not the observer's: exactly the shared call.
-  expect(layout).toEqual(
-    resolveDuoRail({
-      metrics: { ...metrics, ...owner, safeArea: insets },
-      targetSize: 44,
-      footerSize: 44,
-    }),
-  );
-  expect(layout.panel).toEqual({ x: 867, y: 0, width: 84, height: 669 });
-  expect(layout.contentReservation).toBe(951 - layout.panel.x);
-  // The native bar limit clamps the lane, and a complete occlusion frame wins
-  // over the capsule estimate; neither moves the panel off the owner's edge.
-  expect(layout.centerX).toBe(891);
-  expect(layout.first.y - 2).toBe(214);
-  // No report yet keeps the same owner band and reservation.
-  const pending = resolveDuoRailForOwner({ metrics: null, insets, owner });
-  expect(pending.panel).toEqual(layout.panel);
-  expect(pending.contentReservation).toBe(layout.contentReservation);
-});
-
-test("the drawn lane sits on the resolved target, on every owner width", () => {
-  for (const width of [320, 466, 673, 951, 1024]) {
-    for (const right of [0, 24, 47, 84]) {
-      const layout = resolveDuoRailForOwner({
-        metrics: { rightBarInsets: { top: 60, right: 0, bottom: 0, left: 0 } },
-        insets: { top: 0, right, bottom: 34, left: 0 },
-        owner: { width, height: 700 },
-        targetSize: 44,
-        footerSize: 44,
-      });
-      expect(layout.fallback).toBe(false);
-      const style = duoRailPanelStyle(layout);
-      // The panel is the flush right band: its left plus width is the edge.
-      expect(style.left).toBe(layout.panel.x);
-      expect(style.left + style.width).toBe(width);
-      // The lane padding centers the 44 pt target on the resolved first frame.
-      const lane = duoRailLanePadding(layout);
-      const inner = layout.panel.width - 2;
-      const drawnCenter =
-        layout.panel.x + 1 + lane.paddingLeft + (inner - lane.paddingLeft - lane.paddingRight) / 2;
-      expect(drawnCenter).toBe(layout.centerX);
-      expect(layout.first.x + layout.first.width / 2).toBe(layout.centerX);
-    }
-  }
 });

@@ -55,7 +55,6 @@ const environment = vi.hoisted(() => ({
   } | null,
   /** The system font scale the stage lays out at. */
   fontScale: 1,
-  manual: false,
   /** The form factor Platform reports: pad by default, phone for iPhone cases. */
   isPad: true,
   /** The gesture lane's trackpad deck rect; null is no deck. */
@@ -120,7 +119,6 @@ const native = vi.hoisted(() => ({
     vi.fn<(owner: string, focus: string, revision: string, enabled: boolean) => Promise<void>>(),
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
-  dismissKeyboard: vi.fn<() => Promise<void>>(),
   setRouteInputMode:
     vi.fn<(owner: string, focus: string, mode: string, revision: string) => Promise<void>>(),
   sendRouteKey:
@@ -167,57 +165,8 @@ const captured = vi.hoisted(() => ({
   back: [] as Array<() => boolean>,
 }));
 
-/**
- * Component render counts for the idle-cost cases: how many times the stage
- * itself and its heaviest always-or-often mounted children actually ran for
- * one native event. Plain numbers, reset by each openPopover().
- */
-const renderCounts = vi.hoisted(() => ({ stage: 0, topBar: 0, popover: 0 }));
-
-// The session hook runs exactly once per MirrorStage render: a counter around
-// it counts the stage's own renders, including the ones a state update inside
-// it starts (a wrapper component would only see the parent-driven ones).
-vi.mock("./useMirrorSession", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./useMirrorSession")>();
-  return {
-    ...actual,
-    useMirrorSession: (...args: Parameters<typeof actual.useMirrorSession>) => {
-      renderCounts.stage += 1;
-      return actual.useMirrorSession(...args);
-    },
-  };
-});
-
-vi.mock("./MirrorDisplayPopover", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./MirrorDisplayPopover")>();
-  return {
-    MirrorDisplayPopover: (props: Parameters<typeof actual.MirrorDisplayPopover>[0]) => {
-      renderCounts.popover += 1;
-      return actual.MirrorDisplayPopover(props);
-    },
-  };
-});
-
-vi.mock("./MirrorChromeSurface", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./MirrorChromeSurface")>();
-  return {
-    ...actual,
-    MirrorTopBar: (props: Parameters<typeof actual.MirrorTopBar>[0]) => {
-      renderCounts.topBar += 1;
-      return actual.MirrorTopBar(props);
-    },
-  };
-});
-
 let live = false;
 let gatherOnMatch = true;
-let loadState: "loading" | "failed" | "ready" = "ready";
-const retryLoad = vi.fn();
-let viewStream: {
-  maxFrameRate?: number;
-  maxStreamLongEdge?: number;
-  matchRequestSize?: { width: number; height: number };
-} = {};
 let owner = "fixture-owner";
 let connectCalls = 0;
 /** Native event listeners still attached; a remove detaches for real here. */
@@ -239,15 +188,12 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { baseFontSize: 16 },
-    isReady: loadState === "ready",
-    preferencesLoadState: { status: loadState, canRetry: loadState === "failed" },
-    retryPreferencesLoad: retryLoad,
+    isReady: true,
     mirrorGatherOnMatch: gatherOnMatch,
     setMirrorGatherOnMatch: (value: boolean) => {
       gatherOnMatch = value;
     },
-    mirrorFrameRate: environment.manual ? 30 : "auto",
-    mirrorMaxStreamLongEdge: environment.manual ? 3840 : 0,
+    mirrorFrameRate: "auto" as const,
     setMirrorFrameRate: () => {},
   }),
 }));
@@ -268,14 +214,10 @@ vi.mock("expo", () => {
         accessibilityActions?: readonly { name: string; label?: string }[];
         accessibilityValue?: { text?: string };
         pointerEvents?: string;
-        maxFrameRate?: number;
-        maxStreamLongEdge?: number;
-        matchRequestSize?: { width: number; height: number };
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
-        viewStream = props;
         captured.viewport = props.onViewportChange
           ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
           : null;
@@ -358,7 +300,6 @@ vi.mock("react-native", () => {
   const View = ({
     children,
     style,
-    pointerEvents,
     className,
     accessibilityRole,
     accessibilityLabel,
@@ -373,7 +314,6 @@ vi.mock("react-native", () => {
   }: {
     children?: ReactNode;
     style?: unknown;
-    pointerEvents?: string;
     className?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
@@ -388,7 +328,6 @@ vi.mock("react-native", () => {
   }) => (
     <div
       role={accessibilityRole}
-      data-pointer-events={pointerEvents}
       aria-label={accessibilityLabel}
       aria-hidden={
         accessibilityElementsHidden ||
@@ -480,7 +419,7 @@ vi.mock("react-native", () => {
       setAccessibilityFocus: captured.focus,
       announceForAccessibility: captured.announce,
     },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: {
       addEventListener: (_event: string, handler: () => boolean) => {
         captured.back.push(handler);
@@ -572,7 +511,7 @@ vi.mock("react-native", () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { addListener: () => () => {}, setOptions: () => {} };
+  const navigation = { addListener: () => () => {} };
   return { useNavigation: () => navigation };
 });
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
@@ -609,24 +548,6 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
-  AppTextInput: ({
-    accessibilityLabel,
-    onChangeText,
-    placeholder,
-    value,
-  }: {
-    accessibilityLabel?: string;
-    onChangeText?: (text: string) => void;
-    placeholder?: string;
-    value?: string;
-  }) => (
-    <input
-      aria-label={accessibilityLabel}
-      placeholder={placeholder}
-      value={value}
-      onChange={(event) => onChangeText?.(event.target.value)}
-    />
-  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -703,8 +624,6 @@ const offeredWindow: WindowOffer = {
 };
 
 type PopoverEnvironment = {
-  directScreen?: boolean;
-  loading?: boolean;
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   /** The stage observer's local metrics, e.g. the native right bar's limits. */
@@ -732,12 +651,7 @@ type PopoverEnvironment = {
 
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
-  renderCounts.stage = 0;
-  renderCounts.topBar = 0;
-  renderCounts.popover = 0;
   gatherOnMatch = true;
-  environment.manual = false;
-  loadState = options.loading ? "loading" : "ready";
   live = false;
   connectCalls = 0;
   owner = "fixture-owner";
@@ -826,7 +740,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.setOnlyDisplay.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
-  native.dismissKeyboard.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -852,7 +765,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const stage = () => (
     <MirrorStage
       macId="fixture-mac"
-      intent={options.directScreen ? "screen" : undefined}
       revision="fixture-revision"
       active={environment.active}
       foreground={environment.foreground}
@@ -918,7 +830,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
     emitHostSettings: (settings: HostSettings) => hostSettings(settings),
-    slowLink: (slow: boolean) => emitNative("onSlowLinkChanged", { slow }),
     emitViewport(viewport: Viewport) {
       captured.viewport?.(viewport);
     },
@@ -938,10 +849,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
       owner = nextOwner;
       return press("Retry");
     },
-    retryWindow(nextOwner: string) {
-      owner = nextOwner;
-      return press("Try again");
-    },
     async reconnect(nextOwner: string, sources: Sources) {
       live = false;
       await act(async () =>
@@ -958,8 +865,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
       await openWindow();
     },
     container,
-    /** Component render counts since this harness opened. */
-    renders: () => ({ ...renderCounts }),
     routeInactive,
     callback: (label: string) => captured.presses.get(button(label)!)!,
     // Only the native chooser sheet is a dialog.
@@ -988,45 +893,6 @@ async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Vi
   await act(async () => ui.share(sharing));
   await act(async () => ui.emitViewport(next));
 }
-
-// The idle cost of a live Mirror: one native event must cost one render only
-// when its state really changed. Counts are per component, not per commit.
-it("costs one stage render and no child renders for one unchanged Sources event", async () => {
-  await using ui = await openPopover();
-  await showPicture(ui);
-  const before = ui.renders();
-  // Same content, new object: exactly what Android's repeated publication
-  // sent before MirrorSession filtered an equal Sources (iOS already did).
-  await act(async () => ui.emit({ ...screens }));
-  const after = ui.renders();
-  // One batched no-op pass: React may render the owner before it bails on an
-  // equal updater, but no child re-renders.
-  expect({
-    stage: after.stage - before.stage,
-    topBar: after.topBar - before.topBar,
-    popover: after.popover - before.popover,
-  }).toEqual({ stage: 1, topBar: 0, popover: 0 });
-});
-
-it("costs one stage render for one changed Sources field", async () => {
-  await using ui = await openPopover();
-  await showPicture(ui);
-  const before = ui.renders();
-  await act(async () =>
-    ui.emit({ ...screens, screen: { ...screens.screen, canControl: !screens.screen.canControl } }),
-  );
-  const after = ui.renders();
-  expect(after.stage - before.stage).toBe(1);
-});
-
-it("costs one stage render for one zoom step", async () => {
-  await using ui = await openPopover();
-  await showPicture(ui);
-  const before = ui.renders();
-  await act(async () => ui.emitViewport({ ...viewport, zoom: 3 }));
-  const stepped = ui.renders();
-  expect(stepped.stage - before.stage).toBe(1);
-});
 
 /**
  * Bring the stage to an active control grant: the share starts from the
@@ -1057,66 +923,6 @@ const chromeRect = ({ style }: HTMLElement) => {
         : environment.window.height - y - Number.parseFloat(style.bottom),
   };
 };
-
-it("waits for both saved choices before spending a direct screen start", async () => {
-  await using ui = await openPopover({ openDisplay: false, directScreen: true, loading: true });
-  expect(native.shareRoute).not.toHaveBeenCalled();
-  environment.manual = true;
-  loadState = "ready";
-  await ui.rerender();
-  const pair = { maxFrameRate: 30, maxStreamLongEdge: 3840 };
-  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
-    target: "screen",
-    ...pair,
-  });
-  await act(async () => ui.share({ phase: "starting", target: "screen" }));
-  expect(viewStream).toMatchObject(pair);
-  await ui.press("More options");
-  expect(ui.menu()!.textContent).toContain("Resolution");
-  expect(ui.menu()!.textContent).toContain("Frame rate");
-  loadState = "loading";
-  await ui.rerender();
-  expect(viewStream).not.toHaveProperty("maxFrameRate");
-  expect(viewStream).not.toHaveProperty("maxStreamLongEdge");
-  expect(native.shareRoute).toHaveBeenCalledOnce();
-});
-
-it("reports a failed preference load and never replays the failed press", async () => {
-  await using ui = await openPopover({ openDisplay: false, directScreen: true, loading: true });
-  loadState = "failed";
-  await ui.rerender();
-  expect(ui.container.textContent).toContain("Couldn't load settings.");
-  expect(retryLoad).toHaveBeenCalledOnce();
-  loadState = "ready";
-  await ui.rerender();
-  expect(native.shareRoute).not.toHaveBeenCalled();
-});
-
-it("keeps the window close line until Try again and ignores both old callbacks afterward", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  const ended = { phase: "ended", reason: "windowClosed", endedOwner: owner } as const;
-  const finish = () => {
-    ui.share(ended);
-    emitNative("onConnectionStateChanged", {
-      ...ended,
-      phase: "closed",
-      macId: "fixture-mac",
-      willRetry: false,
-    });
-  };
-  live = false;
-  await act(async () => finish());
-  expect(ui.container.textContent).toContain("The shared window closed.");
-  expect(ui.button("Try again")).not.toBeNull();
-  await ui.retryWindow("replacement");
-  await act(async () => {
-    ui.share({ phase: "sharing", target: "screen", picture: { width: 800, height: 600 } });
-    finish();
-    ui.share({ phase: "ended", reason: "windowClosed" });
-  });
-  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
-  expect(ui.container.textContent).not.toContain("The shared window closed.");
-});
 
 it("hides the old Mirror surface at lock and reconnects only on an explicit retry", async () => {
   await using ui = await openPopover();
@@ -1439,8 +1245,6 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
   });
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 0,
     displayId: undefined,
   });
 });
@@ -1517,8 +1321,6 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   expect(native.getConnectionState).toHaveBeenCalledTimes(1);
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 0,
     displayId: "b",
   });
   await act(async () => {
@@ -1816,8 +1618,6 @@ it("withdraws the active grant before switching displays after a stream resize",
   });
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "screen",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 0,
     displayId: "match",
   });
   expect(ui.card()).toBeNull();
@@ -1881,62 +1681,6 @@ const approved: ShareState = {
   picture: { width: 640, height: 480 },
 };
 
-it("names a slow connection without moving the picture or taking a touch", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await act(async () => ui.share(sharing));
-  const label = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-slow-link"]');
-  const place = () => {
-    const at: string[] = [];
-    let node = ui.container.querySelector<HTMLElement>('[role="img"]');
-    for (; node !== null && node !== ui.container; node = node.parentElement)
-      at.push(node.style.cssText);
-    return at;
-  };
-  const before = place();
-  await act(async () => ui.slowLink(true));
-  expect(label()?.textContent).toBe("Slow connection. The picture may lag.");
-  expect(label()?.dataset.pointerEvents).toBe("none");
-  expect(place()).toEqual(before);
-  await act(async () => ui.slowLink(false));
-  expect(label()).toBeNull();
-});
-
-it("ends the window wait on a Screen Recording refusal and clears it on disconnect", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(macOffer));
-  await ui.dismissPicker();
-  await ui.openWindow();
-  const frame = Promise.withResolvers<void>();
-  native.shareRoute.mockReturnValueOnce(frame.promise);
-  await ui.press(requestWindow);
-  await act(async () => {
-    ui.emit({ ...pending, deniedPermission: "screenRecording" });
-    ui.share({ phase: "none" });
-    frame.reject({ code: "notOffered" });
-  });
-  expect(ui.container.textContent).toContain("Allow Screen Recording on your Mac");
-  expect(ui.container.textContent).not.toContain(waiting);
-  expect(native.stopSharingRoute).not.toHaveBeenCalled();
-  await ui.closeConnection("timeout");
-  expect(ui.container.textContent).not.toContain("Allow Screen Recording");
-  expect(ui.button("Retry")).not.toBeNull();
-});
-
-it("explains Accessibility in Display without covering the picture or requesting control", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await act(async () => {
-    ui.share(sharing);
-    ui.emit({ ...screens, deniedPermission: "accessibility" });
-  });
-  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
-  expect(ui.container.textContent).not.toContain("Allow Accessibility");
-  await ui.press("Open display options");
-  expect(ui.card()?.textContent).toContain("Allow Accessibility on your Mac");
-  await act(async () => ui.emit(screens));
-  expect(ui.card()?.textContent).not.toContain("Allow Accessibility");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-});
-
 it("chooses one exact window on the paired device and waits for its own visible picture", async () => {
   await using ui = await openPopover();
   expect(ui.button(requestWindow)).toBeNull();
@@ -1987,7 +1731,7 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(ui.container.textContent).toContain("Fixture — Approved sample");
   expect(ui.button(requestWindow)).toBeNull();
   expect(ui.button("Start screen mirror")).toBeNull();
-  await act(async () => ui.share({ phase: "ended", reason: "windowClosed", endedOwner: owner }));
+  await act(async () => ui.share({ phase: "ended", reason: "windowClosed" }));
   expect(ui.container.innerHTML).not.toContain("Approved sample");
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(ui.container.textContent).toContain("No window to share");
@@ -2217,8 +1961,6 @@ it("gathers once on an authorized Match and respects Mac window restoration", as
   await ui.press("Match this device");
   expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
     target: "screen",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 0,
     displayId: matchDisplay.id,
   });
   await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
@@ -2258,20 +2000,63 @@ it("keeps Match multi-display when gathering is off and still allows a manual ga
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay).not.toHaveBeenCalled();
   await ui.press("Open display options");
-  expect(ui.button("Use only this display")?.getAttribute("aria-description")).toBe(
-    "Move Mac windows here until you disconnect or use your Mac.",
-  );
   await ui.press("Use only this display");
   await act(async () =>
     ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
   );
   await ui.press("Open display options");
-  expect(ui.button("Restore Mac windows")?.getAttribute("aria-description")).toBe(
-    "Return windows to their original displays.",
-  );
   await ui.press("Restore Mac windows");
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);
+});
+
+it("speaks the only-display consequences before activation without a second state", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit(screens));
+  await ui.press("More options");
+  await ui.press("Gather windows on Match");
+  await ui.rerender();
+  await act(async () =>
+    ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
+  );
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: [matchDisplay] } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+
+  await ui.press("Open display options");
+  const useOnly = ui.button("Use only this display")!;
+  expect(useOnly).not.toBeNull();
+  // The consequence under the row is the hint: spoken before activation.
+  expect(useOnly.getAttribute("aria-description")).toBe(
+    "Move Mac windows here until you disconnect or use your Mac.",
+  );
+  expect(useOnly.textContent).toContain(
+    "Move Mac windows here until you disconnect or use your Mac.",
+  );
+  // The name stays the action, with no state announced a second time.
+  expect(useOnly.getAttribute("aria-label")).toBe("Use only this display");
+  expect(useOnly.getAttribute("aria-selected")).toBeNull();
+  expect(useOnly.getAttribute("aria-valuetext")).toBeNull();
+
+  await ui.press("Use only this display");
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
+  );
+  await ui.press("Open display options");
+  const restore = ui.button("Restore Mac windows")!;
+  expect(restore).not.toBeNull();
+  expect(restore.getAttribute("aria-description")).toBe(
+    "Return windows to their original displays.",
+  );
+  expect(restore.textContent).toContain("Return windows to their original displays.");
+  expect(restore.getAttribute("aria-label")).toBe("Restore Mac windows");
+  expect(restore.getAttribute("aria-selected")).toBeNull();
+  expect(restore.getAttribute("aria-valuetext")).toBeNull();
 });
 
 it("re-applies the saved Match default after a reconnect", async () => {
@@ -2328,72 +2113,6 @@ it("keeps an explicit Match opt-out across a reconnect", async () => {
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
 });
-
-/**
- * A fresh stage under the current keyboard state: the drawn picture rectangle
- * beside the resting size the native view was given.
- */
-async function measureMatchRequest(options: PopoverEnvironment = {}) {
-  await using ui = await openPopover(options);
-  await showPicture(ui);
-  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
-  return {
-    drawn: {
-      width: Number.parseFloat(picture.style.width),
-      height: Number.parseFloat(picture.style.height),
-    },
-    requested: viewStream.matchRequestSize,
-  };
-}
-
-it("sizes Match from the resting slot, never the IME-squeezed picture", async () => {
-  const window = { width: 390, height: 844 };
-  const rested = await measureMatchRequest({ window });
-  expect(rested.requested).toEqual(rested.drawn);
-  keyboard.visible = true;
-  keyboard.height = 300;
-  try {
-    const squeezed = await measureMatchRequest({ window });
-    // Input stays bounded to the drawn picture...
-    expect(squeezed.drawn.height).toBeLessThan(rested.drawn.height);
-    // ...while the virtual display keeps the resting shape.
-    expect(squeezed.requested).toEqual(rested.requested);
-  } finally {
-    keyboard.visible = false;
-    keyboard.height = 0;
-  }
-});
-
-it.skipIf(isAndroid)(
-  "asks Match for the whole window when the resting Duo toolbar floats",
-  async () => {
-    const window = { width: 951, height: 669 };
-    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
-    const options: PopoverEnvironment = {
-      window,
-      insets,
-      isPad: false,
-      metrics: {
-        ...window,
-        hasHinge: true,
-        horizontalSizeClass: "compact",
-        verticalBarEdge: "right",
-        safeArea: insets,
-        reservedRegions: [],
-      },
-    };
-    // The floating toolbar overlays the picture: the request is the window.
-    expect((await measureMatchRequest(options)).requested).toEqual(window);
-    keyboard.visible = true;
-    keyboard.height = 336;
-    try {
-      expect((await measureMatchRequest(options)).requested).toEqual(window);
-    } finally {
-      keyboard.visible = false;
-      keyboard.height = 0;
-    }
-  },
-);
 
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
@@ -2991,15 +2710,12 @@ it("short landscape with no IME room keeps one keyboard owner: dismissal reachab
       false,
       "11111111-1111-4111-8111-111111111111",
     );
-    // Lost grant: the IME is still up, so Hide stays reachable and dismisses
-    // it locally without another Mac call.
+    // Lost grant: the control stays drawn but disabled, and sends nothing.
     await act(async () => ui.emit(screens));
     await ui.rerender();
     expect(keyboardButtons()).toHaveLength(1);
-    expect(keyboardButtons()[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
-    expect(keyboardButtons()[0]!.disabled).toBe(false);
+    expect(keyboardButtons()[0]!.disabled).toBe(true);
     await act(async () => keyboardButtons()[0]!.click());
-    expect(native.dismissKeyboard).toHaveBeenCalledTimes(1);
     expect(native.setRouteKeyboard).toHaveBeenCalledTimes(1);
   } finally {
     keyboard.visible = false;
@@ -3118,31 +2834,6 @@ it("closes an unusable More when Android reports the IME hid but the panel stays
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
-    vi.useRealTimers();
-  }
-});
-
-it("takes a session error off the live picture after its time and speaks it once", async () => {
-  vi.useFakeTimers();
-  try {
-    await using ui = await openPopover();
-    await startSharedControl(ui);
-    await act(async () => ui.share({ ...sharing, displayId: "a" }));
-    await act(async () =>
-      ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
-    );
-    native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
-    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
-    await ui.press("Open display options");
-    await ui.press("Match this device");
-    await ui.dismissPicker();
-    expect(notice()?.textContent).toBe("The Mac is busy.");
-    await act(async () => vi.advanceTimersByTimeAsync(16000));
-    expect(notice()).toBeNull();
-    expect(
-      captured.announce.mock.calls.filter(([text]) => text === "The Mac is busy."),
-    ).toHaveLength(1);
-  } finally {
     vi.useRealTimers();
   }
 });
@@ -4205,13 +3896,13 @@ it("draws the real bar with Keyboard, help and Stop reachable", async () => {
     for (const label of [
       "Disconnect",
       "Open display options",
-      "Hide keyboard",
+      "Show keyboard",
       "Gestures and help",
       "More options",
     ]) {
       expect(ui.button(label), label).not.toBeNull();
     }
-    expect(ui.container.querySelectorAll('[aria-label="Hide keyboard"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Show keyboard"]')).toHaveLength(1);
     expect(ui.button("Disconnect")?.disabled).toBe(false);
   } finally {
     keyboard.visible = false;
@@ -4262,7 +3953,7 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
     // The 55 pt strip above the IME cannot hold the 44 pt strip below the bar:
     // no accessory row is invented, and the one Keyboard button is in the bar.
     expect(ui.container.querySelector('[aria-label="Key row"]')).toBeNull();
-    expect(ui.container.querySelectorAll('[aria-label="Hide keyboard"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Show keyboard"]')).toHaveLength(1);
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -4530,8 +4221,7 @@ it("cancels a superseded chooser focus frame instead of overwriting its id", asy
   expect(frames.pending.size).toBe(0);
 });
 
-it("prioritizes a refusal without moving or intercepting the picture and yields to panels", async () => {
-  vi.useFakeTimers();
+it("keeps the notice's band but yields paint, touch and accessibility to an open panel", async () => {
   keyboard.visible = true;
   keyboard.height = 300;
   try {
@@ -4544,18 +4234,12 @@ it("prioritizes a refusal without moving or intercepting the picture and yields 
     await act(async () =>
       ui.emit({ ...activeControl, screen: { ...activeControl.screen, controlKeyboard: true } }),
     );
-    const picture = () =>
-      ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!.style.cssText;
-    const before = picture();
-    await act(async () => ui.slowLink(true));
     native.setRouteKeyboard.mockRejectedValueOnce({ code: "busy", message: "raw" });
     await ui.press("Hide keyboard");
     const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
-    expect(picture()).toBe(before);
-    expect(notice()?.dataset.pointerEvents).toBe("none");
-    expect(ui.container.textContent).not.toContain("Slow connection.");
+    expect(notice()).not.toBeNull();
     expect(notice()!.style.opacity).toBe("1");
-    // More owns the screen.
+    // More owns the screen: the notice keeps its measured band but leaves.
     await ui.press("More options");
     expect(ui.menu()).not.toBeNull();
     expect(notice()!.style.opacity).toBe("0");
@@ -4569,15 +4253,7 @@ it("prioritizes a refusal without moving or intercepting the picture and yields 
     expect(notice()!.style.opacity).toBe("0");
     await ui.press("Close help");
     expect(notice()!.style.opacity).toBe("1");
-    await act(async () => vi.advanceTimersByTimeAsync(16000));
-    expect(notice()).toBeNull();
-    expect(picture()).toBe(before);
-    expect(ui.container.textContent).toContain("Slow connection.");
-    for (const line of ["The Mac is busy.", "Slow connection. The picture may lag."]) {
-      expect(captured.announce.mock.calls.filter(([text]) => text === line)).toHaveLength(1);
-    }
   } finally {
-    vi.useRealTimers();
     keyboard.visible = false;
     keyboard.height = 0;
   }
@@ -4805,9 +4481,6 @@ it.skipIf(!isAndroid)(
       expect(picture().style.height).toBe("712px");
       keyboard.visible = true;
       keyboard.height = 300;
-      // The keyboard hook owns the IME render in the app; this harness's
-      // keyboard is plain mutable state, so ask for the render it would send.
-      await ui.rerender();
       await act(async () => ui.emit(activeControl));
       expect(Number.parseFloat(picture().style.height)).toBeLessThanOrEqual(412);
     } finally {
@@ -4843,62 +4516,6 @@ it("routes audio and control requests through More without opening Display", asy
     }),
   );
   native.requestRouteControl.mockClear();
-  expect(ui.container.querySelectorAll('[aria-label="Request control"]')).toHaveLength(1);
   await ui.press("Request control");
   expect(native.requestRouteControl).toHaveBeenCalledWith(owner, "fixture-focus", revision);
-});
-
-async function takeBackControl(ui: Awaited<ReturnType<typeof openPopover>>) {
-  await startSharedControl(ui);
-  const granted = { ...activeControl.screen, currentDisplayId: "a" };
-  await act(async () => ui.emit({ ...activeControl, screen: granted }));
-  expect(ui.button("Show keyboard")?.disabled).toBe(false);
-  expect(ui.button("Request control")).toBeNull();
-  const screen = { ...granted, controlRevision: "22222222-2222-4222-8222-222222222222" };
-  await act(async () =>
-    ui.emit({ ...activeControl, screen: { ...screen, controlState: "available" } }),
-  );
-  return screen;
-}
-
-it.skipIf(!isAndroid)(
-  "offers one explicit request after Mac takeback and waits for a new grant before typing",
-  async () => {
-    await using ui = await openPopover();
-    const screen = await takeBackControl(ui);
-    const requests = () => ui.container.querySelectorAll('[aria-label="Request control"]');
-    expect(requests()).toHaveLength(1);
-    expect(ui.button("Request control")?.textContent).toBe("Request control");
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await ui.press("Show keyboard");
-    expect(native.requestRouteControl).not.toHaveBeenCalled();
-    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-
-    native.requestRouteControl.mockResolvedValueOnce(undefined);
-    await ui.press("Request control");
-    expect(native.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
-      owner,
-      "fixture-focus",
-      screen.controlRevision,
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await act(async () =>
-      ui.emit({ ...activeControl, screen: { ...screen, controlState: "pending" } }),
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await act(async () => ui.emit({ ...activeControl, screen }));
-    expect(ui.button("Show keyboard")?.disabled).toBe(false);
-    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-  },
-);
-
-it.skipIf(!isAndroid)("ignores a Galaxy control request delivered after route blur", async () => {
-  await using ui = await openPopover({ window: { width: 844, height: 390 } });
-  await takeBackControl(ui);
-  environment.routeActive = false;
-  await ui.press("Request control");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-  expect(native.setRouteKeyboard).not.toHaveBeenCalled();
 });

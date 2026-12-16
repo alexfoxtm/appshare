@@ -7,17 +7,9 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
-
 const env = vi.hoisted(() => ({
   duo: true,
   right: 0,
-  width: 1024,
-  height: 800,
-  isPad: false,
-  floating: true,
-  layoutToggles: 0,
-  navigations: [] as string[],
   pairingMounted: 0,
   pairingMounts: 0,
   pairingClose: null as null | (() => void),
@@ -36,13 +28,7 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   return {
     // The react project compiles Platform.OS per test platform.
-    Platform: {
-      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
-      get isPad() {
-        return env.isPad;
-      },
-    },
-    useWindowDimensions: () => ({ width: env.width, height: env.height, scale: 2, fontScale: 1 }),
+    Platform: { OS: "ios", isPad: false },
     View: ({ children, style }: { children?: ReactNode; style?: object }) => (
       <div style={style}>{children}</div>
     ),
@@ -92,9 +78,7 @@ vi.mock("@react-navigation/native", () => ({
     isFocused: () => true,
     canGoBack: () => false,
     goBack: () => {},
-    navigate: (name: string) => {
-      env.navigations.push(name);
-    },
+    navigate: () => {},
     setParams: () => {},
   }),
 }));
@@ -103,47 +87,11 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({
-    children,
-    accessibilityRole,
-    style,
-  }: {
-    children?: ReactNode;
-    accessibilityRole?: string;
-    style?: React.CSSProperties;
-  }) => (
-    <span role={accessibilityRole} style={style}>
-      {children}
-    </span>
-  ),
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
     <button aria-label={label} onClick={onPress} />
-  ),
-}));
-vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({
-    accessibilityLabel,
-    actions = [],
-    onPressAction,
-    children,
-  }: {
-    accessibilityLabel?: string;
-    actions?: ReadonlyArray<{ id?: string; title: string }>;
-    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
-    children?: ReactNode;
-  }) => (
-    <div data-testid="header-menu" aria-label={accessibilityLabel}>
-      {children}
-      {actions.map((action) => (
-        <button
-          key={action.id}
-          aria-label={action.title}
-          onClick={() => onPressAction?.({ nativeEvent: { event: action.id ?? "" } })}
-        />
-      ))}
-    </div>
   ),
 }));
 vi.mock("../../components/ui/DuoEdgeRail", () => ({
@@ -168,18 +116,15 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
     onUpdateEnvironment: () => {},
   }),
 }));
-vi.mock("../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56 }),
+vi.mock("../navigation/HomeTabsContext", () => ({
+  useHomeTab: () => [env.tab, () => {}],
+  useHomeTabsHosted: () => env.hosted,
 }));
 vi.mock("../navigation/useNavigationContentClearance", () => ({
   useNavigationContentClearance: () => 0,
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAndroidFloatingTabs: () => env.floating,
-  useAppearancePreferences: () => ({
-    themeAppearance: "light",
-    themeVariables: defaultThemeVariables.light,
-  }),
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
 }));
 vi.mock("./ConnectionScrollView", () => ({
   ConnectionScrollView: ({ children, style }: { children?: ReactNode; style?: object }) => (
@@ -209,7 +154,7 @@ vi.mock("./PairEnvironmentSheet", async () => {
   const React = await import("react");
   return {
     canScanPairingCode: () => env.scanPairing,
-    PairEnvironmentSheet: ({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) => {
+    PairEnvironmentSheet: ({ onClose }: { onClose: () => void }) => {
       env.pairingClose = onClose;
       React.useEffect(() => {
         env.pairingMounted += 1;
@@ -218,11 +163,7 @@ vi.mock("./PairEnvironmentSheet", async () => {
           env.pairingMounted -= 1;
         };
       }, []);
-      return (
-        <aside data-sheet="pairing">
-          <button onClick={onSaved}>Finish pairing</button>
-        </aside>
-      );
+      return <aside data-sheet="pairing" />;
     },
     PairingUnavailable: () => null,
   };
@@ -239,17 +180,13 @@ vi.mock("./SavedMacMirrorSection", () => ({
 vi.mock("./useDevicePreferences", () => ({
   useDevicePreferences: () => ({
     layout: env.layout,
-    toggleLayout: () => {
-      env.layoutToggles += 1;
-    },
+    toggleLayout: () => {},
     favorites: [],
     toggleFavorite: () => {},
     reconcileFavorites: () => {},
   }),
 }));
 
-import { AndroidNavigationSurface } from "../navigation/AndroidNavigationSurface";
-import { HomeTabsProvider } from "../navigation/HomeTabsContext";
 import { ConnectionsRouteScreen } from "./ConnectionsRouteScreen";
 
 const route = { key: "Connections", name: "Connections", params: undefined } as never;
@@ -257,12 +194,6 @@ const route = { key: "Connections", name: "Connections", params: undefined } as 
 afterEach(() => {
   env.duo = true;
   env.right = 0;
-  env.width = 1024;
-  env.height = 800;
-  env.isPad = false;
-  env.floating = true;
-  env.layoutToggles = 0;
-  env.navigations = [];
   env.pairingMounted = 0;
   env.pairingMounts = 0;
   env.pairingClose = null;
@@ -278,36 +209,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function render(withNavigation = false) {
+async function render() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const screen = <ConnectionsRouteScreen route={route} />;
-  const content = withNavigation ? (
-    <AndroidNavigationSurface
-      visible
-      activeId={env.tab}
-      canCompose
-      onSelect={() => {}}
-      onCompose={() => {}}
-    >
-      {screen}
-    </AndroidNavigationSurface>
-  ) : (
-    screen
-  );
-  await act(async () =>
-    root.render(
-      env.hosted ? (
-        <HomeTabsProvider tab={env.tab} setTab={() => {}}>
-          {content}
-        </HomeTabsProvider>
-      ) : (
-        content
-      ),
-    ),
-  );
+  await act(async () => root.render(<ConnectionsRouteScreen route={route} />));
   return {
     container,
     dispose: () =>
@@ -373,11 +280,6 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     );
     expect(env.pairingMounted).toBe(1);
     expect(env.pairingMounts).toBe(3);
-    // Only a successful save should clear a search that could hide the new Mac.
-    await act(async () => ui.container.querySelector<HTMLButtonElement>("aside button")!.click());
-    await act(async () => env.pairingClose!());
-    expect(ui.container.querySelector("input")).toBeNull();
-    expect(rail.dataset.searchOpen).toBe("false");
   } finally {
     await ui.dispose();
   }
@@ -473,7 +375,6 @@ test("the Duo content and rail resolve the same keyboard viewport in every searc
 
 test("one tab title, one target-state layout icon and one Add Mac owner per surface", async () => {
   // The title follows the active tab wherever a header shows it.
-  env.hosted = true;
   for (const tab of ["favorites", "devices", "windows"] as const) {
     env.tab = tab;
     const ui = await render();
@@ -487,7 +388,6 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     }
   }
   env.tab = "devices";
-  env.hosted = false;
 
   // Standalone: the header switch names its target with a list/grid glyph, never
   // the hamburger, and is the only Add Mac beside the Duo rail.
@@ -524,7 +424,6 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     // The Android transform is the only one where the root host exists; on iOS
     // the header keeps the unhosted fallback entry.
     const hostedAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
-    expect(ui.container.querySelector('[role="header"]')?.textContent).toBe("Devices");
     expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(
       hostedAndroid ? 0 : 1,
     );
@@ -545,89 +444,3 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     await ui.dispose();
   }
 });
-
-const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
-
-test.skipIf(!android)(
-  "the hosted header names the tab only when Android navigation drops its labels",
-  async () => {
-    env.duo = false;
-    env.hosted = true;
-    for (const [floating, width, height, tab, title, labelled] of [
-      [true, 400, 800, "devices", "Devices", true],
-      [true, 296, 800, "favorites", "Favorites", false],
-      [false, 400, 800, "devices", "Devices", true],
-      [false, 400, 200, "windows", "Windows", false],
-      [false, 800, 800, "windows", "Windows", true],
-    ] as const) {
-      Object.assign(env, { floating, width, height, tab });
-      const ui = await render(true);
-      try {
-        const heading = ui.container.querySelector<HTMLElement>('[role="header"]');
-        expect(heading?.textContent ?? null).toBe(labelled ? null : title);
-        expect(heading?.style.opacity).not.toBe("0");
-        expect(ui.container.querySelector(`button[aria-label="${title}"]`)?.textContent).toBe(
-          labelled ? title : "",
-        );
-        expect(
-          ui.container
-            .querySelector('button[aria-label="Show list view"] i')
-            ?.getAttribute("data-icon"),
-        ).toBe("list.bullet");
-        expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(1);
-      } finally {
-        await ui.dispose();
-      }
-    }
-  },
-);
-
-test.skipIf(android)(
-  "only compact iPads fold layout and network into the header menu",
-  async () => {
-    env.duo = false;
-    for (const [width, isPad, compact] of [
-      [320, true, true],
-      [375, true, true],
-      // Half of an 11" iPad in Split View: the full row left the title ~89 pt
-      // and it wrapped, so this width folds too.
-      [417, true, true],
-      [440, true, false],
-      [1024, true, false],
-      [375, false, false],
-    ] as const) {
-      Object.assign(env, { width, isPad });
-      const ui = await render();
-      try {
-        const menu = ui.container.querySelector('[data-testid="header-menu"]');
-        expect(Boolean(menu)).toBe(compact);
-        if (menu) {
-          expect(menu.getAttribute("aria-label")).toBe("More actions");
-          const trigger = menu.firstElementChild as HTMLElement;
-          expect(parseFloat(trigger.style.width)).toBeGreaterThanOrEqual(44);
-          expect(parseFloat(trigger.style.height)).toBeGreaterThanOrEqual(44);
-        }
-        expect(ui.container.querySelector('[role="header"]')?.textContent).toBe("Devices");
-        for (const label of ["Search", "Add Mac", "Appearance settings"]) {
-          const buttons = ui.container.querySelectorAll(`button[aria-label="${label}"]`);
-          expect(buttons).toHaveLength(1);
-          expect(buttons[0]!.closest('[data-testid="header-menu"]')).toBeNull();
-        }
-        for (const label of ["Show list view", "AppShare Network"]) {
-          const buttons = ui.container.querySelectorAll<HTMLButtonElement>(
-            `button[aria-label="${label}"]`,
-          );
-          expect(buttons).toHaveLength(1);
-          expect(buttons[0]!.closest('[data-testid="header-menu"]')).toBe(menu);
-          await act(async () => buttons[0]!.click());
-        }
-        expect(env.layoutToggles).toBe(1);
-        expect(env.navigations).toEqual(["SettingsAppShareNetwork"]);
-      } finally {
-        await ui.dispose();
-        env.layoutToggles = 0;
-        env.navigations = [];
-      }
-    }
-  },
-);

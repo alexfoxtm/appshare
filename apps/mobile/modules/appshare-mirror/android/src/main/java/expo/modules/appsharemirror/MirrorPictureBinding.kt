@@ -77,9 +77,6 @@ internal class MirrorPictureBinding(
   val readiness: Long get() = (sink as? MirrorReadinessSink)?.readinessGeneration ?: 0
   val uninterruptedSince: Long get() = (sink as? MirrorReadinessSink)?.uninterruptedSince ?: readiness
 
-  /** The decoder is waiting for its own keyframe after a loss or at start. */
-  val recovering: Boolean get() = (sink as? MirrorRecoverySink)?.isRecovering == true
-
   private var mount: MirrorMount? = null
   @Volatile
   var presentation: MirrorPresentation? = null

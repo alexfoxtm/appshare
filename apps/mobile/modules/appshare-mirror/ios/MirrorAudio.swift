@@ -94,8 +94,6 @@ final class MirrorAudio {
           throw MirrorModuleError.notOffered
         }
       }
-    } else if snapshot.sound == .unavailable {
-      throw MirrorModuleError.notOffered
     }
     let request = Request()
     requests[feature] = request
@@ -115,17 +113,13 @@ final class MirrorAudio {
     session?.audioChanged(self)
   }
 
-  private func shown(_ feature: Feature) -> State {
-    feature == .sound ? snapshot.sound : snapshot.mic
-  }
-
   func reconcile(_ list: MirrorWindowList, _ audio: MirrorWindowList.Audio) {
     for feature in [Feature.sound, .mic] {
       let state = feature == .sound ? audio.sound : audio.mic
       let echo = feature == .sound ? audio.soundRequest : audio.micRequest
       guard let request = requests[feature] else {
         if state == .unavailable || state == .denied { update(feature, state) }
-        else if shown(feature) == .unavailable { update(feature, .off) }
+        else if feature == .mic, snapshot.mic == .unavailable { update(.mic, .off) }
         continue
       }
       // A catalog for the other direction can cross the outstanding ask.
@@ -330,8 +324,7 @@ final class MirrorAudio {
       let start = bytes[7] & 1 != 0
       let reset = start || nextSoundPacket != first
       nextSoundPacket = first &+ UInt32(packets.count)
-      try device.play(packets, reset: reset,
-        drop: reset ? (start ? f.primingFrames : f.framesPerPacket) : 0)
+      try device.play(packets, reset: reset, drop: start ? f.primingFrames : 0)
     } catch { stop(.sound, state: .denied) }
   }
 }

@@ -84,12 +84,7 @@ export const windowListCopy = {
   pending: () => m(msg("Loading windows…")),
   choosing: () => m(msg("Opening window…")),
   denied: () => m(msg("The Mac did not allow window sharing.")),
-  empty: () =>
-    m(
-      msg(
-        "No windows are available. Open an app on your Mac, and allow AppShare under Screen & System Audio Recording in the Mac’s System Settings.",
-      ),
-    ),
+  empty: () => m(msg("No windows are available.")),
   choices: () => m(msg("Choose a window")),
   failed: () => m(msg("Couldn’t load the window list.")),
   closed: () => m(msg("The window list closed.")),

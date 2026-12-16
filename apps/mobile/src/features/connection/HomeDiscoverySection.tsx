@@ -43,10 +43,8 @@ function discoveryStatus(gt: ReturnType<typeof useGT>, snapshot: HomeDiscoverySn
 // snapshot carries no identity. A saved Mac with the same name stays separate.
 export function HomeDiscoverySection({
   onPolicyDenied,
-  hidden = false,
 }: {
   readonly onPolicyDenied?: (denied: boolean) => void;
-  readonly hidden?: boolean;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -123,7 +121,7 @@ export function HomeDiscoverySection({
   }, [navigation, onPolicyDenied]);
 
   const status = snapshot && discoveryStatus(gt, snapshot);
-  const announcement = hidden || snapshot?.phase === "searching" ? null : status;
+  const announcement = snapshot?.phase === "searching" ? null : status;
   const handled = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS ignores live regions, so announce only committed status changes
   useLayoutEffect(() => {
@@ -142,7 +140,7 @@ export function HomeDiscoverySection({
     }
   }, [announcement, initialReaderEnabled, navigation]);
 
-  if (hidden || !snapshot) return null;
+  if (!snapshot) return null;
   const displayNames = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];
   const names = [...new Set(displayNames)];
   const unnamed =
@@ -152,7 +150,7 @@ export function HomeDiscoverySection({
     <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3">
       <View className="flex-row items-center gap-2">
         <SymbolView name="wifi" size={15} tintColorClassName="accent-foreground-muted" />
-        <Text accessibilityRole="header" className="shrink font-t3-medium">
+        <Text accessibilityRole="header" className="font-t3-medium">
           <T>Nearby Macs</T>
         </Text>
       </View>
@@ -172,16 +170,14 @@ export function HomeDiscoverySection({
           {names.map((name) => (
             <View
               key={name}
-              className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border-subtle px-3 py-1"
+              className="flex-row items-center gap-1.5 rounded-full border border-border-subtle px-3 py-1"
             >
               <SymbolView
                 name="desktopcomputer"
                 size={13}
                 tintColorClassName="accent-foreground-muted"
               />
-              <Text textRole="footnote" className="shrink">
-                {name}
-              </Text>
+              <Text textRole="footnote">{name}</Text>
             </View>
           ))}
         </View>

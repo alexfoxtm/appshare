@@ -5,35 +5,29 @@
  * quality and have no row.
  */
 
-import { msg, type Msg } from "gt-react-native";
-
 import type {
   HostSettings,
   QualityChange,
   QualityField,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { m, type MessageResolver } from "../../i18n/messages";
 
 /**
  * The preset names the Mac uses, by raw bitrate per 60 fps
  * (`QualityPreset`). A value not listed is still shown by its rate, never
  * renamed to a preset it is not.
  */
-const PRESET_NAMES: Readonly<Record<number, string | Msg>> = {
-  4_000_000: msg`Low`,
-  8_000_000: msg`Efficient`,
-  15_000_000: msg`Balanced`,
-  25_000_000: msg`High`,
-  40_000_000: msg`Pro`,
-  80_000_000: msg`Ultra`,
-  150_000_000: msg`Extreme`,
+const PRESET_NAMES: Readonly<Record<number, string>> = {
+  4_000_000: "Low",
+  8_000_000: "Efficient",
+  15_000_000: "Balanced",
+  25_000_000: "High",
+  40_000_000: "Pro",
+  80_000_000: "Ultra",
+  150_000_000: "Extreme",
 };
 
 /** The Mac's names for its two capture scales; any other value is a percentage. */
-const CAPTURE_SCALE_NAMES: Readonly<Record<number, string | Msg>> = {
-  2: msg`Retina`,
-  1: msg`Standard`,
-};
+const CAPTURE_SCALE_NAMES: Readonly<Record<number, string>> = { 2: "Retina", 1: "Standard" };
 
 /** "15", or "8.5" for a bitrate that is not whole megabits. */
 export function mbps(bitrate: number): string {
@@ -41,18 +35,14 @@ export function mbps(bitrate: number): string {
 }
 
 /** A preset's name, or "12 Mbps" for a value set by hand on the Mac. */
-export function qualityName(bitrate: number, resolve: MessageResolver = m): string {
-  const preset = PRESET_NAMES[bitrate];
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- Mbps is a unit
-  return preset === undefined ? `${mbps(bitrate)} Mbps` : resolve(preset);
+export function qualityName(bitrate: number): string {
+  return PRESET_NAMES[bitrate] ?? `${mbps(bitrate)} Mbps`;
 }
 
 /** "Balanced · 15 Mbps"; a bitrate set by hand is already its rate: "12 Mbps". */
-export function qualityTitle(bitrate: number, resolve: MessageResolver = m): string {
-  const name = qualityName(bitrate, resolve);
-  return PRESET_NAMES[bitrate] === undefined
-    ? name
-    : resolve(msg`${{ name }} · ${{ rate: mbps(bitrate) }} Mbps`);
+export function qualityTitle(bitrate: number): string {
+  const name = qualityName(bitrate);
+  return name === `${mbps(bitrate)} Mbps` ? name : `${name} · ${mbps(bitrate)} Mbps`;
 }
 
 export type QualitySelection = "auto" | number;
@@ -79,24 +69,19 @@ export function maxFPSName(fps: number): string {
 }
 
 /** "Retina", "Standard", or "150%" for a scale the Mac does not name. */
-export function captureScaleName(scale: number, resolve: MessageResolver = m): string {
-  const name = CAPTURE_SCALE_NAMES[scale];
-  return name === undefined ? `${Math.round(scale * 100)}%` : resolve(name);
+export function captureScaleName(scale: number): string {
+  return CAPTURE_SCALE_NAMES[scale] ?? `${Math.round(scale * 100)}%`;
 }
 
 /** One field's value with its unit and name. */
-export function qualityFieldName(
-  field: QualityField,
-  value: number,
-  resolve: MessageResolver = m,
-): string {
+export function qualityFieldName(field: QualityField, value: number): string {
   switch (field) {
     case "maxFPS":
       return maxFPSName(value);
     case "bitrate":
-      return qualityName(value, resolve);
+      return qualityName(value);
     case "captureScale":
-      return captureScaleName(value, resolve);
+      return captureScaleName(value);
   }
 }
 
@@ -182,13 +167,10 @@ export function qualityFieldSelection(
 export function qualityFieldCurrentReason(
   settings: HostSettings,
   field: QualityField,
-  resolve: MessageResolver = m,
 ): string | null {
   const current = qualityFieldValue(settings, field);
   if (current === null || qualityFieldChoices(settings, field).includes(current)) return null;
-  return resolve(
-    msg`The Mac runs ${{ name: qualityFieldName(field, current, resolve) }}, which is not one of its choices.`,
-  );
+  return `The Mac runs ${qualityFieldName(field, current)}, which is not one of its choices.`;
 }
 
 export type QualitySummary = {
@@ -200,24 +182,17 @@ export type QualitySummary = {
   readonly away: string | null;
 };
 
-export function qualitySummary(
-  settings: HostSettings,
-  resolve: MessageResolver = m,
-): QualitySummary | null {
+export function qualitySummary(settings: HostSettings): QualitySummary | null {
   if (!settings.supported) return null;
   const stream = settings.stream;
   return {
-    current: qualityTitle(settings.bitrate, resolve),
+    current: qualityTitle(settings.bitrate),
     running:
       stream === null
         ? null
-        : resolve(
-            msg`${{ width: stream.width }}×${{ height: stream.height }} at ${{ fps: stream.fps }} fps · ${{ mbps: stream.mbps }} Mbps`,
-          ),
+        : `${stream.width}×${stream.height} at ${stream.fps} fps · ${stream.mbps} Mbps`,
     away: settings.away?.thisConnectionAway
-      ? resolve(
-          msg`Away from home: this sets the away quality (${{ quality: qualityTitle(settings.away.awayBitrate, resolve) }}).`,
-        )
+      ? `Away from home: this sets the away quality (${qualityTitle(settings.away.awayBitrate)}).`
       : null,
   };
 }
@@ -226,30 +201,16 @@ export function qualitySummary(
  * What a resolved change means for the person, or null when it landed.
  * A refusal keeps the previous working value: the Mac's answer says which.
  */
-export function qualityChangeNote(
-  change: QualityChange,
-  resolve: MessageResolver = m,
-): string | null {
+export function qualityChangeNote(change: QualityChange): string | null {
   if (change.applied) return null;
   const kept = qualityFieldValue(change.settings, change.field);
   const keptName =
     kept !== null
-      ? qualityFieldName(change.field, kept, resolve)
+      ? qualityFieldName(change.field, kept)
       : change.requested !== null
-        ? qualityFieldName(change.field, change.requested, resolve)
-        : null;
+        ? qualityFieldName(change.field, change.requested)
+        : "its setting";
   const asked =
-    change.requested === null ? null : qualityFieldName(change.field, change.requested, resolve);
-  if (keptName === null) {
-    return resolve(
-      asked === null
-        ? msg`The Mac kept its setting; Auto is not supported.`
-        : msg`The Mac kept its setting; ${{ asked }} is not supported.`,
-    );
-  }
-  return resolve(
-    asked === null
-      ? msg`The Mac kept ${{ kept: keptName }}; Auto is not supported.`
-      : msg`The Mac kept ${{ kept: keptName }}; ${{ asked }} is not supported.`,
-  );
+    change.requested === null ? "Auto" : qualityFieldName(change.field, change.requested);
+  return `The Mac kept ${keptName}; ${asked} is not supported.`;
 }

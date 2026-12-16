@@ -5,8 +5,6 @@ import { requireNativeView, requireOptionalNativeModule } from "expo";
 export type Row = Readonly<{
   macId: string; name: string; source: "wifi" | "network" | "legacy";
   state: "saved" | "re-pair-required"; revision: string;
-  /** The saved record's own Network peer, for exact presence matching. Never a name. */
-  peer?: string;
 }>;
 export type Snapshot = { status: "ready"; rows: Row[] } |
   { status: "locked" | "unreadable" | "unavailable" };
@@ -14,7 +12,7 @@ export type Copy = Readonly<Record<"choose" | "unverified" | "scan" | "cancel" |
   "permission" | "compare" | "accept" | "decline" | "waiting" | "discovering" | "unconfirmed", string>>;
 type Request = { anchorTag: number; mountToken: string; requestId: string; copy: Copy };
 const failures = ["local-denied", "no-wifi", "none", "ambiguous", "camera-denied",
-  "camera-restricted", "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
+  "camera-unavailable", "wrong-code", "expired", "declined", "busy", "locked",
   "unavailable", "unconfirmed", "duplicate", "re-pair-required", "route-lost"] as const;
 export type Failure = typeof failures[number];
 type Result = { status: "saved"; macId: string } | { status: "cancelled" } |
@@ -38,26 +36,16 @@ function shape(x: unknown, keys: string): x is Record<string, unknown> {
 }
 const id = (x: unknown): x is string => typeof x === "string" && /^[0-9A-HJKMNP-TV-Z]{16}$/.test(x);
 const token = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{1,96}$/.test(x);
-// A stable Network peer ID, the same alphabet the engine dials. It is an
-// identity, never a label: no whitespace, address punctuation or secret shape.
-const peerID = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(x);
 const clean = (x: unknown, max: number): x is string => typeof x === "string" &&
   x.length <= max && x.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(x);
 export function isPairingAnchorTag(x: unknown): x is number {
   return typeof x === "number" && Number.isInteger(x) && x > 0 && x <= 2147483647;
 }
-const rowFields = ["macId", "name", "source", "state", "revision"] as const;
 function row(x: unknown): x is Row {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return false;
-  const keys = Object.keys(x);
-  if (!keys.every(k => k === "peer" || (rowFields as readonly string[]).includes(k)) ||
-      !rowFields.every(k => Object.hasOwn(x, k))) return false;
-  const r = x as Record<string, unknown>;
-  return id(r.macId) && clean(r.name, 64) && token(r.revision) &&
-    (r.source === "wifi" || (apple && (r.source === "network" || r.source === "legacy"))) &&
-    (r.state === "saved" || r.state === "re-pair-required") &&
-    // A peer belongs to a saved Network record; anything else exposes none.
-    (r.peer === undefined || (r.source === "network" && peerID(r.peer)));
+  return shape(x, "macId name source state revision") && id(x.macId) &&
+    clean(x.name, 64) && token(x.revision) &&
+    (x.source === "wifi" || (apple && (x.source === "network" || x.source === "legacy"))) &&
+    (x.state === "saved" || x.state === "re-pair-required");
 }
 
 type AnchorProps = ViewProps & { readonly ref?: Ref<unknown> };

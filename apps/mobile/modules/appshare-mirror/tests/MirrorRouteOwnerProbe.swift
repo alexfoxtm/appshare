@@ -28,7 +28,6 @@ private final class RouteLink: MirrorLink {
   var lastChoice: Data?
   let owner: Int
   let receive: (MirrorInbound) -> Void
-  var goodbye: ((MirrorGoodbye) -> Void)?
   var holdClose: RouteSignal?
   var closes = 0
 
@@ -91,7 +90,6 @@ private final class RouteTransport: MirrorTransport {
   ) async throws -> any MirrorLink {
     revisions.append(selection?.revision)
     let link = RouteLink(owner: owner, receive: onMessage)
-    link.goodbye = onClose
     links.append(link)
     opening.fire()
     await holdOpen?.wait()
@@ -156,12 +154,11 @@ struct MirrorRouteOwnerProbe {
       check(failure.code == "superseded", "Replacement rejects the retired owner's share choice")
     }
     check(session.ownerToken == replacement && newLink.closes == 0, "Stale choice leaves the replacement intact")
-    let auto = MirrorStreamPreferences(maxFrameRate: 0, maxStreamLongEdge: 0)!
     let blurred = MirrorRouteFocus(macId: "A")
     let holdWrite = RouteSignal()
     newLink.holdWrite = holdWrite
     let delayedShare = Task {
-      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: blurred)
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: blurred)
     }
     await newLink.enteredWrite.wait()
     blurred.retire()
@@ -180,7 +177,7 @@ struct MirrorRouteOwnerProbe {
     let foreignFocus = MirrorRouteFocus(macId: "B")
     for (focus, code) in [(blurred, "cancelled"), (foreignFocus, "superseded")] {
       do {
-        try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: focus)
+        try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: focus)
         preconditionFailure("A retired focus or foreign peer was admitted")
       } catch let failure as MirrorModuleError {
         check(failure.code == code, "Admission rejects the retired focus and the wrong peer")
@@ -188,7 +185,7 @@ struct MirrorRouteOwnerProbe {
     }
 
     let share = Task {
-      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: refocused)
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: refocused)
     }
     await newLink.wrote.wait()
     check(newLink.writeCount == 1, "The new focus can use the original unspent offer")
@@ -205,7 +202,7 @@ struct MirrorRouteOwnerProbe {
     let finalFocus = MirrorRouteFocus(macId: "A")
     newLink.wrote = RouteSignal()
     let regrant = Task {
-      try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: replacement, focus: finalFocus)
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: finalFocus)
     }
     await newLink.wrote.wait()
 
@@ -583,43 +580,12 @@ struct MirrorRouteOwnerProbe {
       viewer.session.share == .sharingWindow(
         app: "Fixture", title: "Approved sample", picture: ack.size),
       "The original macWindow operation finishes on the exact picture")
-    let closed = RouteSignal()
-    viewer.session.onConnection = {
-      if case .closed = $0 { closed.fire() }
-    }
-    let notice = MirrorGoodbye(message: nil, mayReconnect: true, windowClosed: true)
-    link.goodbye?(notice)
-    await closed.wait()
-    check(viewer.session.share == .ended(reason: "windowClosed", endedOwner: owner)
-      && viewer.session.lastFrame == nil, "The ended window belongs to the retired link")
-    _ = try await viewer.open(V2Packets.offer)
-    let replacement = viewer.session.ownerToken!
-    link.goodbye?(notice)
-    check(viewer.session.ownerToken == replacement && viewer.session.share == .none,
-      "A late goodbye cannot retire the fresh picker")
-    await viewer.session.disconnectRoute(replacement)
+    await viewer.session.disconnectRoute(owner)
   }
 
   /// One v2 rejection: an ownerless, unknown or mismatched choice is refused
   /// before anything reaches the dedicated transport.
   private static func v2WindowRefusal() async throws {
-    do {
-      let viewer = Viewer(singleWindowVersion: 2)
-      let link = try await viewer.open(V2Packets.offer)
-      let owner = viewer.session.ownerToken!
-      let start = await viewer.request(link)
-      let refusal = #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"90000000-0000-4000-8000-000000000009","active":{"none":{}},"windows":[],"viewerModes":{"generation":"\#(V2Packets.pending)","offered":["windows"],"note":"permission:screenRecording","singleWindow":{"version":2,"phase":"pending","request":"\#(V2Packets.requestId)","choices":[]}}}"#
-      link.list(refusal)
-      check(viewer.session.share == .none && viewer.session.sources.deniedPermission == "screenRecording",
-        "Recording refusal ends loading without retiring the route")
-      if case .success = await start.result { preconditionFailure("A refusal cannot start a picture") }
-      link.list(refusal)
-      check(viewer.session.ownerToken == owner && viewer.session.sources.windowOffer == nil,
-        "Repeating a refusal cannot reopen choices")
-      await viewer.session.disconnectRoute(owner)
-      check(viewer.session.sources.deniedPermission == nil, "The refusal belongs to the retired Mac")
-    }
-
     let viewer = Viewer(singleWindowVersion: 2)
     let link = try await viewer.open(V2Packets.offer)
     let owner = viewer.session.ownerToken!

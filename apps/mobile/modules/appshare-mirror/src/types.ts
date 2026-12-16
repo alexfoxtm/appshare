@@ -37,14 +37,7 @@ export type ConnectionState =
       route: "nearby" | "network" | "address";
     }
   | { phase: "reconnecting"; macId: MacId; owner?: string; attempt: number }
-  | {
-      phase: "closed";
-      macId: MacId;
-      reason: CloseReason;
-      message?: string;
-      willRetry: boolean;
-      endedOwner?: string;
-    };
+  | { phase: "closed"; macId: MacId; reason: CloseReason; message?: string; willRetry: boolean };
 
 export type CloseReason =
   | "userDisconnected"
@@ -56,7 +49,6 @@ export type CloseReason =
   | "updateRequired"
   | "busy"
   | "networkLost"
-  | "windowClosed"
   | "refused"
   | "timeout"
   | "macLocked"
@@ -119,13 +111,11 @@ type MirrorAudioState = "off" | "pending" | "on" | "denied";
 
 export type MirrorAudio = {
   revision: string;
-  /** "unavailable" retires only this feature; the other direction stays usable. */
-  sound: MirrorAudioState | "unavailable";
+  sound: MirrorAudioState;
   mic: MirrorAudioState | "unavailable";
 };
 
 export type Sources = {
-  deniedPermission?: "screenRecording" | "accessibility";
   screen: {
     offered: boolean;
     displays: Display[];
@@ -196,7 +186,6 @@ export type ShareState =
   | { phase: "switching" }
   | {
       phase: "ended";
-      endedOwner?: string;
       reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed";
     };
 

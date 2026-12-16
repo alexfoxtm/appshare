@@ -8,30 +8,16 @@
 # "... PROBE: ... passed" summary. No check counts are assumed or hardcoded.
 #
 # Source lists come from the probe header's swiftc comment when it has one,
-# otherwise from the ios files whose types the probe references. The three
-# session probes (MirrorLiveTransport, MirrorOwnedLink, MirrorRouteOwner) reach
-# AppShareMirrorView (ExpoModulesCore) and HomeRouteGate (AppShareNetwork), so
-# they build as Mac Catalyst binaries - UIKit is available there - against the
-# real session sources and the two minimal stubs in tests/stubs/. They are
-# SKIPped only when this Mac has no Catalyst SDK. A probe with no recorded
-# source list is SKIPped too, so a branch merge never silently disappears from
-# the run.
+# otherwise from the ios files whose types the probe references. A probe whose
+# closure needs something this Mac cannot build offline (ExpoModulesCore/UIKit,
+# AppShareNetwork) is reported SKIP with the exact missing dependency, and a
+# probe with no recorded source list is SKIPped too, so a branch merge never
+# silently disappears from the run.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_DIR="$(cd "$SCRIPT_DIR/../ios" && pwd)"
-STUBS_DIR="$SCRIPT_DIR/stubs"
-
-# Mac Catalyst is the only way the session probes can run offline here: it has
-# UIKit, which plain macOS lacks. Without its frameworks the probes are skipped,
-# never failed.
-MAC_SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
-CATALYST_FRAMEWORKS=""
-if [[ -n "$MAC_SDK" && -d "$MAC_SDK/System/iOSSupport/System/Library/Frameworks" ]]; then
-  CATALYST_FRAMEWORKS="$MAC_SDK/System/iOSSupport/System/Library/Frameworks"
-fi
-CATALYST_TARGET="$(uname -m)-apple-ios17.0-macabi"
 
 usage() {
   cat <<'EOF'
@@ -48,12 +34,15 @@ Options:
   --keep         Keep the disposable build directory (its path is printed).
   --sources      Print the resolved swiftc and each probe's source closure,
                  then exit.
+  --self-check   Exercise the compile-log classifier against fixture logs:
+                 the known offline-missing types must SKIP, the same log with
+                 one unrelated error must FAIL.
   -h, --help     Show this help.
 
 With no --probe, every probe runs. Each probe gets a fresh TMPDIR; a passing
 probe prints:
   PASS <name>
-A probe that needs a toolchain this Mac lacks prints:
+Probes that need an unavailable dependency print:
   SKIP <name> (<reason>)
 EOF
 }
@@ -62,6 +51,7 @@ VERBOSE=0
 KEEP=0
 LIST_ONLY=0
 SOURCES_ONLY=0
+SELF_CHECK=0
 SELECTED=()
 
 while [[ $# -gt 0 ]]; do
@@ -92,6 +82,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sources)
       SOURCES_ONLY=1
+      shift
+      ;;
+    --self-check)
+      SELF_CHECK=1
       shift
       ;;
     -h|--help)
@@ -128,16 +122,10 @@ canonical_probe() {
   return 1
 }
 
-is_session_probe() {
-  case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe) return 0 ;;
-  esac
-  return 1
-}
-
-# The MirrorSession closure shared by the three session probes. MirrorAudioEngine
-# is needed because Catalyst is `os(iOS)`; MirrorHEVCDecoder and
-# MirrorPictureSurface (UIKit) are reached from MirrorLivePictureIngress.
+# The MirrorSession closure shared by the three probes that drive it. It is
+# every macOS-buildable source the session needs; AppShareMirrorView.swift
+# (ExpoModulesCore/UIKit) and HomeTerminalAdmission.swift (AppShareNetwork)
+# are the two that cannot build offline, so the probes that reach them SKIP.
 session_sources() {
   printf '%s\n' \
     MirrorTransport.swift \
@@ -146,11 +134,8 @@ session_sources() {
     MirrorGeometry.swift \
     HomeTerminalWire.swift \
     MirrorRemoteLiveness.swift \
-    MirrorSlowLink.swift \
     MirrorLiveTransport.swift \
     MirrorAudio.swift \
-    MirrorAudioEngine.swift \
-    MirrorHostSettings.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
     MirrorFocusPolicy.swift \
@@ -159,10 +144,7 @@ session_sources() {
     MirrorModuleLifecycle.swift \
     MirrorLivePictureIngress.swift \
     MirrorIngressCore.swift \
-    MirrorRenderDriver.swift \
-    MirrorHEVCDecoder.swift \
-    MirrorPictureSurface.swift \
-    MirrorPictureSuspension.swift
+    MirrorRenderDriver.swift
 }
 
 probe_sources() {
@@ -173,17 +155,10 @@ probe_sources() {
     HomeTerminalSuspensionProbe)
       printf '%s\n' HomeTerminalWire.swift HomeTerminalSuspension.swift
       ;;
-    HomeTerminalConfirmationProbe)
-      printf '%s\n' HomeTerminalConfirmation.swift
-      ;;
     HomeTerminalViewerFocusProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
     MirrorControlConsentProbe|MirrorPictureIdentityProbe)
-      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
-        MirrorPicturePolicy.swift MirrorGeometry.swift
-      ;;
-    MirrorMatchRequestProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;
@@ -203,19 +178,13 @@ probe_sources() {
     MirrorReconnectPolicyProbe)
       printf '%s\n' MirrorReconnectPolicy.swift MirrorRemoteLiveness.swift
       ;;
-    MirrorSlowLinkProbe)
-      printf '%s\n' MirrorSlowLink.swift
-      ;;
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift
       ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
       ;;
-    MirrorTouchFeedbackProbe)
-      printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
-      ;;
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
       session_sources
       ;;
     *)
@@ -226,58 +195,150 @@ probe_sources() {
 
 probe_skip_reason() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
-      if [[ -z "$CATALYST_FRAMEWORKS" ]]; then
-        printf '%s\n' "no Mac Catalyst SDK in the macOS SDK"
-      fi
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
+      printf '%s\n' "MirrorSession.swift needs AppShareMirrorView (ExpoModulesCore/UIKit) and HomeRouteGate (AppShareNetwork), which do not build offline on macOS"
       ;;
   esac
 }
 
-# The two Catalyst stubs stand in for types that need ExpoModulesCore and
-# AppShareNetwork. A stub member the real type renamed, retyped or removed would
-# let the probes keep testing an old shape and still pass, so every mirrored
-# declaration must still appear in the real source. Lines carrying the
-# "// stub-only" marker are the stub's own bookkeeping and are not checked.
-mirrored_declarations() {
-  awk '
-    function trim(s) {
-      sub(/^[[:space:]]+/, "", s)
-      sub(/[[:space:]]+$/, "", s)
-      return s
-    }
-    /\/\/ stub-only/ { next }
-    /^[[:space:]]*case / && /:/ { next }
-    /^[[:space:]]*(func|enum|struct|case|static let|static var)[[:space:]]/ {
-      line = $0
-      sub(/[[:space:]]*\{[[:space:]]*\}?[[:space:]]*$/, "", line)
-      print trim(line)
-      next
-    }
-    /^[[:space:]]*let [A-Za-z_][A-Za-z0-9_]*:/ { print trim($0) }
-  ' "$1"
+# Succeeds only when every top-level `error:` line in a swiftc log is a
+# consequence of the two types that cannot build offline. A log that merely
+# contains those errors alongside anything else is a real failure, not a skip:
+# an unrelated error must never hide behind the known ones.
+#
+# Known classes:
+# - a reference to AppShareMirrorView or HomeRouteGate, the missing types;
+# - the generic-argument complaint within two lines of a missing type in the
+#   same file (the compiler type-checks bodies later, so it is not adjacent in
+#   the log);
+# - closure-parameter inference failures and the solver's "failed to produce
+#   diagnostic" fallback, but only while AppShareMirrorView is missing: both
+#   come from member lookups on its unresolved ShareTarget type.
+compile_log_is_offline_skip() {
+  local log="$1" line loc file rest lineno msg
+  local missing_view=0 missing_gate=0 deferred=0
+  local anchors=() cascades=()
+  local anchor cascade a_file a_line c_file c_line anchored
+  while IFS= read -r line; do
+    case "$line" in
+      " "*) continue ;; # diagnostic continuation, not a top-level error
+    esac
+    [[ "$line" == *": error: "* ]] || continue
+    loc="${line%%: error: *}"
+    msg="${line#*: error: }"
+    file="${loc%%:*}"
+    rest="${loc#*:}"
+    lineno=0
+    [[ "$rest" == [0-9]* ]] && lineno="${rest%%:*}"
+    case "$msg" in
+      "cannot find type 'AppShareMirrorView' in scope")
+        missing_view=1
+        anchors+=("$file:$lineno")
+        ;;
+      "cannot find type 'HomeRouteGate' in scope"|\
+      "cannot find 'HomeRouteGate' in scope")
+        missing_gate=1
+        anchors+=("$file:$lineno")
+        ;;
+      "argument type '_' expected to be an instance of a class or class-constrained type")
+        cascades+=("$file:$lineno")
+        ;;
+      "cannot infer type of closure parameter "*" without a type annotation"|\
+      "failed to produce diagnostic for expression; please submit a bug report"*)
+        deferred=$((deferred + 1))
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done < "$log"
+  [[ $missing_view -eq 1 || $missing_gate -eq 1 ]] || return 1
+  # These only make sense while ShareTarget is unresolved.
+  [[ $deferred -eq 0 || $missing_view -eq 1 ]] || return 1
+  if [[ ${#cascades[@]} -gt 0 ]]; then
+    for cascade in "${cascades[@]}"; do
+      c_file="${cascade%:*}"
+      c_line="${cascade##*:}"
+      anchored=0
+      for anchor in "${anchors[@]}"; do
+        a_file="${anchor%:*}"
+        a_line="${anchor##*:}"
+        if [[ "$a_file" == "$c_file" ]] \
+          && [[ $((c_line - a_line)) -le 2 && $((a_line - c_line)) -le 2 ]]; then
+          anchored=1
+          break
+        fi
+      done
+      [[ $anchored -eq 1 ]] || return 1
+    done
+  fi
+  return 0
 }
 
-check_stub_drift() {
-  local pair stub real line declaration status=0
-  for pair in "AppShareMirrorViewStub.swift:AppShareMirrorView.swift" \
-    "HomeRouteGateStub.swift:HomeTerminalAdmission.swift"; do
-    stub="$STUBS_DIR/${pair%%:*}"
-    real="$IOS_DIR/${pair#*:}"
-    while IFS= read -r line; do
-      declaration="${line#"${line%%[![:space:]]*}"}"
-      if ! grep -Fq -- "$declaration" "$real"; then
-        echo "FAIL stub drift: ${pair%%:*} mirrors '$declaration', which $real no longer declares" >&2
-        status=1
-      fi
-    done < <(mirrored_declarations "$stub")
-  done
+# Fixture logs for --self-check: the classifier must accept the real skip
+# shape and reject the same log once one unrelated error is added.
+self_check() {
+  local dir status=0
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/appshare-mirror-probes-check.XXXXXX")" || return 1
+  cat >"$dir/skip.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
+MirrorSession.swift:262:5: error: cannot find 'HomeRouteGate' in scope
+MirrorSession.swift:2284:38: error: cannot find type 'AppShareMirrorView' in scope
+MirrorRouteOwnerProbe.swift:414:44: error: cannot infer type of closure parameter '_' without a type annotation
+MirrorSession.swift:1547:17: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:2285:20: error: argument type '_' expected to be an instance of a class or class-constrained type
+MirrorOwnedLinkProbe.swift:503:41: error: failed to produce diagnostic for expression; please submit a bug report (https://swift.org/contributing/#reporting-bugs)
+EOF
+  cat >"$dir/extra.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
+MirrorSession.swift:777:7: error: cannot convert value of type 'Int' to expected argument type 'String'
+EOF
+  cat >"$dir/orphan.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:999:20: error: argument type '_' expected to be an instance of a class or class-constrained type
+EOF
+  cat >"$dir/inference-orphan.log" <<'EOF'
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
+MirrorRouteOwnerProbe.swift:414:44: error: cannot infer type of closure parameter '_' without a type annotation
+EOF
+  if compile_log_is_offline_skip "$dir/skip.log"; then
+    echo "PASS self-check offline-missing types skip"
+  else
+    echo "FAIL self-check offline-missing types should skip"
+    status=1
+  fi
+  if compile_log_is_offline_skip "$dir/extra.log"; then
+    echo "FAIL self-check unrelated error must not skip"
+    status=1
+  else
+    echo "PASS self-check unrelated error fails"
+  fi
+  if compile_log_is_offline_skip "$dir/orphan.log"; then
+    echo "FAIL self-check unanchored cascade must not skip"
+    status=1
+  else
+    echo "PASS self-check unanchored cascade fails"
+  fi
+  if compile_log_is_offline_skip "$dir/inference-orphan.log"; then
+    echo "FAIL self-check unattributable inference must not skip"
+    status=1
+  else
+    echo "PASS self-check unattributable inference fails"
+  fi
+  rm -rf "$dir"
   return $status
 }
 
 if [[ $LIST_ONLY -eq 1 ]]; then
   printf '%s\n' "${PROBES[@]}"
   exit 0
+fi
+
+if [[ $SELF_CHECK -eq 1 ]]; then
+  self_check
+  exit $?
 fi
 
 RUN=()
@@ -317,10 +378,6 @@ if [[ $SOURCES_ONLY -eq 1 ]]; then
     else
       echo "  (no source list recorded)"
     fi
-    if is_session_probe "$probe" && [[ -z "$reason" ]]; then
-      echo "  $STUBS_DIR/AppShareMirrorViewStub.swift"
-      echo "  $STUBS_DIR/HomeRouteGateStub.swift"
-    fi
     echo "  $SCRIPT_DIR/$probe.swift"
   done
   exit 0
@@ -339,7 +396,6 @@ cleanup() {
 trap cleanup EXIT
 
 FAILED=0
-DRIFT_CHECKED=0
 for probe in "${RUN[@]}"; do
   main="$SCRIPT_DIR/$probe.swift"
   sources=()
@@ -353,40 +409,28 @@ for probe in "${RUN[@]}"; do
     continue
   fi
 
-  reason="$(probe_skip_reason "$probe" || true)"
-  if [[ -n "$reason" ]]; then
-    echo "SKIP $probe ($reason)"
-    continue
-  fi
-
-  flags=()
-  if is_session_probe "$probe"; then
-    if [[ $DRIFT_CHECKED -eq 0 ]]; then
-      if ! check_stub_drift; then
-        FAILED=$((FAILED + 1))
-        continue
-      fi
-      DRIFT_CHECKED=1
-    fi
-    flags=(-parse-as-library -target "$CATALYST_TARGET" -sdk "$MAC_SDK" \
-      -F "$CATALYST_FRAMEWORKS" -swift-version 5)
-    sources=("$STUBS_DIR/AppShareMirrorViewStub.swift" \
-      "$STUBS_DIR/HomeRouteGateStub.swift" "${sources[@]}")
-  fi
-
   binary="$BUILD_DIR/$probe"
   compile_log="$BUILD_DIR/$probe.compile.log"
   run_log="$BUILD_DIR/$probe.run.log"
 
   if [[ $VERBOSE -eq 1 ]]; then
-    printf '+ %s %s -o %s %s <%d sources>\n' \
-      "$SWIFTC" "${flags[*]+"${flags[*]}"}" "$binary" "$main" "${#sources[@]}"
+    printf '+ %s -o %s %s <%d sources>\n' \
+      "$SWIFTC" "$binary" "$main" "${#sources[@]}"
   fi
 
-  if ! "$SWIFTC" ${flags[@]+"${flags[@]}"} -o "$binary" "$main" "${sources[@]}" >"$compile_log" 2>&1; then
-    echo "FAIL $probe (compile)"
-    sed 's/^/  /' "$compile_log" >&2
-    FAILED=$((FAILED + 1))
+  # The probe main goes first: swiftc stops emitting diagnostics after the
+  # first file with errors, and the session sources are expected to have the
+  # offline-missing ones. This way the probe's own errors are always in the
+  # log the skip classifier reads.
+  if ! "$SWIFTC" -o "$binary" "$main" "${sources[@]}" >"$compile_log" 2>&1; then
+    reason="$(probe_skip_reason "$probe" || true)"
+    if [[ -n "$reason" ]] && compile_log_is_offline_skip "$compile_log"; then
+      echo "SKIP $probe ($reason)"
+    else
+      echo "FAIL $probe (compile)"
+      sed 's/^/  /' "$compile_log" >&2
+      FAILED=$((FAILED + 1))
+    fi
     continue
   fi
   if [[ $VERBOSE -eq 1 ]]; then

@@ -111,10 +111,6 @@ private final class Probe {
     disengagedIsInert()
     malformedMessages()
     wireShape()
-    fieldHintEntryNeedsTheLatestCommittedTap()
-    onlyTheLatestTapCanEnter()
-    hideShowAndBlurForgetTheTap()
-    stopRetiresTheMountedKeyboardAndFreshApprovalEntersOnOneTap()
     print("FOCUS KEYBOARD PROBE: \(checks) assertions passed")
   }
 
@@ -384,125 +380,6 @@ private final class Probe {
     check(labels == ["scope", "sequence", "generation", "state"], "message shape: \(labels)")
     let forbidden = ["content", "text", "geometry", "field"]
     check(!labels.contains { label in forbidden.contains { label.lowercased().contains($0) } })
-  }
-
-  // MARK: - Single-tap field entry (kind 207)
-
-  /// One kind-207 hint: scope names the control lease, seq orders replies and
-  /// fieldTap is the token of the tap that asked.
-  private func fieldHint(
-    _ state: String, seq: Int, tap: String? = nil, scope: String = "control-1",
-    extra: [String: Any] = [:]
-  ) -> Data {
-    var object: [String: Any] = ["scope": scope, "seq": seq, "state": state]
-    if let tap { object["fieldTap"] = tap }
-    for (key, value) in extra { object[key] = value }
-    return try! JSONSerialization.data(withJSONObject: object)
-  }
-
-  /// Only the latest committed tap, for this control scope and a newer
-  /// sequence, may enter a text field. The temporary `none` neither shows nor
-  /// spends the tap, and one tap enters once.
-  private func fieldHintEntryNeedsTheLatestCommittedTap() {
-    let harness = Harness()
-    let keyboard = harness.keyboard
-    let first = keyboard.prepareTap()
-    check(first != nil, "an engaged mounted keyboard mints a tap")
-    // Not committed yet: the tap may still be queued behind the pointer write.
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: first), controlScope: "control-1")
-    check(harness.intents.isEmpty, "an uncommitted tap enters nothing")
-    keyboard.commitTap(first!)
-    // A foreign control scope is never this lease's reply.
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 2, tap: first, scope: "other"), controlScope: "control-1")
-    check(harness.intents.isEmpty, "a foreign scope enters nothing")
-    // The host may send none while its post-tap lookup retries: it neither
-    // shows nor spends the tap.
-    keyboard.receiveFieldHint(fieldHint("none", seq: 3), controlScope: "control-1")
-    check(harness.intents.isEmpty, "none alone opens nothing")
-    // An oversized payload is ignored before it advances the sequence.
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 4, tap: first, extra: ["pad": String(repeating: "x", count: 600)]),
-      controlScope: "control-1")
-    check(harness.intents.isEmpty, "an oversized hint enters nothing")
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 4, tap: first), controlScope: "control-1")
-    check(harness.intents == [.showKeyboard], "the committed tap enters after none")
-    // The same sequence never replays, and the tap was spent on entry.
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 4, tap: first), controlScope: "control-1")
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 5, tap: first), controlScope: "control-1")
-    check(harness.intents == [.showKeyboard], "one tap enters once")
-  }
-
-  /// A second tap replaces the first: committing the older token is inert.
-  private func onlyTheLatestTapCanEnter() {
-    let harness = Harness()
-    let keyboard = harness.keyboard
-    let first = keyboard.prepareTap()!
-    let second = keyboard.prepareTap()!
-    keyboard.commitTap(first)
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: first), controlScope: "control-1")
-    check(harness.intents.isEmpty, "a superseded tap enters nothing")
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 2, tap: second), controlScope: "control-1")
-    check(harness.intents.isEmpty, "committing the older token does not commit the latest")
-    keyboard.commitTap(second)
-    keyboard.receiveFieldHint(
-      fieldHint("text", seq: 3, tap: second), controlScope: "control-1")
-    check(harness.intents == [.showKeyboard], "the latest committed tap enters")
-  }
-
-  /// Manual Hide, explicit Show and a responder blur each spend the tap: a
-  /// hint arriving after them can never enter on the old token.
-  private func hideShowAndBlurForgetTheTap() {
-    func armed() -> (Harness, String) {
-      let harness = Harness()
-      let tap = harness.keyboard.prepareTap()!
-      harness.keyboard.commitTap(tap)
-      return (harness, tap)
-    }
-    let (hidden, hiddenTap) = armed()
-    hidden.keyboard.recordManualHide()
-    hidden.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: hiddenTap), controlScope: "control-1")
-    check(hidden.intents.isEmpty, "manual Hide forgets the tap")
-    let (shown, shownTap) = armed()
-    shown.keyboard.recordExplicitShow()
-    shown.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: shownTap), controlScope: "control-1")
-    check(shown.intents.isEmpty, "explicit Show forgets the tap")
-    let (blurred, blurredTap) = armed()
-    blurred.keyboard.recordBlur()
-    blurred.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: blurredTap), controlScope: "control-1")
-    check(blurred.intents.isEmpty, "blur forgets the tap")
-  }
-
-  /// Stop retires the mounted keyboard and its tap; a fresh approval is a new
-  /// bridge under a new lease, entered by one new tap. A token never crosses.
-  private func stopRetiresTheMountedKeyboardAndFreshApprovalEntersOnOneTap() {
-    let stopped = Harness()
-    let oldTap = stopped.keyboard.prepareTap()!
-    stopped.keyboard.commitTap(oldTap)
-    stopped.keyboard.unmount()
-    stopped.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: oldTap), controlScope: "control-1")
-    check(stopped.intents.isEmpty, "a stopped keyboard enters nothing")
-    check(stopped.keyboard.prepareTap() == nil, "a retired bridge mints no tap")
-    // Fresh approval: the next lease mounts a new bridge.
-    let fresh = Harness()
-    let newTap = fresh.keyboard.prepareTap()!
-    fresh.keyboard.commitTap(newTap)
-    fresh.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 1, tap: oldTap), controlScope: "control-1")
-    check(fresh.intents.isEmpty, "the old lease's token never enters the new one")
-    fresh.keyboard.receiveFieldHint(
-      fieldHint("text", seq: 2, tap: newTap), controlScope: "control-1")
-    check(fresh.intents == [.showKeyboard], "one tap enters after fresh approval")
   }
 }
 

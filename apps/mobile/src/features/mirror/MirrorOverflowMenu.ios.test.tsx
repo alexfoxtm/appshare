@@ -249,11 +249,11 @@ it("shows current values in the root menu and identifies the submenus", async ()
     expect(ui.row("Spaces")?.getAttribute("aria-valuetext")).toBe("1 / 2");
     expect(ui.row("Split at fold")?.getAttribute("aria-valuetext")).toBe("On");
     expect(ui.rows().map((row) => row.getAttribute("aria-label"))).toEqual([
-      "Spaces",
-      "Keys",
-      "Gestures & help",
-      "Split at fold",
       "Quality",
+      "Keys",
+      "Spaces",
+      "Split at fold",
+      "Gestures & help",
     ]);
     // Only rows that swap the panel for a submenu hint at it. Help opens a separate surface.
     expect(ui.row("Quality")?.getAttribute("aria-description")).toBe("Opens submenu");

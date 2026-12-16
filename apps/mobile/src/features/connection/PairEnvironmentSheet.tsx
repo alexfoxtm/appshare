@@ -345,7 +345,10 @@ export function PairEnvironmentSheet(props: {
     if (!mountedRef.current || request.current?.id !== requestId) return;
     if (result.status === "saved") {
       request.current = null;
-      if (navigation.isFocused() && beginClose()) props.onSaved();
+      if (navigation.isFocused()) {
+        props.onSaved();
+        props.onClose();
+      }
       return;
     }
     if (AppState.currentState === "active" && findButton.current) {
@@ -364,10 +367,9 @@ export function PairEnvironmentSheet(props: {
           ? networkHelp
           : gt`Check Wi-Fi and, if listed, allow Nearby devices in AppShare’s permissions. Then tap Find nearby Macs again.`
         : gt`Join the same Wi-Fi as your Mac and try again.`,
-      none: gt`No Macs found. Wake and unlock your Mac, check that both devices are on the same Wi-Fi, then open AppShare → Pair Device… and try again.`,
+      none: gt`No Macs found. Open Pair Device… on your Mac and try again.`,
       ambiguous: gt`Give the Macs distinct names and try again.`,
       "camera-denied": gt`Allow camera access in Settings, then reopen the scanner.`,
-      "camera-restricted": gt`Camera access is restricted on this device. Check Screen Time or device management, then try again.`,
       "camera-unavailable": gt`Camera unavailable. Try again later.`,
       "wrong-code": gt`Use a Wi-Fi code from Pair Device… in the AppShare menu.`,
       expired: gt`Code expired. Get a new code on your Mac.`,
@@ -419,8 +421,6 @@ export function PairEnvironmentSheet(props: {
         screenTitle: gt`Pair a Mac`,
         cancel: gt`Cancel`,
         cameraPermission,
-        permission: gt`Allow camera access to scan your Mac’s QR code.`,
-        allowCamera: gt`Allow Camera`,
         deniedTitle: cameraPermission,
         deniedBody: gt`You can cancel and try again later.`,
         openSettings: gt`Open Settings`,
@@ -430,37 +430,6 @@ export function PairEnvironmentSheet(props: {
         dontMatch: gt`Don't Match`,
         succeededBody: gt`This Mac is saved. You can close this screen.`,
         failedBody: gt`Pairing didn't finish. Tap Done and reopen the scanner.`,
-        // Every string the native scanner can show; its own defaults are English.
-        tryAgain: gt`Try Again`,
-        viewfinderLabel: gt`Camera allowed. Point it at the code on your Mac.`,
-        listeningCaption: gt`Point at the code on your Mac.`,
-        invalidCaption: gt`That’s not an AppShare code.`,
-        notDeterminedTitle: gt`Allow Camera to scan the pairing code on your Mac.`,
-        notDeterminedBody: gt`The camera stays off until you allow it. Nothing is scanned or sent before then.`,
-        restrictedTitle: gt`Camera is restricted on this device.`,
-        restrictedBody: gt`Camera access is restricted (for example by Screen Time or a device policy), so scanning isn’t available. You can still cancel.`,
-        unsupportedTitle: gt`Scanning isn’t available on this device.`,
-        unsupportedBody: gt`This device can’t scan QR codes. Pairing from a scan needs a device with a camera.`,
-        unavailableTitle: gt`Pairing isn’t available.`,
-        unavailableBody: gt`The pairing switch is off in this build, so the camera stays off.`,
-        unconfiguredTitle: gt`The camera isn’t configured.`,
-        unconfiguredBody: gt`This build is missing its camera description, so the camera stays off.`,
-        hardwareUnavailableTitle: gt`The camera can’t start right now.`,
-        hardwareUnavailableBody: gt`Something else may be using it. Try again, or cancel.`,
-        startFailedTitle: gt`The scanner couldn’t start.`,
-        startFailedBody: gt`Try again. If it keeps failing, cancel and reopen the screen.`,
-        recognizedBody: gt`This build stops after the scan. Nothing was sent or saved.`,
-        startingCaption: gt`Starting pairing…`,
-        startingBody: gt`The code was accepted. Waiting for the Mac to show its comparison.`,
-        checkingCamera: gt`Checking camera.`,
-        compareWaitingCaption: gt`Now choose Trust on your Mac if it shows the same six digits.`,
-        waitingForMac: gt`Waiting for your Mac…`,
-        failedTitle: gt`Pairing failed.`,
-        succeededTitle: gt`Paired.`,
-        foundAnnouncement: gt`Code found.`,
-        compareAnnouncement: gt`Compare the code with your Mac.`,
-        pairedAnnouncement: gt`Paired.`,
-        failedAnnouncement: gt`Pairing failed.`,
       },
     });
     // A completion that arrives after this sheet unmounted must not close
@@ -469,7 +438,10 @@ export function PairEnvironmentSheet(props: {
     if (AsyncResult.isSuccess(result)) {
       // Native saved the Mac; the row list refresh is the whole projection.
       request.current = null;
-      if (navigation.isFocused() && beginClose()) props.onSaved();
+      if (navigation.isFocused()) {
+        props.onSaved();
+        props.onClose();
+      }
       return;
     }
     // An interrupt settles nothing: the native screen may still be up.
@@ -560,18 +532,12 @@ export function PairEnvironmentSheet(props: {
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
-  // One guarded exit for the Android header, the Duo header and a saved Mac:
-  // claim the mount synchronously so Find, Scan and a second press see it
-  // before the next render, and let the native dismissal report back.
-  const beginClose = () => {
-    if (!mountedRef.current) return false;
+  // One guarded exit for the Android header and the Duo header: claim the mount
+  // synchronously so Find, Scan and a second press see it before the next render.
+  const requestClose = () => {
+    if (!mountedRef.current || busyRef.current) return;
     busyRef.current = true;
     setClosing(true);
-    return true;
-  };
-  const requestClose = () => {
-    if (busyRef.current) return;
-    beginClose();
   };
 
   return (
@@ -622,23 +588,18 @@ export function PairEnvironmentSheet(props: {
             {anchorTag === null ? (
               <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text>
             ) : (
-              <>
-                <Text className="text-sm text-foreground">
-                  {gt`Choose your Mac, then scan its Wi-Fi QR code with the camera. There’s no code to type.`}
-                </Text>
-                <Pressable
-                  ref={findButton}
-                  accessibilityRole="button"
-                  disabled={scanning || closing}
-                  accessibilityState={{ disabled: scanning || closing }}
-                  onPress={() => offer("local")}
-                  className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
-                >
-                  <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
-                </Pressable>
-              </>
+              <Pressable
+                ref={findButton}
+                accessibilityRole="button"
+                disabled={scanning || closing}
+                accessibilityState={{ disabled: scanning || closing }}
+                onPress={() => offer("local")}
+                className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
+              >
+                <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
+              </Pressable>
             )}
-            {error ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
+            {error?.settings ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
             {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
             {showNetworkHelp || error?.settings ? (
               <PermissionSettings
@@ -651,27 +612,27 @@ export function PairEnvironmentSheet(props: {
         ) : scanAvailable ? (
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
         ) : null}
+        {local && Platform.OS === "ios" ? (
+          <HomeDiscoverySection onPolicyDenied={setDiscoveryDenied} />
+        ) : null}
         {local || scanAvailable ? (
           <Text className="text-sm text-foreground-muted">
             {gt`Pair only devices you trust. A paired device can control your Mac and use Terminal.`}
           </Text>
         ) : null}
-        {local && Platform.OS === "ios" ? (
-          <HomeDiscoverySection hidden={error !== null} onPolicyDenied={setDiscoveryDenied} />
-        ) : null}
+        {error === null || error.settings ? null : (
+          <PairingError error={error} pending={pendingAnnouncement} />
+        )}
         {scanAvailable && (scanning || anchorTag !== null || networkError !== null) ? (
           <View collapsable={false} className="gap-2">
             <Text accessibilityRole="header" className="font-t3-bold text-foreground">
-              {gt`AppShare Network`}
+              AppShare Network
             </Text>
             <Text className="text-sm text-foreground-muted">
-              {gt`Already paired? Close Add Mac and sign in to AppShare Network with the same account on both devices.`}
-            </Text>
-            <Text className="text-sm text-foreground">
-              {gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
-            </Text>
-            <Text className="text-sm text-foreground-muted">
-              {gt`For a new Mac, allow camera access and scan only the AppShare Network QR code here.`}
+              <T>
+                Already paired? Sign in to AppShare Network on both devices. For a new Mac, choose
+                Settings → AppShare Network → Pair Device… on your Mac.
+              </T>
             </Text>
             {networkError ? (
               <PairingError error={networkError} pending={pendingAnnouncement} />
@@ -681,6 +642,12 @@ export function PairEnvironmentSheet(props: {
               disabled={scanning || closing || anchorTag === null}
               onScanPress={() => offer("network")}
             />
+            <Text className="text-sm text-foreground-muted">
+              <T>
+                Scan the AppShare Network QR code and allow camera access when prompted. Local Wi-Fi
+                QR codes and typed codes won’t work here.
+              </T>
+            </Text>
           </View>
         ) : local && !scanAvailable ? null : (
           <Text className="text-sm text-foreground-muted">

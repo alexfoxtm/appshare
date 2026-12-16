@@ -7,7 +7,6 @@ import Foundation
 struct MirrorTrackpadProbe {
   static func main() {
     gating()
-    hardwarePointer()
     seedsAndPersists()
     travelAndAcceleration()
     clamps()
@@ -29,38 +28,6 @@ struct MirrorTrackpadProbe {
       guard case let .pointer(action, _) = $0 else { return nil }
       return action
     }
-  }
-
-  private static func hardwarePointer() {
-    var mouse = MirrorHardwarePointer<Int>()
-    let picture = MirrorGeometry.Size(width: 100, height: 100)
-    let at = fraction(0.25, 0.5), to = fraction(0.5, 0.375)
-    func hover(_ raw: MirrorGeometry.Point) {
-      _ = mouse.sample(lease: 1, direct: true, raw: raw, picture: picture)
-    }
-    hover(at)
-    hover(to)
-    precondition(mouse.take(lease: 1) == to)
-    precondition(mouse.take(lease: 1) == nil)
-    hover(at)
-    hover(fraction(0.25, -0.1))
-    precondition(mouse.take(lease: 1) == nil)
-    hover(at)
-    precondition(mouse.take(lease: 2) == nil)
-    hover(at)
-    mouse.cancel()
-    precondition(mouse.take(lease: 1) == nil)
-    _ = mouse.sample(lease: 1, direct: false, raw: at, picture: picture)
-    precondition(mouse.take(lease: 1) == nil)
-    precondition(mouse.sample(lease: nil, direct: true, raw: at, picture: picture,
-                              secondary: true).isEmpty)
-    precondition(mouse.sample(lease: 1, direct: false, raw: at, picture: picture,
-                              secondary: true) == [
-      .pointer(action: "rightDown", fraction: at), .pointer(action: "rightUp", fraction: at)])
-    hover(at)
-    precondition(mouse.sample(lease: 1, direct: false, raw: at, picture: picture,
-                              wheelEnd: to) == [.scroll(x: at.x, y: at.y, dx: 0.25, dy: -0.125)])
-    precondition(mouse.take(lease: 1) == nil)
   }
 
   private static func gating() {

@@ -121,10 +121,6 @@ vi.mock("react-native", () => {
   };
   return {
     Platform: native,
-    AppState: {
-      currentState: "active",
-      addEventListener: () => ({ remove: () => {} }),
-    },
     View: ({
       children,
       style,
@@ -487,54 +483,6 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
       expect(pressed).toContain("active:rounded-2xl");
       expect(pressed).toContain("active:opacity-70");
       expect(pressed).not.toContain("scale-");
-    }
-  } finally {
-    await screen.dispose();
-  }
-});
-
-test("a narrow bar drops the display name first and keeps icon, chevron and spoken name", async () => {
-  // With Disconnect, Keyboard, Help and More drawn, 375 pt leaves the name 79
-  // and 350 pt leaves it 54; one folded item returns 48.
-  const screen = setup();
-  try {
-    for (const [width, drawn] of [
-      [350, false],
-      [375, true],
-    ] as const) {
-      await screen.mount(
-        <MirrorTopBar
-          {...actions}
-          rect={{ x: 0, y: 28, width, height: 56 }}
-          keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
-        />,
-      );
-      const title = screen.button("Open display options");
-      // The full name is always spoken, even when the pill cannot draw it.
-      expect(title.getAttribute("aria-valuetext")).toBe(actions.displayName);
-      expect(title.querySelector('[data-symbol="desktopcomputer"]')).not.toBeNull();
-      // Every target keeps its platform size; only the name gives way.
-      expect(screen.cls(title)).toContain("min-h-[44px]");
-      expect(screen.cls(screen.button("More options"))).toContain("size-11");
-      if (platform === "ios") {
-        expect(title.querySelector('[data-symbol="chevron.down"]')).not.toBeNull();
-        expect(title.textContent).toBe(drawn ? actions.displayName : "");
-      } else {
-        // Android never draws the name in the bar: the round pill carries it.
-        expect(title.textContent).toBe("");
-      }
-    }
-
-    // A folded Keyboard is room the name gets back, same 350 pt bar.
-    if (platform === "ios") {
-      await screen.mount(
-        <MirrorTopBar
-          {...actions}
-          rect={{ x: 0, y: 28, width: 350, height: 56 }}
-          keyboard={null}
-        />,
-      );
-      expect(screen.button("Open display options").textContent).toBe(actions.displayName);
     }
   } finally {
     await screen.dispose();

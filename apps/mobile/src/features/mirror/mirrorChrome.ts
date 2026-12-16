@@ -13,7 +13,7 @@ import {
   DUO_RAIL_BUTTON_SIZE,
   DUO_RAIL_GAP,
   DUO_RAIL_HIT_SLOP,
-  resolveDuoRailForOwner,
+  resolveDuoRail,
   type DuoRailLayout,
   type DuoRailRegion,
 } from "../../lib/duoRail.ts";
@@ -179,12 +179,18 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       Math.abs(input.metrics.height - h) <= 0.5
         ? input.metrics
         : null;
-    // The same owner resolution as every other Duo screen: this presentation's
-    // bounds and safe area, with the native limits observed inside it.
-    const rail = resolveDuoRailForOwner({
-      metrics: stageMetrics,
-      insets: stageMetrics?.safeArea ?? safe,
-      owner: { width: w, height: h },
+    const rail = resolveDuoRail({
+      metrics: {
+        width: w,
+        height: h,
+        safeArea: stageMetrics?.safeArea ?? safe,
+        ...(stageMetrics?.rightBarInsets !== undefined
+          ? { rightBarInsets: stageMetrics.rightBarInsets }
+          : {}),
+        ...(stageMetrics?.reservedRegions !== undefined
+          ? { reservedRegions: stageMetrics.reservedRegions }
+          : {}),
+      },
       ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
       targetSize: DUO_RAIL_BUTTON_SIZE,
       ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
@@ -194,6 +200,16 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
     const contentRight = rail.contentRight;
+    const banner: MirrorRect | null =
+      bannerHeight > 0
+        ? {
+            x: safe.left + 12,
+            y: safe.top + 8,
+            width: Math.max(0, contentRight - safe.left - 24),
+            height: bannerHeight,
+          }
+        : null;
+    const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
     // A horizontal crease is the laptop posture on the Duo too: the picture
     // keeps to the upper pane, exactly like the horizontal grammar. The stage
     // passes the hinge only while the split is on (or the crease is bent), so
@@ -214,15 +230,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       h - keyboard,
       hingeTop ?? Number.POSITIVE_INFINITY,
     );
-    // Keyboard stays on the rail if the strip would crowd out the compact
-    // notice and the last usable row of the picture.
-    const compactNotice = 24;
-    const minimumPicture = 44;
-    const stripClearance =
-      bannerHeight > 0 ? 2 * BANNER_GAP + compactNotice + minimumPicture + CHROME_GAP : 0;
     if (keyboard > 0) {
       const stripY = keyboardTop - keyStripHeight;
-      if (stripY >= safe.top + stripClearance) {
+      if (stripY >= safe.top) {
         keysStrip = {
           x: safe.left,
           y: stripY,
@@ -241,21 +251,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
-    const room = Math.max(0, contentBottom - safe.top - 2 * BANNER_GAP);
-    const bannerBand =
-      keyboard > 0 && bannerHeight + minimumPicture > room
-        ? Math.min(bannerHeight, compactNotice, room)
-        : bannerHeight;
-    const banner: MirrorRect | null =
-      bannerBand > 0
-        ? {
-            x: safe.left + 12,
-            y: safe.top + BANNER_GAP,
-            width: Math.max(0, contentRight - safe.left - 24),
-            height: bannerBand,
-          }
-        : null;
-    const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
     return {
       device,
       vertical: true,
@@ -460,56 +455,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       height: Math.max(0, contentBottom - topFloor),
     },
   };
-}
-
-/**
- * The chrome input at rest: the IME, the key accessory and a notice are
- * temporary bands that come and go, so they are never part of the size a
- * "Match this device" virtual display is created with.
- */
-export function restingChromeInput(input: MirrorChromeInput): MirrorChromeInput {
-  return { ...input, keyboardReservedHeight: 0, keysOpen: false, bannerHeight: 0 };
-}
-
-/**
- * The picture slot a "Match this device" request asks the Mac for: the
- * resting chrome's picture, or the whole window when the resting layout draws
- * the picture there (the floating Duo toolbar, the Android overlay grammar).
- * The live slot still bounds input; only the virtual display request uses
- * this, so a keyboard that comes and goes never reshapes the display.
- */
-export function deriveMatchRequestRect(
-  chrome: MirrorChrome,
-  window: { readonly width: number; readonly height: number },
-  options: { readonly floating?: boolean; readonly overlay?: boolean } = {},
-): MirrorRect {
-  if (options.floating === true || options.overlay === true) {
-    return {
-      x: 0,
-      y: 0,
-      width: clampNonNegative(window.width),
-      height: clampNonNegative(window.height),
-    };
-  }
-  return chrome.content;
-}
-
-/**
- * The size a Match request can carry, or null when it has none: the native
- * composer then falls back to the live pane, the same rule as a missing prop.
- */
-export function matchRequestSize(
-  rect: MirrorRect,
-): { readonly width: number; readonly height: number } | null {
-  if (
-    !Number.isFinite(rect.width) ||
-    !Number.isFinite(rect.height) ||
-    rect.width <= 0 ||
-    rect.height <= 0
-  ) {
-    return null;
-  }
-  return { width: rect.width, height: rect.height };
 }
 
 /** Where each Duo rail control sits, for anchoring its menu or card. */

@@ -1,9 +1,6 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
-import android.hardware.display.DisplayManager
-import android.os.PowerManager
-import android.view.Display
 import android.os.Handler
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -24,7 +21,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class AppShareMirrorModule : Module() {
   private val owner = Any()
-  private val keyRepeat = java.util.concurrent.atomic.AtomicReference<String?>()
   private val terminalDecorFocus = HomeTerminalDecorFocus(owner)
   private var terminalFocusContext: ReactContext? = null
   // RN's forwarded focus value may be delayed. It is only a chance to discover
@@ -36,16 +32,6 @@ class AppShareMirrorModule : Module() {
   private val lifetime get() = MirrorSessionStore.lifetime
   private val session: MirrorSession
     get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
-
-  private fun streamPreferences(values: Map<String, Any?>?): MirrorStreamPreferences? {
-    val context = appContext.reactContext
-    val display = appContext.currentActivity?.window?.decorView?.display
-      ?: context?.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
-    return MirrorStreamPreferences.resolve(
-      values?.get("maxFrameRate"), values?.get("maxStreamLongEdge"), display?.refreshRate,
-      context?.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
-    )
-  }
 
   private fun refreshTerminalWindow() {
     val refresh = Runnable {
@@ -112,7 +98,6 @@ class AppShareMirrorModule : Module() {
       "onSourcesChanged",
       "onShareStateChanged",
       "onHostSettingsChanged",
-      "onSlowLinkChanged",
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -216,23 +201,10 @@ class AppShareMirrorModule : Module() {
       session.setControlKeyboardRoute(token, focus, visible, revision)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("dismissKeyboard").Coroutine { token: String? ->
-      ensureObservers()
-      session.dismissLocalKeyboard(token)
-    }.runOnQueue(Queues.MAIN)
-
-    Function("beginKeyRepeat") {
-      java.util.UUID.randomUUID().toString().also { keyRepeat.set(it) }
-    }
-    Function("endKeyRepeat") { id: String ->
-      keyRepeat.updateAndGet { if (it == id) null else it }
-      Unit
-    }
-    AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String, repeatId: String ->
+    AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
-      val repeating = repeatId.takeIf { it.isNotEmpty() }?.let { id -> { keyRepeat.get() == id } }
-      session.sendControlKeyRoute(token, focus, usage, modifiers, revision, repeating)
+      session.sendControlKeyRoute(token, focus, usage, modifiers, revision)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("setRouteInputMode").Coroutine { token: String, focusId: String, mode: String, revision: String ->
@@ -276,20 +248,11 @@ class AppShareMirrorModule : Module() {
 
     AsyncFunction("shareRoute").Coroutine { token: String, focusId: String, selection: Map<String, Any?> ->
       val focus = lifetime.routeFocus(owner, focusId)
-      val screenSession = if (selection["target"] == "screen") MirrorSessionStore.existing() else null
-      val epoch = screenSession?.streamEpoch
       MirrorSessionStore.awaitHomeSettled()
       if (!focus.isCurrent) throw MirrorModuleError("cancelled", "Cancelled.")
       ensureObservers()
       when (selection["target"]) {
-        "screen" -> {
-          if (screenSession == null || screenSession !== session || epoch == null) {
-            throw MirrorModuleError("cancelled", "Cancelled.")
-          }
-          screenSession.shareScreenRoute(
-            token, focus, selection["displayId"] as? String, streamPreferences(selection), epoch,
-          )
-        }
+        "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
         "macWindow" -> {
           if (selection.size != 1) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
           session.shareMacWindowRoute(token, focus)
@@ -316,7 +279,6 @@ class AppShareMirrorModule : Module() {
       session.shareScreen(
         options?.get("displayId") as? String,
         options?.get("control") as? Boolean,
-        streamPreferences(options),
       )
     }.runOnQueue(Queues.MAIN)
 
@@ -358,13 +320,6 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("getShareState") {
       ensureObservers()
       sharePayload()
-    }.runOnQueue(Queues.MAIN)
-
-    // The last slow-link verdict, so a screen that mounts late never waits
-    // for an event. Absent on a native build before it: JS shows nothing.
-    AsyncFunction("getSlowLink") {
-      ensureObservers()
-      session.isSlowLink
     }.runOnQueue(Queues.MAIN)
 
     // MARK: - Stream quality (host settings, kinds 16/17)
@@ -417,23 +372,13 @@ class AppShareMirrorModule : Module() {
         view.pinchEnabled = pinchEnabled ?: true
       }
       Prop("maxFrameRate") { view: AppShareMirrorView, maxFrameRate: Int? ->
-        view.maxFrameRate = maxFrameRate
+        view.maxFrameRate = maxFrameRate ?: 0
       }
       Prop("maxStreamLongEdge") { view: AppShareMirrorView, value: Int? ->
-        view.maxStreamLongEdge = value
-      }
-      Prop("matchRequestSize") { view: AppShareMirrorView, value: Map<String, Any?>? ->
-        val width = (value?.get("width") as? Number)?.toDouble()
-        val height = (value?.get("height") as? Number)?.toDouble()
-        view.matchRequestSize =
-          if (width == null || height == null) null else MirrorGeometry.Size(width, height)
+        view.maxStreamLongEdge = value ?: 0
       }
       OnViewDidUpdateProps { view: AppShareMirrorView ->
         view.sendStreamPreferences()
-        view.sendMatchRequestSize()
-      }
-      OnViewDestroys { view: AppShareMirrorView ->
-        view.resetForRecycle()
       }
 
       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
@@ -553,9 +498,6 @@ class AppShareMirrorModule : Module() {
   private val hostSettingsObserver: (MirrorHostSettings) -> Unit = {
     if (lifetime.isModule(owner)) sendEvent("onHostSettingsChanged", hostSettingsPayload())
   }
-  private val slowLinkObserver: (Boolean) -> Unit = { slow ->
-    if (lifetime.isModule(owner)) sendEvent("onSlowLinkChanged", mapOf("slow" to slow))
-  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -575,7 +517,6 @@ class AppShareMirrorModule : Module() {
     current.onShare = shareObserver
     current.onSources = sourcesObserver
     current.onHostSettings = hostSettingsObserver
-    current.onSlowLink = slowLinkObserver
   }
 
   private fun removeObservers() {
@@ -584,7 +525,6 @@ class AppShareMirrorModule : Module() {
     if (current.onShare === shareObserver) current.onShare = null
     if (current.onSources === sourcesObserver) current.onSources = null
     if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
-    if (current.onSlowLink === slowLinkObserver) current.onSlowLink = null
     observed = null
   }
 
@@ -625,9 +565,7 @@ class AppShareMirrorModule : Module() {
         "reason" to current.reason,
         "message" to current.message,
         "willRetry" to current.willRetry,
-      ) + if (current.reason == "windowClosed") {
-        mapOf("endedOwner" to (currentSession.share as? MirrorSession.Share.Ended)?.endedOwner)
-      } else emptyMap()
+      )
     }
     return currentSession.ownerToken?.let { payload + ("owner" to it) } ?: payload
   }
@@ -687,7 +625,7 @@ class AppShareMirrorModule : Module() {
       "picture" to mapOf("width" to current.picture.width, "height" to current.picture.height),
     )
     is MirrorSession.Share.Switching -> mapOf("phase" to "switching")
-    is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason, "endedOwner" to current.endedOwner)
+    is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason)
   }
 
   private fun sourcesPayload(): Map<String, Any?> {
@@ -736,7 +674,6 @@ class AppShareMirrorModule : Module() {
       )
       put("siblings", emptyList<Map<String, Any>>())
       // Only a real advertised version crosses; absence stays absent.
-      sources.deniedPermission?.let { put("deniedPermission", it) }
       sources.hostVersion?.let { put("hostVersion", it) }
     }
   }

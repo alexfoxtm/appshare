@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "允许 AppShare 在本地网络上查找并连接已配对的 Mac。",
-    "NSPhotoLibraryAddUsageDescription": "允许 AppShare 将图像和视频保存到照片图库。",
-    "NSCameraUsageDescription": "允许 AppShare 使用相机扫描配对二维码并拍摄照片以添加附件。",
-    "NSMicrophoneUsageDescription": "允许 AppShare 使用麦克风进行语音输入。"
-  }
-}

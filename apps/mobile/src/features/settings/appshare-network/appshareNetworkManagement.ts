@@ -245,9 +245,9 @@ export interface AppShareNetworkManagement {
   readonly stop?: () => Promise<AppShareStopResult>;
   readonly signOut: () => Promise<AppShareSignOutResult>;
   /**
-   * Optional native status-refresh emitter. Settings subscribes when the
-   * module provides one and rereads; no platform emits it today, so the
-   * screen also refreshes on focus, foreground and the platform path monitor.
+   * Reread trigger for native status-refresh events (link handover, path
+   * re-resolution). Absent when the module emits no such event; the screen
+   * then refreshes on focus and foregrounding only.
    */
   readonly subscribeStatus?: (listener: () => void) => () => void;
 }
@@ -635,14 +635,6 @@ const GENERIC_DEVICE_LABELS: Readonly<Record<string, string>> = {
   android: "Android",
 };
 
-/**
- * The engine names this installation `appshare-<role>-<label>-<16 hex>`. That
- * is an identifier carrying the installation suffix, never a display name:
- * it must not reach the row or mask the safe label reported beside it.
- */
-const GENERATED_HOSTNAME =
-  /^appshare-(?:mac|ipad|android)-(?:[a-z0-9](?:[a-z0-9-]{0,26}[a-z0-9])?-)?[0-9a-f]{16}$/;
-
 export interface AppShareAccountPresentation {
   readonly login: string | null;
   readonly tailnet: string | null;
@@ -665,8 +657,7 @@ export function presentAppShareAccount(
   const tailnet = reportedTailnet === login ? null : reportedTailnet;
   // A node id is the stable identifier behind a device, never its visible name.
   const named = [presentLabel(status.displayName), presentLabel(status.name)].filter(
-    (label): label is string =>
-      label !== null && label !== status.selfID && !GENERATED_HOSTNAME.test(label),
+    (label): label is string => label !== null && label !== status.selfID,
   );
   // A generic host token never masks a better label; alone it becomes the
   // product spelling ("iPhone") instead of a lowercase host name.

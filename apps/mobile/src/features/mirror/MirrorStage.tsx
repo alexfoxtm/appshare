@@ -52,7 +52,9 @@ import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
+import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
@@ -65,7 +67,6 @@ import {
   MIRROR_DOCKED_TOP_PAD,
 } from "./mirrorCapsuleMetrics";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
-import { MirrorWindowChooser } from "./MirrorWindowChooser";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { useMirrorKeyboard } from "./useMirrorKeyboard";
@@ -91,16 +92,7 @@ import {
   type MirrorPanelPadding,
   type MirrorRect,
 } from "./mirrorLayout.ts";
-import {
-  deriveMatchRequestRect,
-  deriveMirrorChrome,
-  duoRailSlots,
-  duoRailStackHeight,
-  matchRequestSize,
-  restingChromeInput,
-  type MirrorChrome,
-  type MirrorChromeInput,
-} from "./mirrorChrome.ts";
+import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
 import {
   floatingDuoWidth,
   MirrorCornerButtons,
@@ -146,13 +138,8 @@ import {
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
-import { MirrorZoomChip } from "./MirrorZoomChip";
-import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
-import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
-import { mirrorGeometryKey } from "./mirrorImmersive.ts";
-import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
 const MIRROR_MENU_IME_RECOVERY_MS = 500;
@@ -269,8 +256,6 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const {
     isReady: preferencesReady,
-    preferencesLoadState,
-    retryPreferencesLoad,
     mirrorGatherOnMatch,
     setMirrorGatherOnMatch,
     mirrorFrameRate,
@@ -278,11 +263,11 @@ export function MirrorStage(props: {
     mirrorMaxStreamLongEdge,
     setMirrorMaxStreamLongEdge,
   } = useAppearancePreferences();
-  const safeArea = useSafeAreaInsets();
+  const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
   const { height: keyboardHeight, reservedHeight: keyboardReservedHeight } = useMirrorKeyboard(
-    safeArea.bottom,
+    insets.bottom,
   );
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
@@ -298,17 +283,7 @@ export function MirrorStage(props: {
   const hinge = useMirrorPosture(localMetrics, androidHinge);
   // The native hinge flag survives even when no active crease divides the window.
   const sharedMetrics = useNativeLayoutMetrics();
-  const reportedMetrics = localMetrics ?? sharedMetrics;
-  // The status bar's room is held across its hide (mirrorImmersive.ts), so
-  // the picture, the toolbar and the Duo rail lay out exactly as they did
-  // with the bar; a new window geometry drops the hold.
-  const insetHold = useMirrorInsetHold({
-    geometry: mirrorGeometryKey({ width, height, hinge }),
-    insets: safeArea,
-    metrics: reportedMetrics,
-  });
-  const insets = insetHold.insets;
-  const metrics = insetHold.metrics;
+  const metrics = localMetrics ?? sharedMetrics;
   const duoPhone = Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
@@ -320,6 +295,8 @@ export function MirrorStage(props: {
   const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
+  /** Last measured banner height, tied to the text it was measured for. */
+  const [noticeBox, setNoticeBox] = useState<{ text: string; height: number } | null>(null);
   /** The anchored help sheet and overflow menu; never centered. */
   const [helpOpen, setHelpOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -328,12 +305,6 @@ export function MirrorStage(props: {
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
 
-  const streamPreferences = preferencesReady
-    ? {
-        maxFrameRate: mirrorFrameRateCap(mirrorFrameRate),
-        maxStreamLongEdge: mirrorMaxStreamLongEdge,
-      }
-    : undefined;
   const session = useMirrorSession(
     props.macId,
     props.revision,
@@ -344,11 +315,12 @@ export function MirrorStage(props: {
     AccessibilityInfo.announceForAccessibility,
     props.intent,
     props.foreground,
-    streamPreferences,
-    !preferencesReady && preferencesLoadState?.status === "failed"
-      ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
-      : undefined,
   );
+  /** Getter-failure lines dismiss independently of action notices. */
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  useEffect(() => {
+    setErrorDismissed(false);
+  }, [session.error]);
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
@@ -448,22 +420,11 @@ export function MirrorStage(props: {
       ? (session.connection.reason ?? "closed")
       : null;
   const shareReason = session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
-  // The publication the session actually holds: a waiting line may name a
-  // reason only from this, never from the substituted empty catalog.
-  const waitingSources = session.sourcePublication;
   // A share that ended on the lock screen recovers the same way a closed one
   // does: the Mac holds no session for Retry to join until it is unlocked.
-  // The sources publication names the same person-side wait while a native
-  // retry is in flight: a retry cannot succeed on a locked Mac or under
-  // another account, so the instruction stays under the Reconnecting line.
   const recovery =
     !foreignMac && !session.displaced
-      ? (macRecoveryReason(closedReason) ??
-        (shareReason === "macLocked" || waitingSources?.unavailable === "macLocked"
-          ? "macLocked"
-          : waitingSources?.unavailable === "otherUserOnScreen"
-            ? "macSessionUnavailable"
-            : null))
+      ? (macRecoveryReason(closedReason) ?? (shareReason === "macLocked" ? "macLocked" : null))
       : null;
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
@@ -474,12 +435,25 @@ export function MirrorStage(props: {
   // catalog offering nothing to watch. No publication (pre-offer getters,
   // a reconnect that cleared it) waits generically; a start already
   // admitted keeps its generic line in the model.
+  const waitingSources = session.sourcePublication;
   const shareActive =
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
     session.share?.phase === "switching";
+  // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
-  const chromeInput: MirrorChromeInput = {
+  const bannerError = showChrome && session.error !== null && !errorDismissed;
+  /** What the notice banner draws, if anything; its band is reserved. */
+  const bannerText = notice ?? (bannerError ? session.error : null);
+  const bannerHeight =
+    bannerText === null
+      ? 0
+      : noticeBox !== null && noticeBox.text === bannerText
+        ? noticeBox.height
+        : Platform.OS === "android"
+          ? 52
+          : 48;
+  const reservedChrome = deriveMirrorChrome({
     window: { width, height },
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
@@ -487,20 +461,15 @@ export function MirrorStage(props: {
     duo: duoPhone,
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
+    bannerHeight,
     keysOpen,
-    // The same metrics every Duo screen resolves its rail with: the stage
-    // observer's when it has reported (its safe area, native right-bar limits
-    // and active reserved frames are the ones the rail draws in), else the
-    // app-level window metrics. deriveMirrorChrome ignores a stale frame size,
-    // so a stage that does not fill the window never moves the rail off it.
-    metrics,
+    // The stage observer's local metrics: its bounds are this stage's, so its
+    // safe area, native right-bar limits and active reserved frames are the
+    // ones the rail draws in. deriveMirrorChrome ignores a stale frame size.
+    metrics: localMetrics,
     // The pinned Keyboard footer exists whenever the rail draws its controls.
     footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
-  };
-  const reservedChrome = deriveMirrorChrome(chromeInput);
-  // What the picture slot is with the temporary bands gone: the size a Match
-  // request asks for, never the IME-reduced one. Input keeps the live chrome.
-  const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
+  });
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
   // selected mode and zoom, and rebinding would reset both. A real background
@@ -549,26 +518,20 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
-  // Hiding is local, so a drawn IME stays dismissible after the grant ends.
-  const keyboardDrawn = session.control.keyboardVisible || keyboardVisible;
   const keyboardControl = capsuleSlotFree
     ? {
-        checked: keyboardDrawn,
+        checked: session.control.keyboardVisible,
         disabled:
           !showPicture ||
           MirrorView === null ||
           !zoom.mounted ||
-          (!keyboardDrawn &&
-            (session.control.phase !== "active" || !session.control.canToggleKeyboard)),
+          session.control.phase !== "active" ||
+          !session.control.canToggleKeyboard,
         onToggle: () => {
           if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-          if (
-            !keyboardDrawn &&
-            (session.control.phase !== "active" || !session.control.canToggleKeyboard)
-          )
-            return;
+          if (session.control.phase !== "active" || !session.control.canToggleKeyboard) return;
           // The label and this intent come from one drawn visibility.
-          void session.control.setKeyboard(!keyboardDrawn).then((message) => {
+          void session.control.setKeyboard(!session.control.keyboardVisible).then((message) => {
             if (message !== null) setNotice(message);
           });
         },
@@ -603,13 +566,10 @@ export function MirrorStage(props: {
       ? undefined
       : {
           disabled: keyControl.disabled,
-          // The promise is the strip's no-queue signal: the next repeat starts
-          // only after this send settled, and a failure message ends the hold.
-          onPress: (usage: number, modifiers: MirrorModifierBits, repeat?: AbortSignal) => {
+          onPress: (usage: number, modifiers: MirrorModifierBits) => {
             if (!props.isRouteActive()) return;
-            return keyControl.send(usage, modifiers, repeat).then((message) => {
+            void keyControl.send(usage, modifiers).then((message) => {
               if (message !== null) setNotice(message);
-              return message;
             });
           },
         };
@@ -623,88 +583,59 @@ export function MirrorStage(props: {
   const [dockRight, setDockRight] = useState(false);
   const toolbarHeight = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
   const dockLength = floatingDuoWidth({ ...duoButtons, handle: true });
+  const lane = reservedChrome.duoRailLayout;
+  // Use the same confirmed hit lane as the edge rail, without reserving its
+  // column in the picture. An obstructed right edge leaves the bottom usable.
+  const sidePanel =
+    lane !== null &&
+    !lane.fallback &&
+    lane.first.height > 0 &&
+    lane.viewport.height >= dockLength + 16 &&
+    width - insets.left - insets.right >= dockLength + 24
+      ? {
+          x: lane.centerX - toolbarHeight / 2,
+          y: lane.viewport.y + 8,
+          width: toolbarHeight,
+          height: dockLength,
+        }
+      : null;
+  const toolbarWidth = sidePanel !== null ? dockLength : floatingDuoWidth(duoButtons);
   const toolbarY =
     height - Math.max(insets.bottom + 8, metrics?.bottomBarInset ?? 0) - toolbarHeight;
-  /**
-   * The Duo's floating toolbar for one chrome reading and one moment: the
-   * rail's confirmed hit lane decides the side panel, the picture's free room
-   * the bottom one. The resting Match request asks the slot this share will
-   * have, so it reads the same conditions with the IME and the key row gone.
-   */
-  const floatingRailAt = (
-    chrome: MirrorChrome,
-    moment: {
-      readonly keyboard: number;
-      readonly ime: boolean;
-      readonly keys: boolean;
-      readonly sharing: boolean;
-    },
-  ) => {
-    const lane = chrome.duoRailLayout;
-    // Use the same confirmed hit lane as the edge rail, without reserving its
-    // column in the picture. An obstructed right edge leaves the bottom usable.
-    const side =
-      lane !== null &&
-      !lane.fallback &&
-      lane.first.height > 0 &&
-      lane.viewport.height >= dockLength + 16 &&
-      width - insets.left - insets.right >= dockLength + 24
-        ? {
-            x: lane.centerX - toolbarHeight / 2,
-            y: lane.viewport.y + 8,
-            width: toolbarHeight,
-            height: dockLength,
-          }
-        : null;
-    const barWidth = side !== null ? dockLength : floatingDuoWidth(duoButtons);
-    const bottom =
-      duoPhone &&
-      moment.sharing &&
-      MirrorView !== null &&
-      Math.min(width, height) >= 600 &&
-      Math.abs(metrics.width - width) <= 0.5 &&
-      Math.abs(metrics.height - height) <= 0.5 &&
-      pictureHinge === null &&
-      trackpadDeck === null &&
-      moment.keyboard === 0 &&
-      !moment.ime &&
-      !moment.keys &&
-      width - insets.left - insets.right >= barWidth + 24 &&
-      toolbarY - chrome.content.y >= 256 &&
-      !metrics.reservedRegions.some(
-        (region) =>
-          region.kind === "occlusion" &&
-          region.x < width - insets.right &&
-          region.x + region.width > insets.left &&
-          region.y < height - insets.bottom &&
-          region.y + region.height > insets.top,
-      )
-        ? {
-            x: Math.max(
-              insets.left + 12,
-              Math.min((width - barWidth) / 2, width - insets.right - 12 - barWidth),
-            ),
-            y: toolbarY,
-            width: barWidth,
-            height: toolbarHeight,
-          }
-        : null;
-    return { side, bottom };
-  };
-  const liveRail = floatingRailAt(reservedChrome, {
-    keyboard: keyboardReservedHeight,
-    ime: keyboardVisible,
-    keys: keysOpen,
-    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
-  });
-  const sidePanel = liveRail.side;
-  const bottomPanel = liveRail.bottom;
-  const restFloating = floatingRailAt(restChrome, {
-    keyboard: 0,
-    ime: false,
-    keys: false,
-    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
-  });
+  const bottomPanel =
+    duoPhone &&
+    showPicture &&
+    mountPicture &&
+    MirrorView !== null &&
+    !waitingForWindow &&
+    Math.min(width, height) >= 600 &&
+    Math.abs(metrics.width - width) <= 0.5 &&
+    Math.abs(metrics.height - height) <= 0.5 &&
+    pictureHinge === null &&
+    trackpadDeck === null &&
+    keyboardReservedHeight === 0 &&
+    !keyboardVisible &&
+    !keysOpen &&
+    width - insets.left - insets.right >= toolbarWidth + 24 &&
+    toolbarY - reservedChrome.content.y >= 256 &&
+    !metrics.reservedRegions.some(
+      (region) =>
+        region.kind === "occlusion" &&
+        region.x < width - insets.right &&
+        region.x + region.width > insets.left &&
+        region.y < height - insets.bottom &&
+        region.y + region.height > insets.top,
+    )
+      ? {
+          x: Math.max(
+            insets.left + 12,
+            Math.min((width - toolbarWidth) / 2, width - insets.right - 12 - toolbarWidth),
+          ),
+          y: toolbarY,
+          width: toolbarWidth,
+          height: toolbarHeight,
+        }
+      : null;
   const floatingSide = bottomPanel !== null && dockRight && sidePanel !== null;
   const floatingPanel = floatingSide ? sidePanel : bottomPanel;
   const railChrome =
@@ -727,7 +658,7 @@ export function MirrorStage(props: {
    * control presentation, so a lost grant sends nothing to the Mac.
    */
   const dismissIme = (): Promise<string | null> => {
-    if (!keyboardVisible && !session.control.keyboardVisible) return Promise.resolve(null);
+    if (!keyboardVisible) return Promise.resolve(null);
     return session.control.setKeyboard(false).then((message) => {
       if (message !== null) setNotice(message);
       return message;
@@ -1071,61 +1002,28 @@ export function MirrorStage(props: {
   // only the inactive page takes the recovered slot.
   // Fit and Fill need the same viewport. Matching the displayed aspect can
   // make them identical, so resizing on zoom mode would toggle the layout.
-  const overlayGalaxyAt = (moment: {
-    readonly ime: boolean;
-    readonly keyboard: number;
-    readonly keys: boolean;
-  }) =>
+  const overlayGalaxy =
     Platform.OS === "android" &&
     pictureHinge === null &&
     trackpadDeck === null &&
-    !moment.ime &&
-    moment.keyboard === 0 &&
-    !moment.keys &&
+    !keyboardVisible &&
+    keyboardReservedHeight === 0 &&
+    !keysOpen &&
+    railChrome.banner === null &&
     !screenReader;
-  const overlayGalaxy = overlayGalaxyAt({
-    ime: keyboardVisible,
-    keyboard: keyboardReservedHeight,
-    keys: keysOpen,
-  });
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
         ? { x: 0, y: 0, width, height }
         : pictureRect
       : inactiveSlot;
-  // The Match request asks for the picture slot as it will rest: the IME, the
-  // key row gone, and the full-window overrides (the floating Duo
-  // toolbar, the Android overlay grammar) read at rest too. Input keeps the
-  // live pageRect above; only the virtual display is sized from this.
-  const matchSize = matchRequestSize(
-    deriveMatchRequestRect(
-      restChrome,
-      { width, height },
-      {
-        // The rail draws only with a layout; the picture goes full window exactly then.
-        floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
-        overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
-      },
-    ),
-  );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
-  // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
-  useMirrorImmersiveStatusBar(mountPicture && props.active && props.foreground);
+  // A capped notice band still keeps its text and dismissal: the action goes
+  // compact before the picture does.
+  const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
   const controlsColumn = railChrome.vertical;
-  // The chip rides the picture slot's first free corner: the slot already
-  // clears the rail, bars and key row, and the planner adds the deck, fold and floating toolbar.
-  const zoomChipRect =
-    // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
-      ? deriveZoomChipRect({
-          picture: pictureRect,
-          hinge,
-          avoid: [trackpadDeck, floatingPanel].filter((rect) => rect !== null),
-        })
-      : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -1173,34 +1071,21 @@ export function MirrorStage(props: {
   /**
    * The window list's one state while the chooser waits. A list that was live
    * and is gone is closed; a held error is a failure; the offer's own phase
-   * names the rest. A manual retry owns the state while it runs or after it
-   * failed, so the old owner's answer never paints over it.
+   * names the rest.
    */
-  const windowRestart = session.windowRestart;
-  const chooserState =
-    windowRestart?.phase === "failed"
-      ? "failed"
-      : windowRestart?.phase === "running"
-        ? "pending"
-        : windowListState(session.pendingOffer, {
-            closed:
-              windowOfferSeen &&
-              session.sourcePublication !== null &&
-              session.pendingOffer === undefined,
-            failed: session.error !== null,
-          });
-  const waitingLabel =
-    windowRestart?.phase === "failed"
-      ? windowRestart.message
-      : windowRestart?.phase === "running"
-        ? windowListCopy.pending()
-        : session.choosing
-          ? windowListCopy.choosing()
-          : chooserState === "failed"
-            ? (session.error ?? windowListCopy.failed())
-            : chooserState === "choices"
-              ? windowListCopy.choices()
-              : windowListCopy[chooserState]();
+  const chooserState = windowListState(session.pendingOffer, {
+    closed:
+      windowOfferSeen && session.sourcePublication !== null && session.pendingOffer === undefined,
+    failed: session.error !== null,
+  });
+  const waitingLabel = session.choosing
+    ? windowListCopy.choosing()
+    : chooserState === "failed"
+      ? (session.error ?? windowListCopy.failed())
+      : chooserState === "choices"
+        ? windowListCopy.choices()
+        : windowListCopy[chooserState]();
+  const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
     props.macId,
     props.revision,
@@ -1556,60 +1441,6 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [pickerOpen, props.isRouteActive]);
 
-  // The menu was the one anchored surface that dropped focus on close: its
-  // Close, escape and scrim all just unmounted it. When it closes and no
-  // other anchored surface took over, hand focus back to the More trigger.
-  const overflowWasOpen = useRef(false);
-  useEffect(() => {
-    const wasOpen = overflowWasOpen.current;
-    overflowWasOpen.current = overflowOpen;
-    if (!wasOpen || overflowOpen || pickerOpen || helpOpen) return;
-    const frame = requestAnimationFrame(() => {
-      let tag: number | null = null;
-      try {
-        tag = findNodeHandle(overflowRef.current) ?? null;
-      } catch {
-        tag = null;
-      }
-      if (tag === null) return;
-      try {
-        AccessibilityInfo.setAccessibilityFocus(tag);
-      } catch {
-        // Best effort: no focus API, no trap.
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [overflowOpen, pickerOpen, helpOpen]);
-
-  const actionLine =
-    showChrome && session.sources.deniedPermission !== "screenRecording"
-      ? (notice ?? session.error)
-      : null;
-  const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
-  // The Display card keeps the error; over the picture it has had its say.
-  const [spentError, setSpentError] = useState<string | null>(null);
-  if (spentError !== null && spentError !== session.error) setSpentError(null);
-  const update = useMirrorUpdate({
-    // Without a picture the panel shows the error and the session speaks it.
-    action: notice === null && (!livePicture || actionLine === spentError) ? null : actionLine,
-    pending: livePicture ? pendingStatus : null,
-    slow: livePicture && session.slowLink && session.share?.phase === "sharing",
-    hidden: dropdownOpen || waitingForWindow || !props.active || !props.foreground,
-    isRouteActive: props.isRouteActive,
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restart the expiry timer when a covering panel closes
-  useEffect(() => {
-    if (actionLine === null || dropdownOpen || (notice === null && !livePicture)) return;
-    const timer = setTimeout(
-      () => {
-        if (notice === null) setSpentError(session.error);
-        else setNotice(null);
-      },
-      screenReader ? 16000 : 8000,
-    );
-    return () => clearTimeout(timer);
-  }, [actionLine, notice, session.error, dropdownOpen, livePicture, screenReader]);
-
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
   // must not swallow Back, so consumption is decided at delivery against the
@@ -1902,17 +1733,6 @@ export function MirrorStage(props: {
     menuToken !== null &&
     props.isRouteActive() &&
     sameToken(sessionRef.current.captureToken(), menuToken);
-  const requestControl = () => {
-    void session.requestMirrorControl().then((error) => {
-      if (error && sessionRef.current.sources === session.sources) setNotice(error);
-    });
-  };
-  // Short landscape moves Keyboard to the top bar. A key strip owns the bottom
-  // band, so keep the request above it and leave its dismissal reachable.
-  const corner = railChrome.keyboardInTopBar ? null : railChrome.keyboardButton;
-  const requestRight = corner ? width - corner.x + 8 : insets.right + barInset;
-  const requestBottom = corner ? corner.y + corner.height : pictureRect.y + pictureRect.height;
-  const requestWidth = width - requestRight - insets.left - barInset;
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
     getCurrent: () => openingRef.current,
@@ -2023,45 +1843,11 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {zoomChipRect !== null ? (
-            <MirrorZoomChip
-              rect={zoomChipRect}
-              scale={zoom.scale}
-              onFit={() => selectZoomMode("fit")}
-            />
-          ) : null}
-
-          {railChrome.device === "galaxy" &&
-          showPicture &&
-          session.canRequestMirrorControl &&
-          !dropdownOpen &&
-          requestBottom - pictureRect.y >= roundChromeSize &&
-          requestWidth >= roundChromeSize ? (
-            <View
-              style={{
-                position: "absolute",
-                right: requestRight,
-                bottom: height - requestBottom,
-                maxWidth: requestWidth,
-              }}
-            >
-              <Button
-                tone="primary"
-                label={gt`Request control`}
-                onPress={() => {
-                  if (!props.isRouteActive() || !mayBeginOpening(openingRef.current)) return;
-                  requestControl();
-                }}
-              />
-            </View>
-          ) : null}
-
           {railChrome.keysStrip !== null ? (
             <MirrorKeyStrip
               rect={railChrome.keysStrip}
               disabled={keyRow?.disabled ?? true}
               onPress={keyRow?.onPress ?? (() => {})}
-              screenReader={screenReader}
               {...(railChrome.vertical
                 ? {}
                 : {
@@ -2101,7 +1887,10 @@ export function MirrorStage(props: {
                   ? () => {
                       if (!canDispatchMenu()) return;
                       setOverflowOpen(false);
-                      requestControl();
+                      void session.requestMirrorControl().then((error) => {
+                        if (error && sessionRef.current.sources === session.sources)
+                          setNotice(error);
+                      });
                     }
                   : undefined
               }
@@ -2159,22 +1948,15 @@ export function MirrorStage(props: {
                   : null
               }
               resolution={
-                preferencesReady &&
-                (session.share?.phase === "starting" || session.share?.phase === "sharing") &&
-                session.share.target === "screen"
-                  ? { value: mirrorMaxStreamLongEdge, onChange: setMirrorMaxStreamLongEdge }
+                session.share?.phase === "sharing" && session.share.target === "screen"
+                  ? { value: mirrorMaxStreamLongEdge ?? 0, onChange: setMirrorMaxStreamLongEdge }
                   : undefined
               }
-              frameRate={
-                preferencesReady
-                  ? {
-                      value: mirrorFrameRate,
-                      disabled:
-                        session.share?.phase === "sharing" && session.share.target === "window",
-                      onChange: setMirrorFrameRate,
-                    }
-                  : null
-              }
+              frameRate={{
+                value: mirrorFrameRate,
+                disabled: session.share?.phase === "sharing" && session.share.target === "window",
+                onChange: setMirrorFrameRate,
+              }}
               audio={
                 session.sources.screen.mirrorAudio &&
                 session.share?.phase === "sharing" &&
@@ -2233,26 +2015,81 @@ export function MirrorStage(props: {
           </>
         ) : null}
 
-        {livePicture && update !== null ? (
-          <MirrorUpdate
-            update={update}
-            hidden={dropdownOpen}
-            fontScale={fontScale}
-            picture={pictureRect}
-            padding={deriveInactivePanelPadding({
-              window: { width, height },
-              safeArea: insets,
-              slot: pictureRect,
-              hinge,
-              inputDeck: trackpadDeck,
-              rail: floatingSide ? floatingPanel : null,
-            })}
-            zoom={zoomChipRect}
-            bottom={Math.min(
-              floatingPanel && !floatingSide ? floatingPanel.y : height,
-              session.canRequestMirrorControl ? requestBottom - roundChromeSize : height,
-            )}
-          />
+        {bannerText !== null && railChrome.banner !== null ? (
+          <View
+            testID="mirror-notice"
+            collapsable={false}
+            // A panel owns the screen while it is open: the notice keeps its
+            // measured band and text, but its paint, touches and accessibility
+            // leave together so it can neither cover Close nor take its tap.
+            pointerEvents={dropdownOpen ? "none" : "box-none"}
+            accessibilityElementsHidden={dropdownOpen}
+            importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
+            style={{
+              position: "absolute",
+              left: railChrome.banner.x,
+              top: railChrome.banner.y,
+              width: railChrome.banner.width,
+              maxHeight: railChrome.banner.height,
+              opacity: dropdownOpen ? 0 : 1,
+            }}
+          >
+            <View
+              pointerEvents="box-none"
+              onLayout={(event) => {
+                if (bannerText === null) return;
+                const measured = event.nativeEvent.layout.height;
+                if (!(measured > 0)) return;
+                setNoticeBox((current) =>
+                  current !== null &&
+                  current.text === bannerText &&
+                  Math.abs(current.height - measured) < 0.5
+                    ? current
+                    : { text: bannerText, height: measured },
+                );
+              }}
+              className={`flex-row items-center gap-2 rounded-2xl bg-danger px-3 ${noticeCompact ? "py-0" : "py-2"}`}
+            >
+              {noticeCompact ? (
+                <ScrollView
+                  horizontal
+                  bounces={false}
+                  showsHorizontalScrollIndicator={false}
+                  style={{ flexShrink: 1 }}
+                >
+                  <AppText
+                    pointerEvents="none"
+                    className="text-xs font-t3-medium text-danger-foreground"
+                  >
+                    {bannerText}
+                  </AppText>
+                </ScrollView>
+              ) : (
+                <AppText
+                  pointerEvents="none"
+                  className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
+                >
+                  {bannerText}
+                </AppText>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss notice"
+                hitSlop={noticeCompact ? 10 : undefined}
+                onPress={() => {
+                  setNotice(null);
+                  setErrorDismissed(true);
+                }}
+                className={`${noticeCompact ? "size-6" : "size-11"} items-center justify-center rounded-full`}
+              >
+                <SymbolView
+                  name="xmark"
+                  size={noticeCompact ? 14 : 18}
+                  tintColorClassName="accent-danger-foreground"
+                />
+              </Pressable>
+            </View>
+          </View>
         ) : null}
 
         {pickerOpen && showChrome && panelReachable && opening !== null ? (
@@ -2273,12 +2110,8 @@ export function MirrorStage(props: {
               currentDisplayId={session.shownScreen?.id}
               rememberedDisplayId={rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
-              unavailableNotice={
-                problem?.kind === "permissionDenied" && session.sources.deniedPermission
-                  ? (problem.steps[0]?.label ?? null)
-                  : session.unavailableNotice
-              }
-              displayNotice={actionLine}
+              unavailableNotice={session.unavailableNotice}
+              displayNotice={bannerText}
               onlyDisplay={onlyDisplay}
               onOnlyDisplay={async (enabled: boolean) => {
                 const current = () =>
@@ -2410,8 +2243,8 @@ export function MirrorStage(props: {
             startAt="fit"
             pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
-            {...streamPreferences}
-            matchRequestSize={matchSize ?? undefined}
+            maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
+            maxStreamLongEdge={mirrorMaxStreamLongEdge ?? 0}
             accessible={!waitingForWindow && !dropdownOpen}
             accessibilityElementsHidden={waitingForWindow || dropdownOpen}
             importantForAccessibility={
@@ -2435,7 +2268,6 @@ export function MirrorStage(props: {
           />
         ) : (
           <InactiveMirrorPanel
-            notice={dropdownOpen ? null : actionLine}
             title={
               showPicture && MirrorView === null
                 ? mirrorStatusCopy.pictureUnavailable()
@@ -2456,37 +2288,99 @@ export function MirrorStage(props: {
             padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
-            canRetry={!actionable || session.windowDeadEnd}
-            opening={session.openingTo}
+            canRetry={!actionable}
             onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
-            onRetry={session.windowDeadEnd ? session.restartWindow : session.reload}
-            retryLabel={session.windowDeadEnd ? gt`Try again` : undefined}
+            onRetry={session.reload}
             onExit={props.onClose}
           />
         )}
-        {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
-          <MirrorWindowChooser
-            state={chooserState}
-            label={waitingLabel}
-            choosing={session.choosing}
-            choices={choices}
-            disconnecting={session.disconnecting}
-            restarting={session.restarting}
-            onRestart={session.restartWindow}
-            padding={{
-              top: insets.top + 12,
-              bottom:
+        {showPicture && waitingForWindow ? (
+          <ScrollView
+            className="absolute inset-0 bg-black"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              alignItems: "center",
+              paddingHorizontal: 24,
+              paddingTop: insets.top + 12,
+              paddingBottom:
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
-              left: insets.left,
-              right: insets.right,
             }}
-            width={width}
-            fontScale={fontScale}
-            onChoose={(choiceId) => void session.chooseWindow(choiceId)}
-            onCancel={session.cancelWindow}
-          />
+          >
+            <AppText
+              accessibilityRole="header"
+              accessibilityLiveRegion="polite"
+              className="text-center text-lg font-t3-medium text-white"
+            >
+              {waitingLabel}
+            </AppText>
+            {!session.choosing && choices && choices.length > 0 ? (
+              <View className="mt-4 w-full max-w-[560px] gap-2">
+                {choices.map((choice) => (
+                  <Pressable
+                    key={choice.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      choice.title && choice.title !== choice.app
+                        ? `${choice.app}, ${choice.title}`
+                        : choice.app
+                    }
+                    disabled={session.disconnecting}
+                    onPress={() => void session.chooseWindow(choice.id)}
+                    className="min-h-[48px] flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3 active:opacity-70"
+                  >
+                    <View className="flex-1 gap-0.5">
+                      <AppText
+                        numberOfLines={2}
+                        className="text-base font-t3-medium text-secondary-foreground"
+                      >
+                        {choice.title || choice.app}
+                      </AppText>
+                      {choice.title && choice.title !== choice.app ? (
+                        <AppText numberOfLines={1} className="text-sm text-foreground-muted">
+                          {choice.app}
+                        </AppText>
+                      ) : null}
+                    </View>
+                    <SymbolView
+                      name="chevron.right"
+                      size={16}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ))}
+              </View>
+            ) : session.choosing || chooserState === "pending" ? (
+              // Only a wait spins: a refusal, an empty list, a failure and a
+              // closed list are terminal and keep the line above instead.
+              <ActivityIndicator color="white" style={{ marginTop: 16 }} />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={cancelLabel}
+              accessibilityHint={waitingLabel}
+              disabled={session.disconnecting}
+              onPress={session.cancelWindow}
+              className="mt-4 min-h-[48px] min-w-[48px] items-center justify-center rounded-full bg-secondary px-5 py-2"
+            >
+              <AppText className="text-base font-t3-medium text-secondary-foreground">
+                {cancelLabel}
+              </AppText>
+            </Pressable>
+          </ScrollView>
+        ) : showPicture && MirrorView !== null && pendingStatus !== null ? (
+          <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
+            <GlassSurface
+              glassEffectStyle="regular"
+              className="max-w-full flex-row items-center px-4 py-2.5"
+            >
+              <AppText className="text-center text-base font-t3-medium text-foreground">
+                {pendingStatus}
+              </AppText>
+            </GlassSurface>
+          </View>
         ) : null}
       </View>
 
@@ -2506,7 +2400,6 @@ export function MirrorStage(props: {
 
 export function InactiveMirrorPanel(props: {
   readonly title: string;
-  readonly notice?: string | null;
   /** Action line under the title for foreign routes and guided closes. */
   readonly guidance: string | null;
   readonly loading: boolean;
@@ -2522,20 +2415,13 @@ export function InactiveMirrorPanel(props: {
   readonly retrying: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
-  /** The display or window this start is opening, from the pick itself. */
-  readonly opening: string | null;
   /** The stage's Display card, when this state can actually open it. */
   readonly onOpenDisplay?: (() => void) | undefined;
   readonly onRetry: () => void;
-  /** The retry's own name when it reopens the last request, not just the link. */
-  readonly retryLabel?: string | undefined;
   readonly onExit: () => void;
 }) {
   const gt = useGT();
   const problem = props.problem;
-  // A diagnosis speaks for the state; an opening name never argues with it and
-  // never keeps spinning under it. A native retry owns its own line.
-  const opening = problem === null && !props.retrying ? props.opening : null;
   // Retry keeps its old gates when there is no diagnosis; a diagnosis offers
   // it only where it named that affordance and a retry can actually run.
   const retry =
@@ -2545,18 +2431,6 @@ export function InactiveMirrorPanel(props: {
     (problem !== null
       ? problem.action === "retry" && props.canRetry
       : props.error !== null || props.closedReason !== null);
-  // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry) or a terminal line. The plain connected wait has
-  // the chrome's own controls and stays quiet.
-  const exit =
-    props.loading ||
-    opening !== null ||
-    props.retrying ||
-    props.foreignMac ||
-    props.error !== null ||
-    props.closedReason !== null ||
-    problem !== null;
-  const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView
       collapsable={false}
@@ -2575,22 +2449,12 @@ export function InactiveMirrorPanel(props: {
         paddingRight: props.padding.right + 32,
       }}
     >
-      {/* The spinner's place is always held, so a wait starting or ending
-          never moves the title or the buttons. */}
-      <View className="h-8 items-center justify-center">
-        {props.loading || openingLine !== null ? (
-          <ActivityIndicator
-            accessibilityLabel={openingLine ?? gt`Loading the mirror session`}
-            color="#ffffff"
-          />
-        ) : null}
-      </View>
-      <AppText accessibilityRole="header" className="text-center text-lg text-white">
-        {problem?.title ?? openingLine ?? props.title}
-      </AppText>
-      {props.notice && props.notice !== props.title ? (
-        <AppText className="text-center text-sm text-white">{props.notice}</AppText>
+      {props.loading ? (
+        <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
       ) : null}
+      <AppText accessibilityRole="header" className="text-center text-lg text-white">
+        {problem?.title ?? props.title}
+      </AppText>
       {problem !== null ? (
         <>
           <AppText className="text-center text-sm text-[#BFC1C7]">{problem.detail}</AppText>
@@ -2636,17 +2500,17 @@ export function InactiveMirrorPanel(props: {
       ) : props.guidance !== null ? (
         <AppText className="text-center text-sm text-[#BFC1C7]">{props.guidance}</AppText>
       ) : null}
-      {/* A wait or a terminal line always offers an exit: leaving never waits
-          on hung getters, and the removal guard confirms owned sessions while
-          letting foreign, idle or failed ones go without teardown. */}
-      {exit ? (
+      {/* Loading always offers an exit: leaving never waits on hung getters,
+          and the removal guard confirms owned sessions while letting foreign,
+          idle or failed ones go without teardown. */}
+      {props.loading ||
+      props.foreignMac ||
+      props.error !== null ||
+      props.closedReason !== null ||
+      problem !== null ? (
         <View className="flex-row flex-wrap justify-center gap-3">
           {retry ? (
-            <Button
-              label={props.retryLabel ?? gt`Retry`}
-              icon="arrow.clockwise"
-              onPress={props.onRetry}
-            />
+            <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
           ) : null}
           {problem?.action === "openDisplay" && props.onOpenDisplay ? (
             <Button

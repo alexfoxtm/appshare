@@ -57,13 +57,13 @@ with [the pinch protocol](../../../../docs/operations/appshare-pinch-capture.md)
 with the Xcode command line tools, no simulator or device): each probe is
 built with the production sources it exercises in a disposable directory,
 runs with a fresh `TMPDIR`, and passes only on exit 0 with a PASS line. It
-prints `PASS <name>`, or `SKIP <name> (<reason>)` only when this Mac has no
-Mac Catalyst SDK. The three session probes (`MirrorLiveTransport`,
-`MirrorOwnedLink`, `MirrorRouteOwner`) build as Mac Catalyst binaries against
-the real session sources plus two minimal stubs in `tests/stubs/` for
-`AppShareMirrorView` (ExpoModulesCore) and `HomeRouteGate` (AppShareNetwork);
-the runner fails loudly when a stub declaration no longer matches the real
-type.
+prints `PASS <name>`, or `SKIP <name> (<reason>)` when a probe needs a
+dependency that cannot build offline (`ExpoModulesCore`/`UIKit`,
+`AppShareNetwork`). The skip classifier parses every compiler error, with one
+known limit: once `AppShareMirrorView` is missing anywhere in the log, a
+closure-parameter inference error is attributed to it, so an unrelated
+`{ x in x }` in a RouteOwner-style probe is indistinguishable from the real
+skip.
 
 ```sh
 tests/run-probes.sh                    # every probe

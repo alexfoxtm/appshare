@@ -12,12 +12,15 @@ import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-n
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { DuoRailSurface } from "../../components/ui/DuoRailSurface";
 import {
   DUO_RAIL_BUTTON_SIZE,
+  DUO_RAIL_CLASS_NAME,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
+  DUO_RAIL_HIT_SLOP,
+  duoRailLanePadding,
+  duoRailPanelStyle,
   type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
@@ -79,43 +82,6 @@ const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-
 
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
-
-/** The bar row's item gap (`gap-1`) and the target it draws, in points. */
-const BAR_GAP = 4;
-const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
-const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
-
-/**
- * The display pill's fixed width: `px-2` on both sides, the 28 pt avatar, the
- * 12 pt chevron and the two 6 pt gaps between them. Only the name flexes.
- */
-const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
-
-/**
- * The narrowest name worth drawing: about eight letters, so a short name fits
- * whole and a long one still shows both ends. A portrait iPhone keeps its name;
- * a short landscape with every button in the bar drops it.
- */
-const MIRROR_BAR_NAME_MIN = 64;
-
-/**
- * The room the display name can keep in the horizontal bar, measured from the
- * bar itself: its inner width after the edge insets, minus every round target
- * drawn beside the pill (each costs its target and one gap) and the pill's own
- * fixed parts. It reads what is drawn, never a device: a folded Help, Input or
- * Keyboard gives the name room, and any new round item takes it back.
- */
-function topBarNameRoom(options: {
-  readonly width: number;
-  readonly roundTargets: number;
-  readonly round: number;
-  readonly inset: number;
-}): number {
-  const { width, roundTargets, round, inset } = options;
-  return (
-    width - 2 * inset - roundTargets * round - DISPLAY_PILL_FIXED - (roundTargets + 1) * BAR_GAP
-  );
-}
 
 /**
  * Neon spec §6.1: the tonal circle both grammars rest on
@@ -277,12 +243,7 @@ function RoundButton(props: {
 }
 
 function DisplayButton(
-  props: MirrorChromeActions & {
-    readonly iconOnly: boolean;
-    /** The bar has room for a readable name; false keeps icon and chevron. */
-    readonly nameVisible?: boolean;
-    readonly floating?: boolean;
-  },
+  props: MirrorChromeActions & { readonly iconOnly: boolean; readonly floating?: boolean },
 ) {
   const gt = useGT();
   if (props.iconOnly) {
@@ -322,17 +283,13 @@ function DisplayButton(
           <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
         </View>
       </HiddenIcon>
-      {/* The name gives way first: `min-w-0` lets a long name or large type
-          shrink inside the measured room instead of pushing the buttons. */}
-      {props.nameVisible === true ? (
-        <AppText
-          numberOfLines={1}
-          ellipsizeMode="middle"
-          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
-        >
-          {props.displayName}
-        </AppText>
-      ) : null}
+      <AppText
+        numberOfLines={1}
+        ellipsizeMode="middle"
+        className={`max-w-[240px] shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+      >
+        {props.displayName}
+      </AppText>
       <HiddenIcon>
         <SymbolView name="chevron.down" size={12} tintColorClassName={CHROME_BODY_TINT} />
       </HiddenIcon>
@@ -351,21 +308,6 @@ export function MirrorTopBar(
   const slots =
     3 + (props.inputMode ? 1 : 0) + (props.helpVisible ? 1 : 0) + (props.keyboard ? 1 : 0);
   const scroll = Platform.OS === "android" && galaxyTopBarSlots(props.rect.width) < slots;
-  // The round targets sharing the row: Disconnect, the optional three and More.
-  const roundTargets =
-    1 +
-    (props.inputMode ? 1 : 0) +
-    (props.keyboard !== null ? 1 : 0) +
-    (props.helpVisible ? 1 : 0) +
-    1;
-  const nameVisible =
-    Platform.OS === "ios" &&
-    topBarNameRoom({
-      width: props.rect.width,
-      roundTargets,
-      round: BAR_ROUND,
-      inset: BAR_EDGE,
-    }) >= MIRROR_BAR_NAME_MIN;
   const row = `flex-row items-center gap-1 ${BAR_INSET}`;
   const buttons = (
     <>
@@ -375,7 +317,7 @@ export function MirrorTopBar(
         onPress={props.onDisconnect}
         destructive
       />
-      <DisplayButton {...props} iconOnly={Platform.OS === "android"} nameVisible={nameVisible} />
+      <DisplayButton {...props} iconOnly={Platform.OS === "android"} />
       <View pointerEvents="none" className="flex-1" />
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
@@ -519,7 +461,7 @@ function FloatingDuoToolbar(props: {
               side ? gt`Move controls to the bottom` : gt`Move controls to the right`
             }
             onAccessibilityTap={() => onDockChange(!side)}
-            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF] android:size-12"
+            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF]"
             onStartShouldSetResponder={() => true}
             onResponderTerminationRequest={() => false}
             onResponderGrant={({ nativeEvent }) => {
@@ -655,6 +597,14 @@ export function MirrorDuoRail(
       </FloatingDuoToolbar>
     );
   }
+  // No confirmed interval: mount no interactive controls rather than a column
+  // the resolver refused to place. The panel itself still draws.
+  const hasLane = layout.first.height > 0;
+  // The system bar can push the confirmed hit lane off the panel's axis. The
+  // shared padding moves the centered column onto that confirmed axis in
+  // either direction, and the scrolling content and pinned foot both use it,
+  // so every control shares one rendered lane.
+  const lanePadding = duoRailLanePadding(layout);
   const divider = (
     <View
       accessibilityElementsHidden
@@ -669,21 +619,66 @@ export function MirrorDuoRail(
       }}
     />
   );
-  // The same shell every other Duo screen draws: the panel, the confirmed lane
-  // and the pinned foot come from the shared resolution, not from Mirror.
   return (
-    <DuoRailSurface
-      layout={props.layout}
+    <GlassSurface
       testID="mirror-chrome"
-      accessibilityLabel={gt`Mirror controls`}
-      bottom={keyboardButton}
-      bottomTestID="mirror-rail-bottom"
-      {...(onScrollOffset ? { onScrollOffset } : {})}
+      glassEffectStyle="regular"
+      chrome="none"
+      className={DUO_RAIL_CLASS_NAME}
+      fallbackClassName="bg-glass-surface"
+      style={duoRailPanelStyle(props.layout)}
     >
-      {disconnectButton}
-      {divider}
-      {middleButtons}
-    </DuoRailSurface>
+      <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
+        <ScrollView
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          bounces={false}
+          showsVerticalScrollIndicator={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            alignItems: "center",
+            gap: DUO_RAIL_GAP,
+            paddingTop: DUO_RAIL_HIT_SLOP,
+            paddingBottom: DUO_RAIL_HIT_SLOP,
+            ...lanePadding,
+          }}
+          scrollEventThrottle={16}
+          onScroll={
+            onScrollOffset
+              ? (event) => onScrollOffset(event.nativeEvent.contentOffset.y)
+              : undefined
+          }
+        >
+          {hasLane ? (
+            <>
+              {disconnectButton}
+              {divider}
+              {middleButtons}
+              {props.layout.footerInScroll && keyboardButton !== null ? (
+                <>
+                  {divider}
+                  {keyboardButton}
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </ScrollView>
+        {hasLane && !props.layout.footerInScroll && keyboardButton !== null ? (
+          <View
+            testID="mirror-rail-bottom"
+            style={{
+              alignItems: "center",
+              gap: DUO_RAIL_GAP,
+              paddingBottom: DUO_RAIL_HIT_SLOP,
+              ...lanePadding,
+            }}
+          >
+            {divider}
+            {keyboardButton}
+          </View>
+        ) : null}
+      </View>
+    </GlassSurface>
   );
 }
 
@@ -825,7 +820,7 @@ export function MirrorMenuPanel(props: {
               <HiddenIcon>
                 <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_BODY_TINT} />
               </HiddenIcon>
-              <AppText className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
+              <AppText className={`text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
                 {props.title}
               </AppText>
             </Pressable>
@@ -852,7 +847,7 @@ export function MirrorMenuPanel(props: {
           reachable at any height. */}
       <ScrollView
         bounces={false}
-        showsVerticalScrollIndicator
+        showsVerticalScrollIndicator={false}
         style={{ flexShrink: 1 }}
         contentContainerStyle={{ paddingBottom: 4 }}
       >
@@ -862,7 +857,7 @@ export function MirrorMenuPanel(props: {
   );
 }
 
-/** One menu row: leading icon, wrapping title, trailing value/check/chevron. */
+/** One menu row: leading icon, one-line title, trailing value/check/chevron. */
 export function MirrorMenuRow(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
@@ -886,10 +881,10 @@ export function MirrorMenuRow(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={[
-        "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
+        "min-h-[48px] flex-row items-center gap-3 px-4",
         // The selected radio/toggle row carries its subtle tonal fill.
         props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",
+        props.disabled ? "opacity-[0.38]" : "active:bg-white/10",
       ].join(" ")}
     >
       <HiddenIcon>
@@ -899,9 +894,7 @@ export function MirrorMenuRow(props: {
           tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
         />
       </HiddenIcon>
-      <AppText
-        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
-      >
+      <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
         {props.title}
       </AppText>
       {props.value ? (
@@ -933,21 +926,20 @@ export type MirrorMenuChoice<T extends string | number> = {
 
 /**
  * A root menu row that sets its value in place: the title over a pill of
- * choices, so Input or Frame rate is one tap with no submenu. The
+ * 2 to 4 choices, so Input or Frame rate is one tap with no submenu. The
  * same pill on Galaxy and iPhone; only the selected fill follows the platform.
  */
 export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
   readonly choices: readonly MirrorMenuChoice<T>[];
-  readonly columns?: number;
+  readonly singleLine?: boolean;
   readonly selected: T;
   readonly disabled?: boolean;
   readonly note?: string | null;
   readonly onSelect: (value: T) => void;
 }) {
-  const columns = props.columns ?? props.choices.length;
-  const wraps = columns < props.choices.length;
+  const wraps = props.choices.length > 4 && !props.singleLine;
   return (
     <View
       accessibilityRole="radiogroup"
@@ -989,14 +981,8 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
                   if (!disabled && !on) props.onSelect(choice.value);
                 }}
                 className={[
-                  "min-h-[44px] items-center justify-center rounded-full px-2 py-1 android:min-h-[48px]",
-                  !wraps
-                    ? "flex-1"
-                    : columns === 1
-                      ? "basis-full"
-                      : columns === 2
-                        ? "basis-[45%] grow"
-                        : "basis-[30%] grow",
+                  "min-h-[44px] items-center justify-center rounded-full px-2 android:min-h-[48px]",
+                  wraps ? "min-w-[64px] basis-[30%] grow" : "flex-1",
                   on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
                   choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
                 ].join(" ")}
@@ -1111,14 +1097,22 @@ export function MirrorHelpPopover(props: {
     imeDismissalAsked.current = true;
     props.onDismissIme?.();
   }, [cramped, props.imeVisible, props.onDismissIme]);
-  const rows = [
-    ...(props.mode === "touchpad"
-      ? [gt`Slide = move the Mac pointer`, gt`Tap = click`]
-      : [gt`Tap = click where you point`, gt`Hold & drag = drag`]),
-    gt`2-finger drag = scroll`,
-    gt`2-finger tap = right-click`,
-    gt`Pinch = local zoom (Fit resets)`,
-  ];
+  const rows =
+    props.mode === "touchpad"
+      ? [
+          gt`Slide = move the Mac pointer`,
+          gt`Tap = click`,
+          gt`2-finger tap = right-click`,
+          gt`2-finger drag = scroll`,
+          gt`Pinch = local zoom (Fit resets)`,
+        ]
+      : [
+          gt`Tap = click where you point`,
+          gt`Hold & drag = drag`,
+          gt`2-finger tap = right-click`,
+          gt`2-finger drag = scroll`,
+          gt`Pinch = local zoom (Fit resets)`,
+        ];
   return (
     <>
       <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
@@ -1159,7 +1153,7 @@ export function MirrorHelpPopover(props: {
             is at its floor: the last row stays reachable, never clipped. */}
         <ScrollView bounces={false} showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} accessible className="py-0.5 text-sm text-[#BFC1C7]">
+            <AppText key={row} className="py-0.5 text-sm text-[#BFC1C7]">
               {row}
             </AppText>
           ))}
@@ -1177,19 +1171,13 @@ export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
   /** One HID key with the latched modifier bits the key event schema carries. */
-  readonly onPress: (
-    usage: number,
-    modifiers: MirrorModifierBits,
-    repeat?: AbortSignal,
-  ) => Promise<string | null> | void;
+  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => void;
   /** Absent on the Duo, where the rail's own Keyboard closes the row. */
   readonly onHide?: (() => void) | undefined;
   readonly hideLabel?: string;
   readonly hideIcon?: AppSymbolName;
   /** Only when a text sender exists; absent leaves paste disabled. */
   readonly onPasteText?: ((text: string) => void) | undefined;
-  /** A screen reader keeps the key row one press at a time: no hold repeats. */
-  readonly screenReader?: boolean;
 }) {
   const gt = useGT();
   return (
@@ -1213,7 +1201,6 @@ export function MirrorKeyStrip(props: {
           disabled={props.disabled}
           onPress={props.onPress}
           onPasteText={props.onPasteText}
-          screenReader={props.screenReader}
         />
       </View>
       {props.onHide !== undefined &&

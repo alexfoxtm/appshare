@@ -56,8 +56,6 @@ data class MirrorViewportMessage(
   val localCursor: Boolean?,
   val fps: Int?,
   val maxStreamLongEdge: Int?,
-  /** A manual rate equal to the display ceiling still differs from Auto. */
-  val autoFPS: Boolean = false,
 )
 
 /** Composes the kind 9 the module sends. Null while the pane has no size. */
@@ -66,7 +64,6 @@ fun mirrorViewportMessage(
   localCursor: Boolean,
   fps: Int,
   maxStreamLongEdge: Int = 0,
-  autoFPS: Boolean = false,
 ): MirrorViewportMessage? {
   if (!pane.width.isFinite() || !pane.height.isFinite() || pane.width <= 0 || pane.height <= 0) {
     return null
@@ -80,7 +77,6 @@ fun mirrorViewportMessage(
       1280, 1920, 2560, 3840 -> maxStreamLongEdge
       else -> null
     },
-    autoFPS = autoFPS,
   )
 }
 
@@ -169,11 +165,6 @@ data class MirrorViewerModeState(
   val mirror: MirrorMirrorGrant?,
 ) {
   val offersMirror: Boolean get() = "mirror" in offered
-  val deniedPermission: String? get() = when (note) {
-    "permission:screenRecording" -> "screenRecording"
-    "permission:accessibility" -> "accessibility"
-    else -> null
-  }
 }
 
 /** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */
@@ -423,9 +414,7 @@ private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: Mirror
   require(active.length() == 1)
   val phase = single.strictString("phase")
   if (phase != "granted") {
-    val refused = phase == "pending" && version == 2 && single.optJSONArray("choices")?.length() == 0 &&
-      state.offered == listOf("windows") && state.deniedPermission == "screenRecording"
-    require(modes.length() == (if (refused) 4 else 3) && windows.length() == 0 && active.getJSONObject("none").length() == 0)
+    require(modes.length() == 3 && windows.length() == 0 && active.getJSONObject("none").length() == 0)
     if (phase == "offered") {
       require(single.length() == 2)
       return MirrorSingleWindow.Offered(version)
@@ -564,19 +553,14 @@ data class MirrorViewerModeRequest(
   /** The singleWindow marker: the negotiated version for a windows request. */
   val singleWindow: Int? = null,
 ) {
-  internal fun payload(
-    stream: MirrorStreamPreferences? = null,
-    pane: MirrorGeometry.Size? = null,
-    matchSize: MirrorGeometry.Size? = null,
-  ): ByteArray {
+  fun payload(initialStream: Boolean = false, viewport: MirrorViewportMessage? = null): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
-    if (stream != null && mode == "mirror" && control != true) {
-      json.put("fps", stream.fps)
-      if (stream.autoFPS) json.put("autoFPS", true)
-      if (stream.maxStreamLongEdge > 0) json.put("maxStreamLongEdge", stream.maxStreamLongEdge)
-      matchRequestSize(matchSize, pane, display)?.let { size ->
-        json.put("w", size.width.roundToInt().coerceIn(1, 16384))
-        json.put("h", size.height.roundToInt().coerceIn(1, 16384))
+    if (initialStream && mode == "mirror" && control != true) {
+      json.put("fps", viewport?.fps ?: 30)
+      json.put("maxStreamLongEdge", if (viewport == null) 1280 else viewport.maxStreamLongEdge)
+      if (display == VIRTUAL_DISPLAY_ID && viewport != null) {
+        json.put("w", viewport.width.roundToInt().coerceIn(1, 16384))
+        json.put("h", viewport.height.roundToInt().coerceIn(1, 16384))
       }
     }
     if (mode == "windows") {
@@ -587,28 +571,6 @@ data class MirrorViewerModeRequest(
     if (control != null) json.put("control", control)
     return json.toString().toByteArray(Charsets.UTF_8)
   }
-}
-
-/**
- * The `w`/`h` one initial screen request carries: only "Match this device"
- * takes a size, the resting slot when JS laid one out and the live pane
- * otherwise. Null when there is nothing usable to send: the Mac refuses a
- * fresh Match without a size.
- */
-internal fun matchRequestSize(
-  match: MirrorGeometry.Size?,
-  pane: MirrorGeometry.Size?,
-  display: String?,
-): MirrorGeometry.Size? {
-  if (display != VIRTUAL_DISPLAY_ID) return null
-  val size = match ?: pane ?: return null
-  if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0) {
-    return null
-  }
-  return MirrorGeometry.Size(
-    width = size.width.coerceIn(1.0, 16384.0),
-    height = size.height.coerceIn(1.0, 16384.0),
-  )
 }
 
 /**
@@ -811,15 +773,6 @@ interface MirrorTransport {
   ): MirrorLink
 }
 
-/**
- * Optional link capability: each matched ping round trip, in monotonic
- * milliseconds, reported from the reader as it is measured. A link that never
- * probes (the dedicated Terminal) does not implement it.
- */
-internal interface MirrorRoundTripLink {
-  var onRoundTrip: ((at: Long, rttMillis: Long) -> Unit)?
-}
-
 /** Read by the adapter from the wire header of this link. */
 data class MirrorInbound(
   val owner: Int,
@@ -842,7 +795,6 @@ data class MirrorGoodbye(
    * EOF, protocol error). A host goodbye is always false.
    */
   val transportLost: Boolean = false,
-  val windowClosed: Boolean = false,
 )
 
 /**

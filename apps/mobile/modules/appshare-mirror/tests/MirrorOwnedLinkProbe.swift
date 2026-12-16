@@ -86,10 +86,11 @@ private final class FakeLink: MirrorLink {
       await holdWrites.wait()
       writeFinished.fire()
     }
-    guard commit({
+    guard closeStarts == 0 else { return }
+    _ = commit {
       writes.append((kind, payload))
       didWrite?(kind)
-    }) else { throw MirrorLiveTransportError.unauthorized }
+    }
   }
 
   func close() async {
@@ -151,19 +152,16 @@ private let size = MirrorGeometry.Size(width: 1440, height: 900)
 
 private func offer(
   _ revision: Int, active: Bool = true, note: Bool = false, control: Bool = false,
-  display: String = displayA, scopeID: String = picture, consent: String? = nil
+  display: String = displayA, scopeID: String = picture
 ) -> String {
-  let scope = control ? #""controlScope":"44444444-4444-4444-8444-444444444444","# : ""
-  let phase = control ? "granted" : consent
-  let request = phase == "offered" ? "" : #","request":"11111111-1111-4111-8111-111111111112""#
-  let approval = phase.map { #""controlConsent":{"version":1,"phase":"\#($0)"\#(request)},"# } ?? ""
+  let scope = control ? "\"controlScope\":\"44444444-4444-4444-8444-444444444444\"," : ""
   let grant = """
     "active":"mirror",
     "mirror":{"displays":[{"id":"\(displayA)","name":"Built-in"},{"id":"\(displayB)","name":"External"}],
-      "display":"\(display)","canControl":true,\(scope)\(approval)"pictureScope":"\(scopeID)"},
+      "display":"\(display)","canControl":true,\(scope)"pictureScope":"\(scopeID)"},
     """
   return """
-    {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},"viewerModes":{
+    {"macName":"Fixture","windows":[],"viewerModes":{
       \(active ? grant : "")\(note ? "\"note\":\"Rejected\"," : "")
       "generation":"11111111-1111-4111-8111-11111111111\(revision)","offered":["mirror","windows"]}}
     """
@@ -173,7 +171,6 @@ private func offer(
 @MainActor
 struct MirrorOwnedLinkProbe {
   static var assertions = 0
-  private static let auto = MirrorStreamPreferences(maxFrameRate: 0, maxStreamLongEdge: 0)!
 
   static func check(_ condition: Bool, _ label: String) {
     assertions += 1
@@ -470,10 +467,10 @@ struct MirrorOwnedLinkProbe {
     _ session: MirrorSession, on link: FakeLink, layoutsBeforeAck: Bool = false
   ) async throws -> MirrorSession.PictureGrant {
     if layoutsBeforeAck {
-      session.paneDidChange(.init(width: 600, height: 500), displayFPS: 60, localCursor: true)
+      session.paneDidChange(.init(width: 600, height: 500), fps: 60, localCursor: true)
     }
     link.list(offer(1, active: false))
-    let start = Task { try await session.shareScreen(displayId: nil, preferences: auto) }
+    let start = Task { try await session.shareScreen(displayId: nil) }
     await link.attempted.wait()
     let body = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? [String: Any]
     check(link.writes[0].0 == .viewerModeRequest && body?["control"] as? Bool == false, "Explicit view-only")
@@ -493,13 +490,12 @@ struct MirrorOwnedLinkProbe {
     }
     session.surfaceAccepted(grant, sequence: 1, size: size)
     try await start.value
-    check(session.share == .sharingScreen(displayId: nil, picture: size) && grant.display == displayA,
-      "Default selection keeps its nil id and the grant records the accepted display")
+    check(session.share == .sharingScreen(displayId: displayA, picture: size), "Current surface acknowledgment")
     if layoutsBeforeAck {
       await link.heldWriteEntered.wait()
       check(viewportWidths(link).isEmpty, "Viewport waits for the held link")
-      session.paneDidChange(.init(width: 640, height: 500), displayFPS: 60, localCursor: true)
-      session.paneDidChange(.init(width: .infinity, height: 500), displayFPS: 60, localCursor: true)
+      session.paneDidChange(.init(width: 640, height: 500), fps: 60, localCursor: true)
+      session.paneDidChange(.init(width: .infinity, height: 500), fps: 60, localCursor: true)
       hold.fire()
       await viewportWritten.wait()
       check(viewportWidths(link) == [640], "First ack sends only the latest valid pane")
@@ -516,271 +512,6 @@ struct MirrorOwnedLinkProbe {
     catch { return "unexpected" }
   }
 
-  private static func streamChoices() async throws {
-    let (session, _, link) = try await connected()
-    let focus = MirrorRouteFocus(macId: "A")
-    session.registerControlFocus(focus)
-    session.viewCallbackOwner = UUID()
-    session.canPresentControl = { true }
-    check(session.installAdmissionSource { 3 }, "Sequence 3 is the next decoder admission")
-    let manual = MirrorStreamPreferences(selection: ["maxFrameRate": 30, "maxStreamLongEdge": 3840])!
-    let mixed = MirrorStreamPreferences(maxFrameRate: 0, maxStreamLongEdge: 1920)!
-    func nextWrite() -> Signal {
-      let signal = Signal()
-      link.didWrite = { _ in signal.fire() }
-      return signal
-    }
-    func body() -> NSDictionary {
-      try! JSONSerialization.jsonObject(with: link.writes.last!.1!) as! NSDictionary
-    }
-
-    link.list(offer(1, active: false))
-    let held = Signal()
-    link.holdWrites = held
-    let start = Task {
-      try await session.shareScreen(displayId: nil, preferences: manual, displayFPS: 120)
-    }
-    await link.heldWriteEntered.wait()
-    session.streamPreferencesDidChange(auto, owner: link.owner)
-    let selected = nextWrite()
-    link.holdWrites = nil
-    held.fire()
-    await selected.wait()
-    check(link.writes.count == 1 && body()["autoFPS"] as? Bool == true
-      && body()["fps"] as? Int == 120 && body()["maxStreamLongEdge"] == nil,
-      "A held selection commits only the latest pair without a pane")
-    session.paneDidChange(size, displayFPS: 120, localCursor: true)
-    session.streamPreferencesDidChange(manual, owner: link.owner)
-    check(viewportWidths(link).isEmpty, "No update before the picture grant")
-    let early = nextWrite()
-    link.heldWriteEntered = Signal()
-    let heldUpdate = Signal()
-    link.holdWrites = heldUpdate
-    session.streamPreferencesDidChange(mixed, owner: link.owner)
-    link.list(offer(2, consent: "offered"))
-    await link.heldWriteEntered.wait()
-    session.streamPreferencesDidChange(manual, owner: link.owner)
-    link.holdWrites = nil
-    heldUpdate.fire()
-    await early.wait()
-    let grant = session.pictureGrant(owner: link.owner)!
-    check(link.writes.count == 2 && link.writes.last?.0 == .viewport && body() == [
-      "width": 1440, "height": 900, "fps": 30, "maxStreamLongEdge": 3840,
-      "localCursor": true, "mirrorPictureScope": picture,
-    ], "One scoped update before the first frame, with no control fields")
-    check(session.lastFrame == nil && session.share == .starting(target: "screen")
-      && session.sources.controlState == nil && !session.controlInputArmed,
-      "An early update grants no readiness or input")
-    let replay = nextWrite()
-    check(session.surfaceAccepted(grant, sequence: 1, size: size), "Admit the first picture")
-    try await start.value
-    await replay.wait()
-    check(viewportWidths(link) == [1440, 1440], "First frame still replays the pane")
-
-    let owner = session.ownerToken!
-    let revision = session.sources.controlRevision!
-    try await session.requestControl(owner: owner, focus: focus, revision: revision, isAppActive: { true })
-    link.list(offer(3, consent: "pending"))
-    let updated = nextWrite()
-    session.streamPreferencesDidChange(mixed, owner: link.owner)
-    await updated.wait()
-    check(body()["autoFPS"] as? Bool == true && body()["maxStreamLongEdge"] as? Int == 1920
-      && body()["mirrorPictureScope"] as? String == picture && body()["control"] == nil
-      && session.sources.controlRevision == revision && !session.controlInputArmed,
-      "Changing limits preserves the pending approval and picture")
-    link.list(offer(4, control: true))
-    session.surfaceAccepted(grant, sequence: 2, size: size)
-    check(!session.controlInputArmed, "A pre-grant frame cannot arm input")
-    session.surfaceAccepted(grant, sequence: 3, size: size)
-    check(session.controlInputArmed, "A post-grant frame can arm input")
-    // A Show in flight followed by a Hide ends hidden: the later press wins.
-    let keyboardView = AppShareMirrorView()
-    session.liveViewHost = keyboardView
-    let showRevision = session.sources.controlRevision!
-    try session.setKeyboard(
-      owner: owner, focus: focus, visible: true, revision: showRevision, isAppActive: { true })
-    check(
-      keyboardView.keyboardRequests == [true] && session.sources.controlKeyboard,
-      "An armed presentation can Show the keyboard")
-    try? session.dismissLocalKeyboard(owner: owner + "-old")
-    check(keyboardView.keyboardRequests == [true] && session.sources.controlKeyboard,
-      "A delayed local Hide cannot dismiss a replacement owner's keyboard")
-    try session.setKeyboard(
-      owner: owner, focus: focus, visible: false, revision: showRevision, isAppActive: { true })
-    check(
-      keyboardView.keyboardRequests == [true, false] && !session.sources.controlKeyboard,
-      "A Hide after a Show in flight ends hidden")
-
-    for stallDown in [true, false] {
-      let gate = Signal()
-      link.heldWriteEntered = Signal()
-      link.holdWrites = stallDown ? gate : nil
-      let start = link.writes.count
-      link.didWrite = { kind in if kind == .input { link.holdWrites = gate } }
-      var held = true
-      var finished = false
-      let tap = Task {
-        defer { finished = true }
-        try await session.sendKey(owner: owner, focus: focus, hidUsage: 76, modifiers: 0,
-          revision: showRevision, repeating: { held })
-      }
-      await link.heldWriteEntered.wait()
-      check(!finished, "No repeat acknowledgement ahead of the stalled write")
-      held = false
-      gate.fire()
-      let failure = await errorCode(tap)
-      let edges = link.writes.dropFirst(start).compactMap { kind, payload -> Bool? in
-        guard kind == .input, let payload,
-          let event = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary
-        else { return nil }
-        return (event["key"] as? NSDictionary)?["down"] as? Bool
-      }
-      check(edges == (stallDown ? [] : [true, false]), "Release drops only uncommitted pairs")
-      check((failure != nil) == stallDown, "Only a complete pair succeeds")
-      link.holdWrites = nil
-      link.didWrite = nil
-    }
-
-    session.streamPreferencesDidChange(nil, owner: link.owner)
-    let stopped = nextWrite()
-    let stop = Task {
-      try await session.stopControl(owner: owner, focus: focus, revision: revision, isAppActive: { true })
-    }
-    await stopped.wait()
-    check(!session.controlInputArmed && body() == [
-      "generation": "11111111-1111-4111-8111-111111111114", "mode": "mirror",
-      "display": displayA, "control": false,
-    ], "Unknown preferences never delay or decorate control Stop")
-    link.list(offer(5, consent: "offered"))
-    try await stop.value
-    await session.disconnect()
-  }
-
-  /// Hide is local, so it must outlive the grant, while its owner check and
-  /// Show's every check stay. A Stop that leaves no owner still allows Hide; a
-  /// different live owner does not.
-  private static func keyboardOwnerRule() async throws {
-    let (session, _, link) = try await connected()
-    let owner = session.ownerToken!
-    let view = AppShareMirrorView()
-    session.liveViewHost = view
-
-    func refuses(_ label: String, _ work: () throws -> Void) {
-      do {
-        try work()
-        check(false, label)
-      } catch let failure as MirrorModuleError {
-        check(failure.code == "superseded" || failure.code == "notOffered", label)
-      } catch {
-        check(false, label)
-      }
-    }
-
-    // A different live owner may not act for this connection.
-    refuses("A replaced owner cannot Hide") {
-      try session.setKeyboard(
-        owner: owner + "-old", focus: nil, visible: false, revision: "spent",
-        isAppActive: { true })
-    }
-    check(view.keyboardRequests.isEmpty, "A refused Hide never reaches the view")
-
-    // Show keeps every lease, focus and revision check.
-    refuses("Show with a spent revision is refused") {
-      try session.setKeyboard(
-        owner: owner, focus: nil, visible: true, revision: "spent", isAppActive: { true })
-    }
-    check(
-      view.keyboardRequests.isEmpty && !session.sources.controlKeyboard,
-      "A refused Show opens nothing")
-
-    // Hide works for the live owner with the same spent revision, twice, and
-    // sends nothing to the Mac.
-    var writes = link.writes.count
-    try session.setKeyboard(
-      owner: owner, focus: nil, visible: false, revision: "spent", isAppActive: { true })
-    try session.setKeyboard(
-      owner: owner, focus: nil, visible: false, revision: "spent", isAppActive: { true })
-    check(view.keyboardRequests == [false, false], "Repeating Hide is safe and reaches the view")
-    check(link.writes.count == writes, "Hide sends no key press to the Mac")
-
-    // Stop leaves no owner: Hide still works, Show is still refused.
-    await session.disconnect()
-    check(session.ownerToken == nil, "Stop left no owner")
-    writes = link.writes.count
-    try session.setKeyboard(
-      owner: "spent-owner", focus: nil, visible: false, revision: "spent", isAppActive: { true })
-    check(view.keyboardRequests == [false, false, false], "Hide after Stop reaches the view")
-    try session.dismissLocalKeyboard(owner: nil)
-    check(view.keyboardRequests == [false, false, false, false], "Ownerless fallback Hide after Stop")
-    refuses("Show after Stop is refused") {
-      try session.setKeyboard(
-        owner: "spent-owner", focus: nil, visible: true, revision: "spent", isAppActive: { true })
-    }
-    check(link.writes.count == writes, "Neither press wrote to the Mac")
-  }
-
-  private static func retiredChoices() async throws {
-    let manual = MirrorStreamPreferences(maxFrameRate: 120, maxStreamLongEdge: 0)!
-    for reason in ["stop", "scope", "retry"] {
-      let (session, transport, scheduler) = try await reconnecting()
-      let link = transport.links[0]
-      link.list(offer(1, active: false))
-      session.paneDidChange(size, displayFPS: 60, localCursor: true)
-      let start = Task { try await session.shareScreen(displayId: nil, preferences: auto) }
-      await link.attempted.wait()
-      let blocked = Signal()
-      link.holdWrites = blocked
-      link.list(offer(2))
-      session.streamPreferencesDidChange(manual, owner: link.owner)
-      await link.heldWriteEntered.wait()
-      let grant = session.pictureGrant(owner: link.owner)!
-      switch reason {
-      case "scope": link.list(offer(3, scopeID: secondPicture))
-      case "retry":
-        link.goodbye(mayReconnect: true)
-        scheduler.fire()
-        await waitFor(session, isConnected)
-      default: await session.stopSharing()
-      }
-      blocked.fire()
-      await link.writeFinished.wait()
-      check(await errorCode(start) != nil && viewportWidths(link).isEmpty
-        && !session.surfaceAccepted(grant, sequence: 1, size: size),
-        "Held viewport and late frame rejected after \(reason)")
-      if reason != "retry" { continue }
-      let replacement = transport.links[1]
-      check(session.streamPreferences == nil, "Retry clears the pair but retains measured geometry")
-      replacement.list(offer(1, active: false))
-      for fields: [String: Any] in [
-        ["maxFrameRate": 0], ["maxStreamLongEdge": 0],
-        ["maxFrameRate": false, "maxStreamLongEdge": 0],
-        ["maxFrameRate": 30, "maxStreamLongEdge": 999],
-      ] {
-        let pair = MirrorStreamPreferences(selection: fields)
-        check(pair == nil, "Missing or invalid values stay unknown")
-        let unknown = Task { try await session.shareScreen(displayId: nil, preferences: pair) }
-        check(await errorCode(unknown) == "notOffered" && replacement.attempts.isEmpty,
-          "No stale choice after retry")
-      }
-      let fresh = Task { try await session.shareScreen(displayId: nil, preferences: manual) }
-      await replacement.attempted.wait()
-      session.streamPreferencesDidChange(auto, owner: link.owner)
-      let body = try JSONSerialization.jsonObject(with: replacement.writes[0].1!) as! NSDictionary
-      check(body["fps"] as? Int == 60 && body["autoFPS"] == nil && body["maxStreamLongEdge"] == nil,
-        "Manual rate capped by display with independent Auto resolution")
-      replacement.list(offer(2))
-      let current = session.pictureGrant(owner: replacement.owner)!
-      let drained = Signal()
-      replacement.didWrite = { _ in drained.fire() }
-      session.requestKeyframe(origin: current)
-      await drained.wait()
-      check(replacement.attempts == [.viewerModeRequest, .keyframeRequest],
-        "The old epoch cannot change the pending choice")
-      await session.stopSharing()
-      _ = await errorCode(fresh)
-    }
-  }
-
   private static func mainPath() async throws {
     let (session, transport, link) = try await connected()
     let grant = try await runShare(session, on: link, layoutsBeforeAck: true)
@@ -795,9 +526,9 @@ struct MirrorOwnedLinkProbe {
       "Matching Control regrant preserves the picture")
     let switchWritten = Signal()
     link.didWrite = { _ in switchWritten.fire() }
-    let change = Task { try await session.shareScreen(displayId: displayB, preferences: auto) }
+    let change = Task { try await session.shareScreen(displayId: displayB) }
     await switchWritten.wait()
-    session.paneDidChange(.init(width: 680, height: 540), displayFPS: 60, localCursor: true)
+    session.paneDidChange(.init(width: 680, height: 540), fps: 60, localCursor: true)
     session.surfaceAccepted(grant, sequence: 2, size: .init(width: 100, height: 200))
     check(session.lastFrame?.size == size, "Old picture cannot acknowledge a switch")
     check(viewportWidths(link) == [640], "No viewport while a display switch is pending")
@@ -809,11 +540,11 @@ struct MirrorOwnedLinkProbe {
       "Rejected display preserves old picture and grant")
     await rejectedReplay.wait()
     check(viewportWidths(link) == [640, 680], "Rejected switch replays deferred pane for the old grant")
-    session.paneDidChange(.init(width: 680, height: 540), displayFPS: 60, localCursor: true)
+    session.paneDidChange(.init(width: 680, height: 540), fps: 60, localCursor: true)
 
     let acceptedWrite = Signal()
     link.didWrite = { kind in if kind == .viewerModeRequest { acceptedWrite.fire() } }
-    let acceptedSwitch = Task { try await session.shareScreen(displayId: displayB, preferences: auto) }
+    let acceptedSwitch = Task { try await session.shareScreen(displayId: displayB) }
     await acceptedWrite.wait()
     link.list(offer(5, display: displayB, scopeID: secondPicture))
     let newGrant = session.pictureGrant(owner: link.owner)!
@@ -831,7 +562,7 @@ struct MirrorOwnedLinkProbe {
 
     let holdWrite = Signal()
     link.holdWrites = holdWrite
-    session.paneDidChange(.init(width: 700, height: 600), displayFPS: 60, localCursor: true)
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
     session.sendInput(Data([1]))
     await link.heldWriteEntered.wait()
     let holdClose = Signal()
@@ -867,18 +598,6 @@ struct MirrorOwnedLinkProbe {
     let (session, _, link) = try await connected()
     let unsupportedWriteHold = Signal()
     link.holdWrites = unsupportedWriteHold
-    for (note, expected) in [("permission:screenRecording", "screenRecording"),
-                             ("permission:accessibility", "accessibility"),
-                             ("permission:accessibility ", nil), ("Rejected", nil)] {
-      link.list(offer(1, active: false, note: true).replacingOccurrences(of: "Rejected", with: note))
-      check(session.sources.deniedPermission == expected, "Only exact Mac permission codes cross Sources")
-    }
-    let refusal = #"{"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"none":{}},"viewerModes":{"generation":"22222222-2222-4222-8222-222222222222","offered":["windows"],"note":"permission:screenRecording","singleWindow":{"version":2,"phase":"pending","request":"11111111-1111-4111-8111-111111111111","choices":[]}}}"#
-    let denied = try JSONDecoder().decode(MirrorWindowList.self, from: Data(refusal.utf8))
-    check(denied.viewerModes?.deniedPermission == "screenRecording", "Empty window refusal")
-    let unknown = refusal.replacingOccurrences(of: "screenRecording", with: "unknown")
-    check((try? JSONDecoder().decode(MirrorWindowList.self, from: Data(unknown.utf8))) == nil,
-      "Unknown notes do not open the closed window envelope")
     link.list(offer(1, active: false))
     check(session.sources.screenOffered && !session.sources.devicePicker, "Window share stays hidden")
     let window = Task { try await session.shareWindow(offerId: "offer", choiceId: "choice") }
@@ -895,7 +614,7 @@ struct MirrorOwnedLinkProbe {
     _ = try await runShare(session, on: link)
     let blocked = Signal()
     link.holdWrites = blocked
-    session.paneDidChange(.init(width: 700, height: 600), displayFPS: 60, localCursor: true)
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
     await link.heldWriteEntered.wait()
     let control = Task { try await session.shareScreen(displayId: displayA, control: true) }
 
@@ -903,7 +622,7 @@ struct MirrorOwnedLinkProbe {
     let holdClose = Signal()
     expiringLink.holdClose = holdClose
     expiringLink.list(offer(1, active: false))
-    let firstPicture = Task { try await expiring.shareScreen(displayId: nil, preferences: auto) }
+    let firstPicture = Task { try await expiring.shareScreen(displayId: nil) }
     await expiringLink.attempted.wait()
     let (timeoutSession, _, timeoutLink) = try await connected()
     let timeoutPublished = Signal()
@@ -913,22 +632,14 @@ struct MirrorOwnedLinkProbe {
       }
     }
     timeoutLink.list(offer(1, active: false))
-    let timeOut = Task { try await timeoutSession.shareScreen(displayId: nil, preferences: auto) }
-    await timeoutLink.attempted.wait()
-    timeoutSession.paneDidChange(size, displayFPS: 60, localCursor: true)
-    timeoutSession.streamPreferencesDidChange(
-      MirrorStreamPreferences(maxFrameRate: 30, maxStreamLongEdge: 3840), owner: timeoutLink.owner)
-    let late = Signal()
-    timeoutLink.holdWrites = late
-    timeoutLink.list(offer(2))
-    await timeoutLink.heldWriteEntered.wait()
+    let timeOut = Task { try await timeoutSession.shareScreen(displayId: nil) }
     check(await errorCode(control) == "timeout", "Queued regrant expires")
     let drained = Signal()
     link.didWrite = { [weak link] kind in
       if kind == .viewport, link?.writes.filter({ $0.0 == .viewport }).count == 1 { drained.fire() }
     }
     blocked.fire()
-    session.paneDidChange(.init(width: 800, height: 600), displayFPS: 60, localCursor: true)
+    session.paneDidChange(.init(width: 800, height: 600), fps: 60, localCursor: true)
     await drained.wait()
     link.didWrite = nil
     check(link.writes.filter { $0.0 == .viewerModeRequest }.count == 1, "Expired regrant sends zero packets")
@@ -945,9 +656,6 @@ struct MirrorOwnedLinkProbe {
 
     check(await errorCode(timeOut) == "timeout", "Start deadline without reconnect")
     await timeoutPublished.wait()
-    late.fire()
-    await timeoutLink.writeFinished.wait()
-    check(viewportWidths(timeoutLink).isEmpty, "No viewport commits past the original deadline")
     check(timeoutLink.closes == 1, "Closed timeout published after one close")
   }
 
@@ -977,14 +685,14 @@ struct MirrorOwnedLinkProbe {
     let control = Task { try await session.shareScreen(displayId: nil, control: true) }
     check(await errorCode(control) == "notOffered", "No Control")
     check(link.attempts.isEmpty && bindings.isEmpty, "No automatic action")
-    let start = Task { try await session.shareScreen(displayId: nil, preferences: auto, expectedOwner: token) }
+    let start = Task { try await session.shareScreen(displayId: nil, expectedOwner: token) }
     await link.attempted.wait()
     check(link.writes.map { $0.0 } == [.viewerModeRequest], "One explicit kind 216")
     let request = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? NSDictionary
     check(request == [
       "generation": "11111111-1111-4111-8111-111111111111", "mode": "mirror", "control": false,
-      "fps": 60, "autoFPS": true,
-    ], "View only, Auto uses the app display fallback before layout")
+      "fps": 30, "maxStreamLongEdge": 1280,
+    ], "View only, no display, conservative stream caps before layout")
     link.list(offer(2))
     let grant = session.pictureGrant(owner: link.owner)!
     check(bindings == [grant] && grant.scope == picture && !session.sources.canControl, "Only the host's picture grant")
@@ -1059,11 +767,6 @@ struct MirrorOwnedLinkProbe {
   }
 
   static func main() async throws {
-    HomeRouteGate.shared.setInstalled(true)
-    defer { HomeRouteGate.shared.setInstalled(false) }
-    try await streamChoices()
-    try await keyboardOwnerRule()
-    try await retiredChoices()
     try await retryRows()
     try await viewOnlyAdmission()
     try await screenGrantIdentity()

@@ -44,7 +44,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
 class MirrorHomeBindingTest {
-  private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
   fun authenticatedUnavailableCatalogClosesTheHomeRouteWithAnExactReason() = onMain {
     listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
@@ -123,7 +122,7 @@ class MirrorHomeBindingTest {
         val contender = session.prepareRoute("second", foreground)
         expectError("superseded") { session.connectRoute("second", contender, foreground) }
         expectError("cancelled") { session.connectRoute("second", contender, foreground) }
-        expectError("superseded") { session.shareScreenRoute(contender, focus, null, stream) }
+        expectError("superseded") { session.shareScreenRoute(contender, focus, null) }
         expectError("notOffered") { session.rejectWindowShareRoute(first, focus) }
         assertEquals(listOf("first"), captured.map { it.first })
 
@@ -136,7 +135,7 @@ class MirrorHomeBindingTest {
         }
         firstPeer.list(granted = true)
         offered.await()
-        val sharing = async { runCatching { session.shareScreenRoute(first, focus, null, stream) } }
+        val sharing = async { runCatching { session.shareScreenRoute(first, focus, null) } }
         assertFalse(withContext(Dispatchers.IO) { firstPeer.read(216) }.getBoolean("control"))
         session.stopSharingRoute(contender)
         session.disconnectRoute(contender)
@@ -266,7 +265,7 @@ class MirrorHomeBindingTest {
       peer.list(granted = false)
       offered.await()
       assertTrue(sink.submitted.tryReceive().isFailure)
-      val share = async { runCatching { session.shareScreen(null, control = true, preferences = stream) } }
+      val share = async { runCatching { session.shareScreen(null, control = true) } }
       // Let the Main writer request enqueue before the blocking loopback read.
       val request = withContext(Dispatchers.IO) { peer.read(216) }
       assertFalse(request.getBoolean("control"))
@@ -328,7 +327,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) oldOffer.complete(Unit) }
           oldPeer.list(granted = false)
           oldOffer.await()
-          val oldShare = async { runCatching { session.shareScreen(null, preferences = stream) } }
+          val oldShare = async { runCatching { session.shareScreen(null) } }
           withContext(Dispatchers.IO) { oldPeer.read(216) }
           oldPeer.list(granted = true)
           oldPeer.send(1, byteArrayOf(9))
@@ -361,7 +360,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) newOffer.complete(Unit) }
           newPeer.list(granted = false)
           newOffer.await()
-          val newShare = async { runCatching { session.shareScreen(null, preferences = stream) } }
+          val newShare = async { runCatching { session.shareScreen(null) } }
           withContext(Dispatchers.IO) { newPeer.read(216) }
           newPeer.list(granted = true)
           newPeer.send(1, byteArrayOf(11))
@@ -399,7 +398,7 @@ class MirrorHomeBindingTest {
         session.onSources = { if (it.screenOffered) offered.complete(Unit) }
         peer.list(granted = false)
         offered.await()
-        val starting = async { runCatching { session.shareScreen(null, preferences = stream) } }
+        val starting = async { runCatching { session.shareScreen(null) } }
         withContext(Dispatchers.IO) { peer.read(216) }
         peer.list(granted = true)
 
@@ -544,34 +543,6 @@ class MirrorHomeBindingTest {
     }
   }
 
-  /** The Mac's settings reach Quality on a Home route too, with or without audio running. */
-  @Test
-  fun qualityChangesAndConfirmsOverAHomeRoute() = onMain {
-    val viewer = WindowViewer()
-    Peer().use { peer ->
-      try {
-        viewer.open(peer, windowPackets[0])
-        fun settings(bitrate: Int, answering: Int? = null) = peer.send(
-          MirrorWireKind.HOST_SETTINGS.value,
-          ("{\"settings\":{\"maxFPS\":60,\"bitrate\":$bitrate,\"captureScale\":2.0}" +
-            (answering?.let { ",\"answering\":$it" } ?: "") + "}").toByteArray(),
-        )
-        val shown = Channel<Int>(Channel.UNLIMITED)
-        viewer.session.onHostSettings = { shown.trySend(it.bitrate) }
-        settings(15_000_000)
-        assertEquals(15_000_000, withTimeout(2_000) { shown.receive() })
-        val change = async { viewer.session.changeQualityField(MirrorQualityField.BITRATE, 8_000_000.0) }
-        val sent = withContext(Dispatchers.IO) { peer.read(MirrorWireKind.CHANGE_SETTINGS.value) }
-        assertEquals(8_000_000, sent.getInt("bitrate"))
-        settings(8_000_000, sent.getInt("token"))
-        assertTrue(change.await().applied)
-        assertEquals(8_000_000, viewer.session.qualityPinnedBitrate)
-      } finally {
-        viewer.session.disconnect()
-      }
-    }
-  }
-
   @Test
   fun devicePickerPublishesOnlyTheRecipientsAcknowledgedWindow() = onMain {
     for (packets in windowPackets) {
@@ -585,7 +556,7 @@ class MirrorHomeBindingTest {
             expectError("superseded") { a.session.shareMacWindowRoute("wrong", a.focus) }
             val start = requestWindow(a, first, packets)
             a.session.stopSharingRoute("wrong")
-            expectError("notOffered") { a.session.shareScreenRoute(a.owner, a.focus, null, stream) }
+            expectError("notOffered") { a.session.shareScreenRoute(a.owner, a.focus, null) }
             first.send(1, byteArrayOf(5))
             a.now.set(30_000_000_000L)
             val ack = a.approve(first, packets)
@@ -622,28 +593,6 @@ class MirrorHomeBindingTest {
             b.session.disconnect()
           }
         }
-      }
-    }
-  }
-
-  @Test
-  fun windowGoodbyeRetiresOnlyItsOwnPictureWithoutRetry() = onMain {
-    val viewer = WindowViewer()
-    val packets = windowPackets.first()
-    Peer().use { peer ->
-      try {
-        viewer.open(peer, packets)
-        val start = requestWindow(viewer, peer, packets)
-        viewer.sink.onRendered!!.deliver(viewer.approve(peer, packets))
-        start.await().getOrThrow()
-        peer.send(22, """{"reason":"windowClosed","reconnect":true}""".toByteArray())
-        viewer.closed.await()
-        assertEquals(MirrorSession.Share.Ended("windowClosed", viewer.owner), viewer.session.share)
-        assertFalse((viewer.session.connection as MirrorSession.Connection.Closed).willRetry)
-        assertNull(viewer.session.pictureAccess.display)
-        assertFalse(viewer.shown)
-      } finally {
-        viewer.session.disconnect()
       }
     }
   }
@@ -760,32 +709,6 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun deniedWindowLookupSettlesWithoutWaitingForTheDeadline() = onMain {
-    val packets = windowPackets.first()
-    Peer().use { peer ->
-      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
-      try {
-        viewer.open(peer, packets, offer = packets.v2Offer, hello = packets.v2Hello)
-        val start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
-        assertPacket(packets.v2Request, withContext(Dispatchers.IO) { peer.read(216) })
-        val refusal = JSONObject(packets.v2Waiting)
-        val modes = refusal.getJSONObject("viewerModes")
-        modes.put("note", "permission:screenRecording")
-        assertNull(parseMirrorWindowList(refusal.toString().toByteArray()))
-        modes.getJSONObject("singleWindow").put("choices", org.json.JSONArray())
-        peer.send(2, refusal.toString().toByteArray())
-        assertTrue(start.await().isFailure)
-        assertEquals("screenRecording", viewer.session.sources.deniedPermission)
-        assertNull(viewer.session.sources.windowOffer)
-        assertNull(viewer.session.pictureAccess.ingress)
-      } finally {
-        viewer.session.disconnect()
-      }
-      assertNull(viewer.session.sources.deniedPermission)
-    }
-  }
-
-  @Test
   fun v2ChoiceArmsScopedWindowControlOnlyAfterTheShownFrame() = onMain {
     val packets = windowPackets.first()
     Peer().use { peer ->
@@ -859,101 +782,6 @@ class MirrorHomeBindingTest {
   }
 
   /**
-   * A withdrawal posted from the view's hide while a rehost resize still holds
-   * the session lock must not retire the control decision a later accepted
-   * render re-arms. The withdrawal captures the ready epoch, waits on the
-   * lock, and its body runs after the render advanced that epoch; the same
-   * presentation must not let it through anyway.
-   */
-  @Test
-  fun lateSurfaceWithdrawalKeepsTheControlDecisionAFreshRenderJustArmed() = onMain {
-    Peer().use { peer ->
-      val packets = windowPackets.first()
-      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
-      val session = viewer.session
-      val sink = viewer.sink
-      val display = "22222222-2222-4222-8222-222222222222"
-      fun catalog(phase: String, generation: String) {
-        val consent = JSONObject().put("version", 1).put("phase", phase)
-        if (phase != "offered") consent.put("request", packets.waitingId)
-        val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
-        peer.send(2, """
-          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
-           "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
-           "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
-           "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
-        """.toByteArray())
-      }
-      suspend fun render(width: Double) {
-        peer.send(1, byteArrayOf(1))
-        sink.submitted.receive()
-        val observer = requireNotNull(sink.onRendered)
-        observer.deliver(MirrorRendered(
-          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
-          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
-        ) { true })
-      }
-      suspend fun confirm() {
-        val notice = viewer.notice.await()
-        val surface = notice.presentation
-        surface.visible = true
-        surface.focused = true
-        surface.displayedFrameId = notice.frameId
-        surface.displayedReadiness = notice.readiness
-        session.pictureDisplayed(surface, notice.frameId)
-        settle()
-      }
-      try {
-        viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
-        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
-        withContext(Dispatchers.IO) { peer.read(216) }
-        catalog("offered", packets.waitingId)
-        render(1280.0)
-        start.await()
-        confirm()
-        session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
-        withContext(Dispatchers.IO) { peer.read(216) }
-        catalog("pending", packets.generation)
-        catalog("granted", packets.fresh)
-        render(1280.0)
-        settle()
-        val initial = requireNotNull(session.controlLease)
-        val presentation = requireNotNull(viewer.binding.presentation)
-        // This rehost resize publishes under the session lock. From that
-        // section queue one more render, then the view's withdrawal: the
-        // withdrawal captures the ready epoch before the render advances it
-        // and its body runs after that render re-arms the decision.
-        sink.readinessGeneration = 1
-        var hooked = false
-        session.onShare = {
-          if (!hooked) {
-            hooked = true
-            sink.readinessGeneration = 2
-            val observer = requireNotNull(sink.onRendered)
-            observer.deliver(MirrorRendered(
-              requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
-              observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
-            ) { true })
-            presentation.visible = false
-            presentation.displayedFrameId = null
-            presentation.displayedReadiness = 0
-            session.withdrawControlForSurface(presentation)
-          }
-        }
-        render(1920.0)
-        settle()
-        session.onShare = null
-        assertTrue("the resize share ran the hook", hooked)
-        // The accepted render re-armed the decision; the stale withdrawal retires nothing.
-        assertNotNull("a late surface withdrawal keeps the re-armed decision", session.controlLease)
-        assertEquals(initial.scope, session.controlLease?.scope)
-      } finally {
-        session.disconnect()
-      }
-    }
-  }
-
-  /**
    * The transport gate is part of the shipping build: a live armed lease
    * still mints no host-focus subscription unless a test double opens it.
    */
@@ -1020,38 +848,6 @@ class MirrorHomeBindingTest {
         assertTrue("the same field never clears Hide", viewer.keyboard.tryReceive().isFailure)
         viewer.session.receiveHostFocus(subscription, viewer.focusReport("editable", seq = 3, generation = 8))
         assertTrue("a distinct editable epoch is a new focus", viewer.keyboard.receive())
-      } finally {
-        viewer.session.disconnect()
-      }
-    }
-  }
-
-  /**
-   * Hiding the phone's IME is local: it outlives the grant and the revision
-   * that carried it, and it never reopens control.
-   */
-  @Test
-  fun keyboardHideOutlivesItsGrant() = onMain {
-    val packets = windowPackets.first()
-    Peer().use { peer ->
-      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
-      try {
-        viewer.armWindowControl(peer, packets)
-        val revision = requireNotNull(viewer.session.sources.controlRevision)
-        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, true, revision)
-        assertTrue(viewer.keyboard.receive())
-        val stranger = runCatching {
-          viewer.session.setControlKeyboardRoute("another-owner", viewer.focus, false, revision)
-        }
-        assertTrue("a replaced connection cannot hide", stranger.isFailure)
-        assertTrue(viewer.keyboard.tryReceive().isFailure)
-        viewer.session.stopControlRoute(viewer.owner, viewer.focus, revision)
-        assertFalse("the grant's own hide", viewer.keyboard.receive())
-        assertNull(viewer.session.controlLease)
-        // The revision is spent, yet Hide still reaches the IME.
-        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, false, revision)
-        assertFalse("a spent revision still hides", viewer.keyboard.receive())
-        assertNull("hiding never reopens control", viewer.session.controlLease)
       } finally {
         viewer.session.disconnect()
       }
@@ -1263,7 +1059,7 @@ class MirrorHomeBindingTest {
           offered.await()
 
           // A share request is on the wire when the network change kills the socket.
-          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null, stream) } }
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
           withContext(Dispatchers.IO) { first.read(216) }
 
           val events = mutableListOf<MirrorSession.Connection>()
@@ -1338,7 +1134,7 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) offered.complete(Unit) }
           first.list(granted = false)
           offered.await()
-          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null, stream) } }
+          val share = async { runCatching { session.shareScreenRoute(attempt, focus, null) } }
           withContext(Dispatchers.IO) { first.read(216) }
 
           val reconnecting = CompletableDeferred<MirrorSession.Connection.Reconnecting>()
@@ -1425,36 +1221,6 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun releasedRepeatCannotFollowTheNextTapOntoTheWire() = onMain {
-    Peer().use { peer ->
-      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
-      val session = viewer.session
-      try {
-        val lease = viewer.armWindowControl(peer, windowPackets.first())
-        session.controlKeyLease = { lease }
-        val revision = requireNotNull(session.sources.controlRevision)
-        var held = true
-        // Hold Main until after release: the pair was admitted but cannot commit yet.
-        val repeat = async(start = CoroutineStart.UNDISPATCHED) {
-          runCatching { session.sendControlKeyRoute(viewer.owner, viewer.focus, 76, 0, revision) { held } }
-        }
-        assertFalse("enqueue is not delivery", repeat.isCompleted)
-        held = false
-        assertTrue(repeat.await().isFailure)
-        session.sendControlKeyRoute(viewer.owner, viewer.focus, 80, 0, revision) { true }
-        session.sendControlPointer("move", MirrorGeometry.Point(0.5, 0.5), lease)
-        suspend fun next() = withContext(Dispatchers.IO) { peer.read(8) }
-        assertTrue(next().getJSONObject("key").getBoolean("down"))
-        assertFalse(next().getJSONObject("key").getBoolean("down"))
-        assertTrue(next().has("pointer"))
-        assertFalse(lease.owesRelease)
-      } finally {
-        session.disconnect()
-      }
-    }
-  }
-
-  @Test
   fun queuedMotionKeepsTheLatestPositionOnEachSideOfEveryButtonEdge() = onMain {
     Peer().use { peer ->
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1497,36 +1263,7 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() =
-    desktopChangeBeforeFirstAck(syncLoss = false)
-
-  @Test
-  fun approvedDesktopStopsOnSyncLossBeforeItsFirstAck() =
-    desktopChangeBeforeFirstAck(syncLoss = true)
-
-  @Test
-  fun pendingDesktopWaitsForFreshPixelsWhetherGrantOrResizeCallbackArrivesFirst() {
-    desktopChangeBeforeFirstAck(syncLoss = false, resize = Resize.BEFORE_GRANT)
-    desktopChangeBeforeFirstAck(syncLoss = false, resize = Resize.DELAYED_CALLBACK)
-  }
-
-  @Test
-  fun pendingDesktopStopsOnSyncLossAfterCleanResize() =
-    desktopChangeBeforeFirstAck(syncLoss = true, resize = Resize.BEFORE_GRANT)
-
-  @Test
-  fun desktopViewportKeepsControlUntilThePaneActuallyHides() =
-    desktopChangeBeforeFirstAck(syncLoss = false, end = ControlStopReason.PANE_COLLAPSED)
-
-  @Test
-  fun cleanDesktopResizeWithAHeldKeyOwesRelease() =
-    desktopChangeBeforeFirstAck(syncLoss = false, end = ControlStopReason.OWED_RELEASE)
-
-  private enum class Resize { AFTER_GRANT, BEFORE_GRANT, DELAYED_CALLBACK }
-
-  private fun desktopChangeBeforeFirstAck(
-    syncLoss: Boolean, resize: Resize = Resize.AFTER_GRANT, end: ControlStopReason = ControlStopReason.DECODER_LOSS,
-  ) = onMain {
+  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1559,13 +1296,13 @@ class MirrorHomeBindingTest {
         val body = JSONObject().put("scope", scope).put("seq", seq).put("state", state).put("fieldTap", token)
         peer.send(207, body.toString().toByteArray())
       }
-      suspend fun render(width: Double, revision: Long? = null) {
+      suspend fun render(width: Double) {
         peer.send(1, byteArrayOf(1))
         sink.submitted.receive()
         val observer = requireNotNull(sink.onRendered)
         observer.deliver(MirrorRendered(
-          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, width * 9 / 16),
-          observer.ingressGeneration(), revision ?: observer.controlRevision(), sink.readinessGeneration,
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
         ) { true })
       }
       suspend fun confirm() {
@@ -1580,10 +1317,10 @@ class MirrorHomeBindingTest {
       }
       try {
         viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
-        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
         val selection = withContext(Dispatchers.IO) { peer.read(216) }
-        assertFalse(selection.has("maxStreamLongEdge") || selection.has("autoFPS"))
-        assertEquals(60, selection.getInt("fps"))
+        assertEquals(1280, selection.getInt("maxStreamLongEdge"))
+        assertEquals(30, selection.getInt("fps"))
         catalog("offered", packets.waitingId)
         render(1280.0)
         start.await()
@@ -1591,60 +1328,12 @@ class MirrorHomeBindingTest {
         assertNull(session.sources.onlyDisplay)
         session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
         val ask = withContext(Dispatchers.IO) { peer.read(216) }
-        assertFalse(ask.has("fps") || ask.has("autoFPS") || ask.has("maxStreamLongEdge"))
-        val beforeGrant = session.controlRenderRevision
+        assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
         catalog("pending", packets.generation)
-        suspend fun holdFrame() {
-          // Drain preceding catalogs through the wire reader without delivering a render.
-          peer.send(1, byteArrayOf(1))
-          sink.submitted.receive()
-        }
-        suspend fun grant() {
-          catalog("granted", packets.fresh)
-          holdFrame()
-          assertTrue(session.controlRenderRevision > beforeGrant)
-          assertNull(session.controlLease)
-        }
-        viewer.notice = CompletableDeferred()
-        if (resize == Resize.AFTER_GRANT) {
-          grant()
-        } else {
-          holdFrame()
-          val displaced = sink.readinessGeneration++
-          if (resize == Resize.DELAYED_CALLBACK) grant()
-          sink.onSyncLoss!!.invoke(displaced)
-          settle()
-          assertEquals("pending", session.sources.controlState)
-          assertNull(session.controlLease)
-          if (resize == Resize.BEFORE_GRANT && !syncLoss) grant()
-        }
-        if (syncLoss || resize == Resize.AFTER_GRANT) {
-          if (syncLoss) sink.uninterruptedSince = sink.readinessGeneration + 1
-          sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
-        }
-        settle()
-        assertNull(session.controlLease)
-        if (syncLoss) {
-          val stop = withContext(Dispatchers.IO) { peer.read(216) }
-          val expected = if (resize == Resize.AFTER_GRANT) packets.fresh else packets.generation
-          assertEquals(ControlStopReason.DECODER_LOSS, session.lastControlStopReason)
-          assertEquals(expected, stop.getString("generation"))
-          assertFalse(stop.getBoolean("control"))
-          render(5120.0)
-          settle()
-          assertNull(session.controlLease)
-          return@use
-        }
-        assertEquals("pending", session.sources.controlState)
         catalog("granted", packets.fresh)
-        render(5120.0, beforeGrant)
-        confirm()
-        assertNull(session.controlLease)
-        render(5120.0)
+        render(1280.0)
         settle()
         val initial = requireNotNull(session.controlLease)
-        assertEquals(packets.choiceId, initial.scope)
-        assertEquals(sink.readinessGeneration, initial.readiness)
         val revision = requireNotNull(session.sources.controlRevision)
         expectError("superseded") { session.setOnlyDisplay(viewer.owner, viewer.focus, packets.scope, true) }
         for (enabled in listOf(true, false)) {
@@ -1665,25 +1354,11 @@ class MirrorHomeBindingTest {
         render(1280.0)
         assertNull(session.sources.onlyDisplay)
         expectError("notOffered") { session.setOnlyDisplay(viewer.owner, viewer.focus, revision, true) }
-        session.setInputModeRoute(viewer.owner, viewer.focus, MirrorInputMode.TOUCHPAD, revision)
-        assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
         val retiredTap = tap(initial)
         viewer.notice = CompletableDeferred()
-        // The key has reached the wire queue, the tap only Main. Neither
-        // down commits before the decoder advances ahead of its callback.
-        session.sendControlKey(0x04, true, 0L, initial)
-        session.sendControlKey(0x04, false, 0L, initial)
-        yield()
-        val point = MirrorGeometry.Point(0.4, 0.5)
-        session.sendControlPointer("leftDown", point, initial)
-        session.sendControlPointer("leftUp", point, initial, tap = true)
-        val displaced = sink.readinessGeneration++
-        settle()
-        sink.onSyncLoss!!.invoke(displaced)
+        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
         assertNull(session.controlLease)
         settle()
-        assertEquals("an unsent tap owes no release", "pending", session.sources.controlState)
-        assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
         session.sendControlText("stale", initial)
         catalog("granted", packets.fresh)
         render(1920.0)
@@ -1691,8 +1366,6 @@ class MirrorHomeBindingTest {
         val renewed = requireNotNull(session.controlLease)
         assertTrue(initial !== renewed)
         assertEquals(initial.scope, renewed.scope)
-        assertEquals(revision, session.sources.controlRevision)
-        assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
         hint(1, "text", retiredTap)
         hint(2, "text")
         val expired = tap(renewed)
@@ -1711,27 +1384,6 @@ class MirrorHomeBindingTest {
         assertTrue(viewer.keyboard.tryReceive().isFailure)
         hint(7, "text", token)
         assertTrue(viewer.keyboard.receive())
-        if (end == ControlStopReason.PANE_COLLAPSED) {
-          val surface = requireNotNull(renewed.presentation)
-          for (height in listOf(720.0, 360.0)) {
-            session.presentationStateChanged(surface)
-            session.paneDidChange(MirrorGeometry.Size(1280.0, height), stream, localCursor = true)
-            val viewport = withContext(Dispatchers.IO) { peer.read(9) }
-            assertEquals(height, viewport.getDouble("height"), 0.0)
-            assertSame(renewed, session.controlLease)
-            assertNull(session.lastControlStopReason)
-          }
-          surface.visible = false
-          surface.displayedFrameId = null
-          surface.displayedReadiness = 0
-          session.withdrawControlForSurface(surface, ControlStopReason.PANE_COLLAPSED)
-          val stop = withContext(Dispatchers.IO) { peer.read(216) }
-          assertEquals(end, session.lastControlStopReason)
-          assertEquals(packets.fresh, stop.getString("generation"))
-          assertFalse(stop.getBoolean("control"))
-          assertNull(session.controlLease)
-          return@use
-        }
         session.controlKeyboardHidden()
         hint(8, "text", token)
         render(1920.0)
@@ -1746,24 +1398,13 @@ class MirrorHomeBindingTest {
         val input = withContext(Dispatchers.IO) { peer.read(8) }
         assertEquals("fresh", input.getJSONObject("text").getString("_0"))
         assertEquals(initial.scope, input.getString("scopedWindowSwitch"))
-        val delayedLoss = resize == Resize.DELAYED_CALLBACK
-        if (end == ControlStopReason.OWED_RELEASE || delayedLoss) {
-          session.sendControlKey(0x04, true, 0L, renewed)
-          withContext(Dispatchers.IO) { peer.read(8) }
-        }
-        if (end == ControlStopReason.DECODER_LOSS) {
-          sink.uninterruptedSince = sink.readinessGeneration + 1
-          // Only the later resize callback arrives after the reference chain broke.
-          if (delayedLoss) sink.readinessGeneration++
-        }
+        sink.uninterruptedSince = sink.readinessGeneration + 1
         sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
         assertNull(session.controlLease)
         val stop = withContext(Dispatchers.IO) { peer.read(216) }
-        assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
-        assertEquals(end, session.lastControlStopReason)
         assertEquals(packets.fresh, stop.getString("generation"))
         assertFalse(stop.getBoolean("control"))
-        assertFalse(stop.has("fps") || stop.has("autoFPS") || stop.has("maxStreamLongEdge"))
+        assertFalse(stop.has("fps") || stop.has("maxStreamLongEdge"))
       } finally {
         session.disconnect()
       }
@@ -1828,7 +1469,7 @@ class MirrorHomeBindingTest {
       }
       try {
         viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
-        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
         read(216)
         catalog()
         barrier()

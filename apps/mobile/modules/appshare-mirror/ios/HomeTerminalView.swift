@@ -68,9 +68,6 @@ final class HomeTerminalView: ExpoView {
   private var suspension = HomeTerminalSuspension()
   private var suspendExpiry: Task<Void, Never>?
   private var wasInputFocused = false
-  // An owned confirmation (leave/end Alert) is an app window, not a leave.
-  private let confirmation = HomeTerminalConfirmation()
-  private var heldFocusLoss = false
 
   deinit {
     suspendExpiry?.cancel()
@@ -222,9 +219,7 @@ final class HomeTerminalView: ExpoView {
     ) { [weak self] note in
       MainActor.assumeIsolated {
         guard let self, let window = note.object as? UIWindow, window === self.window else { return }
-        // A blur owned by our own confirmation dialog is not a leave: the
-        // 120s bound must not run out while the answer is still pending.
-        self.loseForeground(ownedConfirmation: self.confirmation.held)
+        self.loseForeground()
       }
     })
     observers.append(center.addObserver(
@@ -440,11 +435,7 @@ final class HomeTerminalView: ExpoView {
   /// A short foreground loss of an opened owner: the same claim, attachment
   /// and link stay, input is off and the cells are covered. A repeat never
   /// extends the bound; a lock, a revocation or an unopened owner still ends.
-  ///
-  /// `ownedConfirmation` marks a window-key loss our own confirmation dialog
-  /// caused: the user has not left, so input retires for the dialog's focus but
-  /// the bounded suspension never starts under a pending answer.
-  private func loseForeground(ownedConfirmation: Bool = false) {
+  private func loseForeground() {
     guard !ended else { return }
     if isDeviceLocked {
       end()
@@ -458,21 +449,6 @@ final class HomeTerminalView: ExpoView {
       end()
       return
     }
-    if ownedConfirmation {
-      heldFocusLoss = true
-      wasInputFocused = inputResponder.isFirstResponder
-      inputResponder.acceptsInput = false
-      _ = inputResponder.resignFirstResponder()
-      inputResponder.reset()
-      session?.suspendInput()
-      if var state = Self.keyState[admitted.owner] {
-        state.modifier = nil
-        Self.keyState[admitted.owner] = state
-      }
-      publishModifier()
-      return
-    }
-    heldFocusLoss = false
     let now = HomeTerminalSuspension.now
     guard suspension.suspend(now: now) else { return }
     // A Select Text sheet or menu is presented outside the cover; dismiss it
@@ -501,20 +477,6 @@ final class HomeTerminalView: ExpoView {
   private func gainForeground() {
     guard !ended else { return }
     guard suspension.isSuspended else {
-      if heldFocusLoss {
-        // The owned dialog's blur is over. Restore only on a real key return;
-        // a host resume while the dialog still owns the window keeps input retired.
-        guard isForegroundAndKey else { return }
-        heldFocusLoss = false
-        inputResponder.acceptsInput = viewerActive
-        if viewerActive {
-          _ = session?.resumeInput()
-          if wasInputFocused { focusInput() }
-        }
-        wasInputFocused = false
-        publishModifier()
-        return
-      }
       mountIfPossible()
       if ready { focusInput() }
       return
@@ -572,8 +534,6 @@ final class HomeTerminalView: ExpoView {
     guard !ended else { return }
     ended = true
     suspension.clear()
-    confirmation.clear()
-    heldFocusLoss = false
     suspendExpiry?.cancel()
     suspendExpiry = nil
     // Obscure first: a snapshot taken after this turn sees no terminal cells.
@@ -615,14 +575,6 @@ final class HomeTerminalView: ExpoView {
   @MainActor
   static func cancel(owners: [String]) {
     for owner in owners { cancel(owner: owner) }
-  }
-
-  /// Holds the bounded foreground loss while an owned confirmation owns window
-  /// focus. The exact token makes a late release from an older dialog harmless.
-  @MainActor
-  static func holdConfirmation(owner: String, token: Double, held: Bool) {
-    guard let view = live[owner]?.view, !view.ended else { return }
-    if held { view.confirmation.hold(token) } else { view.confirmation.release(token) }
   }
 
   private func obscure() {

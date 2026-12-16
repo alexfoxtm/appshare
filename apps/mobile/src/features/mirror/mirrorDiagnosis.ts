@@ -112,17 +112,12 @@ const PERMISSION_ORDER: readonly PermissionName[] = [
   "localNetwork",
 ];
 
-/** Whether the permission lives on this phone or on the Mac it connects to. */
-function permissionIsLocal(name: PermissionName): boolean {
-  return name === "localNetwork";
-}
-
 function permissionStepLabel(name: PermissionName): string {
   switch (name) {
     case "screenRecording":
-      return m(msg("Allow Screen Recording on your Mac in System Settings › Privacy & Security"));
+      return m(msg("Allow Screen Recording"));
     case "accessibility":
-      return m(msg("Allow Accessibility on your Mac in System Settings › Privacy & Security"));
+      return m(msg("Allow Accessibility"));
     case "localNetwork":
       return m(msg("Allow Local Network"));
   }
@@ -137,12 +132,11 @@ function deniedPermissions(input: MirrorProblemInput): PermissionName[] {
   return PERMISSION_ORDER.filter((name) =>
     name === "localNetwork"
       ? permissions?.localNetwork === "denied" || input.discovery?.phase === "policyDenied"
-      : permissions?.[name] === "denied" ||
-        (input.connection?.phase === "connected" && input.sources?.deniedPermission === name),
+      : permissions?.[name] === "denied",
   );
 }
 
-function permissionProblem(denied: readonly PermissionName[], retry: boolean): MirrorProblem {
+function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
   return {
     kind: "permissionDenied",
     title: m(msg("Allow access to continue")),
@@ -152,9 +146,7 @@ function permissionProblem(denied: readonly PermissionName[], retry: boolean): M
       label: permissionStepLabel(name),
       state: "blocked" as const,
     })),
-    // Only this phone's permission has a Settings page the app can open; the
-    // Mac's are changed on the Mac, which the steps name.
-    action: denied.some(permissionIsLocal) ? "openPermissions" : retry ? "retry" : undefined,
+    action: "openPermissions",
   };
 }
 
@@ -406,9 +398,7 @@ function controlProblem(input: MirrorProblemInput): MirrorProblem {
  */
 export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem | null {
   const denied = deniedPermissions(input);
-  if (denied.length > 0) {
-    return permissionProblem(denied, input.connection?.phase !== "connected");
-  }
+  if (denied.length > 0) return permissionProblem(denied);
 
   // A live picture proves the pair works; an old host is a problem only while
   // the session has nothing to show.
@@ -423,8 +413,6 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
 
   const connection = input.connection;
   const closed = connection?.phase === "closed" ? connection : null;
-  // A retired window link needs the close title and manual Retry, not a live picker.
-  if (closed?.reason === "windowClosed") return null;
   if (closed !== null && ENGINE_STOP_REASONS.has(closed.reason)) return engineProblem(closed);
 
   if (

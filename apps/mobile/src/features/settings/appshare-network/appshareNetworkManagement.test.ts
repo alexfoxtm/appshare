@@ -1121,38 +1121,6 @@ it("formats one deterministic identity regardless of the reported underlay", () 
       selfID: "node-abc123",
     }).device,
   ).toBeNull();
-
-  // The engine's generated hostname ends in the installation's 16-hex
-  // identifier. It is never a device display name, and it never masks the
-  // safe generic label reported beside it.
-  expect(
-    presentAppShareAccount({
-      account: "Unknown",
-      tailnet: "example.ts.net",
-      displayName: "iphone",
-      name: "appshare-ipad-iphone-0123456789abcdef",
-      selfID: "node-abc123",
-    }),
-  ).toEqual({ login: null, tailnet: "example.ts.net", device: "iPhone" });
-  expect(
-    presentAppShareAccount({
-      account: null,
-      tailnet: null,
-      displayName: null,
-      name: "appshare-ipad-iphone-0123456789abcdef",
-      selfID: "node-abc123",
-    }).device,
-  ).toBeNull();
-  // A literal display label still outranks the generic token.
-  expect(
-    presentAppShareAccount({
-      account: null,
-      tailnet: null,
-      displayName: "Studio Phone",
-      name: "appshare-ipad-iphone-0123456789abcdef",
-      selfID: "node-abc123",
-    }).device,
-  ).toBe("Studio Phone");
 });
 
 it("keeps a tailnet-only account signed in across a handover that drops the email", async () => {

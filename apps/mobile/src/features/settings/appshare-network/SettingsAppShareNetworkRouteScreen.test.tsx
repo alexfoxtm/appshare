@@ -1,5 +1,15 @@
 // @vitest-environment jsdom
 
+/**
+ * Mounted regression for the Apple ticketless sign-out recovery ordering.
+ *
+ * The real Settings screen is rendered through the existing react-dom
+ * renderer with its visual leaves reduced to plain host elements. A focus
+ * refresh begun during a held logout must not settle the ticketless pending
+ * result that the logout installs afterwards; only a newly initiated read may
+ * recover it.
+ */
+
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -15,14 +25,11 @@ import {
 } from "./appshareNetworkManagement";
 
 const mocks = vi.hoisted(() => ({
-  confirm: vi.fn<(request: import("../../../components/ui/Dialog").ConfirmDialogRequest) => void>(),
   focus: null as (() => void) | null,
   blur: null as (() => void) | null,
   management: null as unknown,
-  network: null as ((state: { type: string; isConnected: boolean }) => void) | null,
 }));
 
-vi.mock("../../../components/ui/Dialog", () => ({ confirm: mocks.confirm }));
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: (callback: () => void | (() => void)) => {
     mocks.focus = () => {
@@ -38,17 +45,6 @@ vi.mock("react-native", () => ({
     addEventListener: () => ({ remove: () => {} }),
   },
   Platform: { OS: "ios" },
-}));
-
-vi.mock("expo-network", () => ({
-  addNetworkStateListener: (listener: (state: { type: string; isConnected: boolean }) => void) => {
-    mocks.network = listener;
-    return {
-      remove: () => {
-        mocks.network = null;
-      },
-    };
-  },
 }));
 
 vi.mock("../../navigation/useNavigationContentClearance", () => ({
@@ -221,7 +217,6 @@ function setup() {
   let disposed = false;
   mocks.focus = null;
   mocks.blur = null;
-  mocks.network = null;
   mocks.management = {
     isAvailable: () => true,
     readStatus: () => {
@@ -239,9 +234,7 @@ function setup() {
   const container = document.createElement("div");
   const root = createRoot(container);
   const button = (label: string) =>
-    [...container.querySelectorAll("button")].find(
-      (item) => item.getAttribute("aria-label") === label || item.textContent === label,
-    ) ?? null;
+    [...container.querySelectorAll("button")].find((item) => item.textContent === label) ?? null;
   const notice = () => container.querySelector('[data-testid="notice"]')?.textContent ?? null;
   const labelState = (text: string) => {
     const label = [...container.querySelectorAll("[data-label]")].find(
@@ -284,11 +277,6 @@ function setup() {
         mocks.blur = null;
       });
     },
-    async network(state: { readonly type: string; readonly isConnected: boolean }) {
-      await act(async () => {
-        mocks.network?.(state);
-      });
-    },
     async click(label: string) {
       const target = button(label);
       if (!target) throw new Error(`missing button ${label}`);
@@ -310,28 +298,6 @@ function setup() {
   };
 }
 
-it("does not sign out a replacement account through an earlier confirmation", async () => {
-  const page = setup();
-  try {
-    await page.mount();
-    await page.focus();
-    await page.deliver(page.reads[0]!, SIGNED_IN);
-    await page.click("Sign Out");
-    const prompt = mocks.confirm.mock.lastCall?.[0];
-    expect(prompt?.destructive).toBe(true);
-    expect(page.logoutCalls()).toBe(0);
-    await page.focus();
-    await page.deliver(page.reads[1]!, {
-      kind: "status",
-      status: { ...SIGNED_IN.status, account: "other@example.com" },
-    });
-    await act(async () => prompt?.onConfirm());
-    expect(page.logoutCalls()).toBe(0);
-  } finally {
-    await page.dispose();
-  }
-});
-
 it("keeps a ticketless pending recovery when a focus refresh begun during logout lands late", async () => {
   const page = setup();
   try {
@@ -344,7 +310,6 @@ it("keeps a ticketless pending recovery when a focus refresh begun during logout
 
     // Logout is held.
     await page.click("Sign Out");
-    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
 
     // Focus refresh begins while logout is still in flight; its read is held.
     await page.focus();
@@ -400,7 +365,6 @@ it("offers sign-out for an unknown account and displays a later account apart fr
     });
     expect(page.hasText("Account state unknown")).toBe(true);
     await page.click("Sign Out");
-    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
     await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
 
     await page.click("Check status");
@@ -520,7 +484,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
       },
     });
     expect(page.hasText("Connection path")).toBe(true);
-    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(true);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
@@ -547,7 +511,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("Connection: AppShare Network")).toBe(true);
+    expect(page.hasText("Path: AppShare Network")).toBe(true);
     expect(page.hasText("Interface: Cellular")).toBe(true);
     expect(page.hasText("192.168.1.5")).toBe(false);
 
@@ -573,8 +537,8 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
     expect(page.hasText("Interface: Ethernet")).toBe(false);
     expect(page.hasText("10.0.0.5")).toBe(false);
     expect(page.hasText("10.0.0.20")).toBe(false);
@@ -589,12 +553,8 @@ it("states the path as unavailable when native reports no observation", async ()
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Connection: No Mac connection reported")).toBe(true);
-    expect(
-      page.hasText(
-        "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
-      ),
-    ).toBe(true);
+    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
+    expect(page.hasText("No current route to a Mac was reported.")).toBe(true);
     // No placeholder rows for facts native never reported.
     expect(page.hasText("Interface")).toBe(false);
     expect(page.hasText("Peer endpoint")).toBe(false);
@@ -708,8 +668,8 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
-    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
     expect(page.hasText("Round trip")).toBe(false);
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("40 ms")).toBe(false);
@@ -734,8 +694,8 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
-    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("40 ms")).toBe(false);
     expect(page.hasText("192.168.1.5")).toBe(false);
@@ -808,7 +768,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
-    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
 
     // One millisecond short of the window the reported sample still stands.
     await act(async () => {
@@ -824,8 +784,8 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("This device: 192.168.1.5")).toBe(false);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(false);
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
-    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
 
     // A refresh is a new observation: the display is fresh again and the
     // expired one's timer is gone.
@@ -852,7 +812,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     });
     expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
     expect(page.hasText("Round trip: 20 ms")).toBe(true);
-    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Not confirmed")).toBe(false);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
 
@@ -862,14 +822,14 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
       vi.advanceTimersByTime(1_000);
     });
     expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
-    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
 
     // Its own deadline still does.
     await act(async () => {
       vi.advanceTimersByTime(APP_SHARE_SAMPLE_FRESH_MS - 300 - 1_000);
     });
     expect(page.hasText("300 ms")).toBe(false);
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
 
     // A blur cancels the pending expiry: time passing off screen never flips
     // the display, and no timer is left behind.
@@ -970,33 +930,6 @@ it("renders one deterministic account identity on Wi-Fi and on cellular", async 
   }
 });
 
-it("keeps the generated node hostname out of the account row", async () => {
-  const page = setup();
-  try {
-    await page.mount();
-    await page.focus();
-    await page.deliver(page.reads[0]!, {
-      kind: "status",
-      status: {
-        ...SIGNED_IN.status,
-        state: "stopped",
-        account: "Unknown",
-        tailnet: "example.ts.net",
-        displayName: "iphone",
-        name: "appshare-ipad-iphone-0123456789abcdef",
-        selfID: "node-abc123",
-      },
-    });
-    const row = page.rowByIcon("person.crop.circle");
-    expect(row).toContain("Tailnet · example.ts.net");
-    expect(row).toContain("This device · iPhone");
-    expect(row).not.toContain("appshare-ipad-iphone");
-    expect(row).not.toContain("Unknown");
-  } finally {
-    await page.dispose();
-  }
-});
-
 it("rereads on a native status event so a link change replaces the cached path", async () => {
   const page = setup();
   const statusBox: { emit: (() => void) | null } = { emit: null };
@@ -1020,7 +953,7 @@ it("rereads on a native status event so a link change replaces the cached path",
         path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
       },
     });
-    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(true);
 
     // The link hands over to cellular: native emits, the screen rereads, and
@@ -1036,7 +969,7 @@ it("rereads on a native status event so a link change replaces the cached path",
         path: { ...SIGNED_IN.status.path, kind: "overlay", interface: "cellular" },
       },
     });
-    expect(page.hasText("Connection: AppShare Network")).toBe(true);
+    expect(page.hasText("Path: AppShare Network")).toBe(true);
     expect(page.hasText("Interface: Cellular")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(false);
   } finally {
@@ -1064,7 +997,7 @@ it("shows the reported route and never infers relay or direct", async () => {
         },
       },
     });
-    expect(page.hasText("Connection: DERP relay")).toBe(true);
+    expect(page.hasText("Path: DERP relay")).toBe(true);
     expect(page.hasText("fra")).toBe(true);
     expect(page.hasText("Peer endpoint: 192.0.2.20:41641")).toBe(true);
     expect(page.hasText("Tailnet IP: 100.64.0.9")).toBe(true);
@@ -1085,7 +1018,7 @@ it("shows the reported route and never infers relay or direct", async () => {
         },
       },
     });
-    expect(page.hasText("Connection: Local network · Direct")).toBe(true);
+    expect(page.hasText("Path: Local network · Direct")).toBe(true);
 
     // A path with no reported route claims no route: no Direct, no DERP.
     await page.focus();
@@ -1096,8 +1029,8 @@ it("shows the reported route and never infers relay or direct", async () => {
         path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
       },
     });
-    expect(page.hasText("Connection: Local network")).toBe(true);
-    expect(page.hasText("Connection: Direct")).toBe(false);
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Path: Direct")).toBe(false);
     expect(page.hasText("DERP relay")).toBe(false);
     expect(page.hasText("Peer endpoint")).toBe(false);
     expect(page.hasText("Tailnet IP")).toBe(false);
@@ -1178,7 +1111,6 @@ it("keeps only Check status when a pending sign-out read is unreadable", async (
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
     await page.click("Sign Out");
-    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
     await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
     expect(page.buttons()).toEqual(["Check status"]);
 
@@ -1213,7 +1145,7 @@ it("states a signed-out device and offers only Sign In, never Stop", async () =>
       status: { ...SIGNED_IN.status, state: "needsLogin", accountSaved: false },
     });
     expect(page.labelState("Not signed in")).toEqual({ role: "header", live: "polite" });
-    expect(page.footerLive("For remote access, use the same account as your Mac.")).toBe("polite");
+    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
     expect(page.buttons()).toEqual(["Sign In"]);
     expect(page.hasText("Stop AppShare Network")).toBe(false);
   } finally {
@@ -1238,7 +1170,9 @@ it("states a stopped engine while signed in and offers Start", async () => {
       },
     });
     expect(page.labelState("Signed in")).toEqual({ role: "header", live: "polite" });
-    expect(page.footerLive("Start AppShare Network for remote access.")).toBe("polite");
+    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
+      "polite",
+    );
     expect(page.button("Start")).not.toBeNull();
     expect(page.button("Sign In")).toBeNull();
   } finally {
@@ -1258,7 +1192,7 @@ it("matches a stopped footer to the action actually offered", async () => {
       kind: "status",
       status: { ...SIGNED_IN.status, state: "stopped", accountSaved: false },
     });
-    expect(page.footerLive("For remote access, use the same account as your Mac.")).toBe("polite");
+    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
     expect(page.hasText("Start it to connect")).toBe(false);
     expect(page.button("Sign In")).not.toBeNull();
 
@@ -1274,7 +1208,9 @@ it("matches a stopped footer to the action actually offered", async () => {
         accountSaved: true,
       },
     });
-    expect(page.footerLive("Start AppShare Network for remote access.")).toBe("polite");
+    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
+      "polite",
+    );
     expect(page.button("Start")).not.toBeNull();
     expect(page.button("Sign In")).toBeNull();
   } finally {
@@ -1366,11 +1302,13 @@ it("marks a stale path as unconfirmed and never as relay or direct", async () =>
         },
       },
     });
-    expect(page.hasText("Connection: Not confirmed")).toBe(true);
-    expect(page.hasText("Connection: DERP")).toBe(false);
+    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Path: DERP")).toBe(false);
     expect(page.hasText("fra")).toBe(false);
-    expect(page.hasText("Connection: Direct")).toBe(false);
-    expect(page.footerLive("Open a saved Mac to check the connection.")).toBe("polite");
+    expect(page.hasText("Path: Direct")).toBe(false);
+    expect(page.footerLive("This path was observed earlier and may be out of date.")).toBe(
+      "polite",
+    );
   } finally {
     await page.dispose();
   }
@@ -1422,7 +1360,7 @@ it("withholds every stale or expired route diagnostic, not only the addresses", 
         status: { ...SIGNED_IN.status, path: { ...path, ...change } },
       });
       for (const fact of facts) expect(page.hasText(fact), fact).toBe(false);
-      expect(page.hasText("Connection: Not confirmed")).toBe(true);
+      expect(page.hasText("Path: Not confirmed")).toBe(true);
       expect(page.hasText("Peer endpoint")).toBe(false);
       expect(page.hasText("Tailnet IP")).toBe(false);
     }
@@ -1437,12 +1375,8 @@ it("states a missing peer path as unavailable with no inferred route", async () 
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Connection: No Mac connection reported")).toBe(true);
-    expect(
-      page.footerLive(
-        "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
-      ),
-    ).toBe("polite");
+    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
+    expect(page.footerLive("No current route to a Mac was reported.")).toBe("polite");
     // Absent facts are omitted, not repeated as placeholders.
     expect(page.hasText("Peer endpoint")).toBe(false);
     expect(page.hasText("Tailnet IP")).toBe(false);
@@ -1514,37 +1448,10 @@ it("stops with an enclosed Stop mark, one guarded operation and no checkbox sema
     });
     expect(page.hasText("Signed in")).toBe(true);
     expect(page.button("Start")).not.toBeNull();
-    expect(page.hasText("Connection: DERP relay")).toBe(false);
+    expect(page.hasText("Path: DERP relay")).toBe(false);
     expect(page.hasText("fra")).toBe(false);
     expect(page.hasText("192.0.2.20:41641")).toBe(false);
     expect(page.hasText("AppShare Network is stopped.")).toBe(true);
-  } finally {
-    await page.dispose();
-  }
-});
-
-it("rereads the status after a network handover while the screen stays focused", async () => {
-  const page = setup();
-  try {
-    await page.mount();
-    await page.focus();
-    await page.deliver(page.reads[0]!, SIGNED_IN);
-
-    // The platform monitor reports the current path when it starts: not a change.
-    await page.network({ type: "WIFI", isConnected: true });
-    expect(page.readCalls()).toBe(1);
-
-    // A Wi-Fi to cellular handover neither blurs the screen nor backgrounds
-    // the app, so only the path monitor can announce it.
-    await page.network({ type: "CELLULAR", isConnected: true });
-    expect(page.readCalls()).toBe(2);
-    await page.deliver(page.reads[1]!, SIGNED_IN);
-    expect(page.hasText("Signed in")).toBe(true);
-
-    // Leaving the screen releases the monitor: a late event reads nothing.
-    await page.blur();
-    await page.network({ type: "WIFI", isConnected: true });
-    expect(page.readCalls()).toBe(2);
   } finally {
     await page.dispose();
   }

@@ -19,7 +19,6 @@
  * sheet's job.
  */
 
-import { msg, useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Platform, ScrollView, View } from "react-native";
 
@@ -28,7 +27,6 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { m } from "../../i18n/messages";
 import {
   MIRROR_SPACE_CHIP_GAP,
   MIRROR_SPACE_CHIP_MIN_WIDTH,
@@ -44,7 +42,7 @@ import {
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
 
-const STALE_NOTE = msg`The Mac’s desktops changed. Choose the desktop again.`;
+const STALE_NOTE = "The Mac’s desktops changed. Choose the desktop again.";
 
 export function MirrorSpacesRow(props: {
   readonly spaces: Spaces | undefined;
@@ -59,7 +57,6 @@ export function MirrorSpacesRow(props: {
   /** Row width inside the popover; the strip scrolls when it is narrow. */
   readonly availableWidth: number;
 }) {
-  const gt = useGT();
   const sizing = useAndroidControlSizing();
   const chipSize = Platform.OS === "android" ? sizing.buttonSize : MIRROR_SPACE_CHIP_MIN_WIDTH;
   const [note, setNote] = useState<string | null>(null);
@@ -85,7 +82,7 @@ export function MirrorSpacesRow(props: {
         accessibilityRole="header"
         className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
       >
-        {gt`Spaces`}
+        Spaces
       </AppText>
       <ScrollView
         horizontal
@@ -102,12 +99,8 @@ export function MirrorSpacesRow(props: {
             <RowPressable
               key={id}
               accessibilityRole="button"
-              accessibilityLabel={
-                current
-                  ? gt`Space ${{ number: number ?? "?" }}, current`
-                  : gt`Space ${{ number: number ?? "?" }}`
-              }
-              accessibilityHint={current ? undefined : gt`Shows this desktop on the Mac`}
+              accessibilityLabel={`Space ${number ?? "?"}${current ? ", current" : ""}`}
+              accessibilityHint={current ? undefined : "Shows this desktop on the Mac"}
               accessibilityState={{ selected: current, disabled: current }}
               disabled={current}
               onPress={() => {
@@ -129,14 +122,14 @@ export function MirrorSpacesRow(props: {
                     inFlight.current = false;
                     // Only a returned stale gets a note; sent is dispatch
                     // only and unavailable is not an invented error.
-                    setNote(showsStaleNote(answer) ? m(STALE_NOTE) : null);
+                    setNote(showsStaleNote(answer) ? STALE_NOTE : null);
                   },
                   () => {
                     inFlight.current = false;
                   },
                 );
               }}
-              style={{ minWidth: chipSize, minHeight: chipSize }}
+              style={{ minWidth: chipSize, height: chipSize }}
               className={
                 current
                   ? "flex-row items-center justify-center gap-1 rounded-full bg-primary px-3"

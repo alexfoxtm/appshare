@@ -22,14 +22,7 @@ public final class AppShareMirrorModule: Module {
   private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
-  private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
-
-  @MainActor private var displayFPS: Int {
-    if let screen = session.liveViewHost?.window?.screen { return screen.maximumFramesPerSecond }
-    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive }
-    return (scene as? UIWindowScene)?.screen.maximumFramesPerSecond ?? 60
-  }
 
   @MainActor private var ownsSession: Bool {
     let store = MirrorSessionStore.shared
@@ -43,9 +36,7 @@ public final class AppShareMirrorModule: Module {
       "onMacsChanged",
       "onConnectionStateChanged",
       "onSourcesChanged",
-      "onShareStateChanged",
-      "onSlowLinkChanged",
-      "onHostSettingsChanged"
+      "onShareStateChanged"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -206,9 +197,7 @@ public final class AppShareMirrorModule: Module {
           switch selection["target"] as? String {
           case "screen":
             try await self.session.shareScreen(
-              displayId: selection["displayId"] as? String,
-              preferences: MirrorStreamPreferences(selection: selection),
-              displayFPS: self.displayFPS, expectedOwner: owner, focus: focus,
+              displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
               isAppActive: { UIApplication.shared.applicationState == .active })
           case "macWindow":
             guard selection.count == 1 else { throw MirrorModuleError.notOffered }
@@ -246,10 +235,7 @@ public final class AppShareMirrorModule: Module {
           guard self.ownsSession, MirrorSessionStore.shared.home == nil else { throw MirrorModuleError.cancelled }
           let displayId = options?["displayId"] as? String
           let control = options?["control"] as? Bool
-          try await self.session.shareScreen(
-            displayId: displayId, control: control,
-            preferences: options.flatMap { MirrorStreamPreferences(selection: $0) },
-            displayFPS: self.displayFPS)
+          try await self.session.shareScreen(displayId: displayId, control: control)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -313,63 +299,6 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("getShareState") { (promise: Promise) in
       Task { @MainActor in
         promise.resolve(self.sharePayload(self.session.share))
-      }
-    }
-
-    // The last slow-link verdict, so a screen that mounts late never waits
-    // for an event. Absent on a native build before it: JS shows nothing.
-    AsyncFunction("getSlowLink") { (promise: Promise) in
-      Task { @MainActor in
-        promise.resolve(self.session.isSlowLink)
-      }
-    }
-
-    // MARK: - Stream quality (host settings, kinds 16/17)
-    //
-    // The Mac's own settings are the only quality state: these read them and
-    // change one field. No call here shares, resizes or reopens anything.
-
-    AsyncFunction("getHostSettings") { (promise: Promise) in
-      Task { @MainActor in promise.resolve(self.hostSettingsPayload()) }
-    }
-
-    AsyncFunction("changeQuality") { (bitrate: Double?, promise: Promise) in
-      Task { @MainActor in
-        do {
-          let exact: Int?
-          if let bitrate {
-            guard let value = Int(exactly: bitrate), value > 0 else {
-              throw MirrorModuleError.notOffered
-            }
-            exact = value
-          } else {
-            exact = nil
-          }
-          let answer = try await self.session.changeQuality(exact)
-          promise.resolve(self.qualityAnswerPayload(answer))
-        } catch let error as MirrorModuleError {
-          promise.reject(error.code, error.message)
-        } catch {
-          promise.reject("timeout", MirrorModuleError.timeout.message)
-        }
-      }
-    }
-
-    // One row's change: maxFPS, bitrate or captureScale; a null value returns
-    // it to Auto. The session checks the value against the Mac's own choices.
-    AsyncFunction("changeQualityField") { (field: String, value: Double?, promise: Promise) in
-      Task { @MainActor in
-        do {
-          guard let field = MirrorQualityField(rawValue: field) else {
-            throw MirrorModuleError.notOffered
-          }
-          let answer = try await self.session.changeQualityField(field, value: value)
-          promise.resolve(self.qualityAnswerPayload(answer))
-        } catch let error as MirrorModuleError {
-          promise.reject(error.code, error.message)
-        } catch {
-          promise.reject("timeout", MirrorModuleError.timeout.message)
-        }
       }
     }
 
@@ -475,28 +404,9 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("dismissKeyboard") { (owner: String?, promise: Promise) in
-      Task { @MainActor in
-        do {
-          try self.session.dismissLocalKeyboard(owner: owner)
-          promise.resolve()
-        } catch {
-          promise.reject("superseded", MirrorModuleError.superseded.message)
-        }
-      }
-    }
-
-    Function("beginKeyRepeat") { () -> String in
-      let id = UUID().uuidString
-      self.keyRepeat.withLock { $0 = id }
-      return id
-    }
-    Function("endKeyRepeat") { (id: String) in
-      self.keyRepeat.withLock { if $0 == id { $0 = nil } }
-    }
     AsyncFunction("sendRouteKey") {
       (owner: String, focusId: String, hidUsage: Double, modifiers: Double, revision: String,
-        repeatID: String, promise: Promise) in
+        promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
@@ -510,12 +420,9 @@ public final class AppShareMirrorModule: Module {
           else {
             throw MirrorModuleError.notOffered
           }
-          let repeating: (() -> Bool)? = repeatID.isEmpty ? nil : {
-            self.keyRepeat.withLock { $0 == repeatID }
-          }
-          try await self.session.sendKey(
+          try self.session.sendKey(
             owner: owner, focus: focus, hidUsage: UInt32(hidUsage),
-            modifiers: UInt32(modifiers), revision: revision, repeating: repeating)
+            modifiers: UInt32(modifiers), revision: revision)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -556,18 +463,10 @@ public final class AppShareMirrorModule: Module {
         view.pinchEnabled = value ?? true
       }
       Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
-        view.maxFrameRate = value
+        view.maxFrameRate = value ?? 0
       }
       Prop("maxStreamLongEdge") { (view: AppShareMirrorView, value: Int?) in
-        view.maxStreamLongEdge = value
-      }
-      Prop("matchRequestSize") { (view: AppShareMirrorView, value: [String: Any]?) in
-        view.matchRequestSize = value.flatMap { raw in
-          guard let width = (raw["width"] as? NSNumber)?.doubleValue,
-            let height = (raw["height"] as? NSNumber)?.doubleValue
-          else { return nil }
-          return MirrorGeometry.Size(width: width, height: height)
-        }
+        view.maxStreamLongEdge = value ?? 0
       }
       AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
         view.currentViewport()
@@ -657,15 +556,6 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    // An owned confirmation (leave/end Alert) is an app window over the
-    // Terminal, not a leave: while it holds, the 120s foreground bound never
-    // runs under a pending answer. Each opening owns its token.
-    Function("holdHomeTerminalConfirmation") { (owner: String, token: Double, held: Bool) in
-      Task { @MainActor in
-        HomeTerminalView.holdConfirmation(owner: owner, token: token, held: held)
-      }
-    }
-
     // Read-only reconciliation when RN focus and native view events arrive in
     // a different order. Never opens or resumes an attachment.
     AsyncFunction("currentHomeTerminalInputPresentation") {
@@ -723,10 +613,6 @@ public final class AppShareMirrorModule: Module {
         store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
         store.session.onShare = { [weak self] state in self?.sendShare(state) }
         store.session.onSources = { [weak self] state in self?.sendSources(state) }
-        store.session.onSlowLink = { [weak self] slow in
-          self?.sendEvent("onSlowLinkChanged", ["slow": slow])
-        }
-        store.session.onHostSettings = { [weak self] _ in self?.sendHostSettings() }
       }
     }
 
@@ -822,7 +708,6 @@ public final class AppShareMirrorModule: Module {
     case let .closed(macId, reason, message, willRetry):
       payload = ["phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry]
       if let message { payload["message"] = message }
-      if reason == "windowClosed", case let .ended(_, owner) = session.share { payload["endedOwner"] = owner }
       return payload
     }
     if let token = session.ownerToken { payload["owner"] = token }
@@ -846,56 +731,8 @@ public final class AppShareMirrorModule: Module {
         "picture": ["width": picture.width, "height": picture.height],
       ]
     case .switching: return ["phase": "switching"]
-    case let .ended(reason, owner): return ["phase": "ended", "reason": reason, "endedOwner": owner]
+    case let .ended(reason): return ["phase": "ended", "reason": reason]
     }
-  }
-
-  /// A JSON value for an optional payload field: null, never omitted, so JS
-  /// reads the same shape Android sends.
-  private func jsonValue<T>(_ value: T?) -> Any {
-    value.map { $0 as Any } ?? NSNull()
-  }
-
-  @MainActor
-  private func qualityAnswerPayload(_ answer: MirrorSession.MirrorQualityAnswer) -> [String: Any] {
-    [
-      "field": answer.field.key,
-      "requested": jsonValue(answer.requested),
-      "applied": answer.applied,
-      "settings": hostSettingsPayload(),
-    ]
-  }
-
-  @MainActor
-  private func hostSettingsPayload() -> [String: Any] {
-    guard let settings = session.hostSettings else { return ["supported": false] }
-    return [
-      "supported": true,
-      "bitrate": settings.bitrate,
-      "maxFPS": settings.maxFPS,
-      "captureScale": settings.captureScale,
-      "stream": jsonValue(
-        settings.stream.map {
-          ["width": $0.width, "height": $0.height, "fps": $0.fps, "mbps": $0.mbps]
-            as [String: Any]
-        }),
-      "away": jsonValue(
-        settings.away.map {
-          [
-            "homeBitrate": $0.homeBitrate, "awayBitrate": $0.awayBitrate,
-            "thisConnectionAway": $0.thisConnectionAway, "awayRunning": $0.awayRunning,
-          ] as [String: Any]
-        }),
-      "pinnedBitrate": jsonValue(session.qualityPinnedBitrate),
-      "pinnedMaxFPS": jsonValue(session.qualityPinnedMaxFPS),
-      "pinnedCaptureScale": jsonValue(session.qualityPinnedCaptureScale),
-      "pendingBitrate": jsonValue(session.qualityPendingBitrate),
-      "pendingMaxFPS": jsonValue(session.qualityPendingMaxFPS),
-      "pendingCaptureScale": jsonValue(session.qualityPendingCaptureScale),
-      "presets": settings.bitrateChoices(),
-      "maxFPSChoices": settings.maxFPSChoices(),
-      "captureScaleChoices": settings.captureScaleChoices(),
-    ]
   }
 
   private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
@@ -938,7 +775,6 @@ public final class AppShareMirrorModule: Module {
       "siblings": [[String: Any]](),
     ]
     // Only a real advertised version crosses; absence stays absent.
-    if let permission = sources.deniedPermission { payload["deniedPermission"] = permission }
     if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
     return payload
   }
@@ -954,10 +790,5 @@ public final class AppShareMirrorModule: Module {
 
   private func sendSources(_ state: MirrorSession.Sources) {
     sendEvent("onSourcesChanged", sourcesPayload(state))
-  }
-
-  @MainActor
-  private func sendHostSettings() {
-    sendEvent("onHostSettingsChanged", hostSettingsPayload())
   }
 }

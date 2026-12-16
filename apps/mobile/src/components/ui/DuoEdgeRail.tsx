@@ -1,21 +1,28 @@
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   DUO_RAIL_BUTTON_SIZE,
+  DUO_RAIL_CLASS_NAME,
   DUO_RAIL_COLUMN_WIDTH,
+  DUO_RAIL_DIVIDER_HEIGHT,
+  DUO_RAIL_DIVIDER_WIDTH,
+  DUO_RAIL_GAP,
   DUO_RAIL_HIT_SLOP,
+  duoRailLanePadding,
+  duoRailPanelStyle,
+  duoRailSurfaceStyle,
   duoRailWidth,
-  resolveDuoRailForOwner,
-  type DuoRailLayout,
+  resolveDuoRail,
+  type DuoRailInsets,
+  type DuoRailMetricsInput,
 } from "../../lib/duoRail";
+import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
-import { DuoRailSurface } from "./DuoRailSurface";
-
-export { DuoEdgeRailDivider } from "./DuoRailSurface";
+import { GlassSurface } from "./GlassSurface";
 
 /** The rail's button column, as on the Mirror screen. */
 export const DUO_EDGE_RAIL_WIDTH = DUO_RAIL_COLUMN_WIDTH;
@@ -30,53 +37,24 @@ export function useDuoEdgeRail(): boolean {
   return Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
 }
 
+function railMetrics(
+  metrics: NativeLayoutMetrics | null,
+  insets: DuoRailInsets,
+  bounds: { readonly width: number; readonly height: number },
+): DuoRailMetricsInput {
+  return {
+    ...metrics,
+    width: bounds.width,
+    height: bounds.height,
+    safeArea: insets,
+  };
+}
+
 /** The keyboard's top edge in owner points, or undefined when it is hidden. */
 function keyboardTop(ownerHeight: number, keyboardHeight: number | undefined) {
   return keyboardHeight !== undefined && keyboardHeight > 0
     ? Math.max(0, ownerHeight - keyboardHeight)
     : undefined;
-}
-
-/** The bounds the rail fills: an explicit presentation, else the native window. */
-function railOwner(
-  metrics: ReturnType<typeof useNativeLayoutMetrics>,
-  bounds?: { readonly width: number; readonly height: number },
-) {
-  if (bounds) return bounds;
-  return metrics && Number.isFinite(metrics.width) && Number.isFinite(metrics.height)
-    ? { width: metrics.width, height: metrics.height }
-    : null;
-}
-
-/**
- * The one Duo rail resolution every screen shares: the owner's bounds and safe
- * area with the native limits and reserved frames observed inside them. Pass
- * the same `keyboardHeight` the rail renders with; the confirmed viewport
- * depends on it.
- */
-export function useDuoRailLayout(options?: {
-  /** Owner bounds when they differ from the window, as in a sheet. */
-  readonly bounds?: { readonly width: number; readonly height: number };
-  readonly keyboardHeight?: number;
-  /** Visual size of the scrolling targets: 44 standard. */
-  readonly targetSize?: number;
-  /** Visual size of the pinned footer target. Omit when no footer renders. */
-  readonly footerSize?: number;
-  readonly gap?: number;
-}): DuoRailLayout | null {
-  const insets = useSafeAreaInsets();
-  const metrics = useNativeLayoutMetrics();
-  const owner = railOwner(metrics, options?.bounds);
-  if (!owner) return null;
-  return resolveDuoRailForOwner({
-    metrics,
-    insets,
-    owner,
-    keyboardTop: keyboardTop(owner.height, options?.keyboardHeight),
-    ...(options?.targetSize !== undefined ? { targetSize: options.targetSize } : {}),
-    ...(options?.footerSize !== undefined ? { footerSize: options.footerSize } : {}),
-    ...(options?.gap !== undefined ? { gap: options.gap } : {}),
-  });
 }
 
 /**
@@ -91,13 +69,18 @@ export function useDuoEdgeRailInset(
 ): number {
   const duo = useDuoEdgeRail();
   const insets = useSafeAreaInsets();
-  const layout = useDuoRailLayout({
-    ...(bounds ? { bounds } : {}),
-    ...(keyboardHeight !== undefined ? { keyboardHeight } : {}),
-    targetSize: DUO_RAIL_BUTTON_SIZE,
-  });
+  const metrics = useNativeLayoutMetrics();
   if (!duo) return 0;
-  return layout ? layout.contentReservation : duoRailWidth(insets.right);
+  const owner =
+    bounds ??
+    (metrics && Number.isFinite(metrics.width) && Number.isFinite(metrics.height)
+      ? { width: metrics.width, height: metrics.height }
+      : null);
+  if (!owner) return duoRailWidth(insets.right);
+  return resolveDuoRail({
+    metrics: railMetrics(metrics, insets, owner),
+    keyboardTop: keyboardTop(owner.height, keyboardHeight),
+  }).contentReservation;
 }
 
 /**
@@ -156,10 +139,51 @@ export function DuoEdgeRailButton(props: {
 }
 
 /**
- * The Duo's edge rail: the shared shell around the screen's controls. The
+ * The thin line between the rail's groups. It overlays the gap: the line's box
+ * is canceled with negative margins so it never consumes layout space.
+ */
+export function DuoEdgeRailDivider() {
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      className="self-center bg-border"
+      style={{
+        width: DUO_RAIL_DIVIDER_WIDTH,
+        height: DUO_RAIL_DIVIDER_HEIGHT,
+        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
+      }}
+    />
+  );
+}
+
+function DuoEdgeRailFoot(props: {
+  readonly children: ReactNode;
+  readonly testID?: string;
+  readonly lane?: { readonly paddingLeft: number; readonly paddingRight: number };
+}) {
+  return (
+    <View
+      testID={props.testID}
+      style={{
+        alignItems: "center",
+        gap: DUO_RAIL_GAP,
+        paddingBottom: DUO_RAIL_HIT_SLOP,
+        ...props.lane,
+      }}
+    >
+      <DuoEdgeRailDivider />
+      {props.children}
+    </View>
+  );
+}
+
+/**
+ * The Duo's edge rail: one shared shell around the screen's controls. The
  * panel is the flush right band, its targets center on the band's axis, and
  * the pinned foot sits on the last confirmed edge above the safe area or
- * keyboard.
+ * keyboard. Geometry comes from `resolveDuoRail`; this component adds none.
  */
 export function DuoEdgeRail(props: {
   readonly children: ReactNode;
@@ -175,23 +199,73 @@ export function DuoEdgeRail(props: {
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const layout = useDuoRailLayout({
-    ...(props.bounds ? { bounds: props.bounds } : {}),
-    ...(props.keyboardHeight !== undefined ? { keyboardHeight: props.keyboardHeight } : {}),
-    targetSize: DUO_RAIL_BUTTON_SIZE,
-    ...(props.bottom ? { footerSize: DUO_RAIL_BUTTON_SIZE } : {}),
-  });
+  const metrics = useNativeLayoutMetrics();
+  const owner =
+    props.bounds ??
+    (metrics && Number.isFinite(metrics.width) && Number.isFinite(metrics.height)
+      ? { width: metrics.width, height: metrics.height }
+      : null);
+  const layout = owner
+    ? resolveDuoRail({
+        metrics: railMetrics(metrics, insets, owner),
+        keyboardTop: keyboardTop(owner.height, props.keyboardHeight),
+        targetSize: DUO_RAIL_BUTTON_SIZE,
+        footerSize: props.bottom ? DUO_RAIL_BUTTON_SIZE : undefined,
+      })
+    : null;
+  const surfaceStyle = layout
+    ? { ...duoRailPanelStyle(layout), zIndex: 20 }
+    : {
+        ...duoRailSurfaceStyle({ top: insets.top, right: insets.right, bottom: insets.bottom }),
+        zIndex: 20,
+      };
+  // The lane is the clamped axis, not the panel's: a target the native limits
+  // pushed inward must render where `resolveDuoRail` placed it.
+  const lanePadding = layout ? duoRailLanePadding(layout) : undefined;
+  // A zero-height target means no confirmed interval: mount no controls rather
+  // than an interactive column the resolver refused to place.
+  const hasLane = layout === null || layout.first.height > 0;
   return (
-    <DuoRailSurface
-      layout={layout}
-      fallbackInsets={insets}
-      testID={props.testID}
-      hidden={props.hidden}
-      accessibilityLabel={gt`Screen controls`}
-      bottom={props.bottom}
-      zIndex={20}
+    <GlassSurface
+      testID={props.testID ?? "duo-edge-rail"}
+      glassEffectStyle="regular"
+      chrome="none"
+      className={DUO_RAIL_CLASS_NAME}
+      fallbackClassName="bg-glass-surface"
+      style={surfaceStyle}
     >
-      {props.children}
-    </DuoRailSurface>
+      <View
+        accessibilityRole="toolbar"
+        accessibilityLabel={gt`Screen controls`}
+        accessibilityElementsHidden={props.hidden}
+        importantForAccessibility={props.hidden ? "no-hide-descendants" : "auto"}
+        style={{ flex: 1 }}
+      >
+        <ScrollView
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          bounces={false}
+          showsVerticalScrollIndicator={false}
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            alignItems: "center",
+            gap: DUO_RAIL_GAP,
+            paddingTop: DUO_RAIL_HIT_SLOP,
+            paddingBottom: DUO_RAIL_HIT_SLOP,
+            ...lanePadding,
+          }}
+        >
+          {hasLane ? props.children : null}
+          {hasLane && layout?.footerInScroll && props.bottom ? (
+            <DuoEdgeRailFoot testID="duo-edge-rail-bottom-inline">{props.bottom}</DuoEdgeRailFoot>
+          ) : null}
+        </ScrollView>
+        {hasLane && props.bottom && !layout?.footerInScroll ? (
+          <DuoEdgeRailFoot testID="duo-edge-rail-bottom" lane={lanePadding}>
+            {props.bottom}
+          </DuoEdgeRailFoot>
+        ) : null}
+      </View>
+    </GlassSurface>
   );
 }

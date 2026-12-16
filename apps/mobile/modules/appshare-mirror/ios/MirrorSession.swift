@@ -17,7 +17,7 @@ final class MirrorSession {
     case sharingScreen(displayId: String?, picture: MirrorGeometry.Size)
     case sharingWindow(app: String, title: String, picture: MirrorGeometry.Size)
     case switching
-    case ended(reason: String, endedOwner: String)
+    case ended(reason: String)
   }
 
   /// The exact choices a pending v2 window request published, as JavaScript
@@ -58,7 +58,6 @@ final class MirrorSession {
     /// The Mac's advertised CFBundleShortVersionString from its window list.
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
-    var deniedPermission: String? = nil
   }
 
   var connection: Connection = .idle {
@@ -74,10 +73,6 @@ final class MirrorSession {
   var onConnection: ((Connection) -> Void)?
   var onShare: ((Share) -> Void)?
   var onSources: ((Sources) -> Void)?
-  /// The slow-link verdict changed. Fed by the live link's own ping round
-  /// trips; only a change is published, never a periodic repeat.
-  var onSlowLink: ((Bool) -> Void)?
-  var onHostSettings: ((MirrorHostSettings) -> Void)?
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
@@ -94,11 +89,6 @@ final class MirrorSession {
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
-  private var slowLink = MirrorSlowLink()
-  private var slowLinkValue = false
-
-  /// The last published slow-link verdict; the module's getter serves a late screen.
-  var isSlowLink: Bool { slowLinkValue }
 
   typealias PictureGrant = MirrorPictureGrantTag
 
@@ -112,7 +102,6 @@ final class MirrorSession {
     let focus: MirrorRouteFocus?
     let isAppActive: @MainActor () -> Bool
     var sent = false
-    var lastSentPreferences: MirrorStreamPreferences?
     var grant: PictureGrant?
     /// v2: the choices the Mac published once for this request, the pending
     /// generation that carried them, and the one opaque id this device chose.
@@ -205,107 +194,9 @@ final class MirrorSession {
   private let offerNow: () -> ContinuousClock.Instant
   private var offerWait: (deadline: ContinuousClock.Instant, timeout: Task<Void, Never>)?
   private var reservedGeneration: String?
-  private var pane: (size: MirrorGeometry.Size, localCursor: Bool)?
-  /// The resting picture slot JS laid out, tied to the connection it came
-  /// from. It sizes a fresh Match display only; the pane sizes input.
-  private var matchRequestSize: (size: MirrorGeometry.Size, owner: Int)?
-  private var displayFPS = 60
-  private(set) var streamPreferences: MirrorStreamPreferences?
+  private var desiredViewport: MirrorViewportMessage?
   private var committedViewport: MirrorViewportMessage?
   private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
-
-  // MARK: - Host settings (kind 16/17: quality)
-
-  /// One change's outcome: what was asked, whether the Mac took it, and the
-  /// state it answered with.
-  struct MirrorQualityAnswer {
-    let field: MirrorQualityField
-    /// The exact value asked (for Auto, the value it restores), or nil when
-    /// the selection sent nothing.
-    let requested: Double?
-    let applied: Bool
-    let settings: MirrorHostSettings
-  }
-
-  /// The Mac's settings for this connection as kind 16 last reported them;
-  /// nil before the first one (an older Mac, or not connected yet). The one
-  /// quality state: the UI reads it, never a copy of its own.
-  private(set) var hostSettings: MirrorHostSettings?
-
-  /// This device's last acknowledged change per field: the value it set, the
-  /// value right before it (what Auto restores), and the Home/away domain it
-  /// set it in. Only a real, answered change records one; a host update that
-  /// moves that field or the domain retires it, so Auto never reverts a choice
-  /// this device did not make.
-  private struct QualityPin: Equatable {
-    let value: Double
-    let restore: Double?
-    let away: Bool
-  }
-  private var qualityPins: [MirrorQualityField: QualityPin] = [:]
-
-  /// The bitrate this device last set and the Mac confirmed; nil while Auto.
-  var qualityPinnedBitrate: Int? { qualityPins[.bitrate].flatMap { Int(exactly: $0.value) } }
-  /// The frame rate limit this device last set and the Mac confirmed; nil while Auto.
-  var qualityPinnedMaxFPS: Int? { qualityPins[.maxFPS].flatMap { Int(exactly: $0.value) } }
-  /// The capture scale this device last set and the Mac confirmed; nil while Auto.
-  var qualityPinnedCaptureScale: Double? { qualityPins[.captureScale]?.value }
-  /// The bitrate of the change waiting for its readback; nil when none waits.
-  var qualityPendingBitrate: Int? {
-    settingsWaiter.flatMap { $0.field == .bitrate ? Int(exactly: $0.target) : nil }
-  }
-  /// The frame rate limit of the change waiting for its readback; nil when none waits.
-  var qualityPendingMaxFPS: Int? {
-    settingsWaiter.flatMap { $0.field == .maxFPS ? Int(exactly: $0.target) : nil }
-  }
-  /// The capture scale of the change waiting for its readback; nil when none waits.
-  var qualityPendingCaptureScale: Double? {
-    settingsWaiter.flatMap { $0.field == .captureScale ? $0.target : nil }
-  }
-
-  /// One change in flight: the token the Mac echoes, what it asks, and the
-  /// caller's continuation, resumed exactly once.
-  private final class SettingsWaiter {
-    let token: Int
-    let field: MirrorQualityField
-    let target: Double
-    let automatic: Bool
-    /// The field's value just before the change; nil once a host update makes
-    /// it unreliable.
-    var restore: Double?
-    /// The domain the change was sent in; a different answer domain
-    /// invalidates `restore`.
-    let away: Bool
-    let timeout: Task<Void, Never>
-    private var continuation: CheckedContinuation<MirrorQualityAnswer, Error>?
-
-    init(
-      token: Int, field: MirrorQualityField, target: Double, automatic: Bool, restore: Double?,
-      away: Bool, timeout: Task<Void, Never>,
-      continuation: CheckedContinuation<MirrorQualityAnswer, Error>
-    ) {
-      self.token = token
-      self.field = field
-      self.target = target
-      self.automatic = automatic
-      self.restore = restore
-      self.away = away
-      self.timeout = timeout
-      self.continuation = continuation
-    }
-
-    /// Resumes the caller once; later answers, timeouts or closes are no-ops.
-    func finish(_ result: Result<MirrorQualityAnswer, Error>) {
-      guard let continuation else { return }
-      self.continuation = nil
-      continuation.resume(with: result)
-    }
-  }
-  private var settingsWaiter: SettingsWaiter?
-  /// Strictly increasing for this process, never reset (the Mac's token rule).
-  private var settingsToken = 0
-  /// How long one change waits for its kind 16 answer, as on Android.
-  static let settingsDeadline: Duration = .seconds(15)
 
   init(
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
@@ -612,14 +503,11 @@ final class MirrorSession {
         self.receive(inbound)
       }
       let onClose: @MainActor (MirrorGoodbye) -> Void = { [weak self] goodbye in
-        guard let self, self.openGeneration == generation, self.connectEpoch == owner else { return }
+        guard let self, self.openGeneration == generation else { return }
         if let failure = admission?.failure {
           self.closeConnection(
             expectedEpoch: owner, reason: failure.connectionReason, message: failure.message, error: failure)
-        } else if goodbye.windowClosed, !self.stopRequested, self.ownerToken != nil,
-          (self.pendingShare?.grant ?? self.runningPicture)?.windowId != nil {
-          self.closeConnection(expectedEpoch: owner, reason: "windowClosed")
-        } else if !goodbye.windowClosed && self.shouldRetry(goodbye) {
+        } else if self.shouldRetry(goodbye) {
           self.closeForRetry(
             expectedEpoch: owner, macId: macId, macName: macName, routeRequired: goodbye.transportLost)
         } else {
@@ -644,10 +532,6 @@ final class MirrorSession {
         throw admission?.failure ?? MirrorModuleError.superseded
       }
       link = opened
-      (opened as? MirrorRoundTripLink)?.onRoundTrip = { [weak self] at, rtt in
-        guard let self, self.link === opened else { return }
-        self.judgeSlowLink(at: at, rttMillis: rtt)
-      }
       // A list can arrive before open returns. Only a successful open starts the wait.
       if viewOnly, windowList == nil {
         let deadline = offerNow() + .seconds(3)
@@ -750,7 +634,6 @@ final class MirrorSession {
     case .idle, .closed: return nil
     }
     let retiring = connectionOwner.withLock { $0 }
-    let ended = reason == "windowClosed" ? ownerToken.map { Share.ended(reason: reason, endedOwner: $0) } : nil
     releaseRouteGate(retiring.routeAttempt)
     let owner = advanceEpoch()
     if let startOutcome, let attempt = retiring.routeAttempt, let admission = retiring.admission,
@@ -760,7 +643,7 @@ final class MirrorSession {
         epoch: owner, admission: admission, macId: macId, attempt: attempt, code: startOutcome.rawValue)
     }
     closing = true
-    let close = retireConnection(error: error, ended: ended)
+    let close = retireConnection(error: error)
     return Task { @MainActor in
       await close?.value
       guard self.connectEpoch == owner else { return }
@@ -776,7 +659,7 @@ final class MirrorSession {
 
   /// Claim the old link and invalidate its writes in the same actor turn.
   /// The unstructured close outlives a cancelled caller or deadline task.
-  private func retireConnection(error: MirrorModuleError, ended: Share? = nil) -> Task<Void, Never>? {
+  private func retireConnection(error: MirrorModuleError) -> Task<Void, Never>? {
     // The stable window belongs to the link that was up: once it retires, a
     // late reset must never rewind the attempt sequence of the next one.
     stableCancel?()
@@ -786,12 +669,6 @@ final class MirrorSession {
     transportTurn?.cancel()
     let owned = link
     link = nil
-    // A retired link takes its slow-link episode with it: the next sample
-    // starts over, and a note on screen never outlives the connection.
-    slowLink.reset()
-    publishSlowLink(false)
-    streamPreferences = nil
-    matchRequestSize = nil
     retireAudio()
     audioSuspended = false
     wireTurn = nil
@@ -813,42 +690,13 @@ final class MirrorSession {
     pictureSequence = nil
     picturePresentation = nil
     committedViewport = nil
-    share = ended ?? .none
+    share = .none
     sources = Sources()
     settleShare(error)
     settleRegrant(error)
-    if let waiter = settingsWaiter {
-      settingsWaiter = nil
-      waiter.timeout.cancel()
-      waiter.finish(.failure(error))
-    }
-    hostSettings = nil
-    qualityPins.removeAll()
     _ = onCapturePointerRelease?()
     if hadPicture { onShareEnded?() }
     return owned.map { owned in Task { @MainActor in await owned.close() } }
-  }
-
-  /// One measured round trip from the live link, on the main actor. Round
-  /// trip only: a still desktop sends no frames but answers pings on time, so
-  /// the picture's age is never the input. The decoder's own recovery and the
-  /// absence of a live share suppress the verdict instead of blaming the link.
-  private func judgeSlowLink(at: Int, rttMillis: Int) {
-    let sharing: Bool
-    switch share {
-    case .sharingScreen, .sharingWindow: sharing = true
-    default: sharing = false
-    }
-    let recovering = (decoder as? MirrorRecoveryReporting)?.isWaitingForKeyframe == true
-    publishSlowLink(
-      slowLink.sample(at: at, rttMillis: rttMillis, recovering: recovering, sharing: sharing))
-  }
-
-  /// One event per change, never a repeat of the same verdict.
-  private func publishSlowLink(_ value: Bool) {
-    guard value != slowLinkValue else { return }
-    slowLinkValue = value
-    onSlowLink?(value)
   }
 
   // MARK: - Reconnect owner
@@ -1015,13 +863,7 @@ final class MirrorSession {
   private func receive(_ inbound: MirrorInbound) {
     guard isCurrent(owner: inbound.owner) else { return }
     if inbound.kind == .audio { audio?.sound(inbound.payload); return }
-    if inbound.kind == .hostSettings {
-      // One message carries both the mic request's fields and the Mac's
-      // stream settings: each consumer reads what it knows.
-      audio?.settings(inbound.payload)
-      receiveHostSettings(inbound.payload)
-      return
-    }
+    if inbound.kind == .hostSettings { audio?.settings(inbound.payload); return }
     if inbound.kind == .scopedFieldFocus {
       guard let lease = controlLease, !lease.singleWindow, focusKeyboardPermits(),
         windowList?.viewerModes?.mirror?.fieldTap == 1,
@@ -1045,13 +887,7 @@ final class MirrorSession {
     }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
-        if let windowList {
-          publishWindowSources(windowList)
-          if sources.deniedPermission == "screenRecording" {
-            share = .none
-            settleShare(.notOffered)
-          }
-        }
+        if let windowList { publishWindowSources(windowList) }
       } else {
         closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
       }
@@ -1120,47 +956,6 @@ final class MirrorSession {
     publishSources()
   }
 
-  /// Kind 16: the Mac's settings, or its answer to this device's change
-  /// (`answering` carries the change's token). Nothing here touches the share,
-  /// the display or the link: a quality pick restarts the Mac's encoder, not
-  /// this connection.
-  private func receiveHostSettings(_ payload: Data) {
-    guard let settings = parseMirrorHostSettings(payload) else { return }
-    hostSettings = settings
-    let away = settings.away?.thisConnectionAway == true
-    if let waiter = settingsWaiter, settings.answering == waiter.token {
-      settingsWaiter = nil
-      waiter.timeout.cancel()
-      let current = waiter.field.read(settings)
-      let applied = current == waiter.target
-      if applied && waiter.automatic {
-        qualityPins[waiter.field] = nil
-      } else if applied {
-        qualityPins[waiter.field] = QualityPin(
-          value: waiter.target, restore: waiter.away == away ? waiter.restore : nil, away: away)
-      } else if let pin = qualityPins[waiter.field], pin.value != current || pin.away != away {
-        // A refusal keeps the Mac's own value: a pin survives only while it
-        // still names what the Mac runs, in the same domain.
-        qualityPins[waiter.field] = nil
-      }
-      waiter.finish(.success(MirrorQualityAnswer(
-        field: waiter.field, requested: waiter.target, applied: applied, settings: settings)))
-    } else {
-      // A plain host update, or an answer to a request that is no longer
-      // waiting: either can move a value or the domain under a pin.
-      for field in MirrorQualityField.allCases {
-        guard let pin = qualityPins[field] else { continue }
-        if pin.value != field.read(settings) || pin.away != away { qualityPins[field] = nil }
-      }
-      if let waiter = settingsWaiter,
-        waiter.restore != waiter.field.read(settings) || waiter.away != away
-      {
-        waiter.restore = nil
-      }
-    }
-    onHostSettings?(settings)
-  }
-
   /// A route admitted from a saved Mac: one attempt owns the connection.
   private var isSelectedHomeRoute: Bool {
     connectionOwner.withLock { $0.routeAttempt != nil }
@@ -1216,7 +1011,7 @@ final class MirrorSession {
       list.isDesktopActive, list.locked != true, list.offConsole != true,
       list.viewerModes?.active == "mirror", list.viewerModes?.mirror?.names(picture) == true,
       offer.version == 1, offer.scope == picture.scope,
-      MirrorMirrorGrant.isNonzeroUUID(offer.scope)
+      MirrorMirrorGrant.isNonzeroUUID(offer.scope), offer.sound != .unavailable
     else { retireAudio(); return }
     if audio?.picture != picture || audio?.focus !== focus || audio?.presentation != presentation {
       retireAudio()
@@ -1305,8 +1100,7 @@ final class MirrorSession {
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
-      controlKeyboard: keyboard, hostVersion: windowList.hostVersion,
-      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
+      controlKeyboard: keyboard, hostVersion: windowList.hostVersion)
   }
 
   /// The dedicated window link publishes no display: only its own pending
@@ -1315,8 +1109,7 @@ final class MirrorSession {
   private func publishWindowSources(_ list: MirrorWindowList) {
     var next = Sources()
     next.hostVersion = list.hostVersion
-    next.deniedPermission = list.viewerModes?.deniedPermission
-    if next.deniedPermission == nil, let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
+    if let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
       let single = list.viewerModes?.singleWindow, single.phase == .pending,
       single.request == pending.request.generation,
@@ -1365,7 +1158,6 @@ final class MirrorSession {
       windowFocus?.isActive == true, let request = single.request
     else { return false }
 
-    if previous.viewerModes?.deniedPermission != nil { return previous.viewerModes == list.viewerModes }
     if let accepted = pendingShare?.grant ?? runningPicture {
       guard single.phase == .granted, request == accepted.request,
         single.control == previous.viewerModes?.singleWindow?.control,
@@ -1492,7 +1284,6 @@ final class MirrorSession {
           closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
           return
         }
-        enqueueViewport(replay: true)
       }
     }
     if let pending = pendingRegrant, pending.sent, pending.picture == runningPicture,
@@ -1517,8 +1308,7 @@ final class MirrorSession {
   }
 
   func shareScreen(
-    displayId: String?, control: Bool? = nil, preferences: MirrorStreamPreferences? = nil,
-    displayFPS: Int = 60, expectedOwner: String? = nil,
+    displayId: String?, control: Bool? = nil, expectedOwner: String? = nil,
     focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
   ) async throws {
     try await performShareOperation { id, continuation in
@@ -1552,8 +1342,16 @@ final class MirrorSession {
         beginRegrant(id, request: request, picture: picture, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       } else {
-        if request.control != true && preferences == nil { throw MirrorModuleError.notOffered }
-        beginShare(id, request: request, preferences: preferences, displayFPS: displayFPS,
+        if request.control != true {
+          request.fps = desiredViewport?.fps ?? 30
+          request.maxStreamLongEdge = desiredViewport == nil ? 1280 : desiredViewport?.maxStreamLongEdge
+          if request.display == MirrorMirrorGrant.virtualDisplayID, let desiredViewport {
+            request.w = Int(desiredViewport.width.rounded())
+            request.h = Int(desiredViewport.height.rounded())
+          }
+        }
+        let payload = try JSONEncoder().encode(request)
+        beginShare(id, request: request, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       }
     }
@@ -1570,7 +1368,8 @@ final class MirrorSession {
       else { throw MirrorModuleError.notOffered }
       let request = MirrorViewerModeRequest(
         generation: generation, mode: "windows", singleWindow: singleWindowVersion)
-      beginShare(id, request: request, focus: focus, isAppActive: isAppActive,
+      let payload = try JSONEncoder().encode(request)
+      beginShare(id, request: request, payload: payload, focus: focus, isAppActive: isAppActive,
         continuation: continuation)
     }
   }
@@ -1704,8 +1503,8 @@ final class MirrorSession {
   }
 
   private func beginShare(
-    _ id: UUID, request: MirrorViewerModeRequest, preferences: MirrorStreamPreferences? = nil,
-    displayFPS: Int = 60, focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
+    _ id: UUID, request: MirrorViewerModeRequest, payload: Data,
+    focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
     continuation: CheckedContinuation<Void, Error>
   ) {
     guard controlAsk == nil, controlLease == nil, controlStop == nil else {
@@ -1719,10 +1518,6 @@ final class MirrorSession {
     let owner = connectEpoch
     let window = request.singleWindow != nil
     if window { windowFocus = focus }
-    else if request.control != true {
-      streamPreferences = preferences
-      self.displayFPS = displayFPS
-    }
     let deadline = window ? offerNow() + .seconds(65) : ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
@@ -1739,61 +1534,17 @@ final class MirrorSession {
       isAppActive: isAppActive)
     retireAudio()
     if window { sources = Sources() }
-    else {
-      sources.deniedPermission = nil
-      if sources.devicePicker { sources.devicePicker = false }
-    }
+    else if sources.devicePicker { sources.devicePicker = false }
     if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
-    enqueueShare()
-  }
-
-  // A queued payload is immutable. A changed choice queues a replacement
-  // under the same pending id and deadline, and fences the previous bytes.
-  private func enqueueShare() {
-    guard let pending = pendingShare, !pending.sent else { return }
-    let id = pending.id
-    let owner = connectEpoch
-    var request = pending.request
-    let window = request.singleWindow != nil
-    let needsLimits = !window && request.control != true
-    let preferences = needsLimits ? streamPreferences : nil
-    if needsLimits {
-      guard let preferences else { return }
-      request.fps = preferences.fps(on: displayFPS)
-      request.autoFPS = preferences.autoFPS
-      request.maxStreamLongEdge = preferences.longEdge
-      if let match = matchRequestWH(
-        matchRequestSize?.owner == connectEpoch ? matchRequestSize?.size : nil,
-        pane: pane?.size,
-        for: request.display
-      ) {
-        request.w = match.w
-        request.h = match.h
-      }
-    }
-    guard let payload = try? JSONEncoder().encode(request) else {
-      settleShare(.notOffered)
-      return
-    }
-    func current(_ session: MirrorSession) -> Bool {
-      session.pendingShare?.id == id && session.pendingShare?.sent == false
-        && (!needsLimits || (session.streamPreferences == preferences
-          && preferences?.fps(on: session.displayFPS) == request.fps))
-    }
-    let focus = pending.focus
-    let isAppActive = pending.isAppActive
     enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
-      guard current(session),
+      guard let pending = session.pendingShare, pending.id == id, !pending.sent,
         (window ? session.offerNow() : ContinuousClock.now) < pending.deadline,
         pending.request.generation == session.windowList?.viewerModes?.generation
       else { return false }
-      if committing {
-        session.pendingShare?.sent = true
-        session.pendingShare?.lastSentPreferences = preferences
-      }
+      if committing { session.pendingShare?.sent = true }
       return true
     }, onFailure: { session in
-      guard let live = session.pendingShare, live.id == id, live.sent || current(session) else { return }
+      guard session.pendingShare?.id == id else { return }
       if let focus, !focus.isActive || !isAppActive() {
         session.retireRouteFocus(focus)
         if session.pendingShare?.id != id { return }
@@ -1860,7 +1611,6 @@ final class MirrorSession {
     isAppActive: @escaping @MainActor () -> Bool = { true },
     balancesCommittedHold: Bool = false,
     move: PendingControlMove? = nil,
-    onSent: (() -> Void)? = nil,
     authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
     onRejected: ((MirrorSession) -> Void)? = nil,
     onFailure: ((MirrorSession) -> Void)? = nil
@@ -1912,7 +1662,6 @@ final class MirrorSession {
           if let admission = current.admission { return admission.whileActive { commit() } }
           return commit()
         })
-        onSent?()
       } catch {
         onFailure?(self)
       }
@@ -2020,65 +1769,30 @@ final class MirrorSession {
     return true
   }
 
-  func streamPreferencesDidChange(_ preferences: MirrorStreamPreferences?, owner: Int) {
-    guard owner == connectEpoch, link != nil, windowFocus == nil,
-      pendingShare != nil || runningPicture != nil, preferences != streamPreferences
+  func paneDidChange(
+    _ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool, maxStreamLongEdge: Int = 0
+  ) {
+    guard let message = mirrorViewportMessage(
+      pane: pane, localCursor: localCursor, fps: fps, maxStreamLongEdge: maxStreamLongEdge),
+      desiredViewport != message
     else { return }
-    streamPreferences = preferences
-    if pendingShare?.sent == false, pendingShare?.request.control == false { enqueueShare() }
-    else { enqueueViewport() }
-  }
-
-  /// The resting picture slot JS laid out. It sizes a fresh Match display
-  /// only; the live pane still sizes input (kind 9).
-  func matchRequestSizeDidChange(_ size: MirrorGeometry.Size?, owner: Int) {
-    guard owner == connectEpoch else { return }
-    matchRequestSize = size.map { (size: $0, owner: owner) }
-  }
-
-  func paneDidChange(_ size: MirrorGeometry.Size, displayFPS: Int, localCursor: Bool) {
-    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
-    pane = (.init(width: min(max(size.width, 1), 16384), height: min(max(size.height, 1), 16384)),
-      localCursor)
-    let previous = self.displayFPS
-    self.displayFPS = displayFPS
-    if pendingShare?.sent == false, pendingShare?.request.control == false {
-      if streamPreferences?.fps(on: previous) != streamPreferences?.fps(on: displayFPS) {
-        enqueueShare()
-      }
-    } else {
-      enqueueViewport()
-    }
-  }
-
-  private func viewport(for picture: PictureGrant) -> MirrorViewportMessage? {
-    guard let pane, let streamPreferences else { return nil }
-    if let pendingShare {
-      guard let sent = pendingShare.lastSentPreferences, sent != streamPreferences else { return nil }
-    }
-    var message = mirrorViewportMessage(
-      pane: pane.size, localCursor: pane.localCursor, displayFPS: displayFPS, preferences: streamPreferences)
-    message.mirrorPictureScope = picture.scope
-    return message
+    desiredViewport = message
+    enqueueViewport()
   }
 
   private func enqueueViewport(replay: Bool = false) {
     if replay { committedViewport = nil }
-    guard windowFocus == nil, let picture = pictureForAdmittedOwner(connectEpoch), picture.windowId == nil,
-      let message = viewport(for: picture), committedViewport != message,
-      let payload = try? JSONEncoder().encode(message)
+    guard pendingShare == nil, let picture = runningPicture, picture.windowId == nil,
+      let message = desiredViewport, committedViewport != message
     else { return }
-    let pendingID = pendingShare?.id
-    let preferences = streamPreferences
+    var scopedMessage = message
+    scopedMessage.mirrorPictureScope = picture.scope
+    guard let payload = try? JSONEncoder().encode(scopedMessage) else { return }
     enqueueWrite(.viewport, payload: payload, authorize: { session, committing in
-      guard session.pendingShare?.id == pendingID, session.pictureForAdmittedOwner(picture.owner) == picture,
-        session.streamPreferences == preferences, session.viewport(for: picture) == message,
-        session.committedViewport != message
+      guard session.pendingShare == nil, session.pictureForAdmittedOwner(picture.owner) == picture,
+        session.desiredViewport == message, session.committedViewport != message
       else { return false }
-      if committing {
-        session.committedViewport = message
-        session.pendingShare?.lastSentPreferences = preferences
-      }
+      if committing { session.committedViewport = message }
       return true
     })
   }
@@ -2237,8 +1951,6 @@ final class MirrorSession {
   /// keyboard is refused. Only the exact owner/grant may lift it; a real
   /// background or a detached view retires control as before.
   private var controlPausedForPictureLoss = false
-  // JS keeps its applied mode across a bounded pause on the same revision.
-  private var pausedTrackpadRevision: String?
   /// Key downs that actually reached the wire and still owe one up. A
   /// balancing up is allowed once, even after the keyboard lifetime retired.
   private struct HeldKey: Equatable {
@@ -2610,7 +2322,6 @@ final class MirrorSession {
     guard case .connected = connection, link != nil else { throw MirrorModuleError.notConnected }
     let requested = MirrorInputMode(wire: mode)
     let singleWindow = controlLease?.singleWindow == true
-    pausedTrackpadRevision = nil
     let previous = inputMode
     inputMode = MirrorInputModeAvailability.effective(
       requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
@@ -2683,12 +2394,6 @@ final class MirrorSession {
     owner: String, focus: MirrorRouteFocus?, visible: Bool, revision: String,
     isAppActive: @escaping @MainActor () -> Bool
   ) throws {
-    guard visible else {
-      // Hiding the phone's own IME is local: a spent grant, focus or revision
-      // must not leave the keyboard stuck.
-      try dismissLocalKeyboard(owner: owner)
-      return
-    }
     guard ownerToken == owner, focus?.isActive != false, isAppActive()
     else { throw MirrorModuleError.notOffered }
     guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
@@ -2699,30 +2404,26 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
+    guard visible else {
+      // Bind the manual Hide before the view drops the keyboard lifetime, so
+      // it names the editor that was focused when the person hid it.
+      hostFocus.bridge?.recordManualHide()
+      // The mounted view retires its own keyboard lifetime while draining
+      // held keys; without a view there is nothing to drain.
+      if liveViewHost != nil {
+        _ = setKeyboardVisible(false)
+      } else {
+        retireKeyboardGeneration()
+      }
+      publishControlChange()
+      return
+    }
     guard controlInputArmed else { throw MirrorModuleError.notOffered }
     if let focus, controlFocus !== focus { throw MirrorModuleError.superseded }
     guard setKeyboardVisible(true) else { throw MirrorModuleError.notOffered }
     // Explicit Show clears a manual Hide. It cannot open on its own here:
     // the native path above already owns the keyboard action.
     hostFocus.bridge?.recordExplicitShow()
-    publishControlChange()
-  }
-
-  /// Hide the phone's IME on request. Local: it needs no control lease, sends
-  /// no input to the Mac, and is safe to repeat.
-  func dismissLocalKeyboard(owner: String?) throws {
-    // A Stop can close the link and leave no owner; only a newer one refuses.
-    guard ownerToken == nil || ownerToken == owner else { throw MirrorModuleError.superseded }
-    // Bind the manual Hide before the view drops the keyboard lifetime, so it
-    // names the editor that was focused when the person hid it.
-    hostFocus.bridge?.recordManualHide()
-    // The mounted view retires its own keyboard lifetime while draining held
-    // keys; without a view there is nothing to drain.
-    if liveViewHost != nil {
-      _ = setKeyboardVisible(false)
-    } else {
-      retireKeyboardGeneration()
-    }
     publishControlChange()
   }
 
@@ -2819,9 +2520,8 @@ final class MirrorSession {
   /// for control or changes keyboard state, and the view re-checks its own
   /// lease before writing the pair.
   func sendKey(
-    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, modifiers: UInt32, revision: String,
-    repeating: (() -> Bool)? = nil
-  ) async throws {
+    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, modifiers: UInt32, revision: String
+  ) throws {
     guard ownerToken == owner, focus?.isActive != false else {
       throw MirrorModuleError.notOffered
     }
@@ -2835,40 +2535,21 @@ final class MirrorSession {
     }
     guard MirrorHID.admitsKey(hidUsage, modifiers: modifiers)
     else { throw MirrorModuleError.notOffered }
-    guard controlInputArmed, let host = liveViewHost else { throw MirrorModuleError.notOffered }
-    guard let repeating else {
-      guard host.tapHIDKey(hidUsage, modifiers: modifiers) else { throw MirrorModuleError.notOffered }
-      return
+    guard controlInputArmed, let host = liveViewHost,
+      host.tapHIDKey(hidUsage, modifiers: modifiers)
+    else {
+      throw MirrorModuleError.notOffered
     }
-    guard repeating(), let lease = currentPointerLease(from: host, registration: viewCallbackOwner)
-    else { throw MirrorModuleError.notOffered }
-    let tap = RepeatingTap(current: repeating)
-    for down in [true, false] {
-      writeControl(.key(hidUsage: hidUsage, down: down, modifiers: modifiers),
-        lease: lease, keyboardEpoch: keyboardEpoch, repeatTap: tap)
-    }
-    await wireTurn?.value
-    guard tap.sent else { throw MirrorModuleError.notOffered }
   }
 
-  private final class RepeatingTap {
-    let current: () -> Bool
-    var committed = false
-    var sent = false
-    init(current: @escaping () -> Bool) { self.current = current }
-  }
-
-  func currentPointerLease(from host: AppShareMirrorView, registration: UUID?) -> MirrorControlLease? {
+  /// Capture the current lease for one pointer or scroll action. Nil means
+  /// no input may start now.
+  func beginControlStroke(from host: AppShareMirrorView, registration: UUID?) -> MirrorControlStroke? {
     guard host === liveViewHost, let registration, registration == viewCallbackOwner,
           registration == picturePresentation else { return nil }
     guard let lease = controlLease, lease.epoch == controlEpoch, controlInputArmed
     else { return nil }
-    return lease
-  }
-
-  func beginControlStroke(from host: AppShareMirrorView, registration: UUID?, hover: Bool = false) -> MirrorControlStroke? {
-    guard let lease = currentPointerLease(from: host, registration: registration) else { return nil }
-    if !hover { hostFocus.bridge?.forgetTap() }
+    hostFocus.bridge?.forgetTap()
     return MirrorControlStroke(
       lease: lease,
       write: { [weak self] event, tapRelease in
@@ -2954,7 +2635,6 @@ final class MirrorSession {
     audio?.suspend()
     guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
     else { return }
-    pausedTrackpadRevision = inputMode == .touchpad ? controlRevision : nil
     controlPausedForPictureLoss = true
     retireKeyboardGeneration()
     fenceInput()
@@ -2984,14 +2664,12 @@ final class MirrorSession {
   /// giving input back. The next attach or ask starts a new lifetime.
   func endControlPictureLoss() {
     guard controlPausedForPictureLoss else { return }
-    pausedTrackpadRevision = nil
     controlPausedForPictureLoss = false
     publishControlChange()
   }
 
   private func writeControl(
-    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false,
-    repeatTap: RepeatingTap? = nil
+    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false
   ) {
     let key: (usage: UInt32, down: Bool, modifiers: UInt32)? = {
       if case let .key(hidUsage, down, modifiers) = event { return (hidUsage, down, modifiers) }
@@ -3091,12 +2769,7 @@ final class MirrorSession {
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       balancesCommittedHold: balancesCommittedHold,
       move: move,
-      onSent: { if key?.down == false { repeatTap?.sent = true } },
       authorize: { session, committing in
-        if let repeatTap, let key, !(key.down ? repeatTap.current() : repeatTap.committed) {
-          retiredKey = true
-          return false
-        }
         guard session.inputFence.admits(fenceTicket) else {
           fenceRefused = true
           return false
@@ -3132,7 +2805,6 @@ final class MirrorSession {
           return false
         }
         if committing {
-          if key?.down == true { repeatTap?.committed = true }
           if let fieldTap { session.hostFocus.bridge?.commitTap(fieldTap) }
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
           session.inputFence.delivered(fenceTicket)
@@ -3145,7 +2817,7 @@ final class MirrorSession {
       },
       onRejected: { session in
         ticket.once { session.controlWritesPending -= 1 }
-        if fenceRefused || retiredKey { return }
+        if fenceRefused { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
       },
@@ -3566,138 +3238,11 @@ final class MirrorSession {
   /// every grant, revoke, pause, replacement or detach publishes here.
   private func refreshInputMode() {
     let singleWindow = controlLease?.singleWindow == true
-    let resumeTrackpad = !controlPausedForPictureLoss
-      && pausedTrackpadRevision != nil && pausedTrackpadRevision == controlRevision
-    if !controlPausedForPictureLoss || controlLease == nil { pausedTrackpadRevision = nil }
     let next = MirrorInputModeAvailability.effective(
-      requested: resumeTrackpad ? .touchpad : inputMode,
-      armed: controlInputArmed, singleWindow: singleWindow)
+      requested: inputMode, armed: controlInputArmed, singleWindow: singleWindow)
     guard next != inputMode else { return }
     inputMode = next
     liveViewHost?.inputModeChanged()
-  }
-
-  // MARK: - Quality changes (kind 17)
-
-  /// One row's change: `value` is an exact choice the Mac offered, or nil for
-  /// Auto. One change at a time, confirmed by the Mac's own kind 16 answer,
-  /// never by a local guess.
-  func changeQualityField(_ field: MirrorQualityField, value: Double?) async throws
-    -> MirrorQualityAnswer
-  {
-    guard case .connected = connection, link != nil, ownerToken != nil else {
-      throw MirrorModuleError.notConnected
-    }
-    guard let state = hostSettings else { throw MirrorModuleError.notConnected }
-    guard settingsWaiter == nil else { throw MirrorModuleError.busy }
-    let away = state.away?.thisConnectionAway == true
-    let choices = field.choices(of: state)
-    let exact: Double?
-    if let value {
-      // Never send a value the Mac does not offer: its choices are the gate,
-      // not just the UI's.
-      guard let checked = field.exact(value), choices.contains(checked) else {
-        throw MirrorModuleError.notOffered
-      }
-      exact = checked
-    } else {
-      exact = nil
-    }
-    let pin = qualityPins[field]
-    let current = field.read(state)
-    let target: Double?
-    if let exact {
-      // A no-op is not ownership: selecting the running value records
-      // nothing, so Auto has nothing of its own to undo.
-      if current == exact {
-        if let pin, pin.value != exact || pin.away != away { qualityPins[field] = nil }
-        target = nil
-      } else {
-        target = exact
-      }
-    } else if let pin {
-      // The Mac's value or domain moved on, or there is nothing safe to
-      // restore: drop the pin and leave the Mac's own choice alone.
-      if current != pin.value || away != pin.away {
-        qualityPins[field] = nil
-        target = nil
-      } else if pin.restore == nil || pin.restore == pin.value
-        || !(pin.restore.map(choices.contains) ?? false)
-      {
-        qualityPins[field] = nil
-        target = nil
-      } else {
-        target = pin.restore
-      }
-    } else {
-      target = nil
-    }
-    guard let target else {
-      return MirrorQualityAnswer(field: field, requested: exact, applied: true, settings: state)
-    }
-    settingsToken += 1
-    let token = settingsToken
-    guard let payload = mirrorSettingsChange(token: token, change: field.change(to: target))
-    else { throw MirrorModuleError.notOffered }
-    let deadline = ContinuousClock.now + Self.settingsDeadline
-    return try await withCheckedThrowingContinuation { continuation in
-      let timeout = Task { @MainActor [weak self] in
-        do { try await ContinuousClock().sleep(until: deadline) } catch { return }
-        guard let self, let waiter = self.settingsWaiter, waiter.token == token else { return }
-        self.settingsWaiter = nil
-        waiter.finish(.failure(MirrorModuleError.timeout))
-        if let settings = self.hostSettings { self.onHostSettings?(settings) }
-      }
-      let waiter = SettingsWaiter(
-        token: token, field: field, target: target, automatic: exact == nil,
-        restore: exact == nil ? nil : current, away: away, timeout: timeout,
-        continuation: continuation)
-      settingsWaiter = waiter
-      enqueueWrite(
-        .changeSettings, payload: payload,
-        authorize: { session, _ in
-          guard session.settingsWaiter === waiter, session.link != nil,
-            ContinuousClock.now < deadline
-          else { return false }
-          // Auto writes only while the exact pin, host value and domain it
-          // was queued under still hold: a kind 16 that moved any of them
-          // retired the pin first, and the old restore would overwrite the
-          // Mac's newer choice. This runs again at commit, just before the
-          // bytes; after that there is no compare-and-set to rely on.
-          if exact == nil {
-            let now = session.hostSettings
-            let nowAway = now?.away?.thisConnectionAway == true
-            guard let now, session.qualityPins[field] == pin,
-              field.read(now) == current, nowAway == away
-            else {
-              session.rejectSettingsWaiter(waiter, error: .cancelled)
-              return false
-            }
-          }
-          return true
-        },
-        onRejected: { session in
-          guard session.settingsWaiter === waiter else { return }
-          session.rejectSettingsWaiter(
-            waiter, error: ContinuousClock.now >= deadline ? .timeout : .notConnected)
-        },
-        onFailure: { session in session.rejectSettingsWaiter(waiter, error: .notConnected) })
-      // Shows the pending value; the answer's own kind 16 replaces it.
-      onHostSettings?(state)
-    }
-  }
-
-  /// The bitrate row's change; see `changeQualityField`.
-  func changeQuality(_ bitrate: Int?) async throws -> MirrorQualityAnswer {
-    try await changeQualityField(.bitrate, value: bitrate.map { Double($0) })
-  }
-
-  /// Settles one waiting change with a failure, exactly once.
-  private func rejectSettingsWaiter(_ waiter: SettingsWaiter, error: MirrorModuleError) {
-    guard settingsWaiter === waiter else { return }
-    settingsWaiter = nil
-    waiter.timeout.cancel()
-    waiter.finish(.failure(error))
   }
 
   // Input remains disabled until the authenticated control and surface scopes are wired.
@@ -3724,7 +3269,6 @@ enum MirrorModuleError: Error {
   case superseded
   case cancelled
   case timeout
-  case busy
 
   static func connectFailure(_ error: Error) -> MirrorModuleError {
     if let failure = error as? MirrorModuleError { return failure }
@@ -3768,7 +3312,6 @@ enum MirrorModuleError: Error {
     case .superseded: return "superseded"
     case .cancelled: return "cancelled"
     case .timeout: return "timeout"
-    case .busy: return "busy"
     }
   }
 
@@ -3793,7 +3336,6 @@ enum MirrorModuleError: Error {
     case .superseded: return "A newer connect took its place."
     case .cancelled: return "Cancelled."
     case .timeout: return "The Mac did not answer in time."
-    case .busy: return "Another change is waiting for the Mac."
     }
   }
 }

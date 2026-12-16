@@ -171,92 +171,21 @@ class MirrorHevcDecoderTest {
   @Test
   fun feedBoundsByCountAndBytesAndCloses() {
     val queue = FeedQueue(capacity = 2, byteBudget = 10)
-    // With no keyframe queued the wait makes a delta untakeable, so it is
-    // refused at the door instead of filling the bound until it overflows.
-    assertEquals(FeedQueue.Offer.DROPPED_WHILE_WAITING, queue.offer(AccessUnit(ByteArray(1), false, 1)))
+    // A delta is queued like native even while a keyframe is awaited; only the
+    // feeder filters it, so an ordered delta behind an admitted IDR survives.
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), false, 1)))
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), true, 2)))
     queue.take(0)
     assertFalse(queue.needKeyframe)
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), false, 3)))
     assertEquals(FeedQueue.Offer.OVERFLOW, queue.offer(AccessUnit(ByteArray(7), false, 4)))
     assertTrue(queue.needKeyframe)
-    // One refused at the door, then the queued delta and the overflowing one.
-    assertEquals(3, queue.dropped)
+    assertEquals(2, queue.dropped)
     queue.onParameterSets()
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), true, 5)))
     queue.close()
     assertEquals(FeedQueue.Offer.CLOSED, queue.offer(AccessUnit(ByteArray(1), true, 6)))
     assertTrue(queue.take(0) is FeedQueue.Take.Closed)
-  }
-
-  @Test
-  fun fullFeedGivesTheFeederOneChanceToCatchUpUntilDrained() {
-    lateinit var feed: FeedQueue
-    val taken = mutableListOf<Long>()
-    fun take() {
-      taken += (feed.take(0) as FeedQueue.Take.Frame).unit.presentationUs
-    }
-    feed = FeedQueue(capacity = 3, byteBudget = 10) { _, _ -> take() }
-    fun burst(start: Long) {
-      for (pts in start..start + 3) {
-        feed.awaitDeltaRoom(1)
-        assertEquals(FeedQueue.Offer.QUEUED, feed.offer(AccessUnit(byteArrayOf(1), false, pts)))
-      }
-      assertEquals(3, feed.queuedBytes)
-      assertEquals(0, feed.dropped)
-    }
-
-    feed.offer(AccessUnit(byteArrayOf(1), true, 0))
-    take()
-    burst(1)
-    repeat(3) { take() }
-    assertEquals((0L..4L).toList(), taken)
-    burst(5)
-    // A still-full feed cannot buy another wait for each incoming delta.
-    feed.awaitDeltaRoom(1)
-    assertEquals(FeedQueue.Offer.OVERFLOW, feed.offer(AccessUnit(byteArrayOf(1), false, 9)))
-    assertEquals(4, feed.dropped)
-    assertTrue(feed.needKeyframe)
-  }
-
-  @Test
-  fun waitingBurstIsRefusedInsteadOfOverflowingIntoAnotherLoss() {
-    // A codec waits for a keyframe and the feeder refuses every delta
-    // meanwhile. Queuing them only fills the bound until the next offer is an
-    // OVERFLOW, which the decoder turns into another loseSync: a new readiness
-    // generation, control consent retirement and recovery ask for a chain
-    // that is already recovering. Refusing at the door leaves the wait, the
-    // queue and the loss count untouched.
-    val byCount = FeedQueue(capacity = 3, byteBudget = 1024)
-    assertTrue(byCount.needKeyframe)
-    repeat(4) { index ->
-      assertEquals(
-        FeedQueue.Offer.DROPPED_WHILE_WAITING,
-        byCount.offer(AccessUnit(byteArrayOf(1), false, index + 1L)),
-      )
-      assertEquals("nothing accumulates while the wait is open", 0, byCount.queuedBytes)
-      assertTrue(byCount.needKeyframe)
-    }
-    assertTrue(byCount.take(0) is FeedQueue.Take.Empty)
-
-    // The byte budget is not accumulated either: with spare capacity, five
-    // 4-byte deltas never cross a 16-byte budget.
-    val byBytes = FeedQueue(capacity = 8, byteBudget = 16)
-    repeat(5) { index ->
-      assertEquals(
-        FeedQueue.Offer.DROPPED_WHILE_WAITING,
-        byBytes.offer(AccessUnit(ByteArray(4), false, index + 1L)),
-      )
-    }
-    assertEquals(0, byBytes.queuedBytes)
-
-    // The recovery keyframe is still admitted, clears the wait, and the delta
-    // ordered after it is taken normally.
-    assertEquals(FeedQueue.Offer.QUEUED, byCount.offer(AccessUnit(byteArrayOf(9), true, 99)))
-    assertTrue((byCount.take(0) as FeedQueue.Take.Frame).unit.keyframe)
-    assertFalse(byCount.needKeyframe)
-    assertEquals(FeedQueue.Offer.QUEUED, byCount.offer(AccessUnit(byteArrayOf(2), false, 100)))
-    assertEquals(100L, (byCount.take(0) as FeedQueue.Take.Frame).unit.presentationUs)
   }
 
   @Test
@@ -367,18 +296,13 @@ class MirrorHevcDecoderTest {
   fun preLossFrameCannotClearNewerRecovery() {
     val ledger = RenderLedger(capacity = 4)
     ledger.onInputAdmitted(100, keyframe = true, chain = 0)
-    assertTrue(ledger.onLoss(1, DecoderLossReason.FEEDER_BACKLOG))
+    ledger.onLoss(chain = 1)
     assertFalse("a frame admitted before the loss must not clear it", ledger.onRendered(100))
     ledger.onInputAdmitted(110, keyframe = false, chain = 1)
     assertFalse("no post-loss keyframe yet", ledger.onRendered(110))
-    assertFalse(ledger.onLoss(2, DecoderLossReason.MALFORMED))
-    assertEquals(DecoderLossReason.FEEDER_BACKLOG, ledger.firstLoss)
-    ledger.onInputAdmitted(120, keyframe = true, chain = 2)
+    ledger.onInputAdmitted(120, keyframe = true, chain = 1)
     assertTrue("post-loss chain progress", ledger.onRendered(120))
     assertFalse("a delta before the post-loss keyframe is not progress", ledger.onRendered(110))
-    assertNull(ledger.firstLoss)
-    assertTrue(ledger.onLoss(3, DecoderLossReason.CODEC_ERROR))
-    assertEquals(DecoderLossReason.CODEC_ERROR, ledger.firstLoss)
   }
 
   @Test
@@ -394,7 +318,7 @@ class MirrorHevcDecoderTest {
     assertTrue("a pre-loss keyframe does not clear the wait", queue.needKeyframe)
 
     val ledger = RenderLedger(capacity = 4)
-    ledger.onLoss(chain, DecoderLossReason.FEEDER_REJECTION)
+    ledger.onLoss(chain)
     ledger.onInputAdmitted(stale.unit.presentationUs, stale.unit.keyframe, stale.chain)
     assertFalse("a pre-loss keyframe must not arm the floor", ledger.onRendered(100))
 
@@ -410,12 +334,11 @@ class MirrorHevcDecoderTest {
   @Test
   fun queuedByteAccountingFollowsResetAndTake() {
     val queue = FeedQueue(capacity = 3, byteBudget = 10)
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 1)))
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), false, 2)))
-    assertEquals(10, queue.queuedBytes)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), false, 1)))
+    assertEquals(6, queue.queuedBytes)
     queue.onParameterSets()
     assertEquals(0, queue.queuedBytes)
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 3)))
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 2)))
     assertEquals(4, queue.queuedBytes)
     queue.take(0)
     assertEquals(0, queue.queuedBytes)
@@ -533,12 +456,10 @@ class MirrorHevcDecoderTest {
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(1), isKeyframe = true))
     val identity = sink.lastSubmit!!.first
     assertEquals(true, sink.lastSubmit!!.third)
-    assertTrue("a recovery keyframe never waits for room", sink.roomAsks.isEmpty())
 
     current = String("g1".toCharArray())
     bridge.reconcile { current }
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(2), isKeyframe = false))
-    assertEquals(listOf(identity to 1), sink.roomAsks)
     assertSame(identity, sink.lastSubmit!!.first)
 
     current = "g2"
@@ -730,7 +651,6 @@ class MirrorHevcDecoderTest {
   private open class FakeMirrorSink : MirrorSink {
     val events = mutableListOf<String>()
     var lastSubmit: Triple<Any, MirrorWireKind, Boolean?>? = null
-    val roomAsks = mutableListOf<Pair<Any, Int>>()
     var share: Any? = null
     var shutdownCompletion: ((Boolean) -> Unit)? = null
     override val attachmentLedger = MirrorAttachmentLedger()
@@ -745,10 +665,6 @@ class MirrorHevcDecoderTest {
       this.share = null
       events += "end"
       return true
-    }
-
-    override fun awaitDeltaRoom(share: Any, bytes: Int) {
-      roomAsks += share to bytes
     }
 
     override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean {

@@ -66,11 +66,9 @@ internal class MirrorRemoteLiveness(
    * but any pong is inbound proof of the far end. Every measured sample keeps
    * its own timestamp, so each stops widening the bound exactly one lifetime
    * after it was measured; a later, faster pong never extends an older one.
-   * Returns the measured round trip in ms, or null when this pong matched no
-   * probe of this link.
    */
   @Synchronized
-  fun pong(payload: ByteArray, at: Long): Long? {
+  fun pong(payload: ByteArray, at: Long) {
     received(at)
     var index = 0
     var sentAt: Long? = null
@@ -81,13 +79,12 @@ internal class MirrorRemoteLiveness(
       }
       index += 1
     }
-    val sent = sentAt ?: return null
+    val sent = sentAt ?: return
     repeat(index + 1) { pending.removeFirst() }
     while (samples.isNotEmpty() && at - samples.first().at > timing.rttLifetimeMillis) {
       samples.removeFirst()
     }
     samples.addLast(Sample(at, at - sent))
-    return at - sent
   }
 
   /**
