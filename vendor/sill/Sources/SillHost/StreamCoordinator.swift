@@ -264,6 +264,8 @@ package final class StreamCoordinator {
     }
 
     private var independentMirrors: [ObjectIdentifier: IndependentMirror] = [:]
+    /// When each pairing identity last took control by a touch.
+    private var mirrorTookAt: [Data: TimeInterval] = [:]
     private var mirrorCapture: MirrorCapture?
     /// One Mirror viewer's Auto policy, kept only for the picture generation it was asked for.
     /// Explicit long edges and rates live in it too: Auto moves only the dimensions the viewer
@@ -10503,7 +10505,12 @@ extension StreamCoordinator {
                 if independentMirrors[id] != nil, viewerModeOwner != id {
                     guard publication.isIndependentMirror(id, generation: capture.generation) else { return nil }
                     return ViewerMirrorState(displays: choices, display: capture.displayUUID,
-                                             canControl: false, pictureScope: capture.generation.uuidString.lowercased())
+                                             canControl: false, pictureScope: capture.generation.uuidString.lowercased(),
+                                             controlHold: mirrorHandoverViewer(id, mirroring: true).flatMap {
+                                                 MirrorHandoverPolicy.hold($0, owner: viewerModeOwner,
+                                                                           controlStopped: session.mirrorControlIsStopped,
+                                                                           accessibility: AXIsProcessTrusted())
+                                             })
                 }
                 // A viewer that never negotiated the consent marker is never told it can control,
                 // however trusted this Mac is. A paired local device's marked ask is granted by
@@ -10558,6 +10565,9 @@ extension StreamCoordinator {
                                          controlConsent: consent,
                                          fieldTap: controlScope != nil && mirrorFieldTaps(id, connection)
                                              ? ScopedFieldTap.mirrorGeneration : nil)
+                if stopped, session.mirrorControlConsent, consent == nil, controlScope == nil {
+                    state.controlHold = MirrorControlHold.stopped.rawValue
+                }
                 if controlScope != nil, capture.displayUUID == ViewerModeRequest.matchingDisplay,
                    !mirrorInputPaused, mirrorDisplayLive(capture), session.mirrorControlGranted {
                     state.onlyDisplay = gatheredDesktop?.owner == id
@@ -13072,19 +13082,172 @@ extension StreamCoordinator {
     /// The waiting Mirror that takes a departed owner's place, newest ask first, from the paired,
     /// encrypted, local devices the normal control offer could serve.
     private func waitingMirrorSuccessor(replacing departed: ObjectIdentifier) -> ObjectIdentifier? {
-        let waiting: [MirrorHandoverPolicy.Viewer] = independentMirrors.compactMap { id, viewer in
-            guard let session = viewerModes[id], let connection = connections[id],
-                  connections[id] === connection else { return nil }
-            let route = routes[id]
-            return .init(connection: id, fingerprint: route?.fingerprint, paired: sessionPaired(id),
-                         encrypted: route?.encrypted == true, local: route?.admitsNewViewerProfile == true,
-                         mirroring: session.activeMode == .mirror
-                             && publication.isIndependentMirror(id, generation: viewer.picture.generation),
-                         controlConsent: session.mirrorControlConsent,
-                         automaticControl: session.automaticMirrorControl,
-                         askedAt: viewer.askedAt)
+        let waiting = independentMirrors.compactMap { id, viewer in
+            mirrorHandoverViewer(id, mirroring: viewerModes[id]?.activeMode == .mirror
+                && publication.isIndependentMirror(id, generation: viewer.picture.generation))
         }
         return MirrorHandoverPolicy.promoted(waiting, replacing: departed)
+    }
+
+    private func mirrorHandoverViewer(_ id: ObjectIdentifier, mirroring: Bool) -> MirrorHandoverPolicy.Viewer? {
+        guard let session = viewerModes[id], connections[id]?.state == .ready, !revoked.contains(id) else { return nil }
+        let route = routes[id]
+        return .init(connection: id, fingerprint: route?.fingerprint, paired: sessionPaired(id),
+                     encrypted: route?.encrypted == true, local: route?.admitsNewViewerProfile == true,
+                     mirroring: mirroring, controlConsent: session.mirrorControlConsent,
+                     automaticControl: session.automaticMirrorControl,
+                     askedAt: independentMirrors[id]?.askedAt ?? 0)
+    }
+
+    /// A touch on a watching device: the marked ask sent under a list that says another device has
+    /// control. The owner's authority ends first, then this device gets the slot and its ordinary
+    /// offer, which its own ask follows. The other device keeps its picture and is told once.
+    private func takeMirrorControl(_ request: ViewerModeRequest, session: HostViewerModeSession,
+                                   connection: NWConnection, lock: LockGate.Snapshot,
+                                   foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        guard request.generation == session.offerGeneration else {
+            // It crossed a newer list on the way here.
+            publishPicker(id)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let watching = independentMirrors[id]?.picture,
+              let viewer = mirrorHandoverViewer(id, mirroring: session.activeMode == .mirror
+                  && publication.isIndependentMirror(id, generation: watching.generation)),
+              let key = viewer.fingerprint,
+              let mirror = mirrorCapture, mirror.recipient == viewerModeOwner,
+              MirrorHandoverPolicy.takes(
+                  .init(viewer: viewer, answersList: request.display == watching.displayUUID,
+                        controlStopped: session.mirrorControlIsStopped, foreground: foreground(),
+                        unlocked: lock.reading == .unlocked && lockGate.snapshot == lock,
+                        accessibility: AXIsProcessTrusted(),
+                        captureAllowed: captureAllowed() && offeredViewerModes(to: connection).contains(.mirror),
+                        promptShowing: localPromptShowing || shuttingDown,
+                        tookAt: mirrorTookAt[key], now: now),
+                  owner: viewerModeOwner) else {
+            session.refusedMirrorClaim()
+            publishPicker(id)
+            return
+        }
+        mirrorTookAt[key] = now
+        let owner = mirror.recipient
+        // What the old owner watches with from here on is not part of what ends with its control.
+        let running = independentMirrors.removeValue(forKey: owner)
+        let lane = autoStreams[owner], matching = matchingDisplays.removeValue(forKey: owner)
+        moveMirrorOwnership(from: owner, to: id)
+        autoStreams[owner] = lane
+        matchingDisplays[owner] = matching
+        promoteMirror(id)
+        keepWatching(mirror, running: running)
+        if viewerModeOwner == nil, independentMirrors[owner] != nil {
+            // The claimer's capture ended under it: control goes back instead of to nobody.
+            viewerModeOwner = owner
+            promoteMirror(owner)
+        }
+        republishPickers()
+    }
+
+    /// The device that lost control to another one keeps its picture, under the same identity: a
+    /// viewer that loses its consent and its picture in one list closes the link. A capture of its
+    /// own keeps running; the shared one ended with the slot, so its own starts in its place.
+    private func keepWatching(_ mirror: MirrorCapture, running: IndependentMirror?) {
+        let id = mirror.recipient
+        guard let connection = connections[id], let session = viewerModes[id], let selection = session.selected,
+              session.activeMode == .mirror else {
+            running?.watch?.cancel()
+            running?.pipeline.stop()
+            return
+        }
+        if var running {
+            running.promoted = false
+            independentMirrors[id] = running
+            guard publication.addIndependentMirror(id, display: mirror.display, generation: mirror.generation,
+                                                   epoch: mirror.epoch) else {
+                resetViewerMode(id, note: "The Mac display stopped sharing.")
+                return
+            }
+            // A frame may have met the closed gate while the slot moved.
+            running.pipeline.requestKeyframe()
+            return
+        }
+        let limits = autoStreams[id].map {
+            HEVCEncoder.MirrorLimits(maxLongEdge: $0.policy.caps.longEdge, fps: min($0.policy.caps.fps, mirrorCaptureCeiling))
+        } ?? mirror.limits
+        let picture = MirrorCapture(limits: limits, recipient: id, generation: mirror.generation, epoch: UUID(),
+                                    display: mirror.display, filter: mirror.filter, hardwareUUID: mirror.hardwareUUID,
+                                    displayUUID: mirror.displayUUID, displays: mirror.displays, bounds: mirror.bounds,
+                                    includedApplications: mirror.includedApplications)
+        let pixels = CaptureScale.effective(knob: captureScale, displayScale: Self.displayScale(of: mirror.filter))
+        let lost = independentMirrorLost(picture)
+        let lock = lockGate.snapshot
+        guard let pipeline = try? independentPipeline(picture, width: evenPixels(mirror.bounds.width * pixels),
+                                                      height: evenPixels(mirror.bounds.height * pixels),
+                                                      connection: connection, lost: lost),
+              publication.addIndependentMirror(id, display: picture.display, generation: picture.generation,
+                                               epoch: picture.epoch) else {
+            resetViewerMode(id, note: "The Mac display stopped sharing.")
+            return
+        }
+        independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline, askedAt: 0)
+        let live = { [weak self] in
+            guard let self else { return false }
+            return self.viewerModes[id] === session && session.selected == selection
+                && self.lockGate.snapshot == lock && self.offeredViewerModes(to: connection).contains(.mirror)
+                && self.independentMirrors[id]?.picture.epoch == picture.epoch && self.scopedCaptureStillAllowed()
+                && CGDisplayIsOnline(picture.display) > 0 && CGDisplayIsActive(picture.display) > 0
+                && self.mirrorDisplayLive(picture) && CGDisplayBounds(picture.display) == picture.bounds
+        }
+        Task { @MainActor [weak self] in
+            do {
+                try await pipeline.start(filter: picture.filter, bounds: picture.bounds)
+                guard live(), pipeline.activate() else { pipeline.stop(); lost(); return }
+                self?.watchIndependentMirror(picture, live: live, lost: lost)
+            } catch {
+                print("The watching Mirror's own capture did not start: \(error.localizedDescription)")
+                lost()
+            }
+        }
+    }
+
+    private func independentMirrorLost(_ picture: MirrorCapture) -> () -> Void {
+        let id = picture.recipient
+        return { [weak self, publication] in
+            publication.removeIndependentMirror(id, generation: picture.generation)
+            Task { @MainActor in
+                guard let self, self.independentMirrors[id]?.picture.epoch == picture.epoch else { return }
+                self.resetViewerMode(id, note: "The Mac display stopped sharing.")
+                self.publishPicker(id)
+            }
+        }
+    }
+
+    private func independentPipeline(_ picture: MirrorCapture, width: Int, height: Int, connection: NWConnection,
+                                     lost: @escaping () -> Void) throws -> IndependentMirrorCapture {
+        let size = useSoftwareEncoder ? (width, height) : Self.hardwareFit(width, height)
+        return try IndependentMirrorCapture(width: size.0, height: size.1, fps: mirrorCaptureCeiling, limits: picture.limits,
+            bitrate: bitrate, prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder,
+            send: { [weak server] message in
+                server?.sendIndependentMirror(message, to: connection, display: picture.display,
+                                              generation: picture.generation, epoch: picture.epoch)
+            }, onLost: lost, onAccessRefused: { [weak self] in
+                lost()
+                Task { @MainActor in self?.captureRefused() }
+            })
+    }
+
+    private func watchIndependentMirror(_ picture: MirrorCapture, live: @escaping () -> Bool, lost: @escaping () -> Void) {
+        let id = picture.recipient
+        independentMirrors[id]?.watch = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                guard live(), publication.isIndependentMirror(id, generation: picture.generation) else {
+                    lost()
+                    return
+                }
+            }
+        }
     }
 
     /// A spectator that already runs its own capture takes the slot in place: its picture keeps
@@ -13104,6 +13267,9 @@ extension StreamCoordinator {
         viewer.promoted = true
         independentMirrors[id] = viewer
         mirrorCapture = picture
+        if session.mirrorControlConsent, NSApp != nil, !synthetic {
+            mirrorAudio = MirrorAudioState(scope: picture.generation.uuidString.lowercased())
+        }
         mirrorSpaceTransitions = 0
         watchMirrorSpaces(epoch: picture.epoch)
         refreshMirrorSpaces(on: picture.display)
@@ -13703,6 +13869,11 @@ extension StreamCoordinator {
             }
             return
         }
+        if request.mode == .mirror, request.mirrorControlConsent != nil, viewerModeOwner != id,
+           independentMirrors[id] != nil {
+            takeMirrorControl(request, session: session, connection: connection, lock: lock, foreground: foreground)
+            return
+        }
         if request.mode == .mirror, request.mirrorControlConsent != nil {
             askMirrorControl(request, session: session, connection: connection, lock: lock,
                              pictureCommitted: pictureCommitted, foreground: foreground)
@@ -13901,6 +14072,16 @@ extension StreamCoordinator {
                                 state: .controlling(scope: scope))
     }
 
+    /// Devices the person at the Mac stopped that only watch now, because another one took the slot:
+    /// each keeps its own Allow Control.
+    package var stoppedMirrorWatchers: [(target: MirrorStopTarget, recipientName: String)] {
+        independentMirrors.compactMap { id, viewer in
+            guard viewerModeOwner != id, let session = viewerModes[id], session.mirrorControlIsStopped else { return nil }
+            return (MirrorStopTarget(picture: viewer.picture.generation, connection: session.identity, state: .stopped),
+                    routes[id]?.pairedName ?? "Paired device")
+        }.sorted { $0.recipientName < $1.recipientName }
+    }
+
     package var mirrorControlActive: Bool {
         guard let target = mirrorStopTarget else { return false }
         return !target.offersAllow
@@ -13921,10 +14102,12 @@ extension StreamCoordinator {
     /// Allow Control: the person at the Mac gives this exact connection control again. The next
     /// list offers it, and the phone asks by itself.
     package func allowMirrorControl(_ target: MirrorStopTarget) {
-        guard let mirror = mirrorCapture, mirrorStopTarget == target, target.offersAllow,
-              let session = viewerModes[mirror.recipient],
+        guard target.offersAllow,
+              let (id, session) = viewerModes.first(where: { $0.value.identity == target.connection }),
+              let picture = independentMirrors[id]?.picture ?? mirrorCapture,
+              picture.recipient == id, picture.generation == target.picture,
               session.allowMirrorControl(target.connection) else { return }
-        publishPicker(mirror.recipient)
+        publishPicker(id)
     }
 
     /// A local authorization surface (pairing or the desktop-mode confirmation) is up. While one
@@ -14446,26 +14629,11 @@ extension StreamCoordinator {
                                       filter: filter, hardwareUUID: hardwareUUID, displayUUID: displayUUID, displays: displays, bounds: bounds,
                                       includedApplications: includedApplications)
         if independent {
-            let w = evenPixels(CGFloat(display.width) * pixels), h = evenPixels(CGFloat(display.height) * pixels)
-            let size = useSoftwareEncoder ? (w, h) : Self.hardwareFit(w, h)
-            let lost = { [weak self, publication] in
-                publication.removeIndependentMirror(id, generation: generation)
-                Task { @MainActor in
-                    guard let self, self.independentMirrors[id]?.picture.epoch == epoch else { return }
-                    self.resetViewerMode(id, note: "The Mac display stopped sharing.")
-                    self.publishPicker(id)
-                }
-            }
+            let lost = independentMirrorLost(picture)
             do {
-                let pipeline = try IndependentMirrorCapture(width: size.0, height: size.1, fps: mirrorCaptureCeiling, limits: limits,
-                    bitrate: bitrate, prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder,
-                    send: { [weak server] message in
-                        server?.sendIndependentMirror(message, to: connection, display: displayID,
-                                                      generation: generation, epoch: epoch)
-                    }, onLost: lost, onAccessRefused: { [weak self] in
-                        lost()
-                        Task { @MainActor in self?.captureRefused() }
-                    })
+                let pipeline = try independentPipeline(picture, width: evenPixels(CGFloat(display.width) * pixels),
+                                                       height: evenPixels(CGFloat(display.height) * pixels),
+                                                       connection: connection, lost: lost)
                 independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline,
                                                            askedAt: ProcessInfo.processInfo.systemUptime)
                 func live() -> Bool {
@@ -14483,16 +14651,7 @@ extension StreamCoordinator {
                 }
                 publishPicker(id)
                 guard pipeline.activate() else { lost(); return }
-                independentMirrors[id]?.watch = Task { @MainActor in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(350))
-                        guard !Task.isCancelled else { return }
-                        guard live(), publication.isIndependentMirror(id, generation: generation) else {
-                            lost()
-                            return
-                        }
-                    }
-                }
+                watchIndependentMirror(picture, live: live, lost: lost)
             } catch {
                 fail("independent capture", "The selected display did not start streaming. Choose again.", error: error)
             }
