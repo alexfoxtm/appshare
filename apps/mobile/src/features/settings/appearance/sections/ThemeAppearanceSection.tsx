@@ -153,6 +153,7 @@ export function ThemeAppearanceSection() {
         <SectionLabel>{gt`Color scheme`}</SectionLabel>
         <View
           accessibilityRole="radiogroup"
+          accessibilityLabel={gt`Color scheme`}
           className={stacked ? "gap-2" : "flex-row gap-2"}
           onLayout={(event) => setGroupWidth(event.nativeEvent.layout.width)}
         >
@@ -187,7 +188,10 @@ export function ThemeAppearanceSection() {
           titleAccessibilityRole="header"
           title={gt({ context: "app color palette" })`Colors`}
         >
-          <View accessibilityRole="radiogroup">
+          <View
+            accessibilityRole="radiogroup"
+            accessibilityLabel={gt({ context: "app color palette" })`Colors`}
+          >
             <SettingsChoiceRow
               label="AppShare"
               description={gt`The AppShare palette.`}
