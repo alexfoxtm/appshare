@@ -8,6 +8,7 @@ Customize T3 Code's theme, light/dark appearance, math rendering, motion, and cu
   - Open theme picker from anywhere: `Cmd+Option+A` (macOS) or `Ctrl+Alt+A` (Windows/Linux), or **Change theme** in the command palette.
   - Cycle System / Light / Dark: `Cmd+Option+Shift+A` (macOS) or `Ctrl+Alt+Shift+A` (Windows/Linux), or **Change appearance** in the command palette.
 - **Mobile**: Open **Settings → Appearance**. Mobile uses its own themes and text/code/terminal preferences and does not follow environment themes.
+  - **Language**: Open **Settings → Appearance → Language** to choose the app's language, or **System default** to follow your phone. The app stays English until you pick one; every screen, the Mirror controls and saved-Mac menus switch at once, and the choice survives a restart. The system permission prompts and notification channel names follow your phone's language instead, because the OS draws them.
   - On Android 12+, **Material You** pulls colors from your wallpaper (configurable separately for light and dark), and **Material You Layout** controls Material You shapes and spacing independently of the theme.
 
 To replace the desktop interface with your own build or try live edits, see [Custom frontends on desktop](./custom-frontends.md).
