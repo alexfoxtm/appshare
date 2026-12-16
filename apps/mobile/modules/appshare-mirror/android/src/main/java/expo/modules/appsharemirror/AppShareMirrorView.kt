@@ -20,6 +20,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -203,6 +204,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   /** The lease at two-finger contact: a stroke never upgrades to a newer grant. */
   private var strokeLease: MirrorControlLease? = null
   private var rightDown: Pair<MirrorGeometry.Point, MirrorControlLease>? = null
+  /** The light overlay that shows where a sent touch landed; never the picture itself. */
+  private var feedback: MirrorTouchFeedbackOverlay? = null
   private var installedKeyboard: ((Boolean) -> Unit)? = null
   private var installedControlKey: ((Int, Long) -> Unit)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
@@ -324,6 +327,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // Balance a held press on the still-live lease; an uncommitted tap sends nothing.
     releasePointer(null, null, tap = false)
     discardTrackpad()
+    feedback?.clear()
     // Nothing of this view outlives it: the classified stroke's pane, picture
     // and ceiling are frozen to the old surface, and the queued delivery would
     // target a detached view. The next attach starts clean.
@@ -374,6 +378,16 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         binding.mount(mount)
         controller.start()
       }
+    }
+    if (feedback == null) {
+      // Above the picture (the texture is added at index 0), never a control:
+      // the overlay is not clickable and every touch still reaches this view.
+      val overlay = MirrorTouchFeedbackOverlay(context)
+      feedback = overlay
+      addView(overlay, ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      ))
     }
     attach()
   }
@@ -457,6 +471,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     presentation.displayedReadiness = 0
     session.withdrawControlForSurface(presentation, reason)
     discardTrackpad()
+    feedback?.clear()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     rightDown = null
     balanceHeldKeys()
@@ -544,6 +559,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelTrailingDelivery()
     cancelScheduledTransform()
     cancelLiftAsk()
+    feedback?.clear()
     pinch = null
     twoFinger = null
     scrollLease = null
@@ -615,6 +631,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     discardTrackpad()
     trackpad = MirrorTrackpadInterpreter()
+    feedback?.clear()
     scrollLease = null
     pendingFrame = null
     readiness.clear()
@@ -1324,6 +1341,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelLiftAsk()
     if (trackpadActive) discardTrackpad()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    feedback?.clear()
     if (mode == MirrorInputMode.DIRECT_TOUCH) trackpad.reset()
   }
 
@@ -1506,6 +1524,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun cancelStroke() {
     val stroke = controlStroke
     if (stroke != null && !stroke.committed) cancelControlStroke() else releasePointer(null, null)
+    feedback?.clear()
     scrollLease = null
     strokeLease = null
     zoom = strokeZoom
@@ -1647,12 +1666,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /** The buffered press becomes a real down: on slop, on hold, or as half a tap. */
-  private fun commitControlStroke() {
+  private fun commitControlStroke(dragging: Boolean = false, at: MirrorGeometry.Point? = null) {
     val stroke = controlStroke ?: return
     if (stroke.committed) return
     stroke.committed = true
     holdFired = true
     session.sendControlPointer("leftDown", stroke.down, stroke.lease)
+    // Only a down that really went out draws: the ring is the Mac's press.
+    feedback?.beginHold(at ?: MirrorGeometry.Point(downX, downY))
+    if (dragging) feedback?.beginDrag()
   }
 
   private fun movePointer(x: Double, y: Double) {
@@ -1669,9 +1691,16 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       if (!stroke.committed) {
         if (hypot(x - downX, y - downY) <= 8 && !holdFired) return
         cancelHold()
-        commitControlStroke()
+        commitControlStroke(dragging = true, at = MirrorGeometry.Point(x, y))
       }
       session.sendControlPointer("move", interior(frac), stroke.lease)
+      if (currentLease() === stroke.lease) {
+        if (hypot(x - downX, y - downY) > 8) feedback?.beginDrag()
+        feedback?.moveHold(MirrorGeometry.Point(x, y))
+      } else {
+        // The grant is gone: the ring must not outlive the authority it showed.
+        feedback?.clear()
+      }
       return
     }
     if (hypot(x - downX, y - downY) <= 8 && !holdFired) return
@@ -1699,9 +1728,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       val at = interior(frac)
       if (stroke.committed) {
         session.sendControlPointer("leftUp", at, stroke.lease)
+        feedback?.endHold()
       } else if (tap) {
         session.sendControlPointer("leftDown", stroke.down, stroke.lease)
         session.sendControlPointer("leftUp", at, stroke.lease, tap = raw != null)
+        // The ripple marks a click only under the grant it started with: a
+        // stale lease is refused by the session, so nothing landed.
+        if (x != null && y != null && currentLease() === stroke.lease) {
+          feedback?.tap(MirrorGeometry.Point(x, y))
+        }
       }
       return
     }
@@ -1727,6 +1762,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       // The link is retiring: the host's revocation releases the Mac's input.
       controlStroke = null
       press.release(null, picture)
+      // ...and the ring it showed must not outlive that authority.
+      feedback?.clear()
       return null
     }
     val frac = press.release(null, picture) ?: return null
@@ -2125,6 +2162,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           val down = interior(at)
           rightDown = down to lease
           session.sendControlPointer("rightDown", down, lease)
+          // The Mac's pointer is the feedback in Touchpad mode, never here:
+          // this is an explicit secondary click with a real grant behind it.
+          if (!trackpadActive) {
+            feedback?.secondaryTap(
+              MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
+            )
+          }
           return true
         }
       }
