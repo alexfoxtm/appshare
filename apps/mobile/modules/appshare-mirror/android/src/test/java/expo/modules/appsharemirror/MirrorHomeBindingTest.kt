@@ -46,12 +46,12 @@ import org.junit.Test
 class MirrorHomeBindingTest {
   private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
-  fun authenticatedUnavailableCatalogClosesTheHomeRouteWithAnExactReason() = onMain {
-    listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
+  fun authenticatedUnavailableCatalogNamesTheLockOfAWaitingHomeRoute() = onMain {
+    listOf(false to "macLocked", true to "otherUserOnScreen").forEach { (offConsole, unavailable) ->
       Peer().use { peer ->
         val ticket = Ticket(peer)
         val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
-        val lifetime = MirrorModuleLifetime {}
+        val lifetime = MirrorModuleLifetime { _, _ -> }
         val module = Any()
         lifetime.create(module, resumed = true)
         val foreground = lifetime.foreground(module)
@@ -63,6 +63,43 @@ class MirrorHomeBindingTest {
           session.onSources = { if (it.screenOffered) offer.complete(Unit) }
           peer.list(granted = false)
           offer.await()
+          val said = CompletableDeferred<MirrorSession.Sources>()
+          session.onSources = { if (it.unavailable != null) said.complete(it) }
+          peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
+          val sources = said.await()
+          // A waiting viewer stays: the pinned link is kept and the reason named.
+          assertEquals(unavailable, sources.unavailable)
+          assertFalse(sources.screenOffered)
+          assertFalse(sources.canControl)
+          assertNotNull(session.ownerToken)
+          assertTrue(session.connection is MirrorSession.Connection.Connected)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  @Test
+  fun authenticatedUnavailableCatalogClosesALiveHomeShareWithAnExactReason() = onMain {
+    listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
+      Peer().use { peer ->
+        val ticket = Ticket(peer)
+        val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
+        val lifetime = MirrorModuleLifetime { _, _ -> }
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val owner = session.prepareRoute("saved", foreground)
+        try {
+          session.connectRoute("saved", owner, foreground)
+          peer.read(23)
+          val offer = CompletableDeferred<Unit>()
+          session.onSources = { if (it.screenOffered) offer.complete(Unit) }
+          peer.list(granted = false)
+          offer.await()
+          val share = async { runCatching { session.shareScreen(null, preferences = stream) } }
+          withContext(Dispatchers.IO) { peer.readUntil(216) }
           val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
           session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
           peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
@@ -73,11 +110,132 @@ class MirrorHomeBindingTest {
           assertNull(session.lastFrame)
           assertFalse(session.sources.screenOffered)
           assertFalse(session.sources.canControl)
+          assertTrue(share.await().isFailure)
         } finally {
           session.disconnect()
         }
       }
     }
+  }
+
+  @Test
+  fun hostGoodbyeNamesItsReasonOnTheClosedConnection() = onMain {
+    val cases = listOf(
+      """{"reason":"pairingRequired"}""" to "pairingRequired",
+      """{"reason":"quit"}""" to "macQuit",
+      """{"reason":"busy"}""" to "busy",
+      """{"reason":"update","message":"Update AppShare."}""" to "updateRequired",
+      """{"reason":"removed"}""" to "removed",
+      """{"reason":"remoteOff"}""" to "refused",
+      """{"reason":"internetOff"}""" to "refused",
+      """{"reason":"future","message":"later"}""" to "networkLost",
+    )
+    for ((goodbye, reason) in cases) {
+      Peer().use { peer ->
+        val ticket = Ticket(peer)
+        val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
+        val lifetime = MirrorModuleLifetime { _, _ -> }
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val owner = session.prepareRoute("saved", foreground)
+        try {
+          session.connectRoute("saved", owner, foreground)
+          peer.read(23)
+          val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+          session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+          peer.send(22, goodbye.toByteArray())
+          val state = closed.await()
+          assertEquals("$goodbye names $reason", reason, state.reason)
+          assertFalse(state.willRetry)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  @Test
+  fun aRetryWindowThatCannotStartKeepsTheHostsReason() = onMain {
+    Peer().use { peer ->
+      val ticket = Ticket(peer)
+      val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
+      session.reconnect = MirrorReconnectPolicy(maxAttempts = 0)
+      val lifetime = MirrorModuleLifetime { _, _ -> }
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      val foreground = lifetime.foreground(module)
+      val owner = session.prepareRoute("saved", foreground)
+      try {
+        session.connectRoute("saved", owner, foreground)
+        peer.read(23)
+        val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+        session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+        peer.send(22, """{"reason":"sleep","message":"The Mac went to sleep.","reconnect":true}""".toByteArray())
+        val state = closed.await()
+        assertEquals("macSleeping", state.reason)
+        assertFalse(state.willRetry)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  @Test
+  fun homeFailureReadersNameTheExactAttemptAndNothingElse() = onMain {
+    Peer().use { peer ->
+      val ticket = Ticket(peer)
+      var refusal: Exception? = null
+      val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ ->
+        refusal?.let { throw it } ?: ticket
+      })
+      val lifetime = MirrorModuleLifetime { _, _ -> }
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      val foreground = lifetime.foreground(module)
+      val owner = session.prepareRoute("saved", foreground)
+      refusal = MirrorHomeRouteSource.OpenError(MirrorHomeRouteSource.Reason.AMBIGUOUS)
+      expectError("homeRouteAmbiguous") { session.connectRoute("saved", owner, foreground) }
+      assertEquals("homeRouteAmbiguous", session.currentHomeRouteFailure("saved", owner))
+      assertNull(session.currentHomeRouteFailure("saved", "other"))
+      assertNull(session.currentHomeRouteFailure("other", owner))
+      assertNull(session.currentMirrorStartOutcome("saved", owner))
+
+      // A fresh connect retires the old attempt's fact, and an empty catalog
+      // names its start outcome before the close.
+      refusal = null
+      val next = session.prepareRoute("saved", foreground)
+      session.connectRoute("saved", next, foreground)
+      peer.read(23)
+      assertNull(session.currentHomeRouteFailure("saved", owner))
+      val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+      session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+      peer.send(2, """{"macName":"Fixture","windows":[]}""".toByteArray())
+      closed.await()
+      assertEquals("emptyOffer", session.currentMirrorStartOutcome("saved", next))
+      assertNull(session.currentMirrorStartOutcome("saved", owner))
+      session.disconnect()
+    }
+  }
+
+  @Test
+  fun foregroundRetirementCarriesTheLifecycleReason() {
+    val reasons = ArrayList<Pair<MirrorModuleLifetime.Foreground, String>>()
+    val lifetime = MirrorModuleLifetime { foreground, reason -> reasons += foreground to reason }
+    val module = Any()
+    lifetime.create(module, resumed = true)
+    val first = lifetime.foreground(module)
+    lifetime.pause(module)
+    assertEquals("appBackgrounded", reasons.single().second)
+    assertSame(first, reasons.single().first)
+    lifetime.resume(module)
+    val second = lifetime.foreground(module)
+    val replacement = Any()
+    lifetime.create(replacement, resumed = true)
+    assertEquals("moduleReplaced", reasons.last().second)
+    assertSame(second, reasons.last().first)
+    lifetime.destroy(replacement)
+    assertEquals("moduleDestroyed", reasons.last().second)
   }
 
   @Test
@@ -102,7 +260,7 @@ class MirrorHomeBindingTest {
         claim.decline()
         val session = registry.get { makeSession(source = requireNotNull(it)) }
         assertSame(session, registry.get { error("session already created") })
-        val lifetime = MirrorModuleLifetime {}
+        val lifetime = MirrorModuleLifetime { _, _ -> }
         val module = Any()
         lifetime.create(module, resumed = true)
         val foreground = lifetime.foreground(module)
@@ -188,7 +346,7 @@ class MirrorHomeBindingTest {
     assertNull(registry.beginHomeComposition())
 
     val session = makeSession(source = source)
-    val lifetime = MirrorModuleLifetime {}
+    val lifetime = MirrorModuleLifetime { _, _ -> }
     val module = Any()
     lifetime.create(module, resumed = true)
     val first = lifetime.foreground(module)
@@ -236,7 +394,7 @@ class MirrorHomeBindingTest {
       requireNotNull(session.pictureBinding)
 
       val retired = ArrayList<MirrorModuleLifetime.Foreground>()
-      val lifetime = MirrorModuleLifetime { retired += it }
+      val lifetime = MirrorModuleLifetime { foreground, _ -> retired += foreground }
       val moduleA = Any()
       val moduleB = Any()
       lifetime.create(moduleA, resumed = true)
@@ -277,13 +435,13 @@ class MirrorHomeBindingTest {
       assertNull(session.lastFrame)
 
       // A stale teardown cannot close a reopened foreground. Current destroy does.
-      session.disconnectForeground(retired.single())
+      session.disconnectForeground(retired.single(), "userDisconnected")
       assertTrue(routeCurrent())
       lifetime.destroy(moduleA)
       assertFalse(routeCurrent())
       val closed = CompletableDeferred<Unit>()
       session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(Unit) }
-      session.disconnectForeground(retired.last())
+      session.disconnectForeground(retired.last(), "userDisconnected")
       closed.await()
       ticket.closed.await()
       peer.expectEof()
@@ -311,10 +469,10 @@ class MirrorHomeBindingTest {
           val session = MirrorHomeBinding.createSession(true, "0.7", 317, "Fixture", source) { sink }
           val allowTeardown = CompletableDeferred<Unit>()
           val teardownDone = CompletableDeferred<Unit>()
-          val lifetime = MirrorModuleLifetime { retired ->
+          val lifetime = MirrorModuleLifetime { retired, reason ->
             launch(Dispatchers.Main) {
               allowTeardown.await()
-              session.disconnectForeground(retired)
+              session.disconnectForeground(retired, reason)
               teardownDone.complete(Unit)
             }
           }
@@ -390,7 +548,7 @@ class MirrorHomeBindingTest {
         8_000,
       )
       val module = Any()
-      val lifetime = MirrorModuleLifetime {}
+      val lifetime = MirrorModuleLifetime { _, _ -> }
       lifetime.create(module, resumed = true)
       session.connect("saved", "Fixture", lifetime.foreground(module))
       peer.read(23)
@@ -447,7 +605,7 @@ class MirrorHomeBindingTest {
 
     Peer().use { queued ->
       val module = Any()
-      val lifetime = MirrorModuleLifetime {}
+      val lifetime = MirrorModuleLifetime { _, _ -> }
       lifetime.create(module, resumed = true)
       val ticket = Ticket(queued)
       val session = makeSession { _, _, _, _ ->
@@ -471,7 +629,7 @@ class MirrorHomeBindingTest {
           }
           val module = Any()
           val retired = CompletableDeferred<MirrorModuleLifetime.Foreground>()
-          val lifetime = MirrorModuleLifetime { retired.complete(it) }
+          val lifetime = MirrorModuleLifetime { foreground, _ -> retired.complete(foreground) }
           lifetime.create(module, resumed = true)
           try {
             val opening = async { runCatching { session.connect("first", "Fixture", lifetime.foreground(module)) } }
@@ -480,7 +638,7 @@ class MirrorHomeBindingTest {
               "caller" -> opening.cancelAndJoin()
               "destroy" -> {
                 lifetime.destroy(module)
-                session.disconnectForeground(retired.await())
+                session.disconnectForeground(retired.await(), "moduleDestroyed")
                 assertEquals("cancelled", (opening.await().exceptionOrNull() as MirrorModuleError).code)
               }
               else -> {
@@ -1241,7 +1399,7 @@ class MirrorHomeBindingTest {
         }
         val session = makeSession(source = source)
         session.reconnect = MirrorReconnectPolicy(delay = { Duration.ZERO })
-        val lifetime = MirrorModuleLifetime {}
+        val lifetime = MirrorModuleLifetime { _, _ -> }
         val module = Any()
         lifetime.create(module, resumed = true)
         val foreground = lifetime.foreground(module)
@@ -1324,7 +1482,7 @@ class MirrorHomeBindingTest {
         }
         val session = makeSession(source = source)
         session.reconnect = MirrorReconnectPolicy(delay = { 60.seconds })
-        val lifetime = MirrorModuleLifetime {}
+        val lifetime = MirrorModuleLifetime { _, _ -> }
         val module = Any()
         lifetime.create(module, resumed = true)
         val foreground = lifetime.foreground(module)
@@ -1385,7 +1543,7 @@ class MirrorHomeBindingTest {
       }
       val session = makeSession(source = source)
       session.reconnect = MirrorReconnectPolicy(delay = { Duration.ZERO })
-      val lifetime = MirrorModuleLifetime {}
+      val lifetime = MirrorModuleLifetime { _, _ -> }
       val module = Any()
       lifetime.create(module, resumed = true)
       val foreground = lifetime.foreground(module)
@@ -1944,7 +2102,7 @@ class MirrorHomeBindingTest {
     val now = AtomicLong()
     val session = MirrorSession(sink, now::get, focusTransport)
     val binding = MirrorPictureBinding(session, sink)
-    val lifetime = MirrorModuleLifetime {}
+    val lifetime = MirrorModuleLifetime { _, _ -> }
     val module = Any()
     val attachment = Any()
     val keyboard = Channel<Boolean>(Channel.UNLIMITED)
@@ -2274,6 +2432,17 @@ class MirrorHomeBindingTest {
     }
 
     fun read(kind: Int): JSONObject = JSONObject(raw(kind).second.toString(Charsets.UTF_8))
+
+    /** Reads and drops packets until [kind], for probes that may race a ping. */
+    fun readUntil(kind: Int): JSONObject {
+      while (true) {
+        val header = ByteArray(14)
+        input.readFully(header)
+        val payload = ByteArray(ByteBuffer.wrap(header).getInt(10))
+        input.readFully(payload)
+        if (header[0].toInt() and 255 == kind) return JSONObject(payload.toString(Charsets.UTF_8))
+      }
+    }
 
     fun raw(kind: Int): Pair<Double, ByteArray> {
       val header = ByteArray(14)

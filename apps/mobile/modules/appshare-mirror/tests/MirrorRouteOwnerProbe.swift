@@ -827,10 +827,81 @@ struct MirrorRouteOwnerProbe {
       "Off-console takes precedence over the lock bit and closes without retry")
   }
 
+  /// A waiting viewer keeps its link and names the Mac's own lock state.
+  private static func waitingLockPath() async throws {
+    let session = MirrorSession()
+    let transport = RouteTransport()
+    session.transport = transport
+    let attempt = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: attempt)
+    let link = transport.links.last!
+    link.list(#"{"macName":"Fixture","windows":[]}"#)
+    link.list(#"{"macName":"Fixture","windows":[],"locked":true}"#)
+    check(session.sources.unavailable == "macLocked", "A waiting viewer names the Mac's lock")
+    check(session.connection != .closed(macId: "A", reason: "macLocked", message: nil, willRetry: false),
+      "A waiting viewer is not closed by a locked catalog")
+    link.list(#"{"macName":"Fixture","windows":[],"locked":true,"offConsole":true}"#)
+    check(session.sources.unavailable == "otherUserOnScreen", "Off-console takes precedence over the lock bit")
+    link.list(#"{"macName":"Fixture","windows":[]}"#)
+    check(session.sources.unavailable == nil, "An unlocked catalog withdraws the lock")
+    await session.disconnect()
+  }
+
+  /// The Mac's goodbye reason reaches the phone's close reason.
+  private static func hostGoodbyePath() async throws {
+    let cases: [(String, String)] = [
+      ("pairingRequired", "pairingRequired"), ("quit", "macQuit"), ("busy", "busy"),
+      ("update", "updateRequired"), ("removed", "removed"), ("remoteOff", "refused"),
+      ("internetOff", "refused"), ("future", "networkLost"),
+    ]
+    for (reason, expected) in cases {
+      let session = MirrorSession()
+      let transport = RouteTransport()
+      session.transport = transport
+      let attempt = try session.prepareRoute(macId: "A")
+      _ = try await session.connectRoute(macId: "A", attempt: attempt)
+      let link = transport.links.last!
+      let closed = RouteSignal()
+      session.onConnection = { state in
+        if case .closed("A", let got, _, false) = state {
+          check(got == expected, "\(reason) closes as \(expected), got \(got)")
+          closed.fire()
+        }
+      }
+      link.goodbye?(MirrorGoodbye(message: nil, mayReconnect: false, hostReason: reason))
+      await closed.wait()
+      check(session.ownerToken == nil, "A named goodbye retires the owner")
+    }
+  }
+
+  /// A retry window that cannot start still names the Mac's reason.
+  private static func retryHostReasonPath() async throws {
+    let session = MirrorSession()
+    let transport = RouteTransport()
+    session.transport = transport
+    session.reconnect = MirrorReconnectPolicy(maxAttempts: 0)
+    let attempt = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: attempt)
+    let link = transport.links.last!
+    let closed = RouteSignal()
+    session.onConnection = { state in
+      if case .closed("A", let got, _, false) = state {
+        check(got == "macSleeping", "A refused retry after sleep still says the Mac slept, got \(got)")
+        closed.fire()
+      }
+    }
+    link.goodbye?(MirrorGoodbye(
+      message: "The Mac went to sleep.", mayReconnect: true, hostReason: "sleep"))
+    await closed.wait()
+  }
+
   static func main() async throws {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
     try await run("authenticated Home lock and off-console", lockedCatalogRetiresHomeRoute)
+    try await run("waiting lock", waitingLockPath)
+    try await run("host goodbye reasons", hostGoodbyePath)
+    try await run("retry keeps the host reason", retryHostReasonPath)
     try await run("one confirmed window", approvedWindow)
     try await run("v2 window", v2Window)
     try await run("v2 window refusal", v2WindowRefusal)
