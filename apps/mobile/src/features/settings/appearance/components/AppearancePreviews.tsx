@@ -42,9 +42,10 @@ export function TerminalAppearancePreview(props: { readonly fontSize: number }) 
       <Text style={{ ...lineStyle, color: theme.foreground }}>
         <Text style={{ ...lineStyle, color: theme.palette[2] }}>~ % </Text>
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample shell command */}
-        echo 0123456789
+        echo 0O 1lI 23456789
       </Text>
-      <Text style={{ ...lineStyle, color: theme.foreground }}>0123456789</Text>
+      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
+      <Text style={{ ...lineStyle, color: theme.foreground }}>0O 1lI 23456789</Text>
     </View>
   );
 }

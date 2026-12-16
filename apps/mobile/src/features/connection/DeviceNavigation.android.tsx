@@ -54,7 +54,7 @@ function nativeColor(value: string) {
 
 /**
  * The same native Compose navigation T3 Code uses on Android: a floating One UI pill on
- * Samsung (or when chosen in Appearance), the standard Material 3 navigation bar otherwise.
+ * Samsung (or when chosen in Settings), the standard Material 3 navigation bar otherwise.
  */
 export function ConnectionsTabBar(props: {
   readonly tab: ConnectionsTab;
