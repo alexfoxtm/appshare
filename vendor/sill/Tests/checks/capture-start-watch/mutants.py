@@ -56,20 +56,15 @@ WIRING = [
      "if error is ScopedCaptureWait.TimedOut {\n                    note(CaptureStartWatch.failureNote)",
      "if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {\n                    note(CaptureStartWatch.failureNote)"),
     ("a capture start failure goes into the virtual display's field", "Sources/SillHost/StreamCoordinator.swift",
-     "                // The Mac's menu and the log say it too; the device reads the session's note.\n"
-     "                status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }",
-     "                // The Mac's menu and the log say it too; the device reads the session's note.\n"
-     "                status.update { $0.lastStageFailure = \"screen capture didn’t start\" }"),
-    ("the second viewer's Mirror records nothing", "Sources/SillHost/StreamCoordinator.swift",
-     "                    // The Mac's menu and the log say it too; the device reads the session's note.\n"
+     "                if error is ScopedCaptureWait.TimedOut {\n"
      "                    status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }\n"
-     "                    print(\"Mirror start: screen capture didn’t start in time. \\(CaptureStartWatch.failureNote)\")\n"
-     "                }\n"
-     "                fail(\"independent capture\", stalled ? CaptureStartWatch.failureNote",
-     "                    // The Mac's menu and the log say it too; the device reads the session's note.\n"
-     "                    print(\"Mirror start: screen capture didn’t start in time. \\(CaptureStartWatch.failureNote)\")\n"
-     "                }\n"
-     "                fail(\"independent capture\", stalled ? CaptureStartWatch.failureNote"),
+     "                }",
+     "                if error is ScopedCaptureWait.TimedOut {\n"
+     "                    status.update { $0.lastStageFailure = \"screen capture didn’t start\" }\n"
+     "                }"),
+    ("the second viewer's Mirror blames the Mac for a sleeping display", "Sources/SillHost/StreamCoordinator.swift",
+     "                    && live() && CGDisplayIsAsleep(displayID) == 0",
+     "                    && live()"),
 ]
 
 

@@ -85,7 +85,7 @@ func slice(_ text: String, from start: String, to end: String) -> Substring {
     }
     return text[a.upperBound..<b.lowerBound]
 }
-func occurrences(_ text: Substring, of needle: String) -> Int { String(text).components(separatedBy: needle).count - 1 }
+func occurrences(_ text: String, of needle: String) -> Int { text.components(separatedBy: needle).count - 1 }
 
 let capture = source("Sources/SillHost/WindowCapture.swift")
 let coordinator = source("Sources/SillHost/StreamCoordinator.swift")
@@ -116,14 +116,29 @@ expect(capture.contains("if var watch = startWatch {")
 // slot's old kind; this start's own stream is stopped by this start's own setting.
 expect(start.contains("halt(previous, scoped: taken.scoped)") && !start.contains("let scoped = taken.scoped"),
        "the predecessor's stop reads the predecessor's kind, and it is not reused")
-expect(occurrences(start, of: "halt(stream, scoped: scopedUnavailable != nil)") == 2,
+expect(occurrences(String(start), of: "halt(stream, scoped: scopedUnavailable != nil)") == 2,
        "this start's stream is stopped with this start's kind (a stall's stop and a lost stream)")
 expect(start.contains("(scopedUnavailable == nil && self.stream !== stream)"),
        "a lost stream is not judged by the predecessor's kind")
 
-// A1: a failed start is the menu's own capture line, cleared by a start that succeeds.
-expect(coordinator.contains("$0.captureStartFailure = nil\n            $0.stream = HostStatusSnapshot.Stream("),
-       "a good start clears the capture start failure")
+// F3: the setup runs inside the bounded wait itself, on the global queue it begins on, never
+// on the capture queue the frames arrive on.
+expect(capture.contains("try await ScopedCaptureWait.run(until: deadline) { [weak self] done in"),
+       "the capture setup runs directly in the bounded wait, not on the frame queue")
+
+// F1/F5: the menu's line is recorded in one place, where a capture start throws, and only for a
+// start that never answered: a window that gave no picture is about the window, not the Mac.
+let pipelineStart = slice(coordinator, from: "started = try await capture.start(filter: filter",
+                          to: "let streamReady = ProcessInfo.processInfo.systemUptime")
+expect(pipelineStart.contains("if error is ScopedCaptureWait.TimedOut {")
+       && pipelineStart.contains("status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }")
+       && !pipelineStart.contains("CaptureStartStalled"),
+       "the one recording place takes only a start that never answered")
+// F2: a picture that starts clears the line, and so does the last device leaving.
+expect(occurrences(coordinator, of: "$0.captureStartFailure = nil") == 4,
+       "a good pipeline start, both independent Mirror activations and the last device leaving clear the line")
+expect(coordinator.contains("if $0.devices.isEmpty { $0.captureStartFailure = nil }"),
+       "the last device leaving clears the line")
 expect(!coordinator.contains("lastStageFailure = \"screen capture"),
        "a capture start failure is never the virtual display's")
 // A3: the window path gives the restart words only to a start that never answered; one that
@@ -133,19 +148,17 @@ expect(coordinator.contains("""
                     note(CaptureStartWatch.failureNote)
                 } else if captureGate.verdict == .denied {
 """), "the window path's restart words are for a start that never answered")
-expect(coordinator.contains("""
-                if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
-                    // The Mac's menu names the failure; the device's words differ: a start that
-                    // never answered may need the Mac restarted, one that answered without a
-                    // picture points at the window first.
-                    status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
-                }
-"""), "the window path records a failed start for both ways it fails")
-// A4: the second viewer's Mirror records a stall and says it, as the first viewer's does.
-let independent = slice(coordinator, from: "} catch {\n                let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut\n                if stalled {\n                    // The Mac's menu and the log say it too; the device reads the session's note.",
+// F4: the Mirror restart words need the display still there and awake; a sleeping display or
+// one that changed keeps the old sentence.
+expect(occurrences(coordinator, of: "CGDisplayIsAsleep(displayID) == 0") == 2,
+       "both Mirror catches give the restart words only to a display that is there and awake")
+// F2/A4: the second viewer's Mirror starts its own capture, so it records a never-answered start
+// itself, and clears the line once its picture is up.
+let independent = slice(coordinator, from: "} catch {\n                // This path starts its own capture, outside startPipeline",
                         to: "fail(\"independent capture\",")
-expect(independent.contains("status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }")
-       && independent.contains("Mirror start: screen capture didn’t start in time."),
-       "the second viewer's Mirror records a stall and says it")
+expect(independent.contains("if error is ScopedCaptureWait.TimedOut {")
+       && independent.contains("status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }")
+       && independent.contains("live() && CGDisplayIsAsleep(displayID) == 0"),
+       "the second viewer's Mirror records a never-answered start, and keeps the old words unless the display is there and awake")
 
 if failures == 0 { print("capture-start-watch: every case passed") } else { print("capture-start-watch: \(failures) failed"); exit(1) }
