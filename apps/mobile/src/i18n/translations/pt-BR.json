@@ -14417,5 +14417,496 @@
   "5727f6c4b03a0703": "Este Mac não está mais conectado. Nada foi enviado.",
   "7132771d209f4f9c": [["name"], ", ", ["rate"], " Mbps"],
   "d5594637bc0d970b": [["name"], " · ", ["rate"], " Mbps"],
-  "4bac4e668e00f3d9": [["width"], "×", ["height"], " a ", ["fps"], " fps · ", ["mbps"], " Mbps"]
+  "4bac4e668e00f3d9": [["width"], "×", ["height"], " a ", ["fps"], " fps · ", ["mbps"], " Mbps"],
+  "c53e7f21233dbdc3": [
+    [
+      "organization"
+    ],
+    " gerencia as atualizações do AppShare."
+  ],
+  "9200b9b67d544e6d": [
+    [
+      "organization"
+    ],
+    " gerencia as atualizações do AppShare. Só é possível instalar versões estáveis."
+  ],
+  "9b9e8a4929c7a681": [
+    "A política de ",
+    [
+      "organization"
+    ],
+    " não permite o relay."
+  ],
+  "1544849f25a91c24": "Conceda ao AppShare Acesso Total ao Disco em Ajustes do Sistema → Privacidade e Segurança e tente novamente.",
+  "c65790b2361e91d9": "Vincule este ambiente ao relay para ter uma URL pública.",
+  "7bf9495073feed48": "Só este computador pode chamar este endereço. Vincule o relay para ter uma URL pública.",
+  "36e4980a22ad35b1": "Funciona onde o endereço deste ambiente for acessível, por exemplo via Tailscale ou seu próprio proxy. Vincule o relay para ter uma URL pública.",
+  "54aac90d62aa3bf9": "Aguardando o carregamento do login do relay.",
+  "3bb63b8b41494c7e": "O AppShare não está disponível neste dispositivo.",
+  "78fe88af39136910": "Não é possível acessar o Mac pelo AppShare Network.",
+  "b5b3ceeeed128a57": "Este Mac salvo não tem id de par do AppShare. Pareie-o novamente.",
+  "5b803ed3819bc242": "O AppShare não conseguiu ler o pareamento salvo deste Mac. Pareie-o novamente.",
+  "cacfc02bde96cee0": "Este Mac não está salvo no AppShare neste dispositivo. Pareie-o novamente.",
+  "ad7cc99fb4803bf1": "Este Mac salvo não corresponde à identidade AppShare do Mac. Pareie-o novamente.",
+  "a63d857f558a0a76": [
+    "Este cliente requer um servidor mais recente. Atualize o AppShare em ",
+    [
+      "host"
+    ],
+    " para conectar."
+  ],
+  "c1242c72fdcb0b5f": "Este dispositivo ainda está carregando o login do relay",
+  "5eb4df21ec4d0ede": [
+    [
+      "host"
+    ],
+    " executa uma versão mais antiga do AppShare"
+  ],
+  "92885d7bbcdd8695": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " não recebeu o login deste dispositivo"
+  ],
+  "cc4822b7f761a7b0": "O relay rejeitou a prova de login deste dispositivo",
+  "0b2c7d3257cb21bc": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " rejeitou a prova de login deste dispositivo"
+  ],
+  "93e441db511cd0bc": [
+    [
+      "host"
+    ],
+    " não está vinculado à sua conta do relay"
+  ],
+  "b4235eebbee28f6f": "O relay retornou um erro",
+  "fcc2ae3167436526": [
+    "O relay não está ativado para ",
+    [
+      "host"
+    ]
+  ],
+  "a70d6f82d0b34dea": [
+    "O túnel funciona, mas o AppShare em ",
+    [
+      "host"
+    ],
+    " não respondeu"
+  ],
+  "9485da356d298b01": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " enviou uma resposta inesperada"
+  ],
+  "50d3c358020d5292": "O relay não aceitou o login deste dispositivo",
+  "4daad919d0e4dd10": "Este dispositivo não consegue acessar o relay",
+  "3bd2488ce2a0baf6": [
+    "O relay não conseguiu acessar o túnel de ",
+    [
+      "host"
+    ]
+  ],
+  "823f7e91f780e0d4": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " não aceitou este dispositivo"
+  ],
+  "e26936b7ebd3f35a": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " não respondeu"
+  ],
+  "7a37ee3159c0e7f5": "Conecte este dispositivo à internet. O AppShare se reconecta sozinho.",
+  "3c69729b23c552c4": "Aguarde um momento. O AppShare tenta novamente sozinho.",
+  "7bf4b86422bac5a7": "Se continuar esperando, recarregue ou reinicie o AppShare neste dispositivo.",
+  "2b7526bcde62b96c": [
+    "Atualize o AppShare em ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "9fbd54e4844ed560": [
+    "A sessão deste dispositivo em ",
+    [
+      "host"
+    ],
+    " expirou. Tente novamente ou saia do relay e entre de novo."
+  ],
+  "cbe02f7fcb43498c": "Tente novamente. Se continuar falhando, saia do relay e entre de novo.",
+  "d77a3ea3a69c28f1": "Confira se este dispositivo está conectado à mesma conta do relay que o host.",
+  "9126c193a1cb39f7": [
+    "Em ",
+    [
+      "host"
+    ],
+    ", abra Configurações > Compartilhamento e acesso e ative o relay."
+  ],
+  "d94b734de8b494c7": "Aguarde um minuto. O AppShare tenta novamente sozinho.",
+  "106a62014481a979": "Aguarde alguns minutos. O AppShare tenta novamente sozinho.",
+  "13c7f59f29fb8872": [
+    "Verifique se ",
+    [
+      "host"
+    ],
+    " está ativo e se o AppShare está em execução nele."
+  ],
+  "a849e9db8164e340": [
+    "Abra ou reinicie o AppShare em ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "2372db40e670a1b7": "Reinicie o AppShare neste dispositivo.",
+  "5f45f067ab33f254": "Saia do relay e entre de novo.",
+  "fb6e52db9824c766": "Uma VPN, firewall ou bloqueador de anúncios neste dispositivo pode bloquear o relay.",
+  "3d180b5c8858fa5f": [
+    "O login deste dispositivo em ",
+    [
+      "host"
+    ],
+    " não concede o acesso necessário. Tente novamente ou saia do relay e entre de novo."
+  ],
+  "af3278f9cd9a1661": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " não aceitou o login deste dispositivo. Tente novamente ou saia do relay e entre de novo."
+  ],
+  "a23624d9bfe5d955": [
+    "Verifique se o AppShare está em execução em ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "6a698e84ca334d63": [
+    "AppShare em ",
+    [
+      "host"
+    ]
+  ],
+  "a206c37345e57800": [
+    "Este endereço agora executa outra instalação do AppShare (",
+    [
+      "actual"
+    ],
+    ", não ",
+    [
+      "expected"
+    ],
+    "). Remova esta conexão e adicione-a novamente."
+  ],
+  "7593812e5fa4fe24": [
+    "AppShare em ",
+    [
+      "host"
+    ],
+    " estava ocupado demais para responder."
+  ],
+  "f0cb613c6fb4adf3": "Só é possível parear diretamente um endereço encontrado pelo relay.",
+  "533bf86b90c1904e": "Conecte-se a este ambiente pelo relay antes de parear diretamente.",
+  "0b3b58adf9169c26": "Atualize o AppShare neste ambiente para parear diretamente.",
+  "ac89babdc7e2786f": "Você saiu do relay durante o pareamento.",
+  "25af09ca296b0a1d": [
+    "Atualize o AppShare em ",
+    [
+      "host"
+    ],
+    " manualmente; ele não consegue se atualizar sozinho."
+  ],
+  "78bcc961568895c6": [
+    [
+      "host"
+    ],
+    " não voltou com uma versão compatível do AppShare."
+  ],
+  "482d092cd85683e2": "Seu DNS ou firewall pode estar bloqueando o relay. Tente outra rede, como outro Wi-Fi ou dados móveis.",
+  "0ec6f1509699721e": "O relay não tem nenhum vínculo ativo para este ambiente. Se ele foi removido do relay, vincule-o novamente nessa máquina.",
+  "b9dffb15c40c57c8": "O túnel do relay do ambiente ainda está sendo configurado.",
+  "f51284bea0dae68e": "Este ambiente está vinculado apenas para publicar a atividade do agente, então não pode aceitar conexões. Nesse computador, abra Configurações > Compartilhamento e acesso e ative o relay.",
+  "c339a5a4ecd2a485": "Ficou offline por um tempo, então o túnel do relay dele foi removido. Inicie o AppShare nesse computador e atualize-o para a versão mais recente para reconectar.",
+  "bd22c78f3df33ac1": "Não foi possível obter o token da sessão do relay.",
+  "147efe877dd81b07": "Tempo esgotado ao obter o token da sessão do relay.",
+  "dec15fbadafdb614": "O token da sessão do relay não está disponível.",
+  "83a0783accd1f8cd": "Entre no relay antes de remover o registro de um ambiente.",
+  "b903e54f27c3dd45": "Entre no relay antes de vincular o T3 Chat.",
+  "3c4c4c9fb515e8bb": "Entre no relay antes de desvincular o T3 Chat.",
+  "cbf869eb672a1f40": "Entre no relay antes de adicionar ou rejeitar uma máquina.",
+  "22bad2815de2fda7": "Entre no relay antes de carregar os dados do relay.",
+  "91e67f7f7c25abea": "Não foi possível carregar os dados do relay.",
+  "0f87340360ae5db8": "Não foi possível acessar esse ambiente pelo relay com esta conta.",
+  "55caaedc2721970c": "Essas threads e as threads arquivadas são excluídas do AppShare. As sessões do provedor são mantidas.",
+  "293f3eb2183da70f": "As threads arquivadas são excluídas do AppShare. As sessões do provedor são mantidas.",
+  "70fdc2defed75a6c": "Esta sessão do ambiente não é mais válida (invalid_credential). Atualize a página ou feche e reabra o AppShare.",
+  "61b4db032ec31063": "O acesso total ignora as aprovações, mas o agente ainda para em algumas verificações de segurança próprias que nenhuma configuração ignora, como uma exclusão cujo caminho ele não consegue verificar. O AppShare não pode desativá-las, então confira a solicitação e aprove se for o que você espera.",
+  "2f2c0c72e489b52e": [
+    "Remova ",
+    [
+      "name"
+    ],
+    " deste app e exclua as threads em cache neste dispositivo."
+  ],
+  "f35205367efaacff": [
+    "Remova ",
+    [
+      "name"
+    ],
+    " deste app e exclua as threads em cache neste dispositivo. Isso não exclui nada na máquina em que ele roda. Desative-o em vez disso para mantê-lo salvo."
+  ],
+  "f09fe5ce57979961": "Controles da tela",
+  "cc19cc6c5b75f98d": "Verifique sua conexão com a internet e tente novamente.",
+  "d4f7c1c3da745b8f": "Não foi possível buscar na rede local. Tente novamente em instantes.",
+  "ea45b19972568eca": "Pareie somente se as duas telas mostrarem os mesmos seis dígitos. Aceite aqui e no seu Mac.",
+  "af43a3d301bd4a5f": "Este Mac está salvo. Você pode fechar esta tela.",
+  "187c3d36c4676930": "O pareamento não foi concluído. Toque em Concluído e reabra o leitor.",
+  "f4092c4d63c25dec": "No seu Mac, abra AppShare → Pair Device… Não é preciso conta. Conecte-se à mesma rede Wi-Fi do Mac e permita Dispositivos próximos se for solicitado.",
+  "7c04bc596a2b195a": "No seu Mac, abra AppShare → Pair Device… Não é preciso conta. Conecte-se à mesma rede Wi-Fi do Mac e permita o acesso à Rede Local se for solicitado.",
+  "fcf14ac3699963db": [
+    "Nenhum Mac favorito corresponde a “",
+    [
+      "query"
+    ],
+    "”."
+  ],
+  "805071abfc5140bc": "Esquecido neste dispositivo, mas as escolhas salvas de tela ou qualidade podem permanecer.",
+  "ffa84ce5405e08fb": "Os Macs salvos estão bloqueados",
+  "0277a3b57fcc1aac": "Não foi possível ler os Macs salvos",
+  "456b637fe4389991": "Os Macs salvos não estão disponíveis",
+  "c3706d943fac8814": "Este dispositivo não consegue ler os Macs salvos.",
+  "91912fd8bbece359": "Requer ação",
+  "ee88f6e026318271": "Lista de configuração",
+  "f29cddd1381de775": "Seu Mac está por perto.",
+  "e422962c726f5e78": "Este dispositivo não consegue buscar Macs próximos.",
+  "6344dfe6f4bf87ab": "Use o AppShare Network em vez disso.",
+  "1ff9478b59615338": "Ainda não vimos seu Mac.",
+  "c5e558f680a712d7": "No seu Mac, abra AppShare → Pair Device…",
+  "f2d5e54fe958ed15": "Há um Mac do AppShare Network salvo.",
+  "371fc9135eaef25f": "Sua rede alcança os Macs próximos.",
+  "854d6d1fdc1b8cbc": "A busca por dispositivos próximos não está disponível e nenhum Mac da rede está salvo.",
+  "1aa273d7f9616965": "Conecte o AppShare Network nas Configurações.",
+  "f7b8f237b540aad7": "Fique perto do seu Mac durante o pareamento.",
+  "ee790502bd1660e6": "Conecte-se à mesma rede Wi-Fi do Mac ou conecte o AppShare Network.",
+  "217b3d2514068dfb": "Permitido.",
+  "e9edfb211b4ec1f9": "O acesso a Dispositivos próximos está bloqueado para o AppShare.",
+  "0be6784119840297": "Permita Dispositivos próximos para o AppShare nas Configurações.",
+  "a3126ee9e22b4b0c": "O acesso à Rede Local está bloqueado para o AppShare.",
+  "69cfa0a944c5143b": "Ative a Rede Local para o AppShare nas Configurações.",
+  "f4b6814a17f0b01a": "Ainda não verificado.",
+  "c25a3a304589e96a": "Permita o acesso a Dispositivos próximos quando for solicitado.",
+  "7212d2f0864e875d": "Permita o acesso à Rede Local quando for solicitado.",
+  "dbb2b79c776a9b8e": "Há um Mac salvo neste dispositivo.",
+  "d535c04cf28075e5": "Esta versão não permite o emparelhamento.",
+  "0288e48fb38ad926": "Use uma versão do AppShare que ofereça o emparelhamento.",
+  "959db933984e978f": "Desbloqueie e confira esta lista novamente.",
+  "58fcdeecfe84fdd1": "Os Macs salvos não estão disponíveis neste dispositivo.",
+  "3d28c4f41758c8d9": "Não foi possível ler os Macs salvos.",
+  "2c4adfcc897d7e8b": "Nenhum Mac salvo neste dispositivo ainda.",
+  "3f007a6b8f9d66a7": "Escolha Adicionar Mac para parear por Wi-Fi.",
+  "97d10b7cbb7f1ad6": "Tempo esgotado no pareamento. Tente novamente.",
+  "bb06d6390a35e6df": "Esse código pertence a outro Mac.",
+  "5ac3e87d6386c09b": "A identidade do Mac não correspondeu. Tente novamente.",
+  "1527f612f66cc412": "Não é possível acessar o Mac. Verifique se ele mostra a tela de pareamento.",
+  "3653e3a84fae9584": "O Mac não conseguiu verificar este dispositivo. Tente novamente.",
+  "861c46a2c7ae346d": "A solicitação de pareamento era inválida. Tente novamente.",
+  "8298f3f3312e9b73": "A identidade deste dispositivo não está disponível. Tente novamente.",
+  "3cc9c92453bb587c": "Seu Mac está ocupado pareando com outro dispositivo. Aguarde um momento e tente novamente.",
+  "b1a6a289b02f2d81": "Seu Mac recusou o pareamento.",
+  "8d2a26d0e3f2e822": "Seu Mac se recusou a parear. Tente novamente.",
+  "a46bf4c5248db673": "O código expirou. Mostre um novo código no seu Mac.",
+  "ace299b5d7b25a6c": "A tela de pareamento no seu Mac foi fechada. Tente novamente.",
+  "c40aa9e08f5f8c69": "O Mac fechou a conexão. Tente novamente.",
+  "c3207e763007047b": "O Mac rejeitou o código. Tente novamente.",
+  "38b1d5a660d6fd8e": "Mudar para Direct Touch",
+  "f1356051cf5e404b": "Mudar para trackpad",
+  "d4ef08c4699a513b": "Abrir opções de tela",
+  "c0a79883de21685a": "Ocultar teclado",
+  "2e3be2998a70fbca": "Gestos e ajuda",
+  "64c8feac50855905": "Mais opções",
+  "ef46b7ab2d4d6e21": "Fechar teclas",
+  "6c458f4252ef1079": "Enviar área de transferência",
+  "be3d2003a493a3fc": "Abre o submenu",
+  "e8b32ec2603a9244": "Deslizar = mover o ponteiro do Mac",
+  "d4db999fb4b5e130": "Tocar = clicar",
+  "e882f086205cdab6": "Tocar com 2 dedos = clicar com o botão direito",
+  "c2faab8d49c8ccf8": "Arrastar com 2 dedos = rolar",
+  "f3c3ba155645b6af": "Pinçar = zoom local (Ajustar redefine)",
+  "dcfc247ae7181f6f": "Tocar = clicar onde você aponta",
+  "dd870aa4ea213e7d": "Manter e arrastar = arrastar",
+  "470f48cac11eff0d": "Gestos do trackpad",
+  "38d92e6dc930a141": "Gestos do Direct Touch",
+  "8851882d84080bb8": "Fechar ajuda",
+  "95ff163581a6d726": "Linha de teclas",
+  "8c03388cf34e1159": "Tecla Command",
+  "a82022a151f2f363": "Tecla Option",
+  "51f056c5c87e11dd": "Tecla Shift",
+  "ffc17faabdd37df2": "Tecla Control",
+  "46cc6e25c1978238": "Teclas Command",
+  "a9448f337ed5bd26": "Aplica-se à próxima tecla",
+  "6ea8dafc3a9c21fb": "Tecla Espaço",
+  "15c136348a8c76b0": "espaço",
+  "74a4b7ddec6934dd": "Tecla de letra",
+  "6616b97804199bef": "Tecla de função",
+  "39b8ba6864c927d0": "Colar da área de transferência",
+  "597d9cf97e0449e4": "colar",
+  "8cdf3f942dafc2a3": "Esta versão não consegue enviar texto para o Mac",
+  "100b9d836b147d2e": "A lista de janelas mudou. Escolha novamente.",
+  "b71ba0e6eb1a6d92": "O Mac não permitiu compartilhar janelas.",
+  "a0209b35ee208a9b": "Compartilhar uma janela…",
+  "9c4635d1feedd4c3": "Solicitar controle",
+  "1f7cf283320414d3": "Apenas para compartilhamento de tela.",
+  "84f46bbfb6d142e3": "Entrada",
+  "2114266d8b07fe19": "Trackpad",
+  "c3ab459b63e238b7": "Escalonamento",
+  "756f2d8c5932ca44": "Preencher a tela",
+  "f4dee37d2c7da429": "Redefinir zoom",
+  "8a38f645ddd67d89": "Teclas",
+  "368bd466501d500e": "Dividir ao dobrar",
+  "d9dfe91673234c9a": "Gestos e ajuda",
+  "327bd172f543c46f": "Verificando a disponibilidade do espelhamento",
+  "973643268a2caa11": "O espelhamento não está disponível",
+  "722ba62603aa2335": "Abra um Mac salvo para iniciar o espelhamento.",
+  "df087cbb2d2c6e9d": "O espelhamento para neste dispositivo. O Mac continua funcionando.",
+  "7d9e21f2951a5afb": "Você se desconectou.",
+  "f2729a57129f9b3a": "O Mac parou de compartilhar.",
+  "805471f2dac5a66f": "O Mac entrou em repouso.",
+  "947eb6b33ea6587c": "O Mac está reiniciando.",
+  "dbabd0cabde86849": "Este Mac foi removido.",
+  "b4b35b1a41876b7d": "Pareie com este Mac novamente.",
+  "7d8e13d22cf74577": "Atualize o AppShare para continuar espelhando.",
+  "160102c6aac41d5b": "O Mac está ocupado.",
+  "4e79fe32060d9444": "A conexão com o Mac foi perdida.",
+  "268e7db09d1d6a5a": "O Mac não respondeu a tempo.",
+  "98bdcdbfe04ff18f": "O espelhamento parou quando o app foi para segundo plano.",
+  "b114a77022b1a8db": "O espelhamento não está disponível nesta sessão do app.",
+  "d684d523a7437275": "O espelhamento foi reiniciado no app.",
+  "25cf6f56f69e78e7": "Esta sessão do app terminou.",
+  "a6e13c4822a7e4ce": "Cancelado.",
+  "33c0c8084ece5f24": "A conexão foi fechada.",
+  "f7c0aa68a9b1e8e5": "Não conectado a este Mac.",
+  "d8ffffd6b33ab9fd": "Pareie com este Mac primeiro.",
+  "db725209630f5058": "Este Mac está offline.",
+  "75b885304158eaa2": "Entre novamente para acessar este Mac.",
+  "ab0636bd3c722a35": "Essa lista não está mais atualizada.",
+  "3a689a04095e12e9": "O Mac não permitiu isso.",
+  "3cef59eb71105a69": "O Mac está bloqueado.",
+  "3a9d3c151e382a74": "Ainda não há imagem.",
+  "ecf2f1f71bcb03ce": "Uma conexão mais recente tomou o lugar.",
+  "e4acc5854d5bbc10": "O Mac não negociou o protocolo AppShare esperado.",
+  "95f769b80ba6eca6": "A conexão com este Mac falhou.",
+  "e43d23a0e888e0ae": "O espelhamento fecha quando o app vai para segundo plano.",
+  "8e4277cf7192b12d": "Algo deu errado.",
+  "99a4cb63e886b974": "Conectando ao espelhamento…",
+  "7524838fafc00469": "Conectando ao Mac…",
+  "8da3a452196c837c": "Aguardando o Mac compartilhar…",
+  "15be8bd75bb537ee": "Outro usuário está na tela",
+  "0bbc8eb1e71e6610": "Iniciando o compartilhamento…",
+  "1ff86d64f9277fc4": "Esta versão não consegue exibir a imagem compartilhada.",
+  "9835334bff1732f7": "O compartilhamento terminou.",
+  "e7c7a5b2b510e5c7": "O compartilhamento foi interrompido.",
+  "7a759e4f742a327b": "A janela compartilhada foi fechada.",
+  "e792e3a3484c86ec": "O Mac foi bloqueado.",
+  "6a15d5a7b1fa9684": "Não é permitido compartilhar janelas",
+  "e4ee2de51ddfe5e7": "Permita o compartilhamento de janelas no Mac e tente novamente.",
+  "1bba456606588418": "O Mac permite compartilhar janelas",
+  "d868b5789f847e76": "Nenhuma janela para compartilhar",
+  "fd86ee108c5616a9": "Abra uma janela no Mac e tente novamente.",
+  "9c14e417989d87d7": "O compartilhamento de janelas terminou",
+  "1bc8844ce752104c": "O Mac parou de compartilhar. Tente novamente.",
+  "a3362ed235f1bfe9": "O Mac continua compartilhando",
+  "7e73fad4f26f29eb": "Não foi possível carregar a lista de janelas.",
+  "c3d5d5bf47dd9bb9": "A lista de janelas foi fechada.",
+  "cea969e4f207e7f6": "A qualidade não mudou.",
+  "e4449106554b81f4": "Espelhamento pausado. Tente conectar novamente.",
+  "25248d0b08734ebc": "Adicionar Mac",
+  "3cfa4fd646c8ec01": "Favoritos",
+  "897dabba569f1552": "Dispositivos",
+  "03574f5b253dfd46": "Janelas",
+  "7728766f08448c11": "Configurações",
+  "b44114ffd426b438": "Outro terminal ainda está em execução.",
+  "8c0995403c24cfa9": "Abra-o e encerre-o antes de iniciar um novo.",
+  "3967caecbe992b9a": "Encerrar o terminal?",
+  "c0aa77d9905da669": "Isso encerra a sessão do Terminal, então tudo o que estiver rodando nela no seu Mac será interrompido.",
+  "9adeda6e147736e8": "Sair do terminal?",
+  "3eb2d49aeb88a41a": "Sair também encerra esta sessão do Terminal, então tudo o que estiver rodando nela no seu Mac será interrompido.",
+  "9a7ec850bbe787f9": "Ficar",
+  "111b5a882beba8ae": "Sair e encerrar",
+  "a163dbfdae77d658": "O terminal não está disponível agora.",
+  "52477c27db7074b5": "Atualize o AppShare neste dispositivo e tente novamente.",
+  "ca97d5c7eadbde66": "Este caminho foi observado antes e pode estar desatualizado.",
+  "e26fa8787e0afef9": "Conexão direta ao seu Mac na mesma rede.",
+  "f85eff8a1385d92f": "Caminho da conexão",
+  "5e4172ced7f6928f": "Caminho",
+  "ae718f151c87307e": "Interface",
+  "fd3e372d68dddc5f": "IP do Tailnet",
+  "06c277250f23e509": "Endpoint do par",
+  "6421a8789b798688": "Mac",
+  "05fd1a9e792875f0": "Medido ao abrir a conexão com o seu Mac.",
+  "6f21858605914209": "Qualidade da conexão",
+  "85ca803a6ec2d090": "Ida e volta",
+  "48c78cce17d78f46": [
+    [
+      "ms"
+    ],
+    " ms"
+  ],
+  "ea381028da1f4518": "Idade da amostra",
+  "bfa569cce5a43944": [
+    "há ",
+    [
+      "age"
+    ]
+  ],
+  "eadbfb61f144eb30": "Transporte",
+  "4a106c214d7c7052": [
+    [
+      "login"
+    ],
+    " · ",
+    [
+      "tailnet"
+    ]
+  ],
+  "5d70f9cfbc8ee119": [
+    "Relay DERP · ",
+    [
+      "region"
+    ]
+  ],
+  "040820bf46ecc3e5": "Relay DERP",
+  "f636a06002e8be68": "Direto",
+  "c658c30c9b59fceb": "Rede local",
+  "10586f6d6cee6e5b": "Wi-Fi",
+  "279eda31907b0eb9": "Dados móveis",
+  "8ee730bd7ecb6d1a": "Ethernet",
+  "abf353ad9fc0ef97": "Desconhecido",
+  "a9d1d4cba322551e": "TCP",
+  "90b68817d91099cf": "UDP",
+  "9676324123481fe2": "Uma barra de navegação flutuante, como nos celulares Galaxy.",
+  "7efcf257c73685dd": "A barra de navegação padrão do Android.",
+  "41fb6d331128569f": "Taxa de quadros do espelhamento",
+  "75f91f463e201a35": "A taxa de quadros que este telefone solicita a uma tela de Mac espelhada. Compartilhamentos de janela não enviam viewport, então a ignoram.",
+  "7eaf660f7f0c7d2c": "Deixar o dispositivo escolher.",
+  "6070273f221ed710": [
+    [
+      "rate"
+    ],
+    " fps"
+  ],
+  "18c69e17e869c36b": "Sistema",
+  "c3a7689be8737082": "Cores",
+  "4c298ad7b1afb256": "A paleta do AppShare.",
+  "3e93cdc4729bb379": "Cores do seu papel de parede."
 }

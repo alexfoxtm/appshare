@@ -14271,5 +14271,497 @@
   "5727f6c4b03a0703": "Den här Macen är inte längre ansluten. Inget skickades.",
   "7132771d209f4f9c": [["name"], ", ", ["rate"], " Mbps"],
   "d5594637bc0d970b": [["name"], " · ", ["rate"], " Mbps"],
-  "4bac4e668e00f3d9": [["width"], "×", ["height"], " vid ", ["fps"], " fps · ", ["mbps"], " Mbps"]
+  "4bac4e668e00f3d9": [["width"], "×", ["height"], " vid ", ["fps"], " fps · ", ["mbps"], " Mbps"],
+  "c53e7f21233dbdc3": [
+    [
+      "organization"
+    ],
+    " hanterar AppShare-uppdateringar."
+  ],
+  "9200b9b67d544e6d": [
+    [
+      "organization"
+    ],
+    " hanterar AppShare-uppdateringar. Bara stabila versioner kan installeras."
+  ],
+  "9b9e8a4929c7a681": [
+    "Principen för ",
+    [
+      "organization"
+    ],
+    " tillåter inte reläet."
+  ],
+  "1544849f25a91c24": "Ge AppShare fullskivåtkomst i Systeminställningar → Integritet och säkerhet och försök sedan igen.",
+  "c65790b2361e91d9": "Länka den här miljön till reläet för en offentlig URL.",
+  "7bf9495073feed48": "Bara den här datorn kan anropa den här adressen. Länka reläet för en offentlig URL.",
+  "36e4980a22ad35b1": "Fungerar varhelst den här miljöns adress går att nå, till exempel via Tailscale eller din egen proxy. Länka reläet för en offentlig URL.",
+  "54aac90d62aa3bf9": "Väntar på att reläinloggningen ska läsas in.",
+  "3bb63b8b41494c7e": "AppShare är inte tillgängligt på den här enheten.",
+  "78fe88af39136910": "Det går inte att nå Macen via AppShare Network.",
+  "b5b3ceeeed128a57": "Den här sparade Macen har inget AppShare-peer-id. Parkoppla den igen.",
+  "5b803ed3819bc242": "AppShare kunde inte läsa den sparade parkopplingen för den här Macen. Parkoppla den igen.",
+  "cacfc02bde96cee0": "Den här Macen är inte sparad i AppShare på den här enheten. Parkoppla den igen.",
+  "ad7cc99fb4803bf1": "Den här sparade Macen matchar inte Macens AppShare-identitet. Parkoppla den igen.",
+  "a63d857f558a0a76": [
+    "Den här klienten kräver en nyare server. Uppdatera AppShare på ",
+    [
+      "host"
+    ],
+    " för att ansluta."
+  ],
+  "c1242c72fdcb0b5f": "Den här enheten läser fortfarande in sin reläinloggning",
+  "5eb4df21ec4d0ede": [
+    [
+      "host"
+    ],
+    " kör en äldre version av AppShare"
+  ],
+  "92885d7bbcdd8695": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " tog inte emot den här enhetens inloggning"
+  ],
+  "cc4822b7f761a7b0": "Reläet avvisade den här enhetens inloggningsbevis",
+  "0b2c7d3257cb21bc": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " avvisade den här enhetens inloggningsbevis"
+  ],
+  "93e441db511cd0bc": [
+    [
+      "host"
+    ],
+    " är inte länkad till ditt reläkonto"
+  ],
+  "b4235eebbee28f6f": "Reläet returnerade ett fel",
+  "fcc2ae3167436526": [
+    "Reläet är inte påslaget för ",
+    [
+      "host"
+    ]
+  ],
+  "a70d6f82d0b34dea": [
+    "Tunneln fungerar, men AppShare på ",
+    [
+      "host"
+    ],
+    " svarade inte"
+  ],
+  "9485da356d298b01": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " skickade ett oväntat svar"
+  ],
+  "50d3c358020d5292": "Reläet accepterade inte den här enhetens inloggning",
+  "4daad919d0e4dd10": "Den här enheten når inte reläet",
+  "3bd2488ce2a0baf6": [
+    "Reläet kunde inte nå tunneln för ",
+    [
+      "host"
+    ]
+  ],
+  "823f7e91f780e0d4": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " accepterade inte den här enheten"
+  ],
+  "e26936b7ebd3f35a": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " svarade inte"
+  ],
+  "7a37ee3159c0e7f5": "Anslut den här enheten till internet. AppShare återansluter automatiskt.",
+  "3c69729b23c552c4": "Vänta ett ögonblick. AppShare försöker igen automatiskt.",
+  "7bf4b86422bac5a7": "Om den fortsätter vänta, ladda om eller starta om AppShare på den här enheten.",
+  "2b7526bcde62b96c": [
+    "Uppdatera AppShare på ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "9fbd54e4844ed560": [
+    "Den här enhetens session på ",
+    [
+      "host"
+    ],
+    " har gått ut. Försök igen, eller logga ut från reläet och logga in igen."
+  ],
+  "cbe02f7fcb43498c": "Försök igen. Om det fortsätter misslyckas, logga ut från reläet och logga in igen.",
+  "d77a3ea3a69c28f1": "Kontrollera att den här enheten är inloggad på samma reläkonto som värden.",
+  "9126c193a1cb39f7": [
+    "På ",
+    [
+      "host"
+    ],
+    ", öppna Inställningar > Delning och åtkomst och slå på reläet."
+  ],
+  "d94b734de8b494c7": "Vänta en minut. AppShare försöker igen automatiskt.",
+  "106a62014481a979": "Vänta några minuter. AppShare försöker igen automatiskt.",
+  "13c7f59f29fb8872": [
+    "Kontrollera att ",
+    [
+      "host"
+    ],
+    " är aktiv och att AppShare körs där."
+  ],
+  "a849e9db8164e340": [
+    "Öppna eller starta om AppShare på ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "2372db40e670a1b7": "Starta om AppShare på den här enheten.",
+  "5f45f067ab33f254": "Logga ut från reläet och logga in igen.",
+  "fb6e52db9824c766": "Ett VPN, en brandvägg eller en annonsblockerare på den här enheten kan blockera reläet.",
+  "3d180b5c8858fa5f": [
+    "Den här enhetens inloggning på ",
+    [
+      "host"
+    ],
+    " ger inte den åtkomst som krävs. Försök igen, eller logga ut från reläet och logga in igen."
+  ],
+  "af3278f9cd9a1661": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " accepterade inte den här enhetens inloggning. Försök igen, eller logga ut från reläet och logga in igen."
+  ],
+  "a23624d9bfe5d955": [
+    "Kontrollera att AppShare körs på ",
+    [
+      "host"
+    ],
+    "."
+  ],
+  "6a698e84ca334d63": [
+    "AppShare på ",
+    [
+      "host"
+    ]
+  ],
+  "a206c37345e57800": [
+    "Den här adressen kör nu en annan AppShare-installation (",
+    [
+      "actual"
+    ],
+    ", inte ",
+    [
+      "expected"
+    ],
+    "). Ta bort den här anslutningen och lägg till den igen."
+  ],
+  "7593812e5fa4fe24": [
+    "AppShare på ",
+    [
+      "host"
+    ],
+    " var för upptagen för att svara."
+  ],
+  "f0cb613c6fb4adf3": "Bara en adress som reläet hittade kan parkopplas direkt.",
+  "533bf86b90c1904e": "Anslut till den här miljön via reläet innan du parkopplar direkt.",
+  "0b3b58adf9169c26": "Uppdatera AppShare i den här miljön för att parkoppla direkt.",
+  "ac89babdc7e2786f": "Du loggade ut från reläet under parkopplingen.",
+  "25af09ca296b0a1d": [
+    "Uppdatera AppShare på ",
+    [
+      "host"
+    ],
+    " manuellt; det kan inte uppdatera sig själv."
+  ],
+  "78bcc961568895c6": [
+    [
+      "host"
+    ],
+    " kom inte tillbaka med en kompatibel AppShare-version."
+  ],
+  "482d092cd85683e2": "Din DNS eller brandvägg kan blockera reläet. Prova ett annat nätverk, till exempel ett annat wifi eller mobildata.",
+  "0ec6f1509699721e": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från reläet, länka den igen på den datorn.",
+  "b9dffb15c40c57c8": "Miljöns relätunnel håller fortfarande på att konfigureras.",
+  "f51284bea0dae68e": "Den här miljön är bara länkad för att publicera agentaktivitet, så den kan inte ta emot anslutningar. På den datorn, öppna Inställningar > Delning och åtkomst och slå på reläet.",
+  "c339a5a4ecd2a485": "Den var offline ett tag, så dess relätunnel togs bort. Starta AppShare på den datorn och uppdatera det till den senaste versionen för att återansluta.",
+  "bd22c78f3df33ac1": "Det gick inte att hämta reläsessionens token.",
+  "147efe877dd81b07": "Tidsgränsen överskreds när reläsessionens token hämtades.",
+  "dec15fbadafdb614": "Reläsessionens token är inte tillgänglig.",
+  "83a0783accd1f8cd": "Logga in på reläet innan du avregistrerar en miljö.",
+  "b903e54f27c3dd45": "Logga in på reläet innan du länkar T3 Chat.",
+  "3c4c4c9fb515e8bb": "Logga in på reläet innan du avlänkar T3 Chat.",
+  "cbf869eb672a1f40": "Logga in på reläet innan du lägger till eller avvisar en dator.",
+  "22bad2815de2fda7": "Logga in på reläet innan du läser in relädata.",
+  "91e67f7f7c25abea": "Det gick inte att läsa in relädata.",
+  "0f87340360ae5db8": "Det gick inte att nå den miljön via reläet med det här kontot.",
+  "55caaedc2721970c": "De trådarna och arkiverade trådar tas bort från AppShare. Leverantörens sessioner behålls.",
+  "293f3eb2183da70f": "Arkiverade trådar tas bort från AppShare. Leverantörens sessioner behålls.",
+  "70fdc2defed75a6c": "Den här miljösessionen är inte längre giltig (invalid_credential). Uppdatera sidan eller avsluta och öppna AppShare igen.",
+  "61b4db032ec31063": "Full åtkomst hoppar över godkännanden, men agenten stannar ändå vid några egna säkerhetskontroller som ingen inställning kan hoppa över, till exempel en borttagning vars sökväg den inte kan verifiera. AppShare kan inte stänga av dem, så granska begäran och godkänn den om den är som du förväntar dig.",
+  "2f2c0c72e489b52e": [
+    "Ta bort ",
+    [
+      "name"
+    ],
+    " från appen och radera dess cachade trådar på den här enheten."
+  ],
+  "f35205367efaacff": [
+    "Ta bort ",
+    [
+      "name"
+    ],
+    " från appen och radera dess cachade trådar på den här enheten. Detta raderar inget på maskinen den körs på. Stäng av den i stället för att behålla den sparad."
+  ],
+  "f09fe5ce57979961": "Skärmkontroller",
+  "cc19cc6c5b75f98d": "Kontrollera din internetanslutning och försök igen.",
+  "d4f7c1c3da745b8f": "Det gick inte att söka i det lokala nätverket. Försök igen om en stund.",
+  "ea45b19972568eca": "Parkoppla bara om båda skärmarna visar samma sex siffror. Godkänn här och på din Mac.",
+  "af43a3d301bd4a5f": "Den här Macen är sparad. Du kan stänga den här skärmen.",
+  "187c3d36c4676930": "Parkopplingen slutfördes inte. Tryck på Klar och öppna skannern igen.",
+  "f4092c4d63c25dec": "På din Mac, öppna AppShare → Pair Device… Inget konto behövs. Anslut till samma wifi som din Mac och tillåt enheter i närheten om du tillfrågas.",
+  "7c04bc596a2b195a": "På din Mac, öppna AppShare → Pair Device… Inget konto behövs. Anslut till samma wifi som din Mac och tillåt åtkomst till lokala nätverket om du tillfrågas.",
+  "fcf14ac3699963db": [
+    "Inga favorit-Macar matchar ”",
+    [
+      "query"
+    ],
+    "”."
+  ],
+  "805071abfc5140bc": "Bortglömd på den här enheten, men sparade val av skärm eller kvalitet kan ligga kvar.",
+  "ffa84ce5405e08fb": "Sparade Mac-datorer är låsta",
+  "0277a3b57fcc1aac": "Det gick inte att läsa sparade Mac-datorer",
+  "456b637fe4389991": "Sparade Mac-datorer är inte tillgängliga",
+  "c3706d943fac8814": "Den här enheten kan inte läsa sparade Mac-datorer.",
+  "91912fd8bbece359": "Åtgärd krävs",
+  "ee88f6e026318271": "Checklista för installation",
+  "f29cddd1381de775": "Din Mac finns i närheten.",
+  "e422962c726f5e78": "Den här enheten kan inte söka efter Mac-datorer i närheten.",
+  "6344dfe6f4bf87ab": "Använd AppShare Network i stället.",
+  "1ff9478b59615338": "Vi har inte sett din Mac än.",
+  "c5e558f680a712d7": "På din Mac, öppna AppShare → Pair Device…",
+  "f2d5e54fe958ed15": "En Mac från AppShare Network är sparad.",
+  "371fc9135eaef25f": "Ditt nätverk når Mac-datorer i närheten.",
+  "854d6d1fdc1b8cbc": "Sökning i närheten är inte tillgänglig och ingen nätverks-Mac är sparad.",
+  "1aa273d7f9616965": "Anslut AppShare Network i Inställningar.",
+  "f7b8f237b540aad7": "Håll dig nära din Mac medan du parkopplar.",
+  "ee790502bd1660e6": "Anslut till samma wifi som din Mac, eller anslut AppShare Network.",
+  "217b3d2514068dfb": "Tillåtet.",
+  "e9edfb211b4ec1f9": "Åtkomst till enheter i närheten är blockerad för AppShare.",
+  "0be6784119840297": "Tillåt enheter i närheten för AppShare i Inställningar.",
+  "a3126ee9e22b4b0c": "Åtkomst till lokala nätverket är blockerad för AppShare.",
+  "69cfa0a944c5143b": "Slå på lokala nätverket för AppShare i Inställningar.",
+  "f4b6814a17f0b01a": "Inte kontrollerat än.",
+  "c25a3a304589e96a": "Tillåt åtkomst till enheter i närheten när du tillfrågas.",
+  "7212d2f0864e875d": "Tillåt åtkomst till lokala nätverket när du tillfrågas.",
+  "dbb2b79c776a9b8e": "En Mac är sparad på den här enheten.",
+  "d535c04cf28075e5": "Parkoppling är inte tillgänglig i den här versionen.",
+  "0288e48fb38ad926": "Använd en version av AppShare som stöder parkoppling.",
+  "959db933984e978f": "Lås upp och kontrollera listan igen.",
+  "58fcdeecfe84fdd1": "Sparade Mac-datorer är inte tillgängliga på den här enheten.",
+  "3d28c4f41758c8d9": "Det gick inte att läsa sparade Mac-datorer.",
+  "2c4adfcc897d7e8b": "Inga Mac-datorer är sparade på den här enheten än.",
+  "3f007a6b8f9d66a7": "Välj Lägg till Mac för att parkoppla via wifi.",
+  "97d10b7cbb7f1ad6": "Parkopplingen tog för lång tid. Försök igen.",
+  "bb06d6390a35e6df": "Den koden tillhör en annan Mac.",
+  "5ac3e87d6386c09b": "Macens identitet matchade inte. Försök igen.",
+  "1527f612f66cc412": "Det går inte att nå Macen. Kontrollera att den visar parkopplingsskärmen.",
+  "3653e3a84fae9584": "Macen kunde inte verifiera den här enheten. Försök igen.",
+  "861c46a2c7ae346d": "Parkopplingsbegäran var ogiltig. Försök igen.",
+  "8298f3f3312e9b73": "Den här enhetens identitet är inte tillgänglig. Försök igen.",
+  "3cc9c92453bb587c": "Din Mac är upptagen med att parkoppla med en annan enhet. Vänta ett ögonblick och försök igen.",
+  "b1a6a289b02f2d81": "Din Mac nekade parkopplingen.",
+  "8d2a26d0e3f2e822": "Din Mac vägrade parkopplingen. Försök igen.",
+  "a46bf4c5248db673": "Koden har gått ut. Visa en ny kod på din Mac.",
+  "ace299b5d7b25a6c": "Parkopplingsskärmen på din Mac stängdes. Försök igen.",
+  "c40aa9e08f5f8c69": "Macen stängde anslutningen. Försök igen.",
+  "c3207e763007047b": "Macen nekade koden. Försök igen.",
+  "38b1d5a660d6fd8e": "Byt till Direct Touch",
+  "f1356051cf5e404b": "Byt till styrplatta",
+  "d4ef08c4699a513b": "Öppna skärminställningar",
+  "c0a79883de21685a": "Dölj tangentbordet",
+  "2e3be2998a70fbca": "Gester och hjälp",
+  "64c8feac50855905": "Fler alternativ",
+  "ef46b7ab2d4d6e21": "Stäng tangenter",
+  "6c458f4252ef1079": "Skicka urklipp",
+  "be3d2003a493a3fc": "Öppnar undermenyn",
+  "e8b32ec2603a9244": "Dra = flytta Macens pekare",
+  "d4db999fb4b5e130": "Tryck = klicka",
+  "e882f086205cdab6": "Tryck med 2 fingrar = högerklicka",
+  "c2faab8d49c8ccf8": "Dra med 2 fingrar = scrolla",
+  "f3c3ba155645b6af": "Nyp = lokal zoom (Anpassa återställer)",
+  "dcfc247ae7181f6f": "Tryck = klicka där du pekar",
+  "dd870aa4ea213e7d": "Håll och dra = dra",
+  "470f48cac11eff0d": "Styrplattegester",
+  "38d92e6dc930a141": "Direct Touch-gester",
+  "8851882d84080bb8": "Stäng hjälpen",
+  "95ff163581a6d726": "Tangentrad",
+  "8c03388cf34e1159": "Command-tangent",
+  "a82022a151f2f363": "Option-tangent",
+  "51f056c5c87e11dd": "Shift-tangent",
+  "ffc17faabdd37df2": "Control-tangent",
+  "46cc6e25c1978238": "Command-tangenter",
+  "a9448f337ed5bd26": "Gäller nästa tangent",
+  "6ea8dafc3a9c21fb": "Blankstegstangent",
+  "15c136348a8c76b0": "blanksteg",
+  "74a4b7ddec6934dd": "Bokstavstangent",
+  "6616b97804199bef": "Funktionstangent",
+  "39b8ba6864c927d0": "Klistra in från urklipp",
+  "597d9cf97e0449e4": "klistra in",
+  "8cdf3f942dafc2a3": "Den här versionen kan inte skicka text till Macen",
+  "100b9d836b147d2e": "Fönsterlistan ändrades. Välj igen.",
+  "b71ba0e6eb1a6d92": "Macen tillät inte fönsterdelning.",
+  "a0209b35ee208a9b": "Dela ett fönster…",
+  "9c4635d1feedd4c3": "Begär kontroll",
+  "1f7cf283320414d3": "Endast vid skärmdelning.",
+  "84f46bbfb6d142e3": "Indata",
+  "2114266d8b07fe19": "Styrplatta",
+  "c3ab459b63e238b7": "Skalning",
+  "756f2d8c5932ca44": "Fyll skärmen",
+  "f4dee37d2c7da429": "Återställ zoom",
+  "8a38f645ddd67d89": "Tangenter",
+  "368bd466501d500e": "Dela vid vikning",
+  "d9dfe91673234c9a": "Gester och hjälp",
+  "327bd172f543c46f": "Kontrollerar om skärmdubblering är tillgänglig",
+  "973643268a2caa11": "Skärmdubbleringen är inte tillgänglig",
+  "722ba62603aa2335": "Öppna en sparad Mac för att börja skärmdubbla.",
+  "df087cbb2d2c6e9d": "Skärmdubbleringen stoppas på den här enheten. Macen fortsätter att köra.",
+  "7d9e21f2951a5afb": "Du kopplade från.",
+  "f2729a57129f9b3a": "Macen slutade dela.",
+  "805471f2dac5a66f": "Macen gick i viloläge.",
+  "947eb6b33ea6587c": "Macen startar om.",
+  "dbabd0cabde86849": "Den här Macen togs bort.",
+  "b4b35b1a41876b7d": "Parkoppla med den här Macen igen.",
+  "7d8e13d22cf74577": "Uppdatera AppShare för att fortsätta skärmdubbleringen.",
+  "160102c6aac41d5b": "Macen är upptagen.",
+  "4e79fe32060d9444": "Anslutningen till Macen förlorades.",
+  "268e7db09d1d6a5a": "Macen svarade inte i tid.",
+  "98bdcdbfe04ff18f": "Skärmdubbleringen stoppades när appen gick till bakgrunden.",
+  "b114a77022b1a8db": "Skärmdubbleringen är inte tillgänglig i den här appsessionen.",
+  "d684d523a7437275": "Skärmdubbleringen startades om i appen.",
+  "25cf6f56f69e78e7": "Den här appsessionen avslutades.",
+  "a6e13c4822a7e4ce": "Avbrutet.",
+  "33c0c8084ece5f24": "Anslutningen stängdes.",
+  "f7c0aa68a9b1e8e5": "Inte ansluten till den här Macen.",
+  "d8ffffd6b33ab9fd": "Parkoppla med den här Macen först.",
+  "db725209630f5058": "Den här Macen är offline.",
+  "75b885304158eaa2": "Logga in igen för att nå den här Macen.",
+  "ab0636bd3c722a35": "Listan är inte längre aktuell.",
+  "3a689a04095e12e9": "Macen tillät inte det.",
+  "3cef59eb71105a69": "Macen är låst.",
+  "3a9d3c151e382a74": "Det finns ingen bild än.",
+  "ecf2f1f71bcb03ce": "En nyare anslutning tog dess plats.",
+  "e4acc5854d5bbc10": "Macen förhandlade inte fram det förväntade AppShare-protokollet.",
+  "95f769b80ba6eca6": "Anslutningen till den här Macen misslyckades.",
+  "e43d23a0e888e0ae": "Skärmdubbleringen stängs när appen går till bakgrunden.",
+  "8e4277cf7192b12d": "Något gick fel.",
+  "99a4cb63e886b974": "Ansluter till skärmdubbleringen…",
+  "7524838fafc00469": "Ansluter till Macen…",
+  "8da3a452196c837c": "Väntar på att Macen ska dela…",
+  "15be8bd75bb537ee": "En annan användare finns på skärmen",
+  "0bbc8eb1e71e6610": "Startar delningen…",
+  "1ff86d64f9277fc4": "Den här versionen kan inte visa den delade bilden.",
+  "9835334bff1732f7": "Delningen avslutades.",
+  "e7c7a5b2b510e5c7": "Delningen stoppades.",
+  "7a759e4f742a327b": "Det delade fönstret stängdes.",
+  "e792e3a3484c86ec": "Macen låstes.",
+  "6a15d5a7b1fa9684": "Fönsterdelning är inte tillåten",
+  "e4ee2de51ddfe5e7": "Tillåt fönsterdelning på Macen och försök igen.",
+  "1bba456606588418": "Macen tillåter fönsterdelning",
+  "d868b5789f847e76": "Inga fönster att dela",
+  "fd86ee108c5616a9": "Öppna ett fönster på Macen och försök igen.",
+  "9c14e417989d87d7": "Fönsterdelningen avslutades",
+  "1bc8844ce752104c": "Macen slutade dela. Försök igen.",
+  "a3362ed235f1bfe9": "Macen fortsätter dela",
+  "7e73fad4f26f29eb": "Det gick inte att läsa in fönsterlistan.",
+  "c3d5d5bf47dd9bb9": "Fönsterlistan stängdes.",
+  "cea969e4f207e7f6": "Kvaliteten ändrades inte.",
+  "e4449106554b81f4": "Skärmdubbleringen är pausad. Försök ansluta igen.",
+  "25248d0b08734ebc": "Lägg till Mac",
+  "3cfa4fd646c8ec01": "Favoriter",
+  "897dabba569f1552": "Enheter",
+  "03574f5b253dfd46": "Fönster",
+  "7728766f08448c11": "Inställningar",
+  "b44114ffd426b438": "En annan terminal körs fortfarande.",
+  "8c0995403c24cfa9": "Öppna den och avsluta den innan du startar en ny.",
+  "3967caecbe992b9a": "Avsluta terminalen?",
+  "c0aa77d9905da669": "Detta avslutar Terminal-sessionen, så allt som körs i den på din Mac stoppas.",
+  "9adeda6e147736e8": "Lämna terminalen?",
+  "3eb2d49aeb88a41a": "Att lämna avslutar också den här Terminal-sessionen, så allt som körs i den på din Mac stoppas.",
+  "9a7ec850bbe787f9": "Stanna",
+  "111b5a882beba8ae": "Lämna och avsluta",
+  "a163dbfdae77d658": "Terminalen är inte tillgänglig just nu.",
+  "52477c27db7074b5": "Uppdatera AppShare på den här enheten och försök igen.",
+  "ca97d5c7eadbde66": "Den här vägen observerades tidigare och kan vara inaktuell.",
+  "e26fa8787e0afef9": "Direkt anslutning till din Mac i samma nätverk.",
+  "f85eff8a1385d92f": "Anslutningsväg",
+  "5e4172ced7f6928f": "Väg",
+  "ae718f151c87307e": "Gränssnitt",
+  "fd3e372d68dddc5f": "Tailnet-IP",
+  "06c277250f23e509": "Peer-slutpunkt",
+  "6421a8789b798688": "Mac",
+  "05fd1a9e792875f0": "Uppmätt när anslutningen till din Mac öppnades.",
+  "6f21858605914209": "Anslutningskvalitet",
+  "85ca803a6ec2d090": "Tur och retur",
+  "48c78cce17d78f46": [
+    [
+      "ms"
+    ],
+    " ms"
+  ],
+  "ea381028da1f4518": "Provens ålder",
+  "bfa569cce5a43944": [
+    "för ",
+    [
+      "age"
+    ],
+    " sedan"
+  ],
+  "eadbfb61f144eb30": "Transport",
+  "4a106c214d7c7052": [
+    [
+      "login"
+    ],
+    " · ",
+    [
+      "tailnet"
+    ]
+  ],
+  "5d70f9cfbc8ee119": [
+    "DERP-relä · ",
+    [
+      "region"
+    ]
+  ],
+  "040820bf46ecc3e5": "DERP-relä",
+  "f636a06002e8be68": "Direkt",
+  "c658c30c9b59fceb": "Lokalt nätverk",
+  "10586f6d6cee6e5b": "Wifi",
+  "279eda31907b0eb9": "Mobildata",
+  "8ee730bd7ecb6d1a": "Ethernet",
+  "abf353ad9fc0ef97": "Okänt",
+  "a9d1d4cba322551e": "TCP",
+  "90b68817d91099cf": "UDP",
+  "9676324123481fe2": "Ett flytande navigeringsfält, som på Galaxy-telefoner.",
+  "7efcf257c73685dd": "Androids standardnavigeringsfält.",
+  "41fb6d331128569f": "Bildfrekvens för skärmdubblering",
+  "75f91f463e201a35": "Den bildfrekvens som telefonen begär av en dubblad Mac-skärm. Fönsterdelning skickar ingen viewport och ignorerar den därför.",
+  "7eaf660f7f0c7d2c": "Låt enheten välja.",
+  "6070273f221ed710": [
+    [
+      "rate"
+    ],
+    " fps"
+  ],
+  "18c69e17e869c36b": "System",
+  "c3a7689be8737082": "Färger",
+  "4c298ad7b1afb256": "AppShares färgpalett.",
+  "3e93cdc4729bb379": "Färger från din bakgrundsbild."
 }
