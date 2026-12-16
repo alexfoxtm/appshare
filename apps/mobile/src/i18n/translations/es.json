@@ -14966,5 +14966,407 @@
   "44f2fbf62c10710a": "Código encontrado.",
   "3365f5fbe26b052d": "Compara el código con el Mac.",
   "31631beb732e8bd7": "Sigue al Mac",
-  "0bddd2027d42d478": "Guardado en este dispositivo · En línea ahora"
+  "0bddd2027d42d478": "Guardado en este dispositivo · En línea ahora",
+  "e52b1d5a813c1f05": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Enviando ",
+          [
+            "count"
+          ],
+          " elemento a ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Enviando ",
+          [
+            "count"
+          ],
+          " elementos a ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "3291cbb291e8dfe0": [
+    "No se puede enviar ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "a0dbe4eb659b2d72": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    " a ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "38dd86dce75c6dc6": [
+    "Conectando con ",
+    [
+      "macName"
+    ],
+    "…"
+  ],
+  "274ad411f0b55eec": [
+    "Los archivos van a ",
+    [
+      "folder"
+    ],
+    " en ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "c4b3009792424d77": [
+    "Los archivos van a la carpeta elegida en ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "521a6975ec97cd5d": [
+    "En ",
+    [
+      "macName"
+    ],
+    ", abre Ajustes de AppShare → Dispositivos y activa “Permitir enviar archivos a este Mac”."
+  ],
+  "718d9bc56d244c4a": "¿Ya está activado? Revisa Compartir → Archivos recibidos.",
+  "aad95893686e36cc": [
+    [
+      "macName"
+    ],
+    " está bloqueado. Desbloquéalo para enviar archivos."
+  ],
+  "6626bced797b9e70": [
+    "No se puede conectar con ",
+    [
+      "macName"
+    ],
+    ". Asegúrate de que esté despierto y de que AppShare esté abierto."
+  ],
+  "677b379b57d21ee8": [
+    "Actualiza AppShare en ",
+    [
+      "macName"
+    ],
+    " para enviar archivos."
+  ],
+  "bccd8045ba316122": "Cierra Mirror primero.",
+  "3d84bc4d99c1b319": "Termina Terminal primero.",
+  "03291935aa506f85": [
+    "Se cerró la conexión con ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "56cdb70b6993b949": "Estás usando datos móviles.",
+  "e0116a408b6a8ec1": [
+    "Preparando ",
+    [
+      "name"
+    ],
+    "…"
+  ],
+  "9fba726eee2a29ab": "Preparando tus archivos…",
+  "9f6576dedcad48ef": [
+    "Enviando ",
+    [
+      "index"
+    ],
+    " de ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ]
+  ],
+  "4d5c4bdb7bcd38e0": [
+    "Enviando ",
+    [
+      "index"
+    ],
+    " de ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ],
+    " · ",
+    [
+      "percent"
+    ],
+    " %"
+  ],
+  "a5d379b0bd4616c4": "Mantén AppShare abierto.",
+  "e70dea02f2fcda8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Enviado ",
+          [
+            "count"
+          ],
+          " elemento a ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Enviados ",
+          [
+            "count"
+          ],
+          " elementos a ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "f57610cf9903f996": [
+    "Guardado en ",
+    [
+      "folder"
+    ],
+    "."
+  ],
+  "75144d33db6cc7f7": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "79d3e6ccbcd1095c": "Detenido.",
+  "1af2c197f1ba5242": [
+    "Detenido. Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "9d5fd551a1a0de99": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    ". El envío se detuvo al salir de AppShare."
+  ],
+  "65adc27c17d0237e": [
+    [
+      "name"
+    ],
+    " empieza de nuevo desde el principio."
+  ],
+  "3801c462e1078574": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    ". Se perdió la conexión."
+  ],
+  "024654bb3091d0a5": [
+    "Detenido en ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "db31012bb4a6e7ea": "Se perdió la conexión.",
+  "8cf8a5f47921ec17": [
+    [
+      "macName"
+    ],
+    " está bloqueado. Se detuvo la transferencia."
+  ],
+  "496d2747b7b96f36": [
+    [
+      "macName"
+    ],
+    " no acepta archivos de este dispositivo."
+  ],
+  "105151225e7c205f": [
+    "No hay suficiente espacio libre en ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "cca56e9dc451bb69": [
+    [
+      "macName"
+    ],
+    " no puede guardar en la carpeta elegida."
+  ],
+  "6a8461cfb1169d75": [
+    [
+      "macName"
+    ],
+    " está recibiendo otro archivo. Inténtalo de nuevo cuando termine."
+  ],
+  "57621fc3dad12a10": "El envío se detuvo al salir de AppShare.",
+  "742668363cc6fee9": [
+    "Comprueba ",
+    [
+      "macName"
+    ],
+    " para ver si está ",
+    [
+      "name"
+    ],
+    ". Si lo envías otra vez, puede quedar una segunda copia."
+  ],
+  "278ecbdab4b35ec3": [
+    "Guardado como ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "d49cecea8a68350c": [
+    "No se puede leer ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ad8b5d2f40ad4983": [
+    [
+      "name"
+    ],
+    " cambió durante el envío."
+  ],
+  "f5217eb1f89b05e3": [
+    [
+      "name"
+    ],
+    " es demasiado grande."
+  ],
+  "532816f45871fcd3": [
+    [
+      "macName"
+    ],
+    " rechazó ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ca95a6c5a9c6f3da": [
+    [
+      "macName"
+    ],
+    " no respondió por ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "015f04be63e2eda8": [
+    "No se pudo enviar ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " elemento"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " elementos"
+        ]
+      }
+    ]
+  ],
+  "96f1ddc7b6cda8cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " elemento · ",
+          [
+            "size"
+          ]
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " elementos · ",
+          [
+            "size"
+          ]
+        ]
+      }
+    ]
+  ],
+  "e871dc45010bd53c": [
+    "Quedan unos ",
+    [
+      "minutes"
+    ],
+    " min"
+  ]
 }

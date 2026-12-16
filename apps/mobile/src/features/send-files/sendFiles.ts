@@ -1,0 +1,599 @@
+import { msg, part, plural } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+import type { HomeFilesEvent, SendItem, SendItemState, SendStop } from "./sendFilesContract";
+
+const SEND_KEY = "send";
+const STOP_KEY = "stop";
+const AGAIN_PREFIX = "again:";
+
+export type SendFilesScreenState =
+  | "connecting"
+  | "ready"
+  | "not-allowed"
+  | "locked"
+  | "unreachable"
+  | "outdated"
+  | "blocked-by-mirror"
+  | "blocked-by-terminal"
+  | "closed"
+  | "picked"
+  | "preparing"
+  | "sending"
+  | "done"
+  | "some-failed"
+  | "stopped"
+  | "broken-off";
+
+export type SendFilesButton =
+  | "choose-photos"
+  | "choose-files"
+  | "send"
+  | "add-more"
+  | "cancel"
+  | "stop"
+  | "send-remaining"
+  | "done"
+  | "send-more"
+  | "try-again";
+
+export type SendFilesTap =
+  | { readonly kind: "pick"; readonly source: "photos" | "files" }
+  | { readonly kind: "remove"; readonly id: string }
+  | { readonly kind: "send" }
+  | { readonly kind: "send-remaining" }
+  | { readonly kind: "send-again"; readonly id: string }
+  | { readonly kind: "stop" };
+
+export type SendFilesCall =
+  | { readonly kind: "pick"; readonly source: "photos" | "files" }
+  | { readonly kind: "remove"; readonly id: string }
+  | { readonly kind: "send"; readonly ids: readonly string[] }
+  | { readonly kind: "stop" };
+
+export type SendFilesAnnouncement =
+  | { readonly kind: "start"; readonly count: number }
+  | { readonly kind: "failed"; readonly name: string }
+  | { readonly kind: "end"; readonly sent: number; readonly total: number }
+  | { readonly kind: "refusal"; readonly stop: SendStop };
+
+export type SendFilesRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly state: SendItemState;
+  readonly sentence: string | null;
+  readonly canRemove: boolean;
+  readonly canSendAgain: boolean;
+};
+
+export type SendFilesView = {
+  readonly state: SendFilesScreenState;
+  readonly sentence: string;
+  readonly detail: string | null;
+  readonly buttons: readonly SendFilesButton[];
+  readonly rows: readonly SendFilesRow[];
+  readonly total: string | null;
+  readonly timeLeft: string | null;
+  readonly sendIds: readonly string[];
+  readonly sendRemainingIds: readonly string[];
+  readonly sendAgainIds: readonly string[];
+  readonly announcement: string | null;
+};
+
+export type SendFilesModel = {
+  readonly owner: number;
+  readonly event: HomeFilesEvent | null;
+  /** When the current file first showed as sending, for the time-left estimate. */
+  readonly timing: { readonly id: string; readonly startedAtMs: number } | null;
+  readonly announcement: SendFilesAnnouncement | null;
+  /** Actions already tapped since the last event; a second tap sends nothing. */
+  readonly pending: ReadonlySet<string>;
+};
+
+export type SendFilesContext = {
+  readonly macName: string;
+  readonly nowMs: number;
+  readonly mobileData?: boolean;
+};
+
+export function createSendFilesModel(owner: number): SendFilesModel {
+  return { owner, event: null, timing: null, announcement: null, pending: new Set() };
+}
+
+export function receiveHomeFiles(
+  model: SendFilesModel,
+  event: HomeFilesEvent,
+  nowMs: number,
+): SendFilesModel {
+  if (event.owner !== model.owner) return model;
+  const pending = new Set<string>();
+  if (event.sending) pending.add(SEND_KEY);
+  if (event.stop) pending.add(STOP_KEY);
+  return {
+    ...model,
+    event,
+    timing: nextTiming(model.timing, event, nowMs),
+    announcement: nextAnnouncement(model.event, event) ?? model.announcement,
+    pending,
+  };
+}
+
+export function clearSendFilesAnnouncement(model: SendFilesModel): SendFilesModel {
+  return model.announcement === null ? model : { ...model, announcement: null };
+}
+
+export function applySendFilesTap(
+  model: SendFilesModel,
+  tap: SendFilesTap,
+): { readonly model: SendFilesModel; readonly call: SendFilesCall | null } {
+  const event = model.event;
+  switch (tap.kind) {
+    case "pick":
+      return { model, call: { kind: "pick", source: tap.source } };
+    case "remove": {
+      const item = event?.items.find((candidate) => candidate.id === tap.id);
+      if (!item || !removable(item.state)) return { model, call: null };
+      return { model, call: { kind: "remove", id: tap.id } };
+    }
+    case "send":
+    case "send-remaining": {
+      if (!event || model.pending.has(SEND_KEY)) return { model, call: null };
+      const ids = tap.kind === "send" ? sendableIds(event) : remainingIds(event);
+      if (ids.length === 0) return { model, call: null };
+      return { model: lock(model, SEND_KEY), call: { kind: "send", ids } };
+    }
+    case "send-again": {
+      const key = `${AGAIN_PREFIX}${tap.id}`;
+      const item = event?.items.find((candidate) => candidate.id === tap.id);
+      if (item?.state !== "unconfirmed" || model.pending.has(key)) {
+        return { model, call: null };
+      }
+      return { model: lock(model, key), call: { kind: "send", ids: [tap.id] } };
+    }
+    case "stop":
+      if (!event || model.pending.has(STOP_KEY)) return { model, call: null };
+      return { model: lock(model, STOP_KEY), call: { kind: "stop" } };
+  }
+}
+
+export function sendFilesView(model: SendFilesModel, context: SendFilesContext): SendFilesView {
+  const { macName, nowMs } = context;
+  const event = model.event;
+  const items = event?.items ?? [];
+  const state = screenState(event);
+  const sending = items.find((item) => item.state === "sending");
+  const preparing = items.find((item) => item.state === "preparing");
+  const sent = items.filter((item) => item.state === "sent").length;
+  const remaining = event ? remainingIds(event) : [];
+  const unconfirmed = items.filter((item) => item.state === "unconfirmed");
+  const next = items.find((item) => item.state === "ready");
+
+  const copy = sentenceFor(state, {
+    event,
+    items,
+    macName,
+    sending,
+    preparing,
+    sent,
+    next,
+    mobileData: context.mobileData === true,
+  });
+
+  return {
+    state,
+    sentence: copy.sentence,
+    detail: copy.detail,
+    buttons: buttonsFor(state, remaining.length > 0),
+    rows: items.map((item) => rowFor(item, macName)),
+    total: totalLabel(items),
+    timeLeft: timeLeftLabel(model, nowMs),
+    sendIds: event ? sendableIds(event) : [],
+    sendRemainingIds: remaining,
+    sendAgainIds: unconfirmed.map((item) => item.id),
+    announcement:
+      model.announcement === null ? null : announcementText(model.announcement, macName),
+  };
+}
+
+export function announcementText(announcement: SendFilesAnnouncement, macName: string): string {
+  switch (announcement.kind) {
+    case "start":
+      return m(
+        msg`${plural(
+          { count: announcement.count },
+          {
+            one: part`Sending ${{ count: announcement.count }} item to ${{ macName }}.`,
+            other: part`Sending ${{ count: announcement.count }} items to ${{ macName }}.`,
+          },
+        )}`,
+      );
+    case "failed":
+      return m(msg`${{ name: announcement.name }} can't be sent.`);
+    case "end":
+      return m(
+        msg`Sent ${{ sent: announcement.sent }} of ${{ total: announcement.total }} to ${{ macName }}.`,
+      );
+    case "refusal":
+      return stopSentence(announcement.stop, macName);
+  }
+}
+
+function lock(model: SendFilesModel, key: string): SendFilesModel {
+  const pending = new Set(model.pending);
+  pending.add(key);
+  return { ...model, pending };
+}
+
+function nextTiming(
+  previous: SendFilesModel["timing"],
+  event: HomeFilesEvent,
+  nowMs: number,
+): SendFilesModel["timing"] {
+  const sending = event.items.find((item) => item.state === "sending");
+  if (!sending) return null;
+  if (previous?.id === sending.id) return previous;
+  return { id: sending.id, startedAtMs: nowMs };
+}
+
+function nextAnnouncement(
+  previous: HomeFilesEvent | null,
+  event: HomeFilesEvent,
+): SendFilesAnnouncement | null {
+  if (event.stop && isRefusal(event.stop)) return { kind: "refusal", stop: event.stop };
+  const before = new Map((previous?.items ?? []).map((item) => [item.id, item.state]));
+  const failed = event.items.find(
+    (item) => item.state === "failed" && before.get(item.id) !== "failed",
+  );
+  if (failed) return { kind: "failed", name: failed.name };
+  const wasSending = previous?.sending === true;
+  if (wasSending && !event.sending && !event.stop) {
+    const sent = event.items.filter((item) => item.state === "sent").length;
+    if (sent > 0) return { kind: "end", sent, total: event.items.length };
+  }
+  if (!wasSending && event.sending) {
+    const count = event.items.filter(
+      (item) => item.state === "ready" || item.state === "preparing" || item.state === "sending",
+    ).length;
+    return { kind: "start", count };
+  }
+  return null;
+}
+
+function isRefusal(stop: SendStop): boolean {
+  return (
+    stop === "locked" ||
+    stop === "not-allowed" ||
+    stop === "no-room" ||
+    stop === "cant-save" ||
+    stop === "busy" ||
+    stop === "stopped-on-mac"
+  );
+}
+
+function removable(state: SendItemState): boolean {
+  return state === "ready" || state === "failed" || state === "unconfirmed";
+}
+
+/** Send passes only ready items: a confirmed one never goes again. */
+function sendableIds(event: HomeFilesEvent): string[] {
+  return event.items.filter((item) => item.state === "ready").map((item) => item.id);
+}
+
+/**
+ * Send Remaining also retries a refusal or a missing answer; it never passes an
+ * unconfirmed item (Send Again is its own button) or one that cannot succeed.
+ */
+function remainingIds(event: HomeFilesEvent): string[] {
+  return event.items
+    .filter(
+      (item) =>
+        item.state === "ready" ||
+        (item.state === "failed" && (item.reason === "no-answer" || item.reason === "refused")),
+    )
+    .map((item) => item.id);
+}
+
+function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
+  if (!event) return "connecting";
+  switch (event.link) {
+    case "connecting":
+      return "connecting";
+    case "not-allowed":
+      return "not-allowed";
+    case "locked":
+      return "locked";
+    case "unreachable":
+      return "unreachable";
+    case "outdated":
+      return "outdated";
+    case "blocked-by-mirror":
+      return "blocked-by-mirror";
+    case "blocked-by-terminal":
+      return "blocked-by-terminal";
+    case "closed":
+      return hasList(event) ? "broken-off" : "closed";
+    case "ready":
+      break;
+  }
+  if (event.sending) {
+    return event.items.some((item) => item.state === "sending") ? "sending" : "preparing";
+  }
+  if (event.stop) {
+    return event.stop === "lost" || event.stop === "background" ? "broken-off" : "stopped";
+  }
+  if (event.items.length === 0) return "ready";
+  if (event.items.every((item) => item.state === "sent")) return "done";
+  if (event.items.some((item) => item.state === "unconfirmed")) return "broken-off";
+  if (event.items.some((item) => item.state === "failed")) return "some-failed";
+  if (event.items.some((item) => item.state === "ready")) return "picked";
+  if (event.items.some((item) => item.state === "preparing")) return "preparing";
+  return "ready";
+}
+
+function hasList(event: HomeFilesEvent): boolean {
+  return event.items.some((item) => item.state !== "preparing");
+}
+
+function buttonsFor(state: SendFilesScreenState, canSendRemaining: boolean): SendFilesButton[] {
+  switch (state) {
+    case "connecting":
+    case "preparing":
+      return ["cancel"];
+    case "ready":
+      return ["choose-photos", "choose-files"];
+    case "unreachable":
+    case "closed":
+      return ["try-again"];
+    case "picked":
+      return ["send", "add-more"];
+    case "sending":
+      return ["stop"];
+    case "done":
+      return ["done", "send-more"];
+    case "some-failed":
+      return ["done"];
+    case "stopped":
+    case "broken-off":
+      return canSendRemaining ? ["send-remaining", "done"] : ["done"];
+    case "not-allowed":
+    case "locked":
+    case "outdated":
+    case "blocked-by-mirror":
+    case "blocked-by-terminal":
+      return [];
+  }
+}
+
+function sentenceFor(
+  state: SendFilesScreenState,
+  input: {
+    event: HomeFilesEvent | null;
+    items: SendItem[];
+    macName: string;
+    sending: SendItem | undefined;
+    preparing: SendItem | undefined;
+    sent: number;
+    next: SendItem | undefined;
+    mobileData: boolean;
+  },
+): { sentence: string; detail: string | null } {
+  const { event, items, macName, sending, preparing, sent, next } = input;
+  const total = items.length;
+  switch (state) {
+    case "connecting":
+      return { sentence: m(msg`Connecting to ${{ macName }}…`), detail: null };
+    case "ready": {
+      const folder = event?.folder;
+      return {
+        sentence: folder
+          ? m(msg`Files go to ${{ folder }} on ${{ macName }}.`)
+          : m(msg`Files go to the folder chosen on ${{ macName }}.`),
+        detail: null,
+      };
+    }
+    case "not-allowed":
+      return {
+        sentence: m(
+          msg`On ${{ macName }}, open AppShare Settings → Devices and turn on “Allow sending files to this Mac”.`,
+        ),
+        detail: m(msg`Already on? Check Sharing → Received Files.`),
+      };
+    case "locked":
+      return {
+        sentence: m(msg`${{ macName }} is locked. Unlock it to send files.`),
+        detail: null,
+      };
+    case "unreachable":
+      return {
+        sentence: m(msg`Can't reach ${{ macName }}. Make sure it's awake and AppShare is open.`),
+        detail: null,
+      };
+    case "outdated":
+      return { sentence: m(msg`Update AppShare on ${{ macName }} to send files.`), detail: null };
+    case "blocked-by-mirror":
+      return { sentence: m(msg`Close Mirror first.`), detail: null };
+    case "blocked-by-terminal":
+      return { sentence: m(msg`End Terminal first.`), detail: null };
+    case "closed":
+      return { sentence: m(msg`The connection to ${{ macName }} closed.`), detail: null };
+    case "picked":
+      return {
+        sentence: "",
+        detail: input.mobileData ? m(msg`You're on mobile data.`) : null,
+      };
+    case "preparing":
+      return {
+        sentence: preparing
+          ? m(msg`Preparing ${{ name: preparing.name }}…`)
+          : m(msg`Preparing your files…`),
+        detail: null,
+      };
+    case "sending": {
+      if (!sending) return { sentence: m(msg`Sending…`), detail: null };
+      const index = items.findIndex((item) => item.id === sending.id) + 1;
+      const percent =
+        sending.bytes !== null && sending.bytes > 0
+          ? Math.min(100, Math.max(0, Math.round((sending.sentBytes / sending.bytes) * 100)))
+          : null;
+      return {
+        sentence:
+          percent === null
+            ? m(msg`Sending ${{ index }} of ${{ count: total }} · ${{ name: sending.name }}`)
+            : m(
+                msg`Sending ${{ index }} of ${{ count: total }} · ${{ name: sending.name }} · ${{ percent }}%`,
+              ),
+        detail: m(msg`Keep AppShare open.`),
+      };
+    }
+    case "done":
+      return {
+        sentence: m(
+          msg`${plural(
+            { count: total },
+            {
+              one: part`Sent ${{ count: total }} item to ${{ macName }}.`,
+              other: part`Sent ${{ count: total }} items to ${{ macName }}.`,
+            },
+          )}`,
+        ),
+        detail: event?.folder ? m(msg`Saved in ${{ folder: event.folder }}.`) : null,
+      };
+    case "some-failed":
+      return {
+        sentence: m(msg`Sent ${{ sent }} of ${{ total }}.`),
+        detail: null,
+      };
+    case "stopped": {
+      const stop = event?.stop;
+      if (!stop) return { sentence: m(msg`Stopped.`), detail: null };
+      if (stop === "cancelled") {
+        return {
+          sentence: m(msg`Stopped. Sent ${{ sent }} of ${{ total }}.`),
+          detail: null,
+        };
+      }
+      return { sentence: stopSentence(stop, macName), detail: null };
+    }
+    case "broken-off": {
+      const stop = event?.stop;
+      if (stop === "background") {
+        return {
+          sentence: m(
+            msg`Sent ${{ sent }} of ${{ total }}. Sending stopped when you left AppShare.`,
+          ),
+          detail: next ? m(msg`${{ name: next.name }} starts again from the beginning.`) : null,
+        };
+      }
+      return {
+        sentence: m(msg`Sent ${{ sent }} of ${{ total }}. The connection was lost.`),
+        detail: next ? m(msg`${{ name: next.name }} starts again from the beginning.`) : null,
+      };
+    }
+  }
+}
+
+function stopSentence(stop: SendStop, macName: string): string {
+  switch (stop) {
+    case "cancelled":
+      return m(msg`Stopped.`);
+    case "stopped-on-mac":
+      return m(msg`Stopped on ${{ macName }}.`);
+    case "lost":
+      return m(msg`The connection was lost.`);
+    case "locked":
+      return m(msg`${{ macName }} is locked. The transfer stopped.`);
+    case "not-allowed":
+      return m(msg`${{ macName }} isn't accepting files from this device.`);
+    case "no-room":
+      return m(msg`Not enough free space on ${{ macName }}.`);
+    case "cant-save":
+      return m(msg`${{ macName }} can't save to the chosen folder.`);
+    case "busy":
+      return m(msg`${{ macName }} is receiving another file. Try again when it's done.`);
+    case "background":
+      return m(msg`Sending stopped when you left AppShare.`);
+  }
+}
+
+function rowFor(item: SendItem, macName: string): SendFilesRow {
+  return {
+    id: item.id,
+    name: item.name,
+    state: item.state,
+    sentence: rowSentence(item, macName),
+    canRemove: removable(item.state),
+    canSendAgain: item.state === "unconfirmed",
+  };
+}
+
+function rowSentence(item: SendItem, macName: string): string | null {
+  if (item.state === "unconfirmed") {
+    return m(
+      msg`Check ${{ macName }} for ${{ name: item.name }}. Sending again may save a second copy.`,
+    );
+  }
+  if (item.state === "sent" && item.savedName && item.savedName !== item.name) {
+    return m(msg`Saved as ${{ name: item.savedName }}.`);
+  }
+  if (item.state !== "failed") return null;
+  switch (item.reason) {
+    case "unreadable":
+      return m(msg`${{ name: item.name }} can't be read.`);
+    case "changed":
+      return m(msg`${{ name: item.name }} changed while sending.`);
+    case "too-large":
+      return m(msg`${{ name: item.name }} is too large.`);
+    case "refused":
+      return m(msg`${{ macName }} refused ${{ name: item.name }}.`);
+    case "no-answer":
+      return m(msg`${{ macName }} didn't answer for ${{ name: item.name }}.`);
+    case undefined:
+      return m(msg`${{ name: item.name }} couldn't be sent.`);
+  }
+}
+
+function totalLabel(items: SendItem[]): string | null {
+  if (items.length === 0) return null;
+  const count = items.length;
+  const known = items.filter((item) => item.bytes !== null);
+  const bytes = known.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
+  if (known.length === 0) {
+    return m(
+      msg`${plural({ count }, { one: part`${{ count: count }} item`, other: part`${{ count: count }} items` })}`,
+    );
+  }
+  const size = sizeLabel(bytes);
+  return m(
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count: count }} item · ${{ size: size }}`,
+        other: part`${{ count: count }} items · ${{ size: size }}`,
+      },
+    )}`,
+  );
+}
+
+function sizeLabel(bytes: number): string {
+  if (bytes < 1_000_000) {
+    const kb = Math.max(1, Math.round(bytes / 1_000));
+    return m(msg`${{ size: kb }} KB`);
+  }
+  const mb = bytes / 1_000_000;
+  const size = mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10;
+  return m(msg`${{ size }} MB`);
+}
+
+function timeLeftLabel(model: SendFilesModel, nowMs: number): string | null {
+  const timing = model.timing;
+  if (!timing) return null;
+  const item = model.event?.items.find((candidate) => candidate.id === timing.id);
+  if (!item || item.state !== "sending" || item.bytes === null) return null;
+  const elapsed = nowMs - timing.startedAtMs;
+  if (elapsed < 5_000 || item.sentBytes <= 0) return null;
+  const remainingBytes = item.bytes - item.sentBytes;
+  if (remainingBytes <= 0) return null;
+  const milliseconds = remainingBytes / (item.sentBytes / elapsed);
+  const minutes = Math.max(1, Math.ceil(milliseconds / 60_000));
+  return m(msg`About ${{ minutes }} min left`);
+}

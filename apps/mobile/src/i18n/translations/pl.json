@@ -16054,5 +16054,407 @@
   "44f2fbf62c10710a": "Znaleziono kod.",
   "3365f5fbe26b052d": "Porównaj kod z kodem na Macu.",
   "31631beb732e8bd7": "Podąża za Makiem",
-  "0bddd2027d42d478": "Zapisano na tym urządzeniu · Teraz online"
+  "0bddd2027d42d478": "Zapisano na tym urządzeniu · Teraz online",
+  "e52b1d5a813c1f05": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Wysyłanie plików (",
+          [
+            "count"
+          ],
+          ") do ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Wysyłanie plików (",
+          [
+            "count"
+          ],
+          ") do ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "3291cbb291e8dfe0": [
+    "Nie można wysłać: ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "a0dbe4eb659b2d72": [
+    "Wysłano ",
+    [
+      "sent"
+    ],
+    " z ",
+    [
+      "total"
+    ],
+    " do ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "38dd86dce75c6dc6": [
+    "Łączenie z ",
+    [
+      "macName"
+    ],
+    "…"
+  ],
+  "274ad411f0b55eec": [
+    "Pliki trafiają do ",
+    [
+      "folder"
+    ],
+    " na ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "c4b3009792424d77": [
+    "Pliki trafiają do folderu wybranego na ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "521a6975ec97cd5d": [
+    "Na ",
+    [
+      "macName"
+    ],
+    " otwórz Ustawienia AppShare → Urządzenia i włącz „Zezwalaj na wysyłanie plików do tego Maca”."
+  ],
+  "718d9bc56d244c4a": "Już włączone? Sprawdź Udostępnianie → Odebrane pliki.",
+  "aad95893686e36cc": [
+    [
+      "macName"
+    ],
+    " jest zablokowany. Odblokuj go, aby wysyłać pliki."
+  ],
+  "6626bced797b9e70": [
+    "Nie można połączyć się z ",
+    [
+      "macName"
+    ],
+    ". Upewnij się, że nie śpi i że AppShare jest otwarte."
+  ],
+  "677b379b57d21ee8": [
+    "Zaktualizuj AppShare na ",
+    [
+      "macName"
+    ],
+    ", aby wysyłać pliki."
+  ],
+  "bccd8045ba316122": "Najpierw zamknij Mirror.",
+  "3d84bc4d99c1b319": "Najpierw zakończ Terminal.",
+  "03291935aa506f85": [
+    "Połączenie z ",
+    [
+      "macName"
+    ],
+    " zostało zamknięte."
+  ],
+  "56cdb70b6993b949": "Używasz danych mobilnych.",
+  "e0116a408b6a8ec1": [
+    "Przygotowywanie: ",
+    [
+      "name"
+    ],
+    "…"
+  ],
+  "9fba726eee2a29ab": "Przygotowywanie plików…",
+  "9f6576dedcad48ef": [
+    "Wysyłanie ",
+    [
+      "index"
+    ],
+    " z ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ]
+  ],
+  "4d5c4bdb7bcd38e0": [
+    "Wysyłanie ",
+    [
+      "index"
+    ],
+    " z ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ],
+    " · ",
+    [
+      "percent"
+    ],
+    "%"
+  ],
+  "a5d379b0bd4616c4": "Nie zamykaj AppShare.",
+  "e70dea02f2fcda8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Wysłano ",
+          [
+            "count"
+          ],
+          " element do ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Wysłano ",
+          [
+            "count"
+          ],
+          " elementów do ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "f57610cf9903f996": [
+    "Zapisano w ",
+    [
+      "folder"
+    ],
+    "."
+  ],
+  "75144d33db6cc7f7": [
+    "Wysłano ",
+    [
+      "sent"
+    ],
+    " z ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "79d3e6ccbcd1095c": "Zatrzymano.",
+  "1af2c197f1ba5242": [
+    "Zatrzymano. Wysłano ",
+    [
+      "sent"
+    ],
+    " z ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "9d5fd551a1a0de99": [
+    "Wysłano ",
+    [
+      "sent"
+    ],
+    " z ",
+    [
+      "total"
+    ],
+    ". Wysyłanie zatrzymało się po opuszczeniu AppShare."
+  ],
+  "65adc27c17d0237e": [
+    [
+      "name"
+    ],
+    " zacznie się od nowa."
+  ],
+  "3801c462e1078574": [
+    "Wysłano ",
+    [
+      "sent"
+    ],
+    " z ",
+    [
+      "total"
+    ],
+    ". Połączenie zostało utracone."
+  ],
+  "024654bb3091d0a5": [
+    "Zatrzymano na ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "db31012bb4a6e7ea": "Połączenie zostało utracone.",
+  "8cf8a5f47921ec17": [
+    [
+      "macName"
+    ],
+    " jest zablokowany. Przesyłanie zatrzymane."
+  ],
+  "496d2747b7b96f36": [
+    [
+      "macName"
+    ],
+    " nie przyjmuje plików z tego urządzenia."
+  ],
+  "105151225e7c205f": [
+    "Za mało wolnego miejsca na ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "cca56e9dc451bb69": [
+    [
+      "macName"
+    ],
+    " nie może zapisać w wybranym folderze."
+  ],
+  "6a8461cfb1169d75": [
+    [
+      "macName"
+    ],
+    " odbiera inny plik. Spróbuj ponownie, gdy skończy."
+  ],
+  "57621fc3dad12a10": "Wysyłanie zatrzymało się po opuszczeniu AppShare.",
+  "742668363cc6fee9": [
+    "Sprawdź ",
+    [
+      "name"
+    ],
+    " na ",
+    [
+      "macName"
+    ],
+    ". Ponowne wysłanie może zapisać drugą kopię."
+  ],
+  "278ecbdab4b35ec3": [
+    "Zapisano jako ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "d49cecea8a68350c": [
+    "Nie można odczytać: ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ad8b5d2f40ad4983": [
+    [
+      "name"
+    ],
+    " zmienił się podczas wysyłania."
+  ],
+  "f5217eb1f89b05e3": [
+    [
+      "name"
+    ],
+    " jest za duży."
+  ],
+  "532816f45871fcd3": [
+    [
+      "macName"
+    ],
+    " odrzucił ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ca95a6c5a9c6f3da": [
+    [
+      "macName"
+    ],
+    " nie odpowiedział w sprawie ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "015f04be63e2eda8": [
+    "Nie udało się wysłać: ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " element"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " elementów"
+        ]
+      }
+    ]
+  ],
+  "96f1ddc7b6cda8cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " element · ",
+          [
+            "size"
+          ]
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " elementów · ",
+          [
+            "size"
+          ]
+        ]
+      }
+    ]
+  ],
+  "e871dc45010bd53c": [
+    "Pozostało ok. ",
+    [
+      "minutes"
+    ],
+    " min"
+  ]
 }
