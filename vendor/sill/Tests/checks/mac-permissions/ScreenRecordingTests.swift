@@ -202,4 +202,26 @@ final class ScreenRecordingTests: XCTestCase {
         XCTAssertTrue(PermissionChecklist.shouldOnboard(firstUse: false, resume: true, synthetic: false,
                                                        settingsVisible: false))
     }
+
+    /// A grant that arrives while the Permissions pane is open is announced once; a refresh that
+    /// reads the same, or a permission taken away, says nothing.
+    func testAGrantIsAnnouncedOnce() {
+        var before = PermissionChecklist(), after = before
+        XCTAssertNil(PermissionsPane.grantAnnouncement(from: before, to: after))
+        after.screenRecording = true
+        XCTAssertEqual(PermissionsPane.grantAnnouncement(from: before, to: after),
+                       "Screen Recording is now allowed.")
+        XCTAssertNil(PermissionsPane.grantAnnouncement(from: after, to: after), "said once, not every refresh")
+        before = after
+        after.accessibility = true
+        XCTAssertEqual(PermissionsPane.grantAnnouncement(from: before, to: after),
+                       "Accessibility is now allowed.")
+        var both = PermissionChecklist()
+        both.screenRecording = true
+        both.accessibility = true
+        XCTAssertEqual(PermissionsPane.grantAnnouncement(from: PermissionChecklist(), to: both),
+                       "Screen Recording and Accessibility are now allowed.")
+        XCTAssertNil(PermissionsPane.grantAnnouncement(from: both, to: PermissionChecklist()),
+                     "a revocation is not a grant")
+    }
 }

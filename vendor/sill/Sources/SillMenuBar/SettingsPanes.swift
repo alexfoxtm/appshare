@@ -877,6 +877,27 @@ struct PermissionsPane: View {
                 Footnote("Viewing needs none of these. Set up clipboard sharing in Sharing and device microphones in Audio. Choose app audio when sharing.")
             }
         }
+        // A permission granted in System Settings arrives silently: the row and the step change
+        // in place under the person. onChange fires only on a real change, so each grant is said
+        // once, and a refresh that reads the same says nothing.
+        .onChange(of: checklist) { old, new in
+            guard let line = Self.grantAnnouncement(from: old, to: new) else { return }
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: line,
+                                            .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
+    }
+
+    /// What to announce when permissions arrive while the pane is open: the grant, once.
+    static func grantAnnouncement(from old: PermissionChecklist, to new: PermissionChecklist) -> String? {
+        var granted: [String] = []
+        if !old.screenRecording && new.screenRecording { granted.append("Screen Recording") }
+        if !old.accessibility && new.accessibility { granted.append("Accessibility") }
+        switch granted.count {
+        case 0: return nil
+        case 1: return "\(granted[0]) is now allowed."
+        default: return "\(granted.joined(separator: " and ")) are now allowed."
+        }
     }
 
     private func discoveryRow(_ network: PermissionChecklist.Network) -> some View {
@@ -885,9 +906,11 @@ struct PermissionsPane: View {
             case .firewall:
                 Button("Open Connection…") { model.showSettings?(.connection) }
                     .appShareSecondaryAction()
+                    .accessibilityHint("Opens AppShare Settings › Connection to review the firewall notice.")
             case .hostUnavailable:
                 Button("Open Devices…") { model.showSettings?(.devices) }
                     .appShareSecondaryAction()
+                    .accessibilityHint("Opens AppShare Settings › Devices for this Mac’s connection details.")
             default:
                 Button("Local Network…") { permissions.openLocalNetwork() }
                     .appShareSecondaryAction()
