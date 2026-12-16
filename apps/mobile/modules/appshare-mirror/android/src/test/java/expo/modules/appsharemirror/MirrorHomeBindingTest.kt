@@ -1299,10 +1299,136 @@ class MirrorHomeBindingTest {
         assertEquals(packets.fresh, stop.getString("generation"))
         assertFalse(stop.getBoolean("control"))
         assertFalse(stop.has("fps") || stop.has("maxStreamLongEdge"))
+        assertEquals(ControlStopReason.DECODER_LOSS, session.lastControlStopReason)
       } finally {
         session.disconnect()
       }
     }
+  }
+
+  /**
+   * A hide queued before a newer frame was accepted is marked apart from an
+   * honest surface loss, and the stale surface still gets its wire Stop.
+   */
+  @Test
+  fun aSupersededSurfaceWithdrawIsMarkedApart() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = armDesktopControl(viewer, peer, packets)
+        val presentation = requireNotNull(lease.presentation)
+        // A newer frame for the same surface is already queued on Main...
+        viewer.sink.readinessGeneration += 1
+        val observer = requireNotNull(viewer.sink.onRendered)
+        observer.deliver(MirrorRendered(
+          requireNotNull(viewer.sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), viewer.sink.readinessGeneration,
+        ) { true })
+        // ...when the old hide reports its loss.
+        presentation.visible = false
+        presentation.displayedFrameId = null
+        presentation.displayedReadiness = 0
+        session.withdrawControlForSurface(presentation)
+        withTimeout(2_000) { while (session.lastControlStopReason == null) yield() }
+        assertEquals(ControlStopReason.SURFACE_LOSS_SUPERSEDED, session.lastControlStopReason)
+        val stop = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(packets.fresh, stop.getString("generation"))
+        assertFalse(stop.getBoolean("control"))
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * The input bound retires control with its own marker instead of dropping
+   * an edge silently: sixteen admitted writes fill it, the next one trips it,
+   * and the wire Stop still goes out.
+   */
+  @Test
+  fun aFullInputQueueMarksQueueSaturation() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = armDesktopControl(viewer, peer, packets)
+        val point = MirrorGeometry.Point(0.5, 0.5)
+        // No Main turn between submits: every edge stays admitted but unwritten.
+        repeat(8) {
+          session.sendControlPointer("leftDown", point, lease)
+          session.sendControlPointer("leftUp", point, lease)
+        }
+        session.sendControlPointer("leftDown", point, lease)
+        withTimeout(2_000) { while (session.lastControlStopReason == null) yield() }
+        assertEquals(ControlStopReason.QUEUE_SATURATION, session.lastControlStopReason)
+        // The queued edges are dropped behind the Stop decision, so the wire
+        // Stop is what the host actually receives.
+        val stop = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(packets.fresh, stop.getString("generation"))
+        assertFalse(stop.getBoolean("control"))
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * Drives a full-display mirror share to an armed desktop control lease,
+   * exactly as the desktop control test does.
+   */
+  private suspend fun CoroutineScope.armDesktopControl(
+    viewer: WindowViewer, peer: Peer, packets: WindowPackets,
+  ): MirrorControlLease {
+    val session = viewer.session
+    val sink = viewer.sink
+    val display = "22222222-2222-4222-8222-222222222222"
+    fun catalog(phase: String, generation: String) {
+      val consent = JSONObject().put("version", 1).put("phase", phase)
+      if (phase != "offered") consent.put("request", packets.waitingId)
+      val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+      peer.send(2, """
+        {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+         "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
+         "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
+         "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+      """.toByteArray())
+    }
+    suspend fun render(width: Double) {
+      peer.send(1, byteArrayOf(1))
+      sink.submitted.receive()
+      val observer = requireNotNull(sink.onRendered)
+      observer.deliver(MirrorRendered(
+        requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+        observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+      ) { true })
+    }
+    suspend fun confirm() {
+      val notice = viewer.notice.await()
+      val surface = notice.presentation
+      surface.visible = true
+      surface.focused = true
+      surface.displayedFrameId = notice.frameId
+      surface.displayedReadiness = notice.readiness
+      session.pictureDisplayed(surface, notice.frameId)
+      settle()
+    }
+    viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+    val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("offered", packets.waitingId)
+    render(1280.0)
+    start.await()
+    confirm()
+    session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("pending", packets.generation)
+    catalog("granted", packets.fresh)
+    render(1280.0)
+    settle()
+    return requireNotNull(session.controlLease)
   }
 
   private suspend fun CoroutineScope.requestWindow(
