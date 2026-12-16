@@ -371,6 +371,18 @@ final class HomeFilesAdmission: @unchecked Sendable {
     }
   }
 
+  /// Frees the current reservation without retiring the owner: the same owner
+  /// may reserve again for another Mac or pairing revision. Only `retire`, a
+  /// close or an ended admission is final.
+  @discardableResult
+  func release(owner: String) -> Bool {
+    state.withLock { state in
+      guard let current = state.reservation, current.owner == owner else { return false }
+      Self.clear(&state, current)
+      return true
+    }
+  }
+
   func retireEnded() -> [String] {
     state.withLock { state in
       guard let current = state.reservation, state.admission?.failure != nil else { return [] }

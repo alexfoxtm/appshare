@@ -401,7 +401,7 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
     var refused = 0
     var expected = 0
     /// Reads in progress, so a closed screen can cancel them.
-    var coordinators: [NSFileCoordinator] = []
+    var coordinators: [CoordinatorRef] = []
 
     init(
       owner: String, store: HomeFilePickStore, kind: Kind, generation: UUID, limit: Int,
@@ -414,6 +414,15 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
       self.limit = limit
       self.completion = completion
     }
+  }
+
+  /// One coordinated read, cancellable from the screen that started it.
+  final class CoordinatorRef: @unchecked Sendable {
+    private let lock = NSLock()
+    private var coordinator: NSFileCoordinator?
+
+    func set(_ value: NSFileCoordinator?) { lock.withLock { coordinator = value } }
+    func cancel() { lock.withLock { coordinator?.cancel() } }
   }
 
   private var pending: Pending?
@@ -509,9 +518,13 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
       // only its placeholder is downloaded yet.
       let scoped = url.startAccessingSecurityScopedResource()
       let store = pending.store
-      let coordinator = NSFileCoordinator()
-      pending.coordinators.append(coordinator)
+      let reference = CoordinatorRef()
+      pending.coordinators.append(reference)
       DispatchQueue.global(qos: .utility).async { [weak self] in
+        // The coordinator belongs to this background read; the screen only
+        // holds a reference to cancel it.
+        let coordinator = NSFileCoordinator()
+        reference.set(coordinator)
         var outcome = false
         var coordinationError: NSError?
         coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) {
@@ -522,6 +535,7 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
             outcome = true
           }
         }
+        reference.set(nil)
         if scoped { url.stopAccessingSecurityScopedResource() }
         DispatchQueue.main.async { self?.settled(pending, success: outcome) }
       }
