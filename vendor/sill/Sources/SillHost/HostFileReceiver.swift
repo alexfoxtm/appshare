@@ -81,13 +81,23 @@ final class HostFileReceiver {
 
     init(server: StreamServer, gate: LockGate) { self.server = server; self.gate = gate }
 
+    /// What the Mac's menu says about a stopped upload, when it has anything to say: folder
+    /// failures keep their existing words, and a corrupt or quiet transfer gets its own.
+    static func failureSentence(_ reason: String) -> String? {
+        switch reason {
+        case "hashMismatch": return "The file was damaged on the way. Ask the device to send it again."
+        case "timeout": return "The transfer stopped because the device went quiet."
+        default: return FileTransfer.CancelReason.pathFailureSentence(reason)
+        }
+    }
+
     func interrupt(_ connection: ObjectIdentifier? = nil, foreground: UUID? = nil, reason: String = "cancelled") {
         // A running transfer's row ends with it. A saved or failed result is the Mac's receipt,
         // like the outgoing side's outcome: it stays (hidden while locked) until Dismiss or the
         // next transfer, whichever connection ended.
         if case .receiving = status, (connection == nil || statusOwner == connection),
            foreground == nil || statusForeground == foreground {
-            if let sentence = FileTransfer.CancelReason.pathFailureSentence(reason) {
+            if let sentence = Self.failureSentence(reason) {
                 status = .failed(UUID(), message: sentence)
             } else {
                 status = .idle

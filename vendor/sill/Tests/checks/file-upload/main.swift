@@ -287,6 +287,25 @@ func run() async throws {
     receiver.dismiss(savedToken)
     require(receiver.status == .idle, "dismiss did not clear the saved row")
     print("PASS a saved row outlives its sender's disconnect, a lock and a revoke, and Dismiss clears it")
+    // A corrupt or timed-out upload is a Mac-side failure too: it leaves a dismissable row with
+    // words, not silence (the phone still gets its cancel with the wire reason).
+    let corrupt = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "corrupt.bin", size: 1, sha256: digest(Data([9])))
+    await send(.offer(corrupt), from: a)
+    guard case .accept = wire.replies.last else { fatalError("corrupt offer was not accepted") }
+    await send(.chunk(.init(id: corrupt.id, offset: 0, data: Data([1]))), from: a)
+    guard case .cancel(let corruptCancel) = wire.replies.last, corruptCancel.reason == "hashMismatch" else { fatalError("corrupt upload was not cancelled") }
+    guard case .failed(let corruptToken, let corruptWords) = receiver.status, !corruptWords.isEmpty else { fatalError("corrupt upload left no row") }
+    receiver.dismiss(corruptToken)
+    require(receiver.status == .idle, "corrupt row was not dismissable")
+    let slow = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "slow.bin", size: 2, sha256: digest(Data([1, 2])))
+    await send(.offer(slow), from: a)
+    guard case .accept = wire.replies.last else { fatalError("slow offer was not accepted") }
+    receiver.interrupt(reason: "timeout")
+    guard case .cancel(let slowCancel) = wire.replies.last, slowCancel.reason == "timeout" else { fatalError("timeout was not sent") }
+    guard case .failed(let slowToken, let slowWords) = receiver.status, !slowWords.isEmpty else { fatalError("timed-out upload left no row") }
+    receiver.dismiss(slowToken)
+    require(receiver.status == .idle, "timeout row was not dismissable")
+    print("PASS a corrupt and a timed-out upload leave a dismissable row with words")
     require(UploadPaths.shellFormatPaths(["/x^", "/y=z", "/a'\u{301}"]) == "'/x^' '/y=z' '/a'\\''\u{301}'", "scalar quoting")
     require(UploadWire.Frame.parse(first.encoded()!, fromDevice: false) == nil, "wrong direction")
     require(!UploadWire.validName("../name") && !UploadWire.validName(".hidden") && !UploadWire.validName("a:b"), "filename policy")
