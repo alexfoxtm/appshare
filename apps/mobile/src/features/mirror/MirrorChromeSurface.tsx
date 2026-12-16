@@ -519,7 +519,7 @@ function FloatingDuoToolbar(props: {
               side ? gt`Move controls to the bottom` : gt`Move controls to the right`
             }
             onAccessibilityTap={() => onDockChange(!side)}
-            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF]"
+            className="size-11 items-center justify-center rounded-full focus:border-2 focus:border-[#0A84FF] android:size-12"
             onStartShouldSetResponder={() => true}
             onResponderTerminationRequest={() => false}
             onResponderGrant={({ nativeEvent }) => {
