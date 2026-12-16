@@ -6,17 +6,8 @@ import Foundation
 // exact module sources (no stubs, no Keychain, no device) and points
 // HomeFile.url at a disposable directory.
 //
-// Build + run (from the repo root):
-//   I=apps/mobile/modules/appshare-network/ios
-//   swiftc -o /tmp/home-store-proof \
-//     $I/RemoteIdentity.swift $I/PairedMacs.swift $I/DeviceIdentity.swift \
-//     $I/AppShareNetworkPolicy.swift $I/EmbeddedPairLink.swift $I/PairingWire.swift \
-//     $I/PairingProof.swift $I/HomePathStatus.swift $I/NetworkEngine.swift \
-//     $I/SessionDialer.swift $I/NetworkPairing.swift $I/LANDiscoverySeam.swift \
-//     $I/LANBrowseSeam.swift $I/LANBrowseAdapter.swift $I/LANKeepalive.swift \
-//     $I/LANAuthenticatedSession.swift $I/LANPairLink.swift $I/HomeMirrorRoute.swift \
-//     $I/LANPairing.swift $I/HomePairingStore.swift $I/HomeStoreProof/main.swift \
-//   && /tmp/home-store-proof
+// Run it with the script beside this file:
+//   bash apps/mobile/modules/appshare-network/ios/HomeStoreProof/run.sh
 //
 // Excluded from the pod on purpose: the podspec's `source_files = '*.swift'`
 // glob is top-level only, so this subdirectory never joins the app build.
