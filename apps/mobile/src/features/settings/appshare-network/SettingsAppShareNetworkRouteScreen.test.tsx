@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Mounted regression for the Apple ticketless sign-out recovery ordering.
- *
- * The real Settings screen is rendered through the existing react-dom
- * renderer with its visual leaves reduced to plain host elements. A focus
- * refresh begun during a held logout must not settle the ticketless pending
- * result that the logout installs afterwards; only a newly initiated read may
- * recover it.
- */
-
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -25,12 +15,14 @@ import {
 } from "./appshareNetworkManagement";
 
 const mocks = vi.hoisted(() => ({
+  confirm: vi.fn<(request: import("../../../components/ui/Dialog").ConfirmDialogRequest) => void>(),
   focus: null as (() => void) | null,
   blur: null as (() => void) | null,
   management: null as unknown,
   network: null as ((state: { type: string; isConnected: boolean }) => void) | null,
 }));
 
+vi.mock("../../../components/ui/Dialog", () => ({ confirm: mocks.confirm }));
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: (callback: () => void | (() => void)) => {
     mocks.focus = () => {
@@ -247,7 +239,9 @@ function setup() {
   const container = document.createElement("div");
   const root = createRoot(container);
   const button = (label: string) =>
-    [...container.querySelectorAll("button")].find((item) => item.textContent === label) ?? null;
+    [...container.querySelectorAll("button")].find(
+      (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+    ) ?? null;
   const notice = () => container.querySelector('[data-testid="notice"]')?.textContent ?? null;
   const labelState = (text: string) => {
     const label = [...container.querySelectorAll("[data-label]")].find(
@@ -316,6 +310,28 @@ function setup() {
   };
 }
 
+it("does not sign out a replacement account through an earlier confirmation", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    await page.click("Sign Out");
+    const prompt = mocks.confirm.mock.lastCall?.[0];
+    expect(prompt?.destructive).toBe(true);
+    expect(page.logoutCalls()).toBe(0);
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, account: "other@example.com" },
+    });
+    await act(async () => prompt?.onConfirm());
+    expect(page.logoutCalls()).toBe(0);
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("keeps a ticketless pending recovery when a focus refresh begun during logout lands late", async () => {
   const page = setup();
   try {
@@ -328,6 +344,7 @@ it("keeps a ticketless pending recovery when a focus refresh begun during logout
 
     // Logout is held.
     await page.click("Sign Out");
+    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
 
     // Focus refresh begins while logout is still in flight; its read is held.
     await page.focus();
@@ -383,6 +400,7 @@ it("offers sign-out for an unknown account and displays a later account apart fr
     });
     expect(page.hasText("Account state unknown")).toBe(true);
     await page.click("Sign Out");
+    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
     await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
 
     await page.click("Check status");
@@ -555,7 +573,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
     expect(page.hasText("Path: Not confirmed")).toBe(true);
     expect(page.hasText("Interface: Ethernet")).toBe(false);
     expect(page.hasText("10.0.0.5")).toBe(false);
@@ -571,8 +589,12 @@ it("states the path as unavailable when native reports no observation", async ()
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
-    expect(page.hasText("No current route to a Mac was reported.")).toBe(true);
+    expect(page.hasText("Path: No Mac connection reported")).toBe(true);
+    expect(
+      page.hasText(
+        "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
+      ),
+    ).toBe(true);
     // No placeholder rows for facts native never reported.
     expect(page.hasText("Interface")).toBe(false);
     expect(page.hasText("Peer endpoint")).toBe(false);
@@ -687,7 +709,7 @@ it("shows only native-measured latency and clears it when the engine generation 
     };
     await page.focus();
     expect(page.hasText("Path: Not confirmed")).toBe(true);
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
     expect(page.hasText("Round trip")).toBe(false);
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("40 ms")).toBe(false);
@@ -713,7 +735,7 @@ it("shows only native-measured latency and clears it when the engine generation 
     };
     await page.focus();
     expect(page.hasText("Path: Not confirmed")).toBe(true);
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("40 ms")).toBe(false);
     expect(page.hasText("192.168.1.5")).toBe(false);
@@ -803,7 +825,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     expect(page.hasText("This device: 192.168.1.5")).toBe(false);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(false);
     expect(page.hasText("Path: Not confirmed")).toBe(true);
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
 
     // A refresh is a new observation: the display is fresh again and the
     // expired one's timer is gone.
@@ -1156,6 +1178,7 @@ it("keeps only Check status when a pending sign-out read is unreadable", async (
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
     await page.click("Sign Out");
+    await act(async () => mocks.confirm.mock.lastCall?.[0].onConfirm());
     await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
     expect(page.buttons()).toEqual(["Check status"]);
 
@@ -1190,7 +1213,7 @@ it("states a signed-out device and offers only Sign In, never Stop", async () =>
       status: { ...SIGNED_IN.status, state: "needsLogin", accountSaved: false },
     });
     expect(page.labelState("Not signed in")).toEqual({ role: "header", live: "polite" });
-    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
+    expect(page.footerLive("For remote access, use the same account as your Mac.")).toBe("polite");
     expect(page.buttons()).toEqual(["Sign In"]);
     expect(page.hasText("Stop AppShare Network")).toBe(false);
   } finally {
@@ -1215,9 +1238,7 @@ it("states a stopped engine while signed in and offers Start", async () => {
       },
     });
     expect(page.labelState("Signed in")).toEqual({ role: "header", live: "polite" });
-    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
-      "polite",
-    );
+    expect(page.footerLive("Start AppShare Network for remote access.")).toBe("polite");
     expect(page.button("Start")).not.toBeNull();
     expect(page.button("Sign In")).toBeNull();
   } finally {
@@ -1237,7 +1258,7 @@ it("matches a stopped footer to the action actually offered", async () => {
       kind: "status",
       status: { ...SIGNED_IN.status, state: "stopped", accountSaved: false },
     });
-    expect(page.footerLive("Sign in to connect AppShare Network.")).toBe("polite");
+    expect(page.footerLive("For remote access, use the same account as your Mac.")).toBe("polite");
     expect(page.hasText("Start it to connect")).toBe(false);
     expect(page.button("Sign In")).not.toBeNull();
 
@@ -1253,9 +1274,7 @@ it("matches a stopped footer to the action actually offered", async () => {
         accountSaved: true,
       },
     });
-    expect(page.footerLive("AppShare Network is stopped. Start it to connect this device.")).toBe(
-      "polite",
-    );
+    expect(page.footerLive("Start AppShare Network for remote access.")).toBe("polite");
     expect(page.button("Start")).not.toBeNull();
     expect(page.button("Sign In")).toBeNull();
   } finally {
@@ -1351,9 +1370,7 @@ it("marks a stale path as unconfirmed and never as relay or direct", async () =>
     expect(page.hasText("Path: DERP")).toBe(false);
     expect(page.hasText("fra")).toBe(false);
     expect(page.hasText("Path: Direct")).toBe(false);
-    expect(page.footerLive("This path was observed earlier and may be out of date.")).toBe(
-      "polite",
-    );
+    expect(page.footerLive("Open a saved Mac to check the connection.")).toBe("polite");
   } finally {
     await page.dispose();
   }
@@ -1420,8 +1437,12 @@ it("states a missing peer path as unavailable with no inferred route", async () 
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: Mac path unavailable")).toBe(true);
-    expect(page.footerLive("No current route to a Mac was reported.")).toBe("polite");
+    expect(page.hasText("Path: No Mac connection reported")).toBe(true);
+    expect(
+      page.footerLive(
+        "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
+      ),
+    ).toBe("polite");
     // Absent facts are omitted, not repeated as placeholders.
     expect(page.hasText("Peer endpoint")).toBe(false);
     expect(page.hasText("Tailnet IP")).toBe(false);
