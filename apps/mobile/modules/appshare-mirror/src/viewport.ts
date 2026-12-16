@@ -1,11 +1,8 @@
 /**
- * Pure view-state machine for the mirror view (§4.4, §5.4, §5.5).
- *
- * The native sides hold this same state next to the decoded picture: where a
- * share starts, what a command does, how a pinch settles, what a rotation or
- * a Mac-side resize keeps, and what a mounting view emits. Nothing here
- * touches the wire: `fit`, `setZoom` and `zoomBy` send nothing to the Mac
- * (§6), and a pane change sends the new pane size and nothing else.
+ * Pure view-state machine for the mirror view (§4.4, §5.4, §5.5): where a share starts, what a
+ * command does, how a pinch settles, what a rotation or Mac-side resize keeps, and what a
+ * mounting view emits. Nothing here touches the wire: `fit`, `setZoom` and `zoomBy` send
+ * nothing to the Mac (§6), and a pane change sends only the new pane size.
  */
 
 import {
@@ -49,10 +46,7 @@ export type MirrorViewState = {
   lastDrawable: { pane: Size; cover: number } | null;
 };
 
-export function initialMirrorViewState(
-  pane: Size,
-  opts?: { startAt?: StartAt },
-): MirrorViewState {
+export function initialMirrorViewState(pane: Size, opts?: { startAt?: StartAt }): MirrorViewState {
   return {
     pane: { ...pane },
     picture: null,
@@ -200,15 +194,14 @@ export function applyFill(state: MirrorViewState): MirrorViewState {
   return { ...state, base: "fill", zoom: coverZoom, pan, gesture: "idle" };
 }
 
-function setZoomIn(
-  state: MirrorViewState,
-  zoom: number,
-  anchor?: Point,
-): MirrorViewState {
+function setZoomIn(state: MirrorViewState, zoom: number, anchor?: Point): MirrorViewState {
   if (state.picture === null) throw mirrorNoPicture();
   const { maxZoom } = zoomRange(state.pane, state.picture);
   // The base is the floor: from Fill a command cannot go under the cover.
-  const next = Math.max(clampZoom(zoom, maxZoom), baseScaleOf(state.base, state.pane, state.picture));
+  const next = Math.max(
+    clampZoom(zoom, maxZoom),
+    baseScaleOf(state.base, state.pane, state.picture),
+  );
   if (next === MIRROR_MIN_ZOOM) return { ...state, zoom: next, pan: { x: 0, y: 0 } };
   const fitted = fittedSize(state.pane, state.picture);
   const cx = state.pane.width / 2;
@@ -305,13 +298,10 @@ export function applyPinchCancel(state: MirrorViewState, stroke: PinchStroke): M
 }
 
 /**
- * The pane or the picture changes: rotation, Split View, Stage Manager, a
- * fold, the keyboard, or a Mac-side window resize (§5.5). The scroll-view
- * port's order is kept: a view at zoom 1 stays fitted, a zoom sitting on the
- * old cover retargets to the new one whatever the base, and anything else
- * keeps its value, held to the new range. A Fill base is the floor, so the
- * result never drops under the new cover. The pan scales with the pane and is
- * held to the new limits.
+ * The pane or the picture changes: rotation, Split View, Stage Manager, a fold, the keyboard,
+ * or a Mac-side window resize (§5.5). The scroll-view port's order is kept: at zoom 1 it stays
+ * fitted, a zoom on the old cover retargets to the new one whatever the base, anything else
+ * keeps its value held to the new range; a Fill base is the floor. Pan scales with the pane.
  */
 export function applyGeometryChange(
   state: MirrorViewState,
@@ -329,9 +319,7 @@ export function applyGeometryChange(
     // untouched. The next positive layout resolves under §5.5.
     return { ...state, pane, picture };
   }
-  const scalePane = oldPane.width > 0 && oldPane.height > 0
-    ? oldPane
-    : state.lastDrawable?.pane;
+  const scalePane = oldPane.width > 0 && oldPane.height > 0 ? oldPane : state.lastDrawable?.pane;
   // A collapsed old pane compares against the remembered cover, not a cover
   // computed on the zero pane — and the pan scales from the remembered pane.
   const oldCover = isDrawablePaneAndPicture(oldPane, oldPicture)
@@ -357,13 +345,10 @@ export function applyGeometryChange(
 }
 
 /**
- * Deferred attach (§4.4, check 13). A view that attaches before its first
- * real layout has a 0×0 pane: applying the cached frame then would compute
- * a cover of 1, and the first real layout would preserve that 1 by the
- * fit-first rule. Null while the pane has no drawable size — the caller
- * waits for real bounds and applies the frame there, so a cover start lands
- * on the cover, not at fit. After the first delivery the view takes every
- * frame as it arrives.
+ * Deferred attach (§4.4, check 13). A view attaching before its first real layout has a 0×0
+ * pane; applying the cached frame then would compute a cover of 1, which the first real
+ * layout would preserve by the fit-first rule. Null while the pane has no drawable size, so
+ * the caller waits for real bounds and applies there. After that every frame applies.
  */
 export function applyAttachedFrame(
   state: MirrorViewState,
@@ -379,11 +364,10 @@ export function mirrorNoPicture(): { code: "noPicture"; message: string } {
 }
 
 /**
- * An open press: one finger down whose `leftUp` has not been sent yet.
- * `fraction` is the last valid in-frame point and is non-nil exactly while
- * a down is unreleased. The views hold one and call these rules; the
- * release rule is the only place the press is cleared, so a down is never
- * left without its up — including across a collapsed pane.
+ * An open press: one finger down whose `leftUp` has not been sent yet. `fraction` is the last
+ * valid in-frame point, non-nil exactly while a down is unreleased. The views hold one and
+ * call these rules; the release rule is the only place the press is cleared, so a down is
+ * never left without its up, including across a collapsed pane.
  */
 export type MirrorPress = { fraction: Point | null };
 
@@ -425,7 +409,11 @@ export type MirrorViewEvent =
   | { kind: "viewportChange"; viewport: Viewport }
   | { kind: "pictureReady"; picture: Size };
 export type CachedFrame = { id: number; size: Size; target: ShareTarget };
-export type MirrorMount = { view: MirrorViewState; didDeliverInitial: boolean; appliedFrameId: number };
+export type MirrorMount = {
+  view: MirrorViewState;
+  didDeliverInitial: boolean;
+  appliedFrameId: number;
+};
 export type MountStep = { mount: MirrorMount; events: MirrorViewEvent[] };
 
 /** A mount before its first layout: 0×0 pane, nothing delivered, no frame applied. */
