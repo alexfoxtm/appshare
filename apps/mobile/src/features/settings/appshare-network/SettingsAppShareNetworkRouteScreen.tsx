@@ -119,7 +119,7 @@ function ConnectionPathSection({ path }: { path: AppSharePathPresentation }) {
     <SettingsSection footer={footer} footerAccessibilityLiveRegion="polite">
       <ListRowLayout
         icon="point.3.connected.trianglepath.dotted"
-        label={gt`Path`}
+        label={gt`Connection`}
         labelAccessibilityRole="header"
         meta={<DiagnosticValue>{connectionPathLabel(gt, path)}</DiagnosticValue>}
       />

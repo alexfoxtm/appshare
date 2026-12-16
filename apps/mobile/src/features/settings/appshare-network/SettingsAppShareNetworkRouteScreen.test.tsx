@@ -520,7 +520,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
       },
     });
     expect(page.hasText("Connection path")).toBe(true);
-    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Connection: Local network")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(true);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
@@ -547,7 +547,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("Path: AppShare Network")).toBe(true);
+    expect(page.hasText("Connection: AppShare Network")).toBe(true);
     expect(page.hasText("Interface: Cellular")).toBe(true);
     expect(page.hasText("192.168.1.5")).toBe(false);
 
@@ -574,7 +574,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
       },
     });
     expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
     expect(page.hasText("Interface: Ethernet")).toBe(false);
     expect(page.hasText("10.0.0.5")).toBe(false);
     expect(page.hasText("10.0.0.20")).toBe(false);
@@ -589,7 +589,7 @@ it("states the path as unavailable when native reports no observation", async ()
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: No Mac connection reported")).toBe(true);
+    expect(page.hasText("Connection: No Mac connection reported")).toBe(true);
     expect(
       page.hasText(
         "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
@@ -708,7 +708,7 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
     expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
     expect(page.hasText("Round trip")).toBe(false);
     expect(page.hasText("Connection quality")).toBe(false);
@@ -734,7 +734,7 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
     expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("40 ms")).toBe(false);
@@ -808,7 +808,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
-    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Connection: Local network")).toBe(true);
 
     // One millisecond short of the window the reported sample still stands.
     await act(async () => {
@@ -824,7 +824,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("This device: 192.168.1.5")).toBe(false);
     expect(page.hasText("Mac: 192.168.1.20")).toBe(false);
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
     expect(page.hasText("Open a saved Mac to check the connection.")).toBe(true);
 
     // A refresh is a new observation: the display is fresh again and the
@@ -852,7 +852,7 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
     });
     expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
     expect(page.hasText("Round trip: 20 ms")).toBe(true);
-    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Connection: Local network")).toBe(true);
     expect(page.hasText("Not confirmed")).toBe(false);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
 
@@ -862,14 +862,14 @@ it("expires a shown sample at the freshness window, re-arms on refresh and cance
       vi.advanceTimersByTime(1_000);
     });
     expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
-    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Connection: Local network")).toBe(true);
 
     // Its own deadline still does.
     await act(async () => {
       vi.advanceTimersByTime(APP_SHARE_SAMPLE_FRESH_MS - 300 - 1_000);
     });
     expect(page.hasText("300 ms")).toBe(false);
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
 
     // A blur cancels the pending expiry: time passing off screen never flips
     // the display, and no timer is left behind.
@@ -1020,7 +1020,7 @@ it("rereads on a native status event so a link change replaces the cached path",
         path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
       },
     });
-    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Connection: Local network")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(true);
 
     // The link hands over to cellular: native emits, the screen rereads, and
@@ -1036,7 +1036,7 @@ it("rereads on a native status event so a link change replaces the cached path",
         path: { ...SIGNED_IN.status.path, kind: "overlay", interface: "cellular" },
       },
     });
-    expect(page.hasText("Path: AppShare Network")).toBe(true);
+    expect(page.hasText("Connection: AppShare Network")).toBe(true);
     expect(page.hasText("Interface: Cellular")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(false);
   } finally {
@@ -1064,7 +1064,7 @@ it("shows the reported route and never infers relay or direct", async () => {
         },
       },
     });
-    expect(page.hasText("Path: DERP relay")).toBe(true);
+    expect(page.hasText("Connection: DERP relay")).toBe(true);
     expect(page.hasText("fra")).toBe(true);
     expect(page.hasText("Peer endpoint: 192.0.2.20:41641")).toBe(true);
     expect(page.hasText("Tailnet IP: 100.64.0.9")).toBe(true);
@@ -1085,7 +1085,7 @@ it("shows the reported route and never infers relay or direct", async () => {
         },
       },
     });
-    expect(page.hasText("Path: Local network · Direct")).toBe(true);
+    expect(page.hasText("Connection: Local network · Direct")).toBe(true);
 
     // A path with no reported route claims no route: no Direct, no DERP.
     await page.focus();
@@ -1096,8 +1096,8 @@ it("shows the reported route and never infers relay or direct", async () => {
         path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
       },
     });
-    expect(page.hasText("Path: Local network")).toBe(true);
-    expect(page.hasText("Path: Direct")).toBe(false);
+    expect(page.hasText("Connection: Local network")).toBe(true);
+    expect(page.hasText("Connection: Direct")).toBe(false);
     expect(page.hasText("DERP relay")).toBe(false);
     expect(page.hasText("Peer endpoint")).toBe(false);
     expect(page.hasText("Tailnet IP")).toBe(false);
@@ -1366,10 +1366,10 @@ it("marks a stale path as unconfirmed and never as relay or direct", async () =>
         },
       },
     });
-    expect(page.hasText("Path: Not confirmed")).toBe(true);
-    expect(page.hasText("Path: DERP")).toBe(false);
+    expect(page.hasText("Connection: Not confirmed")).toBe(true);
+    expect(page.hasText("Connection: DERP")).toBe(false);
     expect(page.hasText("fra")).toBe(false);
-    expect(page.hasText("Path: Direct")).toBe(false);
+    expect(page.hasText("Connection: Direct")).toBe(false);
     expect(page.footerLive("Open a saved Mac to check the connection.")).toBe("polite");
   } finally {
     await page.dispose();
@@ -1422,7 +1422,7 @@ it("withholds every stale or expired route diagnostic, not only the addresses", 
         status: { ...SIGNED_IN.status, path: { ...path, ...change } },
       });
       for (const fact of facts) expect(page.hasText(fact), fact).toBe(false);
-      expect(page.hasText("Path: Not confirmed")).toBe(true);
+      expect(page.hasText("Connection: Not confirmed")).toBe(true);
       expect(page.hasText("Peer endpoint")).toBe(false);
       expect(page.hasText("Tailnet IP")).toBe(false);
     }
@@ -1437,7 +1437,7 @@ it("states a missing peer path as unavailable with no inferred route", async () 
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: No Mac connection reported")).toBe(true);
+    expect(page.hasText("Connection: No Mac connection reported")).toBe(true);
     expect(
       page.footerLive(
         "Open a saved Mac or add one. Can’t connect? Wake your Mac and check both accounts.",
@@ -1514,7 +1514,7 @@ it("stops with an enclosed Stop mark, one guarded operation and no checkbox sema
     });
     expect(page.hasText("Signed in")).toBe(true);
     expect(page.button("Start")).not.toBeNull();
-    expect(page.hasText("Path: DERP relay")).toBe(false);
+    expect(page.hasText("Connection: DERP relay")).toBe(false);
     expect(page.hasText("fra")).toBe(false);
     expect(page.hasText("192.0.2.20:41641")).toBe(false);
     expect(page.hasText("AppShare Network is stopped.")).toBe(true);
