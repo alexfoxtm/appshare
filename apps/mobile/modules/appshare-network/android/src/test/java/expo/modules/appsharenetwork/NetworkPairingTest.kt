@@ -360,4 +360,11 @@ class NetworkPairingTest {
       PairingCodes.failureMap(PairingCodes.refusal(result)),
     )
   }
+
+  @Test
+  fun aDroppedConnectionIsNotTheMacsRefusal() {
+    val closed = PairingCodes.failure(Pairing.Failed("The Mac closed the connection."))
+    assertEquals("refused-closed", PairingScanPolicy.safeFailure(closed))
+    assertEquals("refused", PairingCodes.failure(Pairing.Failed("Unexpected answer.")))
+  }
 }

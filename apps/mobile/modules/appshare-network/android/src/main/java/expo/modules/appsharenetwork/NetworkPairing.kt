@@ -185,8 +185,12 @@ object PairingCodes {
     is Tls.PinRefused -> "identity-mismatch"
     is Tls.AlpnRefused -> "alpn-refused"
     is SocketTimeoutException -> "timeout"
-    is Pairing.Failed ->
-      if (error.message == "That code was already used.") "already-used" else "refused"
+    is Pairing.Failed -> when (error.message) {
+      "That code was already used." -> "already-used"
+      // A dropped connection: a real refusal arrives as an answer with a reason.
+      "The Mac closed the connection." -> "closed"
+      else -> "refused"
+    }
     is NetError -> error.code.takeIf(::isSafe) ?: "no-path"
     else -> "pairing-failed"
   }

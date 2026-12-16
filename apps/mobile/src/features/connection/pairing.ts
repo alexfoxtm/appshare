@@ -37,7 +37,7 @@ export function appSharePairingErrorText(code: string): string | null {
     case "unavailable":
       return m(
         msg(
-          "This phone can't save another Mac right now. If the list is full, forget a Mac you don't use, then try again.",
+          "This device can't save another Mac right now. If the list is full, forget a Mac you don't use, then try again.",
         ),
       );
     case "re-pair-required":
