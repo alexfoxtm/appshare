@@ -111,6 +111,23 @@ class TerminalNativeInputViewTest {
   }
 
   @Test
+  fun imeLineBreaksReachTheTerminalAsEnter() {
+    val text = mutableListOf<String>()
+    val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
+      onText = { text += it }
+      enabledForInput = true
+    }
+    val connection = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+
+    // A clipboard paste or a keyboard's Return commit carries LF (or CRLF);
+    // the terminal's Enter is CR, exactly as the iOS responder normalizes it.
+    assertTrue(connection.commitText("one\ntwo\r\nthree", 1))
+    assertTrue(connection.setComposingText("four\nfive", 1))
+    assertTrue(connection.finishComposingText())
+    assertEquals(listOf("one\rtwo\rthree", "four\rfive"), text)
+  }
+
+  @Test
   fun aReplacementConnectionRetiresTheOldOneWithoutALifecycleChange() {
     val text = mutableListOf<String>()
     val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {

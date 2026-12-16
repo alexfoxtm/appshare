@@ -113,8 +113,17 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
   private fun commitComposition() {
     val heldText = composing
     composing = ""
-    send(heldText)
+    send(normalizeLineBreaks(heldText))
   }
+
+  /**
+   * Enter is CR in a terminal, but an IME commit (a keyboard's Return, a
+   * clipboard paste) may carry LF or CRLF. Normalize it exactly as the iOS
+   * responder does; hardware Ctrl+J keeps its own LF because it never comes
+   * through a commit.
+   */
+  private fun normalizeLineBreaks(text: String): String =
+    text.replace("\r\n", "\r").replace('\n', '\r')
 
   private fun keyEvent(event: KeyEvent): Boolean {
     if (!enabledForInput) return false
@@ -176,7 +185,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
       if (!isCurrent()) return false
       composing = ""
-      if (text != null) send(text.toString())
+      if (text != null) send(normalizeLineBreaks(text.toString()))
       return true
     }
 
