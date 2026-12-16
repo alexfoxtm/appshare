@@ -54,6 +54,15 @@ final class MirrorSession {
     /// True only while control is active and the live current keyboard
     /// responder belongs to this presentation. Independent of IME height.
     var controlKeyboard = false
+    /// The Mac's Spaces offer for the shown display, only while this device
+    /// holds a whole-display control grant. Absent is never an empty offer.
+    var spaces: MirrorSpacesOffer? = nil
+    /// Native capability: a valid offer, an ownership identity and a live
+    /// whole-display lease. JS shows the row only for true.
+    var canSelectSpaces = false
+    /// Opaque identity of one attachment (session, display, grant). JS only
+    /// carries it; it is never the grant.
+    var spacesOwnership: String? = nil
     /// The Mac's advertised CFBundleShortVersionString from its window list.
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
@@ -1375,6 +1384,7 @@ final class MirrorSession {
     refreshAudio()
     refreshControlRevision()
     let control = controlPhase
+    syncSpaces(control: control)
     let keyboard = control == .active && controlKeyboard
       && keyboardPresentation == viewCallbackOwner
     sources = Sources(
@@ -1385,14 +1395,32 @@ final class MirrorSession {
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
-      controlKeyboard: keyboard, hostVersion: windowList.hostVersion,
+      controlKeyboard: keyboard,
+      spaces: spaces.offer, canSelectSpaces: spaces.canSelect, spacesOwnership: spaces.ownership,
+      hostVersion: windowList.hostVersion,
       deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
+  }
+
+  /// Bind the Spaces state to one attachment and the Mac's current offer.
+  /// Only a live whole-display control grant attaches: view-only sees
+  /// nothing, and a dedicated window picture has no desktop authority.
+  private func syncSpaces(control: MirrorControlPhase) {
+    let lease = control == .active ? controlLease : nil
+    let attachment = lease.flatMap { lease -> MirrorSpacesAttachment? in
+      guard !lease.singleWindow else { return nil }
+      return MirrorSpacesAttachment(
+        session: String(connectEpoch), display: lease.display, grant: lease.controlScope)
+    }
+    spaces.attach(attachment)
+    spaces.publish(attachment == nil ? nil : windowList?.viewerModes?.mirror?.spaces)
   }
 
   /// The dedicated window link publishes no display: only its own pending
   /// choices and its own scoped control state, in the same shapes a full
   /// display uses.
   private func publishWindowSources(_ list: MirrorWindowList) {
+    // A dedicated window picture holds no desktop authority: no Spaces.
+    spaces.clear()
     var next = Sources()
     next.hostVersion = list.hostVersion
     next.deniedPermission = list.viewerModes?.deniedPermission
@@ -2303,6 +2331,9 @@ final class MirrorSession {
   /// Touchpad was selected while an armed full-display grant allowed it.
   /// Authority loss resets it, so a stale selection never outlives its grant.
   private(set) var inputMode: MirrorInputMode = .directTouch
+  /// Mirror Spaces: the Mac's offer, the attachment's opaque ownership and
+  /// the one admitted switch. Every authority loss clears it.
+  private var spaces = MirrorSpacesState()
   /// The presentation whose responder owns the keyboard. A late callback
   /// from an older presentation can never change newer status.
   private var keyboardPresentation: UUID?
@@ -2667,6 +2698,45 @@ final class MirrorSession {
         onRejected: { _ in ticket.once { continuation.resume(throwing: MirrorModuleError.notOffered) } },
         onFailure: { _ in ticket.once { continuation.resume(throwing: MirrorModuleError.cancelled) } })
     }
+  }
+
+  /// Select one desktop of the shown display. The row already froze what it
+  /// displayed; this rechecks ownership, revision, current desktop, the live
+  /// whole-display lease and one-at-a-time before it writes the Mac's own
+  /// kind 28. The answer is sent, stale or unavailable: sent is dispatch only,
+  /// and a switch is only a later host offer. No queue, no retry.
+  func selectSpace(
+    owner: String, focus: MirrorRouteFocus?, ownership: String, revision: String, space: String
+  ) throws -> String {
+    guard ownerToken == owner else { throw MirrorModuleError.superseded }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.isActive
+    else { throw MirrorModuleError.cancelled }
+    guard case let .connected(macId, _, _) = connection, macId == issuingFocus.macId else {
+      throw MirrorModuleError.superseded
+    }
+    guard link != nil else { throw MirrorModuleError.notConnected }
+    let request = MirrorSpaceRequest(ownership: ownership, revision: revision, space: space)
+    let attached = controlPhase == .active
+    let wholeDisplay = controlLease?.singleWindow == false
+    let admission = spaces.begin(request, attached: attached, wholeDisplay: wholeDisplay)
+    guard admission == .sent, let lease = controlLease,
+      let payload = MirrorSpaceGesture(space: space, revision: revision).payload()
+    else { return admission.rawValue }
+    let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
+    enqueueWrite(
+      .trackpadGesture, payload: payload, focus: focus, isAppActive: isAppActive,
+      authorize: { session, committing in
+        guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+        if committing { session.spaces.settle(request) }
+        return true
+      },
+      onRejected: { session in session.spaces.settle(request) },
+      onFailure: { session in
+        session.spaces.settle(request)
+        if session.controlEpoch == lease.epoch { session.closeControlLink() }
+      })
+    return admission.rawValue
   }
 
   /// Select the input mode for this exact owner, focus and revision. The
@@ -3474,6 +3544,7 @@ final class MirrorSession {
     controlLease = nil
     controlFocus = nil
     controlIsAppActive = nil
+    spaces.clear()
     if hadSurface {
       setKeyboardVisible(false)
       liveViewHost?.clearControlInput()
@@ -3558,6 +3629,7 @@ final class MirrorSession {
     controlLease = nil
     controlFocus = nil
     controlIsAppActive = nil
+    spaces.clear()
     if hadSurface {
       setKeyboardVisible(false)
       liveViewHost?.clearControlInput()
@@ -3624,13 +3696,17 @@ final class MirrorSession {
     refreshInputMode()
     refreshControlRevision()
     refreshAudio()
-    let state = controlPhase.sourceState
+    let phase = controlPhase
+    let state = phase.sourceState
+    syncSpaces(control: phase)
     let confirmedOnlyDisplay = state == "active" ? onlyDisplay : nil
     let keyboard = state == "active" && controlKeyboard
       && keyboardPresentation == viewCallbackOwner
     guard sources.controlState != state || sources.controlKeyboard != keyboard
       || sources.mirrorAudio != audio?.snapshot
       || sources.controlRevision != controlRevision || sources.onlyDisplay != confirmedOnlyDisplay
+      || sources.spaces != spaces.offer || sources.canSelectSpaces != spaces.canSelect
+      || sources.spacesOwnership != spaces.ownership
     else { return }
     var next = sources
     next.controlState = state
@@ -3638,6 +3714,9 @@ final class MirrorSession {
     next.controlRevision = controlRevision
     next.onlyDisplay = confirmedOnlyDisplay
     next.mirrorAudio = audio?.snapshot
+    next.spaces = spaces.offer
+    next.canSelectSpaces = spaces.canSelect
+    next.spacesOwnership = spaces.ownership
     sources = next
     onControlChanged?()
   }

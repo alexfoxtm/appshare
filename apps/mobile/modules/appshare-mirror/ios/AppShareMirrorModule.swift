@@ -556,6 +556,26 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("selectSpace") {
+      (owner: String, focusId: String, ownership: String, revision: String, space: String,
+        promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          let outcome = try self.session.selectSpace(
+            owner: owner, focus: focus, ownership: ownership, revision: revision, space: space)
+          promise.resolve(["outcome": outcome])
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView.self) {
@@ -930,6 +950,11 @@ public final class AppShareMirrorModule: Module {
       screen["controlState"] = control
       if let revision = sources.controlRevision { screen["controlRevision"] = revision }
       screen["controlKeyboard"] = sources.controlKeyboard
+    }
+    if let spaces = sources.spaces {
+      screen["spaces"] = ["revision": spaces.revision, "current": spaces.current, "ids": spaces.ids]
+      screen["canSelectSpaces"] = sources.canSelectSpaces
+      if let ownership = sources.spacesOwnership { screen["spacesOwnership"] = ownership }
     }
     var window: [String: Any] = ["offered": false]
     if let offer = sources.windowOffer {

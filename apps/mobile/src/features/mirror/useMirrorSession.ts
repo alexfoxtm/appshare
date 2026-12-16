@@ -52,6 +52,7 @@ import {
   type MirrorInputModeState,
 } from "./mirrorInputMode.ts";
 import { qualityChangeNote } from "./mirrorQuality.ts";
+import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -131,6 +132,15 @@ export type MirrorControlSnapshot = {
       modifiers?: MirrorModifierBits,
       repeat?: AbortSignal,
     ) => Promise<string | null>;
+  } | null;
+  /**
+   * The Spaces switch under the exact ownership the row displayed, or null
+   * without an active control presentation. The native owner admits it: the
+   * answer is sent, stale or unavailable, and only a later host offer moves
+   * the desktop.
+   */
+  readonly spaces: {
+    readonly select: (request: MirrorSpaceRequest) => Promise<MirrorSpaceAdmission>;
   } | null;
 };
 
@@ -2566,6 +2576,38 @@ export function useMirrorSession(
   );
 
   /**
+   * Switch the Mac to one desktop under the exact ownership the row showed.
+   * The native owner rechecks the live lease; this only carries the frozen
+   * request. Sent is dispatch only: the row moves on a later host offer.
+   */
+  const selectControlSpace = useCallback(
+    async (
+      presentation: ControlPresentation,
+      request: MirrorSpaceRequest,
+    ): Promise<MirrorSpaceAdmission> => {
+      const unavailable: MirrorSpaceAdmission = { outcome: "unavailable" };
+      if (controlAttemptRef.current?.kind === "stop") return unavailable;
+      if (presentation.consent !== "active") return unavailable;
+      if (!isControlRevision(presentation.revision)) return unavailable;
+      if (!isControlTargetCurrent(presentation, false)) return unavailable;
+      const api = getAppShareMirror();
+      if (typeof api.selectSpace !== "function") return unavailable;
+      try {
+        return await api.selectSpace(
+          presentation.owner,
+          presentation.focus,
+          request.ownership,
+          request.revision,
+          request.space,
+        );
+      } catch {
+        return unavailable;
+      }
+    },
+    [isControlTargetCurrent],
+  );
+
+  /**
    * Send one HID key tap with the sticky modifier bits for the exact active
    * grant. The drawn presentation, the command usage, the modifier mask and
    * the stop owner are all re-checked here; this never asks for control.
@@ -3130,6 +3172,10 @@ export function useMirrorSession(
               send: (usage: number, modifiers?: MirrorModifierBits, repeat?: AbortSignal) =>
                 sendControlKey(controlPresentation, usage, modifiers, repeat),
             },
+      spaces:
+        controlPresentation === null
+          ? null
+          : { select: (request) => selectControlSpace(controlPresentation, request) },
     } satisfies MirrorControlSnapshot,
     quality: {
       settings: snapshot.hostSettings,
