@@ -1068,7 +1068,7 @@ final class MirrorSession {
       list.isDesktopActive, list.locked != true, list.offConsole != true,
       list.viewerModes?.active == "mirror", list.viewerModes?.mirror?.names(picture) == true,
       offer.version == 1, offer.scope == picture.scope,
-      MirrorMirrorGrant.isNonzeroUUID(offer.scope), offer.sound != .unavailable
+      MirrorMirrorGrant.isNonzeroUUID(offer.scope)
     else { retireAudio(); return }
     if audio?.picture != picture || audio?.focus !== focus || audio?.presentation != presentation {
       retireAudio()

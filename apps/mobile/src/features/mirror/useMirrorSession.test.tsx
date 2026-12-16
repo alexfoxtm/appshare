@@ -209,6 +209,7 @@ function makeApi() {
         _revision: string,
       ) => {},
     ),
+    setMirrorAudio: vi.fn(async (_owner: string, _focus: string, _revision: string, _feature: string, _enabled: boolean) => {}),
     setRouteInputMode: vi.fn(
       (owner: string, focus: string, mode: string, revision: string) =>
         new Promise<MirrorInputModeSnapshot>((resolve, reject) => {
@@ -1550,6 +1551,53 @@ it("keeps the one session across a Fold posture change", async () => {
   expect(harness.latest().connection).toEqual(connectedA);
   expect(harness.api.calls).toEqual(["connect"]);
   await harness.dispose();
+});
+
+it("keeps the audio row and the microphone when the Mac cannot give sound", async () => {
+  const harness = setup();
+  try {
+    await harness.ready();
+    await harness.render();
+    await resolveSnapshot({ api: harness.api });
+    harness.api.live.connection = connectedA;
+    await act(async () => {
+      void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+    });
+    const revision = controlRevisionOf(9);
+    await act(async () => {
+      harness.api.emit("onShareStateChanged", sharingD1);
+      harness.api.gates.shareScreen.resolve();
+    });
+    const live = {
+      ...screenSources({ controlState: "active" as const, controlRevision: revision }),
+      screen: {
+        ...screenSources({ controlState: "active" as const, controlRevision: revision }).screen,
+        mirrorAudio: { revision: "audio-revision-1", sound: "unavailable" as const, mic: "off" as const },
+      },
+    };
+    await act(async () => harness.api.emit("onSourcesChanged", live));
+
+    // The row survives: sound says it cannot work, the microphone stays offered.
+    expect(harness.latest().sources.screen.mirrorAudio).toEqual({
+      revision: "audio-revision-1",
+      sound: "unavailable",
+      mic: "off",
+    });
+    expect(await harness.latest().setMirrorAudio("sound", true)).toBeNull();
+    expect(harness.api.setMirrorAudio).not.toHaveBeenCalled();
+    await act(async () => {
+      await harness.latest().setMirrorAudio("mic", true);
+    });
+    expect(harness.api.setMirrorAudio).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      "audio-revision-1",
+      "mic",
+      true,
+    );
+  } finally {
+    await harness.dispose();
+  }
 });
 
 it("explains a locked or borrowed Mac instead of naming the state", async () => {

@@ -119,7 +119,8 @@ type MirrorAudioState = "off" | "pending" | "on" | "denied";
 
 export type MirrorAudio = {
   revision: string;
-  sound: MirrorAudioState;
+  /** "unavailable" retires only this feature; the other direction stays usable. */
+  sound: MirrorAudioState | "unavailable";
   mic: MirrorAudioState | "unavailable";
 };
 

@@ -94,6 +94,8 @@ final class MirrorAudio {
           throw MirrorModuleError.notOffered
         }
       }
+    } else if snapshot.sound == .unavailable {
+      throw MirrorModuleError.notOffered
     }
     let request = Request()
     requests[feature] = request
@@ -113,13 +115,17 @@ final class MirrorAudio {
     session?.audioChanged(self)
   }
 
+  private func shown(_ feature: Feature) -> State {
+    feature == .sound ? snapshot.sound : snapshot.mic
+  }
+
   func reconcile(_ list: MirrorWindowList, _ audio: MirrorWindowList.Audio) {
     for feature in [Feature.sound, .mic] {
       let state = feature == .sound ? audio.sound : audio.mic
       let echo = feature == .sound ? audio.soundRequest : audio.micRequest
       guard let request = requests[feature] else {
         if state == .unavailable || state == .denied { update(feature, state) }
-        else if feature == .mic, snapshot.mic == .unavailable { update(.mic, .off) }
+        else if shown(feature) == .unavailable { update(feature, .off) }
         continue
       }
       // A catalog for the other direction can cross the outstanding ask.

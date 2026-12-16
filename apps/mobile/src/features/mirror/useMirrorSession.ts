@@ -382,6 +382,11 @@ function isAudioState(value: unknown): boolean {
   return value === "off" || value === "pending" || value === "on" || value === "denied";
 }
 
+/** One direction can be unavailable while the other stays usable: keep the row. */
+function isAudioPhase(value: unknown): boolean {
+  return value === "unavailable" || isAudioState(value);
+}
+
 function withoutMirrorAudio(sources: Sources): Sources {
   return sources.screen.mirrorAudio === undefined
     ? sources
@@ -1011,8 +1016,8 @@ export function useMirrorSession(
       return (
         typeof audio?.revision === "string" &&
         audio.revision.trim() !== "" &&
-        isAudioState(audio.sound) &&
-        (audio.mic === "unavailable" || isAudioState(audio.mic)) &&
+        isAudioPhase(audio.sound) &&
+        isAudioPhase(audio.mic) &&
         share?.phase === "sharing" &&
         share.target === "screen" &&
         pictureLive(candidate)
