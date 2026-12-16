@@ -27,6 +27,11 @@ check(!GoodbyePolicy.acceptsWindowHandoff(Goodbye.siblingFollow, hasSelection: t
 check(out(nil, saved: true) == O(text: "Mac mini disconnected. AppShare will reconnect when it can reach it.", reconnect: true, remoteAllowed: true, isNotice: false), "none, saved")
 check(out(nil) == O(text: "Mac mini disconnected. It will reconnect when the Mac is back.", reconnect: true, remoteAllowed: false, isNotice: false), "none, unsaved")
 let sleepGoodbye = Wire.decode(Goodbye.self, from: Wire.encode(Goodbye.sleeping()))
+let closed = Wire.decode(Goodbye.self, from: Wire.encode(Goodbye.windowClosed))
+check(closed == g("windowClosed", "The shared window closed.", reconnect: false),
+      "a closed window carries only the generic message and final reason")
+check(out(closed, saved: true) == O(text: "The shared window closed.", reconnect: false, remoteAllowed: true, isNotice: true),
+      "a viewer without windowClosed support shows the message without retrying")
 check(sleepGoodbye?.reason == "sleep"
       && out(sleepGoodbye, saved: true) == O(text: "The Mac went to sleep.", reconnect: true, remoteAllowed: true, isNotice: true)
       && out(sleepGoodbye).reconnect && !out(sleepGoodbye).remoteAllowed,

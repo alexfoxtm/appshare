@@ -210,11 +210,12 @@ check(f.ended, "a confirmed close still ends a loss")
 /// The picture source check: live only at the granted frame; off screen or unknown waits; a close,
 /// a move or a lost selection ends it.
 enum Source: Equatable, CustomStringConvertible {
-    case live, waiting, ended
+    case live, waiting, windowClosed, ended
     var description: String {
         switch self {
         case .live: return "live"
         case .waiting: return "waiting"
+        case .windowClosed: return "windowClosed"
         case .ended: return "ended"
         }
     }
@@ -224,7 +225,7 @@ func sourceState(_ p: Presence, frame: CGRect, selected: Bool = true) -> Source 
     switch p {
     case .live(let b): return b == frame ? .live : .ended
     case .offscreen, .unknown: return .waiting
-    case .closed: return .ended
+    case .closed: return .windowClosed
     }
 }
 
@@ -233,14 +234,14 @@ func sourceState(_ p: Presence, frame: CGRect, selected: Bool = true) -> Source 
 func delivery(_ s: Source) -> (sent: Bool, cancelled: Bool) {
     switch s {
     case .live: return (true, false)
-    case .waiting: return (false, false)
+    case .waiting, .windowClosed: return (false, false)
     case .ended: return (false, true)
     }
 }
 
 /// The granted list carries no picture and names only this device's window: only an end refuses it,
 /// so a waiting device is never stranded in pending.
-func publishesList(_ s: Source) -> Bool { s != .ended }
+func publishesList(_ s: Source) -> Bool { s == .live || s == .waiting }
 
 /// Input: delivered only live at the bound frame; a stroke in progress is ended whenever it is not;
 /// the share stops only on a confirmed close.
@@ -257,13 +258,13 @@ let sourceRows: [(String, Presence, CGRect, Source)] = [
     ("minimized, still listed", .offscreen(frame), frame, .waiting),
     ("minimized, no bounds", .offscreen(nil), frame, .waiting),
     ("a failed enumeration", .unknown, frame, .waiting),
-    ("closed", .closed, frame, .ended),
+    ("closed", .closed, frame, .windowClosed),
 ]
 for (name, p, bound, want) in sourceRows {
     let got = sourceState(p, frame: bound)
     check(got == want, "the picture source, \(name): \(got)")
     check(delivery(got) == (sent: want == .live, cancelled: want == .ended), "the send queue, \(name)")
-    check(publishesList(got) == (want != .ended), "the granted list, \(name)")
+    check(publishesList(got) == (want != .ended && want != .windowClosed), "the granted list, \(name)")
     let i = input(p, frame: bound)
     check(i.delivered == (want == .live), "input only while live at the frame, \(name)")
     check(i.strokeEnded == (p.liveBounds == nil), "a stroke is ended only when the live bounds are gone, \(name)")
@@ -305,11 +306,11 @@ let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.Sco
 check(lossSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == true
         && lossSource?.contains("share.captureResumePending = .init(lostEpoch: captureEpoch)") == true,
       "the capture loss keeps an off-screen or unknown window and resumes it later")
-check(lossSource?.contains("resetViewerMode(share.publication.recipient)") == true,
+check(lossSource?.contains("resetViewerMode(share.publication.recipient, presence: presence)") == true,
       "a single-window capture loss still ends the frozen choice at once")
 let singleLoss = section(lossSource, from: "if share.publication.singleWindowID != nil {", to: "// The active retry loop")
 check(singleLoss?.contains("keepsSelectedWindow") == false,
-      "the single-window loss branch judges no presence: a lost capture cannot recover")
+      "the single-window loss branch cannot recover even while waiting")
 
 let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
                         to: "private func cancelBackgroundHold(")
@@ -334,6 +335,9 @@ for (name, source) in [("generation 1", generation1), ("generation 2", generatio
           "\(name)'s watch judges presence once, not inline")
     check(source?.contains("CatalogWindows.windowStillChosen(presence, bound: share.frame)") == true,
           "\(name)'s watch keeps an off-screen or unknown exact window")
+    check(source?.contains("session.windowClosed(for: selection.id) ? .closed : share.windowPresence()") == true
+          && source?.contains("self.resetViewerMode(id, presence: presence)") == true,
+          "\(name)'s watch consumes the exact picture queue's close or its own presence")
     check(source?.contains("share.liveBounds() == share.frame") == false,
           "\(name)'s watch no longer reads an off-screen window as gone")
     check(source?.contains("if presence.liveBounds == nil {") == true
@@ -346,6 +350,13 @@ for (name, source) in [("generation 1", generation1), ("generation 2", generatio
 // MARK: The send queue, the granted list and input, bound to the source
 
 let pictureSource = section(server, from: "case .frame, .parameterSets:", to: "case .terminalSession where")
+check(pictureSource?.contains("case .windowClosed:\n                    return false") == true
+      && coordinator.contains("case .closed: return .windowClosed")
+      && coordinator.contains("closingNotice: presence == .closed ? .windowClosed : nil"),
+      "only a confirmed close gets a final notice; a moved window still cancels")
+check(server.contains("Self.closeWithGoodbye(Wire.encode(reason), on: connection, queue: queue, alreadyReceiving: true)")
+      && server.contains("if !alreadyReceiving { drain() }"),
+      "the registered client sends a FIN without a second socket reader")
 let waitingSend = section(pictureSource, from: "case .waiting:", to: "case .live:")
 check(waitingSend?.contains("return false") == true && waitingSend?.contains("connection.cancel()") == false,
       "a waiting picture is dropped and the connection kept")
@@ -357,7 +368,7 @@ check(server.contains("(client.viewerModes?.sourceStillLive(for: generation) ?? 
 
 let stillLive = section(modesSource, from: "func sourceStillLive(for scope: UUID) -> SourceState {", to: "func admitsWindow(")
 check(modesSource.contains("private var sourceCurrent: (@Sendable () -> SourceState)?"),
-      "the source check carries the three states, not a Bool")
+      "the source check carries presence states, not a Bool")
 check(stillLive?.contains("if state == .ended {") == true && stillLive?.contains("window = nil") == true
         && stillLive?.contains("sourceCurrent = nil") == true,
       "only an end clears the session's grant fields; a wait keeps them")
@@ -393,6 +404,9 @@ check(pacedSend?.contains("guard send(data, to: client") == true
 let stopSource = body(coordinator, from: "private func stopScopedShare(", to: "private func finishScopedCapture(")
 check(stopSource?.contains("publication.revoke(share.publication.generation)") == true,
       "Stop still revokes the grant")
+check(stopSource?.contains("server.retireScopedRecipient(share.connection, goodbye: .windowClosed)") == true
+      && stopSource?.contains("if closingNotice == .windowClosed, connections[id] === share.connection") == true,
+      "the single-window notice retires only its current connection")
 let closeSource = body(coordinator, from: "private func scopedWindowDisappeared(", to: "private func stopClosedScopedShare(")
 check(closeSource?.contains("publication.revoke(share.publication.generation)") == true,
       "a confirmed close still revokes before switching or stopping")

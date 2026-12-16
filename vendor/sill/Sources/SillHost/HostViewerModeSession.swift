@@ -33,10 +33,12 @@ final class HostViewerModeSession: @unchecked Sendable {
 
     /// What the granted picture's source is right now. `waiting` is temporary: the window is off
     /// screen or the window server cannot be read, so no new picture or input passes, but the
-    /// grant, the selection and the connection stay. Only `ended` clears them.
+    /// grant, the selection and the connection stay. A confirmed close fences the source
+    /// until the watch retires the connection; other ends cancel immediately.
     enum SourceState: Equatable {
         case live
         case waiting
+        case windowClosed
         case ended
     }
 
@@ -124,6 +126,11 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// needs it to still be both the current and the minted generation.
     private var mirrorControlCommitted: String?
     private var sourceCurrent: (@Sendable () -> SourceState)?
+    private var closedWindow: UUID?
+
+    func windowClosed(for scope: UUID) -> Bool {
+        lock.withLock { closedWindow == scope && selection?.id == scope }
+    }
     // A socket used for this flow is never recycled, even between reset and NWConnection cancellation.
     private var dedicated = false
 
@@ -277,7 +284,7 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// grant's own control. The payload's stamp is judged by the caller.
     func windowInputScope(_ id: UInt32, generation: UUID, at revision: UInt64) -> String? {
         lock.withLock {
-            guard active == .windows, selection?.id == generation, selection?.lockRevision == revision,
+            guard closedWindow != generation, active == .windows, selection?.id == generation, selection?.lockRevision == revision,
                   self.revision == revision, window?.phase == .granted, window?.version == 2,
                   window?.windowId == id, window?.control == true,
                   let chosenWindowID, window?.pictureScope == chosenWindowID else { return nil }
@@ -473,6 +480,10 @@ final class HostViewerModeSession: @unchecked Sendable {
         let state = check()
         return lock.withLock {
             guard selection?.id == scope, active == .windows else { return .ended }
+            // The picture queue can see the close before the coordinator's watch. Fence the
+            // source immediately, but leave the socket to the watch for its final notice.
+            if state == .windowClosed { closedWindow = scope }
+            if closedWindow == scope { return .windowClosed }
             if state == .ended {
                 active = nil
                 window = nil
@@ -484,7 +495,7 @@ final class HostViewerModeSession: @unchecked Sendable {
 
     func admitsWindow(_ id: UInt32, generation: UUID, at revision: UInt64) -> Bool {
         lock.withLock {
-            active == .windows && selection?.id == generation && selection?.lockRevision == revision
+            closedWindow != generation && active == .windows && selection?.id == generation && selection?.lockRevision == revision
                 && self.revision == revision && window?.phase == .granted && window?.windowId == id
         }
     }
@@ -821,6 +832,7 @@ final class HostViewerModeSession: @unchecked Sendable {
 
     func reset(note: String? = nil) {
         lock.withLock {
+            closedWindow = nil
             generation = UUID()
             revision = nil
             offered = []

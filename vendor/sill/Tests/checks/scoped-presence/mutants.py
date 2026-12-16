@@ -16,6 +16,8 @@ CHECK = "scoped-presence"
 READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/StreamCoordinator.swift",
         "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift"]
 MUTANTS = [
+    ("a moved window is reported closed", "Sources/SillHost/StreamCoordinator.swift",
+     "presence == .closed ? .windowClosed : nil", "presence != nil ? .windowClosed : nil"),
     ("waiting cancels the connection", "Sources/SillHost/StreamServer.swift",
      """                case .waiting:
                     // Kept, not cancelled: no picture passes while the window is off screen or

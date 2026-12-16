@@ -4799,10 +4799,8 @@ package final class StreamCoordinator {
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
                         let presence = share.windowPresence()
                         if share.publication.singleWindowID != nil {
-                            // A single window cannot recover a lost capture: end it at once, whatever
-                            // the presence. Presence is judged by the liveness watch, which keeps a
-                            // window that is only off screen.
-                            self.resetViewerMode(share.publication.recipient)
+                            // Capture can stop before the watch sees a close. Loss alone is not a close.
+                            self.resetViewerMode(share.publication.recipient, presence: presence)
                             return
                         }
                         // The active retry loop handles recoverable loss near the activation boundary.
@@ -9858,7 +9856,12 @@ extension StreamCoordinator {
         scopedCaptureRetryPolicy[share.publication.generation] = nil
         server.clearAwayVideo(for: share.connection, scope: share.publication.generation)
         if single {
-            share.connection.cancel()
+            if closingNotice == .windowClosed, connections[id] === share.connection,
+               routes[id]?.encrypted == true, !revoked.contains(id), sessionPaired(id), lockReading == .unlocked {
+                server.retireScopedRecipient(share.connection, goodbye: .windowClosed)
+            } else {
+                share.connection.cancel()
+            }
         } else if windowSwitch {
             // The replacement socket is a different connection. The retained Apple session belonged to this
             // one and ends with it; it is not carried onto the next connection.
@@ -12570,7 +12573,11 @@ extension StreamCoordinator {
             // not yet judged keeps it: input and keyframe requests are dropped, never replayed.
             if !CatalogWindows.keepsSelectedWindow(presence), !share.switchingSibling,
                scopedSwitchMode(share) != .live {
-                stopScopedShare(reason: "message.windowBounds", windowSwitch: false)
+                if share.publication.singleWindowID != nil {
+                    resetViewerMode(id, presence: presence)
+                } else {
+                    stopScopedShare(reason: "message.windowBounds", windowSwitch: false)
+                }
             }
             return
         }
@@ -12828,7 +12835,7 @@ extension StreamCoordinator {
         return offersTerminal ? [.mirror, .windows, .terminal] : [.mirror, .windows]
     }
 
-    private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil) {
+    private func resetViewerMode(_ id: ObjectIdentifier, note: String? = nil, presence: CatalogWindows.ScopedPresence? = nil) {
         guard let modes = viewerModes[id] else { return }
         let wasTerminal = modes.selected?.mode == .terminal
         let single = modes.selected?.singleRequest != nil
@@ -12856,7 +12863,8 @@ extension StreamCoordinator {
             singleWindowStart = nil
             singleWindowChoices[id] = nil
             if scopedShare?.publication.recipient == id {
-                stopScopedShare(reason: "singleWindow.ended", windowSwitch: false)
+                stopScopedShare(reason: "singleWindow.ended", windowSwitch: false,
+                                closingNotice: presence == .closed ? .windowClosed : nil)
             } else {
                 connections[id]?.cancel()
             }
@@ -12966,9 +12974,9 @@ extension StreamCoordinator {
                         self.resetViewerMode(id)
                         return
                     }
-                    let presence = share.windowPresence()
+                    let presence = session.windowClosed(for: selection.id) ? .closed : share.windowPresence()
                     guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
-                        self.resetViewerMode(id)
+                        self.resetViewerMode(id, presence: presence)
                         return
                     }
                     // A keyframe request made while the window was off screen was dropped: on the
@@ -13087,9 +13095,9 @@ extension StreamCoordinator {
                         self.resetViewerMode(id)
                         return
                     }
-                    let presence = share.windowPresence()
+                    let presence = session.windowClosed(for: selection.id) ? .closed : share.windowPresence()
                     guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
-                        self.resetViewerMode(id)
+                        self.resetViewerMode(id, presence: presence)
                         return
                     }
                     // A keyframe request made while the window was off screen was dropped: on the
@@ -13279,7 +13287,7 @@ extension StreamCoordinator {
             switch ScopedWindowShare.presence(windowID: windowID, pid: pid, launch: launch) {
             case .live(let bounds): return bounds == frame ? .live : .ended
             case .offscreen, .unknown: return .waiting
-            case .closed: return .ended
+            case .closed: return .windowClosed
             }
         }
         guard current(), !Task.isCancelled, scopedShare === share, active == share.source,

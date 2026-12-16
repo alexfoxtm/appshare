@@ -6,6 +6,20 @@ import XCTest
 @testable import SillHostCore
 
 extension FileUploadTransportTests {
+    func testConfirmedWindowCloseFencesFramesUntilTheWatchRetiresThatSelection() throws {
+        let modes = HostViewerModeSession(singleWindow: 1)
+        let offer = modes.offer([.windows], at: 9)
+        let selected = try XCTUnwrap(modes.begin(.init(generation: offer.generation, mode: .windows, singleWindow: 1), at: 9))
+        modes.sentPending(modes.offer([.windows], at: 9))
+        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 9, sourceCurrent: { .windowClosed }))
+        XCTAssertEqual(modes.sourceStillLive(for: selected.id), .windowClosed)
+        XCTAssertFalse(modes.admitsWindow(71, generation: selected.id, at: 9))
+        XCTAssertTrue(modes.windowClosed(for: selected.id))
+        XCTAssertFalse(modes.windowClosed(for: UUID()))
+        modes.reset()
+        XCTAssertFalse(modes.windowClosed(for: selected.id))
+    }
+
     func testSingleWindowPublishesOnlyTheApprovedPictureAfterPending() throws {
         let launch = "F0000000-0000-4000-8000-000000000007"
         let hello = try XCTUnwrap(Wire.decode(Hello.self, from: Data(#"{"viewerModes":1,"singleWindow":1}"#.utf8)))

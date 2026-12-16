@@ -1607,11 +1607,17 @@ final class StreamServer {
                 connection.cancel()
                 return
             }
+            if reason == .windowClosed, client.revoked || client.evicted { return }
             client.revoked = true
             client.viewerForeground.withLock { $0 = nil }
             failPendingFileTransfers(for: client, result: .revoked)
             onClientRevoked?(connection)
-            goodbye(reason, to: connection, within: within)
+            if reason == .windowClosed {
+                // The registered receive loop already drains the revoked client's writes.
+                Self.closeWithGoodbye(Wire.encode(reason), on: connection, queue: queue, alreadyReceiving: true)
+            } else {
+                goodbye(reason, to: connection, within: within)
+            }
         }
     }
 
@@ -1758,7 +1764,8 @@ final class StreamServer {
     }
 
     /// The same with this kind 22 payload (the gate's refusal, or SILL_TEST_GOODBYE's). On `queue`.
-    private static func closeWithGoodbye(_ payload: Data, on c: NWConnection, queue: DispatchQueue) {
+    private static func closeWithGoodbye(_ payload: Data, on c: NWConnection, queue: DispatchQueue,
+                                         alreadyReceiving: Bool = false) {
         let data = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                  payload: payload).serialized()
         c.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
@@ -1768,7 +1775,7 @@ final class StreamServer {
                 drain()
             }
         }
-        drain()
+        if !alreadyReceiving { drain() }
         queue.asyncAfter(deadline: .now() + DeviceGate.closeWait) { c.cancel() }
     }
 
@@ -4536,6 +4543,8 @@ final class StreamServer {
                     return false
                 }
                 switch modes.sourceStillLive(for: scope) {
+                case .windowClosed:
+                    return false
                 case .ended:
                     client.connection.cancel()
                     return false
