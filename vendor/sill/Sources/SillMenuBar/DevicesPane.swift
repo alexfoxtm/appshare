@@ -262,9 +262,9 @@ struct DevicesPane: View {
     }
 }
 
-/// One paired device: its name (double-click to rename: Return saves, Esc cancels), how it paired,
-/// when and how it last connected (at home or from away), and Remove, with no confirmation since
-/// it only takes access away.
+/// One paired device: its name (double-click, Rename or the accessibility action starts editing:
+/// Return saves, Esc cancels), how it paired, when and how it last connected (at home or from
+/// away), and Remove, with no confirmation since it only takes access away.
 struct PairedDeviceRow: View {
     let device: PairedDeviceSummary
     let now: Date?
@@ -279,8 +279,16 @@ struct PairedDeviceRow: View {
 
     var body: some View {
         LabeledContent {
-            Button("Remove", action: remove)
-                .appShareSecondaryAction()
+            HStack(spacing: AppShareDesign.Space.sm) {
+                // A visible route for the keyboard: the name itself only takes a double-click or
+                // an accessibility action.
+                if !editing {
+                    Button("Rename") { startEditing() }
+                        .appShareSecondaryAction()
+                }
+                Button("Remove", action: remove)
+                    .appShareSecondaryAction()
+            }
         } label: {
             if editing {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
