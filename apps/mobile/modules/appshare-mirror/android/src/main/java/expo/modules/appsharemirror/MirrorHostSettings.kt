@@ -124,7 +124,9 @@ private const val MAX_BITRATE = 200_000_000
 
 /** Parses a kind 16 payload. Null when it is not the host's JSON. */
 internal fun parseMirrorHostSettings(payload: ByteArray): MirrorHostSettings? = try {
-  val root = JSONObject(payload.decodeToString(throwOnInvalidSequence = true))
+  val text = payload.decodeToString(throwOnInvalidSequence = true)
+  require(TerminalJson.depthWithin(text))
+  val root = JSONObject(text)
   val settings = root.settingsObject("settings")
   MirrorHostSettings(
     bitrate = settings.settingsInt("bitrate", 1, MAX_BITRATE),

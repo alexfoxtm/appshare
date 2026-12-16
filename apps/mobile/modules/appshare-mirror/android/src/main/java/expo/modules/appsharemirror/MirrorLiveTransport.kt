@@ -641,7 +641,11 @@ private class MirrorLiveSocket(
 
   private fun decodeGoodbye(payload: ByteArray): MirrorGoodbye {
     val neutral = MirrorGoodbye(null, false)
-    val goodbye = runCatching { JSONObject(payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return neutral
+    val goodbye = runCatching {
+      val text = payload.toString(Charsets.UTF_8)
+      require(TerminalJson.depthWithin(text))
+      JSONObject(text)
+    }.getOrNull() ?: return neutral
     val message = goodbye.opt("message").takeUnless { it == JSONObject.NULL }
     val reconnect = goodbye.opt("reconnect").takeUnless { it == JSONObject.NULL }
     if (goodbye.opt("reason") !is String || (message != null && message !is String) ||

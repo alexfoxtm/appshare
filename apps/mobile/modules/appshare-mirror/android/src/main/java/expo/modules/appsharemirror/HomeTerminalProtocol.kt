@@ -88,6 +88,7 @@ internal object HomeTerminalProtocol {
    */
   fun parseOffer(payload: ByteArray): Offer? = try {
     val text = payload.decodeToString(throwOnInvalidSequence = true)
+    require(TerminalJson.depthWithin(text))
     val root = JSONObject(text)
     TerminalJson.requireConforming(text, root)
     require(TerminalJson.keys(root) == rootKeys)
@@ -166,6 +167,7 @@ internal object HomeTerminalProtocol {
    */
   fun isHarmlessWaitingList(payload: ByteArray): Boolean = try {
     val text = payload.decodeToString(throwOnInvalidSequence = true)
+    require(TerminalJson.depthWithin(text))
     val root = JSONObject(text)
     TerminalJson.requireConforming(text, root)
     require(TerminalJson.keys(root).all { it in waitingKeys })
