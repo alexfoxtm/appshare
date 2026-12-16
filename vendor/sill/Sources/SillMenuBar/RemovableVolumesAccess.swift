@@ -22,13 +22,34 @@ enum RemovableVolumesAccess {
     /// TCC's preflight answer (0 allowed, 1 refused, anything else not yet asked), `unknown`
     /// where the preflight is not found.
     static func read() -> Access {
+        access(preflight: preflight.map { $0(service, nil) })
+    }
+
+    /// TCC's answer as an access: 0 allowed, 1 refused, anything else not yet asked; no answer,
+    /// `unknown`. The rule `read` applies, checkable with no TCC.
+    static func access(preflight: Int32?) -> Access {
         guard let preflight else { return .unknown }
-        switch preflight(service, nil) {
+        switch preflight {
         case 0: return .allowed
         case 1: return .denied
         default: return .notAsked
         }
     }
+
+    /// Whether a received-files folder may be on another disk: a path under /Volumes/. The path
+    /// alone: a look at the folder itself could make macOS ask.
+    static func onAnotherDisk(_ path: String?) -> Bool {
+        guard let path, path.hasPrefix("/Volumes/") else { return false }
+        return !path.dropFirst("/Volumes/".count).isEmpty
+    }
+
+    /// Under Received Files while its folder may be on another disk and macOS has refused
+    /// AppShare Removable Volumes, else nil.
+    static func filesWarning(folderPath: String?, access: Access) -> String? {
+        guard access == .denied, onAnotherDisk(folderPath) else { return nil }
+        return filesRefused
+    }
+    static let filesRefused = "If this folder is on an external drive, AppShare can’t save files there. Allow Removable Volumes in Settings › Permissions."
 
     // Settings › Permissions, the row in the form of Screen Recording's and Accessibility's.
     // Upstream Sill's wording, with the product name (house rule 5).
