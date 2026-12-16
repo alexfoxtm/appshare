@@ -166,9 +166,9 @@ extension FileUploadTransportTests {
             XCTAssertEqual(icon.0, .pickerPreview)
             XCTAssertEqual(icon.1, Data((offer + choices[0].id).utf8) + png)
             try pong(viewer)
-            // Past the pacing interval, so only the revocation can stop the second icon.
-            Thread.sleep(forTimeInterval: 0.3)
             server.closeSessions("revoked", matching: { _ in true })
+            // No sleep and no clock wait: the revocation (and the foreground it clears) refuses the
+            // write at once; its pacing is checked with an injected clock in window-picker.
             write(1)
             XCTAssertEqual(try message(viewer).0, .goodbye)
             let end = expectation(description: "the link ends")
