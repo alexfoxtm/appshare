@@ -738,6 +738,7 @@ class AppShareMirrorModule : Module() {
       // Only a real advertised version crosses; absence stays absent.
       sources.deniedPermission?.let { put("deniedPermission", it) }
       sources.hostVersion?.let { put("hostVersion", it) }
+      sources.unavailable?.let { put("unavailable", it) }
     }
   }
 }

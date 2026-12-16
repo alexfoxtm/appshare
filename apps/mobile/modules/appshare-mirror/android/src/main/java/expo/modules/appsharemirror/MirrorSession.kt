@@ -79,6 +79,12 @@ class MirrorSession internal constructor(
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
     val deniedPermission: String? = null,
+    /**
+     * The Mac's own lock state from its window list: its screen is locked
+     * ("macLocked") or another user is on its console ("otherUserOnScreen").
+     * Null when the list says neither. Never a guess from a missing list.
+     */
+    val unavailable: String? = null,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -1153,9 +1159,27 @@ class MirrorSession internal constructor(
         return
       }
       if (home && routeOwner != null && list != null && (list.locked == true || list.offConsole == true)) {
-        // Report only the current pinned Home link's catalog, after retiring the picture and input.
+        // A drawn picture or a window share retires with the exact reason;
+        // a waiting viewer keeps its pinned link and publishes why it waits,
+        // so the stage names the Mac's lock instead of a generic offer.
         val reason = if (list.offConsole == true) "macSessionUnavailable" else "macLocked"
-        closeConnectionLocked(inbound.owner, reason, failure = error("notOffered"))
+        if (pendingShare != null || runningPicture != null || windowFocus != null) {
+          closeConnectionLocked(
+            inbound.owner, reason, failure = error("notOffered"),
+            startOutcomeCode = if (windowList == null && pendingShare == null && runningPicture == null) {
+              "screenLocked"
+            } else {
+              null
+            },
+          )
+          return
+        }
+        windowList = null
+        reservedGeneration = null
+        withdrawControlLocked()
+        sources = Sources(
+          unavailable = if (list.offConsole == true) "otherUserOnScreen" else "macLocked",
+        )
         return
       }
       if (home && routeOwner != null && modes != null && currentCatalog != modes.generation) {
@@ -1209,7 +1233,15 @@ class MirrorSession internal constructor(
         if (pendingShare != null || runningPicture != null) {
           closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
         } else {
-          sources = Sources()
+          // A waiting viewer keeps the link and publishes why it waits, so the
+          // stage can name the Mac's lock instead of a generic offer.
+          sources = Sources(
+            unavailable = when {
+              list?.offConsole == true -> "otherUserOnScreen"
+              list?.locked == true -> "macLocked"
+              else -> null
+            },
+          )
         }
         return
       }

@@ -940,6 +940,7 @@ public final class AppShareMirrorModule: Module {
     // Only a real advertised version crosses; absence stays absent.
     if let permission = sources.deniedPermission { payload["deniedPermission"] = permission }
     if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
+    if let unavailable = sources.unavailable { payload["unavailable"] = unavailable }
     return payload
   }
 

@@ -59,6 +59,10 @@ final class MirrorSession {
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
     var deniedPermission: String? = nil
+    /// The Mac's own lock state from its window list: its screen is locked
+    /// ("macLocked") or another user is on its console ("otherUserOnScreen").
+    /// Nil when the list says neither. Never a guess from a missing list.
+    var unavailable: String? = nil
   }
 
   var connection: Connection = .idle {
@@ -1098,7 +1102,11 @@ final class MirrorSession {
         closeConnection(
           expectedEpoch: inbound.owner, reason: "refused", error: .notOffered, startOutcome: outcome)
       } else {
-        sources = Sources()
+        // A waiting viewer keeps the link and publishes why it waits, so the
+        // stage can name the Mac's lock instead of a generic offer.
+        var waiting = Sources()
+        waiting.unavailable = list?.offConsole == true ? "otherUserOnScreen" : list?.locked == true ? "macLocked" : nil
+        sources = waiting
       }
       return
     }
