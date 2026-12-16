@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "Autorisez AppShare à trouver votre Mac jumelé et à s’y connecter sur votre réseau local.",
-    "NSPhotoLibraryAddUsageDescription": "Autorisez AppShare à enregistrer des images et des vidéos dans votre photothèque.",
-    "NSCameraUsageDescription": "Autorisez AppShare à utiliser votre caméra pour scanner les codes QR de jumelage et prendre des photos à joindre.",
-    "NSMicrophoneUsageDescription": "Autorisez AppShare à utiliser votre microphone pour la dictée."
-  }
-}

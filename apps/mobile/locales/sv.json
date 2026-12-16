@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "Tillåt AppShare att hitta din parkopplade Mac och ansluta till den på ditt lokala nätverk.",
-    "NSPhotoLibraryAddUsageDescription": "Tillåt AppShare att spara bilder och videor i Bilder.",
-    "NSCameraUsageDescription": "Tillåt AppShare att använda kameran för att skanna parkopplings-QR-koder och ta bilder att bifoga.",
-    "NSMicrophoneUsageDescription": "Tillåt AppShare att använda mikrofonen för diktering."
-  }
-}

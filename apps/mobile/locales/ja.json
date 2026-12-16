@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "AppShare がローカルネットワーク上でペアリング済みの Mac を見つけて接続できるようにします。",
-    "NSPhotoLibraryAddUsageDescription": "AppShare が画像や動画を写真ライブラリに保存できるようにします。",
-    "NSCameraUsageDescription": "AppShare がカメラを使ってペアリング用の QR コードをスキャンし、添付用の写真を撮影できるようにします。",
-    "NSMicrophoneUsageDescription": "AppShare が音声入力のためにマイクを使用できるようにします。"
-  }
-}

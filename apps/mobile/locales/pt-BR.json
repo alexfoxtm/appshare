@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "Permita que o AppShare encontre seu Mac emparelhado e se conecte a ele na rede local.",
-    "NSPhotoLibraryAddUsageDescription": "Permita que o AppShare salve imagens e vídeos na sua biblioteca de fotos.",
-    "NSCameraUsageDescription": "Permita que o AppShare use a câmera para escanear códigos QR de emparelhamento e tirar fotos para anexar.",
-    "NSMicrophoneUsageDescription": "Permita que o AppShare use o microfone para ditado."
-  }
-}

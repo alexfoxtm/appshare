@@ -2,6 +2,7 @@ package expo.modules.t3reviewdiff
 
 import android.graphics.Paint
 import java.text.NumberFormat
+import java.util.Locale
 
 internal class FileHeaderCounts(
   val additions: String?,
@@ -34,7 +35,8 @@ internal class FileHeaderCountCache(private val gapPx: Float) {
   }
 }
 
-// Matches the JS `formatDiffCount` (Intl.NumberFormat in the device locale). Used on the UI thread only.
-private val diffCountFormat = NumberFormat.getIntegerInstance()
+// Matches the JS `formatDiffCount` (Intl.NumberFormat in the app's English locale, never the phone's).
+// Used on the UI thread only.
+private val diffCountFormat = NumberFormat.getIntegerInstance(Locale.US)
 
 private fun formatDiffCount(count: Int): String = diffCountFormat.format(count.toLong())
