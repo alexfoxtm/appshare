@@ -145,6 +145,7 @@ class PairingExchange(
       persist = { mac -> persist(mac.copy(nodeID = invite.nodeID)) },
       beforeSend = { io.requireActive() },
       onGrant = { io.macGranted() },
+      answer = io::answer,
       onRawSocket = { raw -> io.attachSocket(raw) },
       handshakeTimeoutMs = handshakeTimeoutMs,
     )

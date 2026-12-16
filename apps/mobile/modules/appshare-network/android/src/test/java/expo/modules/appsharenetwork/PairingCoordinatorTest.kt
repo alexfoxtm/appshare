@@ -167,6 +167,48 @@ class PairingCoordinatorTest {
   }
 
   @Test
+  fun aCancelWhileTheMacsAnswerIsReadIsReportedByTheAnswer() {
+    val scheduler = RecordingScheduler()
+    val coordinator = coordinator(
+      schedule = scheduler,
+      exchange = { _, compare, _, io ->
+        compare(comparison())
+        // The Mac's ok is in the bytes just read; the phone has not recorded it when the deadline lands.
+        io.answer {
+          scheduler.fire()
+          io.macGranted()
+          PairResult(mapOf("ok" to true))
+        }
+      },
+    )
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
+    assertEquals("unconfirmed", coordinator.snapshot().error)
+  }
+
+  @Test
+  fun aCancelWhileTheAnswerIsReadWithoutAGrantStaysPlain() {
+    val scheduler = RecordingScheduler()
+    val coordinator = coordinator(
+      schedule = scheduler,
+      exchange = { _, compare, _, io ->
+        compare(comparison())
+        io.answer {
+          scheduler.fire()
+          PairResult(emptyMap())
+        }
+      },
+    )
+
+    assertTrue(coordinator.start(invite(), "node-1", null))
+
+    assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
+    assertEquals("timeout", coordinator.snapshot().error)
+  }
+
+  @Test
   fun aFailedDurableWriteIsNotASuccess() {
     val states = mutableListOf<PairingState>()
     val ref = AtomicReference<PairingCoordinator>()

@@ -91,6 +91,8 @@ class NetworkPairingTest {
       private set
     var grants = 0
       private set
+    var answers = 0
+      private set
     var duringHandshake: () -> Unit = {}
     val sockets = mutableListOf<Socket>()
 
@@ -128,6 +130,11 @@ class NetworkPairingTest {
     override fun macGranted() {
       grants += 1
     }
+
+    override fun answer(read: () -> PairResult): PairResult {
+      answers += 1
+      return read()
+    }
   }
 
   @Test
@@ -150,6 +157,7 @@ class NetworkPairingTest {
       assertEquals(Pairing.UNCOMPARED, refused.message)
       // This Mac already trusts the phone, so the attempt must know it.
       assertEquals(1, io.grants)
+      assertEquals(1, io.answers)
       assertEquals(null, saved.get())
     }
   }

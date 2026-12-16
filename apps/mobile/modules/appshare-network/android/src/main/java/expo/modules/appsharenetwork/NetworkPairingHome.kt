@@ -60,6 +60,7 @@ internal class AttemptGate : PairingGate {
   private var state = State.OPEN
   private var affirmed = false
   private var granted = false
+  private var reading = false
 
   /** Why the attempt ended. The first reason stays. */
   @get:Synchronized
@@ -70,6 +71,20 @@ internal class AttemptGate : PairingGate {
 
   /** The Mac may trust this phone from here on, whatever this phone learns later. */
   val macMayTrust: Boolean @Synchronized get() = affirmed || granted
+
+  /** The Mac's answer is being read, so its trust may still arrive. */
+  val answerPending: Boolean @Synchronized get() = reading
+
+  /** The answer read and the trust it carries are one step; its own thread reports the result. */
+  @Synchronized
+  fun answerStarted() {
+    reading = true
+  }
+
+  @Synchronized
+  fun answerFinished() {
+    reading = false
+  }
 
   /** False when the save already won. */
   @Synchronized

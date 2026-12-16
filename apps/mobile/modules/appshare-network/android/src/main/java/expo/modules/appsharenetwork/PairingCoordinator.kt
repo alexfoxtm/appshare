@@ -59,6 +59,12 @@ interface AttemptIo {
 
   /** The Mac answered that it paired, before anything about that answer was checked. */
   fun macGranted()
+
+  /**
+   * Reads the Mac's answer (and records the trust it carries) as one step: an end that lands
+   * meanwhile is reported by the answer's own outcome, never as a plain failure first.
+   */
+  fun answer(read: () -> PairResult): PairResult
 }
 
 /** Marker: [AttemptIo.requireActive] returned, so the caller still owns the attempt. */
@@ -314,6 +320,15 @@ class PairingCoordinator(
 
     override fun macGranted() = gate.macGranted()
 
+    override fun answer(read: () -> PairResult): PairResult {
+      gate.answerStarted()
+      try {
+        return read()
+      } finally {
+        gate.answerFinished()
+      }
+    }
+
     fun onComparison(next: PairComparison) {
       val shown = synchronized(lock) {
         if (current !== this || !active()) return@synchronized false
@@ -337,7 +352,10 @@ class PairingCoordinator(
         admission to line
       }
       val recognition = mac.recognitionKey
-      if (admitted == null || shown == null || recognition == null || mac.nodeID != invite.nodeID ||
+      // The peer is not compared: the invite's node is stamped on the record by the exchange,
+      // and the connection verifies the Mac's key, not its routing id. macID and fingerprint
+      // below are the values TLS proved.
+      if (admitted == null || shown == null || recognition == null ||
         mac.macID != invite.macID || !mac.fingerprint.contentEquals(invite.fingerprint)) {
         end("identity-mismatch")
         throw AttemptCancelled()
@@ -368,6 +386,13 @@ class PairingCoordinator(
     /** Closes the gate, then reports why. False when the save already won and will report itself. */
     fun end(reason: String, refusedByMac: Boolean = false): Boolean {
       if (!gate.revoke(reason)) return false
+      // A cancel that lands while the Mac's answer is read must not report first: the answer
+      // may still carry the Mac's trust. Its own thread concludes once it is done.
+      val release = synchronized(lock) { if (gate.answerPending) takeResources() else null }
+      if (release != null) {
+        release()
+        return true
+      }
       conclude(failed(gate.reason ?: reason, refusedByMac))
       return true
     }
