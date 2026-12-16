@@ -1,0 +1,54 @@
+plugins { id 'java' }
+
+repositories {
+  mavenCentral()
+}
+
+configurations {
+  compiler
+}
+
+dependencies {
+  compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.2.21'
+  testImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20231013'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
+}
+
+def moduleRoot = file('../..')
+
+// The session and its pure dependencies, exactly as they ship. The files that
+// need Android or Expo are replaced by the minimum stand-ins in stubs/; the
+// session itself is the production source, never a copy.
+def sources = files(
+  fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
+    exclude 'AppShareMirrorModule.kt', 'AppShareMirrorView.kt', 'HomeTerminalDecorFocus.kt',
+      'HomeTerminalSession.kt', 'HomeTerminalView.kt', 'MirrorAudioDevice.kt',
+      'MirrorControlInputConnection.kt', 'MirrorHevcDecoder.kt', 'MirrorSurfaceOwner.kt'
+  },
+  fileTree("${moduleRoot}/tests/android-session/stubs") { include '**/*.kt' },
+  file("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror/MirrorHomeBindingTest.kt"),
+)
+
+tasks.register('compileRegression', JavaExec) {
+  classpath = configurations.compiler
+  mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+  inputs.files sources, configurations.testCompileClasspath
+  outputs.dir layout.buildDirectory.dir('regression')
+  doFirst {
+    args = [
+      '-no-stdlib', '-no-reflect', '-jvm-target', '17',
+      '-classpath', configurations.testCompileClasspath.asPath,
+      '-d', layout.buildDirectory.dir('regression').get().asFile.absolutePath,
+    ] + sources.files.collect { it.absolutePath }
+  }
+}
+
+test {
+  dependsOn 'compileRegression'
+  testClassesDirs = files(layout.buildDirectory.dir('regression'))
+  classpath = files(testClassesDirs, configurations.testRuntimeClasspath)
+  testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
+}

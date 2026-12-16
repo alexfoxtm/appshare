@@ -1,0 +1,101 @@
+package expo.modules.appsharenetwork
+
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import expo.modules.appsharemirror.MirrorHomeRouteSource
+import expo.modules.appsharemirror.MirrorSessionStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal object HomeMirrorComposer {
+  private const val LIVE_META_DATA = "AppShareMirrorLiveEnabled"
+  private const val SETTLE_TIMEOUT_MILLIS = 2_000L
+  private val processScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+
+  fun start(application: Application) {
+    if (!AndroidLanBrowse.supportsAttribution(Build.VERSION.SDK_INT) || !isLiveEnabled(application)) return
+    val claim = MirrorSessionStore.beginHomeComposition() ?: return
+    composeHomeSource(processScope, SETTLE_TIMEOUT_MILLIS, install = { source ->
+      if (!claim.install(source)) Log.w("AppShareHomeMirror", "Home source installation declined.")
+    }, decline = claim::decline) {
+      NetworkRuntime.prepareHomeMirrorRoute(application)
+    }
+  }
+
+  @Suppress("DEPRECATION") // This overload also works outside the Home API range.
+  private fun isLiveEnabled(application: Application): Boolean = try {
+    val info = application.packageManager.getApplicationInfo(application.packageName, PackageManager.GET_META_DATA)
+    info.metaData?.getBoolean(LIVE_META_DATA, false) == true
+  } catch (_: Exception) {
+    false
+  }
+}
+
+internal fun composeHomeSource(
+  scope: CoroutineScope,
+  timeoutMillis: Long,
+  install: (MirrorHomeRouteSource) -> Unit,
+  decline: () -> Unit,
+  prepare: suspend () -> HomeMirrorRoute?,
+) = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+  val deadline = System.nanoTime() + timeoutMillis * 1_000_000
+  val worker = async(start = CoroutineStart.LAZY) {
+    try {
+      prepare()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      null
+    } catch (_: NoClassDefFoundError) {
+      null
+    } catch (_: UnsatisfiedLinkError) {
+      null
+    }
+  }
+  try {
+    // Bound the wait independently of the preparation worker. Storage I/O may finish after cancellation.
+    val route = withTimeoutOrNull(timeoutMillis) { worker.await() } ?: return@launch
+    ensureActive()
+    if (deadline - System.nanoTime() > 0) install(route.forMirror())
+  } finally {
+    decline()
+    worker.cancel()
+  }
+}
+
+private fun HomeMirrorRoute.forMirror() = MirrorHomeRouteSource { macId, deadline, current ->
+  val captured = mapHomeReason { captureTicket(macId, deadline, current) }
+  object : MirrorHomeRouteSource.Ticket {
+    override fun cancel() = captured.cancel()
+
+    override fun open(): MirrorHomeRouteSource.Link {
+      val link = mapHomeReason { captured.open() }
+      return object : MirrorHomeRouteSource.Link {
+        override fun socketIfCurrent() = link.socketIfCurrent()
+        override fun close() = mapHomeReason { link.close() }
+      }
+    }
+  }
+}
+
+private inline fun <T> mapHomeReason(operation: () -> T): T = try {
+  operation()
+} catch (failure: HomeMirrorRoute.OpenError) {
+  val reason = when (failure.reason) {
+    HomeMirrorRoute.OpenError.Reason.UNAVAILABLE -> MirrorHomeRouteSource.Reason.UNAVAILABLE
+    HomeMirrorRoute.OpenError.Reason.AMBIGUOUS -> MirrorHomeRouteSource.Reason.AMBIGUOUS
+    HomeMirrorRoute.OpenError.Reason.AUTHENTICATION_UNAVAILABLE -> MirrorHomeRouteSource.Reason.AUTHENTICATION_UNAVAILABLE
+    HomeMirrorRoute.OpenError.Reason.CANCELLED -> MirrorHomeRouteSource.Reason.CANCELLED
+    HomeMirrorRoute.OpenError.Reason.TIMEOUT -> MirrorHomeRouteSource.Reason.TIMEOUT
+  }
+  throw MirrorHomeRouteSource.OpenError(reason)
+}

@@ -16,11 +16,10 @@ export type HomeTerminalHostState = Readonly<{
   fontSize: number;
   frame: HomeTerminalFrame;
   /**
-   * The route's current rect is empty or split off this pane, or the native
-   * grid's minimum complete rows do not fit. The frame stays the last usable
-   * one so the native owner is untouched, but its cells are covered and native
-   * input, IME and accessibility are suspended until a fresh measurement
-   * arrives.
+   * The route's rect is empty or split off this pane, or the native grid's
+   * minimum rows do not fit: the frame stays the last usable one so the native
+   * owner is untouched, while its cells, input, IME and accessibility are
+   * covered until a fresh measurement arrives.
    */
   masked: boolean;
   onStatus: (event: NativeSyntheticEvent<TerminalStatus>) => void;

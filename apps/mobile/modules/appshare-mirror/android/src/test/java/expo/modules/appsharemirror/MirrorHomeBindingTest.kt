@@ -1263,6 +1263,60 @@ class MirrorHomeBindingTest {
   }
 
   @Test
+  fun repeatedPositionAndEmptyScrollReserveNoWireTurn() = onMain {
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = viewer.armWindowControl(peer, windowPackets.first())
+        fun pointer(action: String, x: Double) {
+          session.sendControlPointer(action, MirrorGeometry.Point(x, 0.5), lease)
+        }
+        // One Main turn, before any of the queued writes can start: repeats of
+        // the position the pointer already holds and an empty scroll would each
+        // reserve a turn in the serialized input queue and delay the next real
+        // sample.
+        pointer("move", 0.5)
+        repeat(9) { pointer("move", 0.5) }
+        pointer("move", 0.6)
+        repeat(4) { pointer("move", 0.6) }
+        session.sendControlScroll(0.5, 0.5, 0.0, 0.0, lease)
+        pointer("leftDown", 0.6)
+        pointer("move", 0.6)
+        session.sendControlScroll(0.5, 0.5, 0.1, 0.0, lease)
+        pointer("move", 0.5)
+        pointer("leftUp", 0.5)
+        // Keys are edges, never samples: two identical taps stay two pairs.
+        session.sendControlKeyTap(4, lease)
+        session.sendControlKeyTap(4, lease)
+        suspend fun next(): JSONObject = withContext(Dispatchers.IO) { peer.read(8) }.also {
+          assertEquals(lease.scope, it.getString("scopedWindowSwitch"))
+        }
+        suspend fun expect(action: String, x: Double) {
+          val event = next().getJSONObject("pointer")
+          assertEquals(action, event.getString("_0"))
+          assertEquals(x, event.getDouble("x"), 0.0)
+        }
+        // The first pending move carries the newest sample when its turn
+        // starts, so the coalesced 0.5/0.6 stream reaches the wire once.
+        expect("move", 0.6)
+        expect("leftDown", 0.6)
+        assertEquals(0.1, next().getJSONObject("scroll").getDouble("dx"), 0.0)
+        expect("move", 0.5)
+        expect("leftUp", 0.5)
+        repeat(2) {
+          assertTrue(next().getJSONObject("key").getBoolean("down"))
+          assertFalse(next().getJSONObject("key").getBoolean("down"))
+        }
+        assertFalse(lease.owesRelease)
+        withContext(Dispatchers.IO) { peer.expectQuiet() }
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  @Test
   fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()

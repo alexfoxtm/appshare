@@ -2816,6 +2816,17 @@ class MirrorSession internal constructor(
       return
     }
     val pointer = event as? MirrorControlEvent.Pointer
+    if (pointer != null) {
+      val point = MirrorGeometry.Point(pointer.x, pointer.y)
+      // A move to where the pointer already is carries no new position; a
+      // down or up is an edge and is never dropped. Edges record the position
+      // too, so a move repeating a press reserves no turn either.
+      if (pointer.action == "move" && point == lease.queuedPointer) return
+      lease.queuedPointer = point
+    } else if (event is MirrorControlEvent.Scroll && event.dx == 0.0 && event.dy == 0.0) {
+      // No displacement, no scroll.
+      return
+    }
     val move = if (pointer?.action == "move") {
       if (publishedLease !== lease) return
       val pending = pendingControlMove
@@ -3966,6 +3977,11 @@ internal class MirrorControlLease(
   var fieldFocusSeq = 0L
   val heldKeys = mutableSetOf<Int>()
   var heldEdges = 0
+  /**
+   * The newest pointer position this lease handed to the ordered input queue.
+   * A move repeating it carries no new position and reserves no wire turn.
+   */
+  var queuedPointer: MirrorGeometry.Point? = null
   val owesRelease get() = heldEdges != 0 || heldKeys.isNotEmpty()
 }
 

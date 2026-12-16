@@ -1155,6 +1155,7 @@ export function MirrorStage(props: {
     session.share.target === "screen" &&
     session.share.displayId &&
     session.share.displayId !== "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rearm the once-per-route Match default when the Mac confirms a physical display
   useLayoutEffect(() => {
     if (physical) gatherHandled.current = false;
   }, [physical]);
@@ -1706,6 +1707,7 @@ export function MirrorStage(props: {
   const menuOwner = useRef<symbol | null>(null);
   const menuToken = overflowOpen ? session.captureToken() : null;
   const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the per-open symbol is a lifetime registry: the ref names the render that owns the menu until it unmounts
   useLayoutEffect(() => {
     menuOwner.current = menuRender;
     return () => {
