@@ -4879,3 +4879,57 @@ it("announces Display disabled when the pane has no room for its card", async ()
   await ui.press("Open display options");
   expect(ui.card()).toBeNull();
 });
+
+
+/**
+ * The iPad grammar's exact geometry: the 52 pt top bar at max(safeTop, 24) + 4
+ * and the Display card the title opens, anchored 8 pt under it and cut at the
+ * safe bottom. Pins the rects so a layout change cannot move them silently.
+ */
+const ipadPanes = [
+  {
+    name: "portrait 820x1180",
+    window: { width: 820, height: 1180 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 820, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 1072 },
+  },
+  {
+    name: "landscape 1180x820",
+    window: { width: 1180, height: 820 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 1180, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 712 },
+  },
+  {
+    name: "short Stage Manager 700x430",
+    window: { width: 700, height: 430 },
+    insets: { top: 0, bottom: 8, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 700, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 334 },
+  },
+  {
+    name: "Split View narrow 507x1024",
+    window: { width: 507, height: 1024 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 507, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 916 },
+  },
+] as const;
+
+duoOnly.each(ipadPanes)("anchors the Display picker exactly in the iPad pane $name", async (pane) => {
+  await using ui = await openPopover({ window: pane.window, insets: pane.insets });
+  expect(ui.card()).not.toBeNull();
+  const bar = chromeRect(ui.controls()!);
+  const card = anchoredRect(ui.card()!);
+  expect(bar).toEqual(pane.bar);
+  expect(card).toEqual(pane.card);
+  // The dropdown anchors under the bar with one 8 pt gap, never over it.
+  expect(card.y).toBe(bar.y + bar.height + 8);
+  expect(overlaps(card, bar)).toBe(false);
+  // Inside the safe area on every side.
+  expect(card.x).toBeGreaterThanOrEqual(pane.insets.left);
+  expect(card.x + card.width).toBeLessThanOrEqual(pane.window.width - pane.insets.right);
+  expect(card.y).toBeGreaterThanOrEqual(pane.insets.top);
+  expect(card.y + card.height).toBeLessThanOrEqual(pane.window.height - pane.insets.bottom);
+});
