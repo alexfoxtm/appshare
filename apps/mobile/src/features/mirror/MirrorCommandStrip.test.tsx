@@ -365,7 +365,7 @@ test("a held navigation key repeats with its latched modifier until release", as
     await advance(2000);
     expect(onPress).toHaveBeenCalledTimes(3);
     // A key outside the repeating row still works after a hold.
-    await act(async () => screen.button("Function key").click());
+    await act(async () => screen.button("F1 key").click());
     expect(onPress).toHaveBeenCalledTimes(4);
   } finally {
     await screen.dispose();

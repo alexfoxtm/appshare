@@ -48,7 +48,11 @@ function QualityRow(props: {
         props.scope ? gt`${{ setting: props.scope }}, ${{ value: props.label }}` : props.label
       }
       accessibilityHint={props.hint}
-      accessibilityState={{ selected: props.selected, disabled: props.disabled }}
+      accessibilityState={{
+        selected: props.selected,
+        disabled: props.disabled,
+        busy: props.waiting === true,
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
       className={

@@ -353,7 +353,7 @@ export function MirrorCommandStrip(props: {
               ) : (
                 <KeyButton
                   key={entry.name}
-                  label={gt`Letter key`}
+                  label={gt`Letter ${{ letter: entry.name.toUpperCase() }} key`}
                   glyph={entry.name.toUpperCase()}
                   value={entry.name.toUpperCase()}
                   disabled={props.disabled}
@@ -379,7 +379,7 @@ export function MirrorCommandStrip(props: {
         {MIRROR_FUNCTION_KEYS.map((entry, index) => (
           <KeyButton
             key={entry.name}
-            label={gt`Function key`}
+            label={gt`F${{ number: index + 1 }} key`}
             glyph={`F${index + 1}`}
             value={`F${index + 1}`}
             disabled={props.disabled}
