@@ -42,7 +42,7 @@ final class HomeTerminalView: ExpoView {
 
   static let allowedKeys: Set<String> = [
     "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-    "slash", "dash", "keyboard",
+    "slash", "dash", "keyboard", "paste",
   ]
 
   private let terminal: T3TerminalView
@@ -71,6 +71,11 @@ final class HomeTerminalView: ExpoView {
   // An owned confirmation (leave/end Alert) is an app window, not a leave.
   private let confirmation = HomeTerminalConfirmation()
   private var heldFocusLoss = false
+  // The paste's own alert (line-break confirmation or the too-long notice).
+  // Its hold keeps the bounded foreground loss from running under a pending
+  // answer; negative tokens never collide with the JS-owned positive ones.
+  private var pasteAlert: UIAlertController?
+  private var pasteAlertToken: Double = 0
   // The grid's one VoiceOver stop, its announcement rate and the pending read.
   private let accessibleGrid = HomeTerminalAccessibleGrid()
   private var announcementGate = HomeTerminalAnnouncementGate()
@@ -157,6 +162,8 @@ final class HomeTerminalView: ExpoView {
     // One native user-input path: keyboard, IME commit, delete, hardware and
     // toolbar keys all pass the shared one-shot modifier exactly once.
     inputResponder.onText = { [weak self] text in self?.sendUserText(text) }
+    // Cmd+V and the key row's Paste both land here: one native read, one path.
+    inputResponder.onPaste = { [weak self] in self?.pasteFromClipboard() }
     inputResponder.isAccessibilityElement = false
     inputResponder.accessibilityElementsHidden = true
     addSubview(inputResponder)
@@ -611,6 +618,9 @@ final class HomeTerminalView: ExpoView {
     ended = true
     suspension.clear()
     confirmation.clear()
+    // The paste's owned alert never outlives its session.
+    pasteAlert?.dismiss(animated: false)
+    pasteAlert = nil
     heldFocusLoss = false
     suspendExpiry?.cancel()
     suspendExpiry = nil
@@ -847,6 +857,114 @@ final class HomeTerminalView: ExpoView {
     session?.sendInput(Data(output.utf8))
   }
 
+  // MARK: - Paste
+
+  /// The one native paste path for the key row and hardware Cmd+V. The text is
+  /// read on this tap only, encoded by the renderer and handed to the session:
+  /// it is never stored on a property, logged or sent to JavaScript.
+  private func pasteFromClipboard() {
+    guard let admitted, let session,
+      HomeTerminalPaste.allowsInput(
+        viewerActive: viewerActive, ready: ready, suspended: suspension.isSuspended,
+        attached: isAttachedNow, appActive: UIApplication.shared.applicationState == .active,
+        ownerCurrent: HomeTerminalAdmission.shared.isActive(
+          owner: admitted.owner, generation: admitted.generation))
+    else { return }
+    clearArmedModifier()
+    // hasStrings first: an empty clipboard does no work and, on iOS, no prompt.
+    guard UIPasteboard.general.hasStrings, let text = UIPasteboard.general.string,
+      !text.isEmpty, let encoded = terminal.encodeNativePaste(text), !encoded.isEmpty
+    else { return }
+    let bracketed = terminal.nativeBracketedPasteEnabled
+    let deliver = { [weak self, weak session] in
+      guard let self, let session else { return }
+      switch session.sendPaste(encoded, bracketed: bracketed) {
+      case .sent, .refused:
+        break
+      case .tooLong:
+        self.showPasteNotice("The clipboard is too long to paste.")
+      }
+    }
+    guard HomeTerminalPaste.admits(
+      encodedBytes: encoded.count, pendingInputBytes: session.pendingInputBytes)
+    else {
+      showPasteNotice("The clipboard is too long to paste.")
+      return
+    }
+    if HomeTerminalPaste.needsConfirmation(bracketed: bracketed, encoded: encoded) {
+      presentPasteConfirmation(
+        commands: HomeTerminalPaste.commandsRun(in: encoded), onPaste: deliver)
+    } else {
+      deliver()
+    }
+  }
+
+  /// A paste is not a key: an armed one-shot modifier is cleared, never applied.
+  private func clearArmedModifier() {
+    guard let owner = admitted?.owner, var state = Self.keyState[owner],
+      state.modifier != nil
+    else { return }
+    state.modifier = nil
+    Self.keyState[owner] = state
+    publishModifier()
+  }
+
+  /// An owned alert over the Terminal. Its hold keeps the bounded foreground
+  /// loss from running out under a pending answer; it shows no clipboard text.
+  private func presentPasteAlert(
+    title: String, message: String?, confirmTitle: String?, onConfirm: (() -> Void)?
+  ) {
+    guard let presenter = presentingController() else { return }
+    pasteAlertToken -= 1
+    let token = pasteAlertToken
+    confirmation.hold(token)
+    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+    let release = { [weak self] in
+      guard let self else { return }
+      self.confirmation.release(token)
+      self.pasteAlert = nil
+    }
+    if let confirmTitle, let onConfirm {
+      alert.addAction(UIAlertAction(title: confirmTitle, style: .default) { _ in
+        release()
+        onConfirm()
+      })
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in release() })
+    } else {
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in release() })
+    }
+    pasteAlert = alert
+    presenter.present(alert, animated: true)
+  }
+
+  private func presentPasteConfirmation(commands: Int, onPaste: @escaping () -> Void) {
+    presentPasteAlert(
+      title: "Paste and run \(commands) commands?",
+      message: "Each command runs in the Terminal.",
+      confirmTitle: "Paste",
+      onConfirm: onPaste)
+  }
+
+  private func showPasteNotice(_ message: String) {
+    presentPasteAlert(title: message, message: nil, confirmTitle: nil, onConfirm: nil)
+  }
+
+  /// The view controller that can present an owned dialog right now, if any.
+  private func presentingController() -> UIViewController? {
+    var responder: UIResponder? = self
+    while let current = responder, !(current is UIViewController) {
+      responder = current.next
+    }
+    guard let presenter = responder as? UIViewController,
+      presenter.viewIfLoaded?.window === window,
+      presenter.presentedViewController == nil,
+      !presenter.isBeingPresented,
+      !presenter.isBeingDismissed,
+      presenter.transitionCoordinator == nil
+    else { return nil }
+    return presenter
+  }
+
   private static func applyCtrl(_ input: String) -> String {
     guard let first = input.first else { return input }
     let rest = String(input.dropFirst())
@@ -909,6 +1027,10 @@ final class HomeTerminalView: ExpoView {
     case "keyboard":
       keyState[owner] = state
       view.toggleKeyboard()
+      return true
+    case "paste":
+      keyState[owner] = state
+      view.pasteFromClipboard()
       return true
     case "clear":
       keyState[owner] = state
@@ -1015,6 +1137,8 @@ final class HomeTerminalView: ExpoView {
 final class HomeTerminalInputResponder: UIView, UITextInput {
   /// Every committed user input, already in its final terminal encoding.
   var onText: ((String) -> Void)?
+  /// A hardware or system paste chord. The owner reads the clipboard itself.
+  var onPaste: (() -> Void)?
   /// True only while the native attachment is opened and current.
   var acceptsInput = false {
     didSet {
@@ -1329,7 +1453,7 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
       command(input($0.key), flags($0.modifiers))
     }
     // Cmd+V is paste: capture it so it never inserts a literal v or reaches
-    // the host, and let hardwareKey drop it.
+    // the host, and let hardwareKey route it to the native paste.
     commands.append(command("v", .command))
     return commands
   }()
@@ -1365,8 +1489,13 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
 
   @objc private func hardwareKey(_ command: UIKeyCommand) {
     guard acceptsInput, markedTextRange == nil, let input = command.input else { return }
-    // Every Cmd chord belongs to iPadOS (Cmd+V is captured only to be dropped):
-    // never encode one as its unmodified key.
+    // Cmd+V is the one Cmd chord the Terminal claims: it runs the same native
+    // paste as the key row. Every other Cmd chord stays with iPadOS and is
+    // never encoded as its unmodified key.
+    if input == "v", command.modifierFlags.contains(.command) {
+      onPaste?()
+      return
+    }
     guard !command.modifierFlags.contains(.command) else { return }
     guard let key = Self.key(for: input) else { return }
     let combo = HomeTerminalHardwareKeys.Combo(
