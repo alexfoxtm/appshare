@@ -261,6 +261,14 @@ struct AppShareStatusPanel: View {
         case .starting: return "Starting"
         case .ready: return "Connected"
         case .pair, .waiting: return "Ready to connect"
+        // The title under the header already names the window, the sessions or the
+        // sign-in; the header says which state it is in, never the same words again.
+        case .choosing, .localChoosing: return "Choosing a Window"
+        case .terminals: return "Terminal"
+        case .signedInRemotely: return "Remote Sign-In"
+        case .finishing: return "Finishing"
+        case .desktop: return "Desktop"
+        case .unavailable: return "AppShare"
         default: return session.title
         }
     }
