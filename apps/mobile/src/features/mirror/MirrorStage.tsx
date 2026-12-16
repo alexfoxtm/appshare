@@ -2416,6 +2416,7 @@ export function MirrorStage(props: {
             artworkOfferId={
               choices === null || session.choosing ? null : (session.pendingOffer?.offerId ?? null)
             }
+            connection={session.connection}
             disconnecting={session.disconnecting}
             restarting={session.restarting}
             onRestart={session.restartWindow}

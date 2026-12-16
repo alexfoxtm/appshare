@@ -7,11 +7,17 @@
 import { Image } from "expo-image";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+// oxlint-disable-next-line eslint/no-restricted-imports -- this fork pruned the shared ui/RefreshControl wrapper; the chooser is a full-screen stage, not a bottom sheet, so the pull cannot fight a sheet.
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from "react-native";
 
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { windowArtworkUri, type WindowChoice } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  windowArtworkUri,
+  type ConnectionState,
+  type WindowChoice,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import { mirrorStatusCopy } from "./mirrorCopy.ts";
 import {
   windowAppFilters,
   windowChooserColumns,
@@ -93,6 +99,8 @@ export function MirrorWindowChooser(props: {
   readonly choices: readonly WindowChoice[] | null;
   /** The live list's request, which its app icons must name; null once picked or gone. */
   readonly artworkOfferId: string | null;
+  /** The live connection: the Mac's name and its true state, never assumed from the list. */
+  readonly connection: ConnectionState | null;
   readonly disconnecting: boolean;
   /** What the stage reserves: the safe edges and the capsule band below. */
   readonly padding: {
@@ -185,6 +193,44 @@ export function MirrorWindowChooser(props: {
         );
     }
   })();
+
+  // Only the live phase may say Connected: a list from the Mac is not proof
+  // that the link is up now, and a name is only known while it is.
+  const connection = props.connection;
+  const macName = connection?.phase === "connected" ? connection.macName.trim() : "";
+  const connectionText =
+    connection?.phase === "connected"
+      ? resolve(msg("Connected"))
+      : connection?.phase === "reconnecting"
+        ? mirrorStatusCopy.reconnecting()
+        : connection?.phase === "connecting"
+          ? mirrorStatusCopy.connecting()
+          : null;
+  const countLine =
+    [macName, connectionText, countText]
+      .filter((value): value is string => value !== null && value !== "")
+      .join(" · ") || null;
+
+  // The pull is the header button's own action: Refresh while a list shows,
+  // Try again at a dead end. One request at a time, so it waits out a retry.
+  const canRefresh =
+    props.state === "choices" ||
+    props.state === "failed" ||
+    props.state === "empty" ||
+    props.state === "closed";
+  const refreshControl =
+    canRefresh || props.restarting ? (
+      <RefreshControl
+        colors={["white"]}
+        onRefresh={() => {
+          if (props.restarting || !canRefresh) return;
+          props.onRestart();
+        }}
+        progressBackgroundColor="#1F2024"
+        refreshing={props.restarting}
+        tintColor="white"
+      />
+    ) : undefined;
 
   const filterChip = (filter: WindowAppFilter | null) => {
     const selected = app === (filter?.app ?? null);
@@ -283,6 +329,7 @@ export function MirrorWindowChooser(props: {
         }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
+        refreshControl={refreshControl}
       >
         {choices.length > 0 ? (
           <View className="flex-row items-center gap-2">
@@ -320,9 +367,9 @@ export function MirrorWindowChooser(props: {
             </View>
           </ScrollView>
         ) : null}
-        {countText !== null ? (
+        {countLine !== null ? (
           <AppText accessibilityLiveRegion="polite" className="px-1 text-sm text-white/70">
-            {countText}
+            {countLine}
           </AppText>
         ) : null}
         {listable ? (
