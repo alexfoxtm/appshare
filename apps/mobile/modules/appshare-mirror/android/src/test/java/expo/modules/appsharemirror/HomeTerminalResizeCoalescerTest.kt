@@ -96,6 +96,56 @@ class HomeTerminalResizeCoalescerTest {
   }
 
   @Test
+  fun returningToTheCommittedGridDropsTheUnsentChange() {
+    val coalescer = HomeTerminalResizeCoalescer()
+    // The open committed this grid.
+    coalescer.settle(size(80, 24))
+    // The channel is full: 100x30 stays pending, unsent.
+    assertFalse(coalescer.offer(size(100, 30)) { false })
+    assertEquals(size(100, 30), coalescer.pendingForTest)
+    // The grid goes back to the size the host already has: the unsent change
+    // is superseded rather than sent late as a duplicate.
+    var attempted = 0
+    assertFalse(
+      coalescer.offer(size(80, 24)) {
+        attempted += 1
+        true
+      },
+    )
+    assertEquals(0, attempted)
+    assertEquals(null, coalescer.pendingForTest)
+    assertFalse(coalescer.queuedForTest)
+  }
+
+  @Test
+  fun aQueuedWriteFoldingBackToTheCommittedGridIsSkipped() {
+    val coalescer = HomeTerminalResizeCoalescer()
+    coalescer.settle(size(80, 24))
+    val sent = mutableListOf<HomeTerminalProtocol.Size>()
+    assertTrue(coalescer.offer(size(100, 30)) { sent.add(it); true })
+    // A queued write may commit a different grid, so the return still stages.
+    assertTrue(coalescer.offer(size(80, 24)) { sent.add(it); true })
+    assertEquals(1, sent.size)
+    // The fold lands on the committed size: the write would be a duplicate.
+    assertEquals(null, coalescer.consume(size(100, 30)))
+    assertFalse(coalescer.queuedForTest)
+    assertEquals(null, coalescer.pendingForTest)
+  }
+
+  @Test
+  fun aSizeIsSentAgainAfterADifferentGridCommitted() {
+    val coalescer = HomeTerminalResizeCoalescer()
+    coalescer.settle(size(80, 24))
+    val sent = mutableListOf<HomeTerminalProtocol.Size>()
+    assertTrue(coalescer.offer(size(100, 30)) { sent.add(it); true })
+    assertEquals(size(100, 30), coalescer.consume(size(100, 30)))
+    coalescer.settle(size(100, 30))
+    // 80x24 is no longer the committed grid, so it is a real resize again.
+    assertTrue(coalescer.offer(size(80, 24)) { sent.add(it); true })
+    assertEquals(listOf(size(100, 30), size(80, 24)), sent)
+  }
+
+  @Test
   fun preReadyStagesReplaceAndFlushSendsLatestOnce() {
     val coalescer = HomeTerminalResizeCoalescer()
     coalescer.stage(size(80, 24))

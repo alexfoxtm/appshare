@@ -217,6 +217,18 @@ internal object HomeTerminalProtocol {
     data class Ended(override val id: String, val reason: Int) : Event
   }
 
+  /**
+   * The presentation phase an ended event leaves. An exited shell is a normal
+   * end even before the attachment was ready, as on iOS; the other reasons
+   * keep their buckets: the host went away, or the link did.
+   */
+  fun endPhase(reason: Int): String = when (reason) {
+    0 -> "ended"
+    1, 2, 4, 7 -> "unavailable"
+    5, 6 -> "closed"
+    else -> "failed"
+  }
+
   fun open(id: String, size: Size): ByteArray = dimensions(1, id, size)
 
   fun resize(id: String, size: Size): ByteArray = dimensions(5, id, size)

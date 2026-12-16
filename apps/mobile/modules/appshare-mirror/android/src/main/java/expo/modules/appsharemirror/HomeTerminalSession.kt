@@ -428,12 +428,7 @@ internal class HomeTerminalSession(
       }
       is HomeTerminalProtocol.Event.Ended -> {
         if (event.id != token) return finish("failed")
-        finish(when (event.reason) {
-          0 -> if (ready) "ended" else "failed"
-          1, 2, 4, 7 -> "unavailable"
-          5, 6 -> "closed"
-          else -> "failed"
-        })
+        finish(HomeTerminalProtocol.endPhase(event.reason))
       }
     }
   }
@@ -505,12 +500,14 @@ internal class HomeTerminalSession(
           is Outbound.Resize -> {
             // Latest wins in a single frame: a newer staging folds into this
             // write and frees the queue slot, so the burst after a slow write
-            // needs at most one more frame for the final grid.
+            // needs at most one more frame for the final grid. A folded size
+            // equal to the committed one is a duplicate and is skipped.
             val target = resizes.consume(HomeTerminalProtocol.Size(item.columns, item.rows))
-            writeFenced(
-              owned, token,
-              HomeTerminalProtocol.resize(token, target),
-            )
+            if (target != null &&
+              writeFenced(owned, token, HomeTerminalProtocol.resize(token, target))
+            ) {
+              resizes.settle(target)
+            }
           }
         }
         flushPendingResize()
@@ -563,10 +560,13 @@ internal class HomeTerminalSession(
       throw TerminalFailure()
     }
     openInFlight = true
+    val openSize = size
     try {
       // The open write itself is bounded by what is left of the one absolute
       // handshake deadline, never by a fresh independent write timeout.
-      owned.sendBefore(MirrorWireKind.TERMINAL, HomeTerminalProtocol.open(token, size), deadline) {
+      owned.sendBefore(
+        MirrorWireKind.TERMINAL, HomeTerminalProtocol.open(token, openSize), deadline,
+      ) {
         authorizeOpen(owned, token)
       }
     } catch (failure: CancellationException) {
@@ -586,6 +586,9 @@ internal class HomeTerminalSession(
       finish("closed")
       return
     }
+    // The host has this grid from the open: a later request for it is not a
+    // resize, and an unsent intermediate size is superseded.
+    resizes.settle(openSize)
     // The writer boundary: opened may be accepted only after this exact open.
     openCommitted = true
     drainHeld()

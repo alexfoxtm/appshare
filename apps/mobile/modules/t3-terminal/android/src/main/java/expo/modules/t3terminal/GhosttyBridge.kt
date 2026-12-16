@@ -34,6 +34,14 @@ internal object GhosttyBridge {
 
   @JvmStatic external fun nativeScroll(handle: Long, rows: Int)
 
+  @JvmStatic external fun nativeScrollToBottom(handle: Long)
+
+  /** Terminal modes one scroll step reads, packed as TerminalScrollModes bits. */
+  @JvmStatic external fun nativeScrollModes(handle: Long): Int
+
+  /** One wheel report at a grid position in px; empty when none is due. */
+  @JvmStatic external fun nativeWheelReport(handle: Long, up: Boolean, x: Float, y: Float): ByteArray
+
   @JvmStatic
   external fun nativeSetTheme(
     handle: Long,
