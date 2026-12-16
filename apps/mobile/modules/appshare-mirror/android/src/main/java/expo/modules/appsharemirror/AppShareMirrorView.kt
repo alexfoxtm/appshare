@@ -2037,65 +2037,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /**
-   * Committed IME text: printable runs as text, the rest as HID key pairs.
-   * Queued work of this editor is dropped once [generation] is retired.
+   * Committed IME text as one paced, ordered stream: bounded text runs and HID
+   * key taps, cut between grapheme clusters. Queued work of this editor is
+   * dropped once [generation] is retired.
    */
   internal fun commitControlText(text: CharSequence, lease: MirrorControlLease, generation: Long) {
     if (generation != editorGeneration || currentLease() !== lease) return
-    val current = { generation == editorGeneration }
-    val run = StringBuilder()
-    fun flush() {
-      if (run.isEmpty()) return
-      sendTextRun(run.toString(), lease, current)
-      run.clear()
-    }
-    var index = 0
-    while (index < text.length) {
-      val codePoint = Character.codePointAt(text, index)
-      val count = Character.charCount(codePoint)
-      when {
-        codePoint == '\r'.code -> {
-          flush()
-          if (index + count < text.length && text[index + count] == '\n') index += count
-          tapControlKey(MirrorHid.RETURN, lease, current)
-        }
-        codePoint == '\n'.code -> { flush(); tapControlKey(MirrorHid.RETURN, lease, current) }
-        codePoint == '\t'.code -> { flush(); tapControlKey(MirrorHid.TAB, lease, current) }
-        codePoint == 0x08 -> { flush(); tapControlKey(MirrorHid.BACKSPACE, lease, current) }
-        codePoint == 0x7f -> { flush(); tapControlKey(MirrorHid.DELETE_FORWARD, lease, current) }
-        Character.isISOControl(codePoint) -> flush() // never forwarded
-        else -> run.appendCodePoint(codePoint)
-      }
-      index += count
-    }
-    flush()
-  }
-
-  /**
-   * Splits one committed run at the wire's code-point and byte limits: a long
-   * paste becomes several exact events instead of a rejected one.
-   */
-  private fun sendTextRun(run: String, lease: MirrorControlLease, current: () -> Boolean) {
-    var start = 0
-    var points = 0
-    var bytes = 0
-    var index = 0
-    while (index < run.length) {
-      val codePoint = run.codePointAt(index)
-      val size = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
-      if (points > 0 && (points + 1 > MirrorControlEvent.MAX_TEXT_CODE_POINTS ||
-          bytes + size > MirrorControlEvent.MAX_TEXT_BYTES)
-      ) {
-        session.sendControlText(run.substring(start, index), lease, current)
-        start = index
-        points = 0
-        bytes = 0
-      }
-      points += 1
-      bytes += size
-      index += Character.charCount(codePoint)
-    }
-    if (start < run.length) session.sendControlText(run.substring(start), lease, current)
+    val events = MirrorCommittedText.events(text)
+    if (events.isEmpty()) return
+    session.sendCommittedText(events, lease) { generation == editorGeneration }
   }
 
   internal fun tapControlKey(
