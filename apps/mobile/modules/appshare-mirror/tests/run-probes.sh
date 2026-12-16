@@ -111,6 +111,12 @@ for file in "$SCRIPT_DIR"/*Probe.swift; do
   [[ -e "$file" ]] || continue
   PROBES+=("$(basename "$file" .swift)")
 done
+# The Trackpad recovery proof concatenates its fixture onto MirrorSession.swift
+# so it can reach file-private state; it stays a script beside the probes and
+# runs here as one more named probe.
+if [[ -f "$SCRIPT_DIR/trackpad-recovery/regression.sh" ]]; then
+  PROBES+=(TrackpadRecovery)
+fi
 
 if [[ ${#PROBES[@]} -eq 0 ]]; then
   echo "run-probes: no *Probe.swift files in $SCRIPT_DIR" >&2
@@ -348,6 +354,17 @@ trap cleanup EXIT
 FAILED=0
 DRIFT_CHECKED=0
 for probe in "${RUN[@]}"; do
+  if [[ "$probe" == "TrackpadRecovery" ]]; then
+    log="$BUILD_DIR/$probe.log"
+    if bash "$SCRIPT_DIR/trackpad-recovery/regression.sh" >"$log" 2>&1; then
+      echo "PASS $probe"
+    else
+      echo "FAIL $probe"
+      tail -n 20 "$log" | sed 's/^/  /' >&2
+      FAILED=$((FAILED + 1))
+    fi
+    continue
+  fi
   main="$SCRIPT_DIR/$probe.swift"
   sources=()
   names="$(probe_sources "$probe")" || names=""
