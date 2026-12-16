@@ -211,9 +211,9 @@ enum HomeTerminalDelivery {
     if wireKind == 215 { return !terminalMode }
     if terminalMode { return wireKind == 210 }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
-  // The Mac's pushed clipboard copy: an ordinary link reads it and the
-  // session decides from the live one-shot wait, never a Terminal link.
-  if wireKind == 32 { return !terminalMode }
+    // The Mac's pushed clipboard copy: an ordinary link reads it and the
+    // session decides from the live one-shot wait, never a Terminal link.
+    if wireKind == 32 { return !terminalMode }
     return pictureGranted && (wireKind == 0 || wireKind == 1)
   }
 }

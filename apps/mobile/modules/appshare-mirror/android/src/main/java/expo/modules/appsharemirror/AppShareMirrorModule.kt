@@ -2,10 +2,12 @@ package expo.modules.appsharemirror
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.view.Display
 import android.os.Handler
@@ -681,7 +683,12 @@ class AppShareMirrorModule : Module() {
       if (manager == null) {
         false
       } else {
-        manager.setPrimaryClip(ClipData.newPlainText("Mac clipboard", text))
+        val clip = ClipData.newPlainText("Mac clipboard", text)
+        // It may be a password: keep it out of the system's clipboard preview.
+        clip.description.extras = PersistableBundle().apply {
+          putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        manager.setPrimaryClip(clip)
         true
       }
     }

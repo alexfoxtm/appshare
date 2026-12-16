@@ -291,9 +291,9 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
       active == MirrorActiveSource.None,
     active = active,
     hostVersion = if (root.has("hostVersion")) root.strictString("hostVersion") else null,
-  clipboard = if (root.has("clipboard") && !root.isNull("clipboard")) {
-    root.opt("clipboard") as? Int ?: throw IllegalArgumentException("clipboard")
-  } else null,
+    clipboard = if (root.has("clipboard") && !root.isNull("clipboard")) {
+      root.opt("clipboard") as? Int ?: throw IllegalArgumentException("clipboard")
+    } else null,
   )
 } catch (_: Exception) {
   null

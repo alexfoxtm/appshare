@@ -700,10 +700,7 @@ it("copies the Mac's clipboard with one tap: subscribe once, confirm, stop", asy
   });
   expect(line).toBe("Waiting for a copy on the Mac — copy there now.");
   expect(harness.latest().macClipboard?.waiting).toBe(true);
-  expect(harness.api.requestMacClipboard).toHaveBeenCalledExactlyOnceWith(
-    "attempt-a",
-    "focus-1",
-  );
+  expect(harness.api.requestMacClipboard).toHaveBeenCalledExactlyOnceWith("attempt-a", "focus-1");
   // The Mac's pushed copy arrives as an outcome only: no text crosses to JS.
   await act(async () => {
     harness.api.emit("onMacClipboard", { status: "copied", chars: 5 });
@@ -2120,7 +2117,10 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
       // A retired session's events reach nothing: its listeners are gone.
       const calls = [...harness.api.calls];
       harness.api.emit("onConnectionStateChanged", connectedA);
-      harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
+      harness.api.emit("onShareStateChanged", {
+        phase: "starting",
+        target: "screen",
+      } as ShareState);
       expect(harness.api.calls).toEqual(calls);
     }
   } finally {

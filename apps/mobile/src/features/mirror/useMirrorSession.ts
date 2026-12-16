@@ -1681,7 +1681,9 @@ export function useMirrorSession(
       macClipboardOp.current += 1;
       if (wait !== null) {
         clearTimeout(wait.timer);
-        void getAppShareMirror().cancelMacClipboard?.(wait.owner, wait.focus)?.catch(() => {});
+        void getAppShareMirror()
+          .cancelMacClipboard?.(wait.owner, wait.focus)
+          ?.catch(() => {});
       }
       feedbackRef.current = null;
       // Invalidate pending work synchronously at unmount: a check captured
@@ -2716,7 +2718,9 @@ export function useMirrorSession(
       clearTimeout(wait.timer);
       setMacClipboard({ waiting: false, outcome });
       if (cancelNative) {
-        void getAppShareMirror().cancelMacClipboard?.(wait.owner, wait.focus)?.catch(() => {});
+        void getAppShareMirror()
+          .cancelMacClipboard?.(wait.owner, wait.focus)
+          ?.catch(() => {});
       }
     },
     [],
@@ -2731,9 +2735,7 @@ export function useMirrorSession(
 
   /** The stage clears a shown outcome so a later wait can surface its own. */
   const clearMacClipboardOutcome = useCallback(() => {
-    setMacClipboard((prev) =>
-      prev.outcome === null ? prev : { ...prev, outcome: null },
-    );
+    setMacClipboard((prev) => (prev.outcome === null ? prev : { ...prev, outcome: null }));
   }, []);
 
   /**
