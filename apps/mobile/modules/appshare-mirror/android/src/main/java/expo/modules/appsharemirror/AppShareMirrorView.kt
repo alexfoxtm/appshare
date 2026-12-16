@@ -19,6 +19,7 @@ import android.view.Choreographer
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -203,7 +204,17 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var scrollLease: MirrorControlLease? = null
   /** The lease at two-finger contact: a stroke never upgrades to a newer grant. */
   private var strokeLease: MirrorControlLease? = null
-  private var rightDown: Pair<MirrorGeometry.Point, MirrorControlLease>? = null
+  private val hardware = MirrorHardwarePointer<MirrorControlLease>()
+  private var secondaryTouch = false
+  private var hoverScheduled = false
+  private val hoverFrame = Choreographer.FrameCallback {
+    hoverScheduled = false
+    val lease = currentLease()
+    val at = hardware.take(lease, session.controlWriterIdle)
+    if (at != null && lease != null && !densityChanged && !canStartTrackpad) {
+      session.sendControlPointer("move", at, lease, hover = true)
+    }
+  }
   /** The light overlay that shows where a sent touch landed; never the picture itself. */
   private val feedback = MirrorTouchFeedbackPainter(this)
   private var installedKeyboard: ((Boolean) -> Unit)? = null
@@ -340,8 +351,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     surfaceController?.requestHighRefresh(false)
     scrollLease = null
     strokeLease = null
-    rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
-    rightDown = null
+    hardware.cancel()
     // The keyboard still owns held key edges and the live editor: retire it
     // before this view drops its callback, and only when it is still ours.
     hideKeyboard()
@@ -468,7 +478,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     discardTrackpad()
     feedback.clear()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
-    rightDown = null
+    hardware.cancel()
     balanceHeldKeys()
     invalidateEditor()
   }
@@ -898,8 +908,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelScheduledTransform()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     discardTrackpad()
-    rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
-    rightDown = null
+    hardware.cancel()
     if (isLayoutRequested) {
       removeOnLayoutChangeListener(densityLayout)
       addOnLayoutChangeListener(densityLayout)
@@ -1068,6 +1077,18 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Touches
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      hardware.cancel()
+      // Android also wraps a secondary button press in a touch down/up.
+      secondaryTouch = event.isHardwarePointer() &&
+        event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) && !event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)
+    }
+    if (secondaryTouch) {
+      if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_UP) {
+        secondaryTouch = false
+      }
+      return true
+    }
     when (event.actionMasked) {
       // This view owns the whole stream, multi-touch included: an ancestor
       // must not steal a pinch halfway (its ACTION_CANCEL would end it).
@@ -1332,6 +1353,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * Touchpad seeds from its first valid point.
    */
   private fun applyInputMode(mode: String) {
+    hardware.cancel()
     // A mode change owns the gesture: no ask from the last pinch survives it.
     cancelLiftAsk()
     if (trackpadActive) discardTrackpad()
@@ -1445,6 +1467,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private fun sendTrackpad(events: List<MirrorTrackpadEvent>) {
     val lease = trackpadLease ?: return
+    sendPointerEvents(events, lease)
+  }
+
+  private fun sendPointerEvents(events: List<MirrorTrackpadEvent>, lease: MirrorControlLease) {
     for (event in events) {
       when (event) {
         is MirrorTrackpadEvent.Pointer ->
@@ -2116,59 +2142,71 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!gainFocus && session.controlKeyboardWanted && ownsKeyboardPresentation()) hideKeyboard()
   }
 
-  /** A mouse's secondary button is the explicit right click; touches stay the pointer. */
+  private fun MotionEvent.isHardwarePointer() =
+    isFromSource(InputDevice.SOURCE_MOUSE) || isFromSource(InputDevice.SOURCE_TOUCHPAD)
+
+  override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+    val picture = picture
+    if (event.isHardwarePointer() && !densityChanged && picture != null && !canStartTrackpad &&
+      currentLease()?.let { it.picture.window == null } == true
+    ) {
+      val raw = MirrorGeometry.frameFraction(this.pointerIndex(event, pointerIndex), pane, picture, zoom, pan)
+      if (raw != null && MirrorGeometry.isInsideFrame(raw)) {
+        return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+      }
+    }
+    return super.onResolvePointerIcon(event, pointerIndex)
+  }
+
+  override fun onHoverEvent(event: MotionEvent): Boolean {
+    if (!event.isHardwarePointer()) return super.onHoverEvent(event)
+    if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || event.buttonState != 0) {
+      hardware.cancel()
+      return super.onHoverEvent(event)
+    }
+    return hardwareSample(event) || super.onHoverEvent(event)
+  }
+
   override fun onGenericMotionEvent(event: MotionEvent): Boolean {
     if (densityChanged) return true
-    if ((event.source and InputDevice.SOURCE_MOUSE) == 0) return super.onGenericMotionEvent(event)
-    val picture = picture
-    if (event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE &&
-      event.actionButton == MotionEvent.BUTTON_SECONDARY
-    ) {
-      // The release is owed to the authority that pressed, even after the
-      // presentation changed; rightDown is always consumed.
-      val (down, heldLease) = rightDown ?: return super.onGenericMotionEvent(event)
-      rightDown = null
-      val atRelease = if (picture != null) {
-        MirrorGeometry.frameFraction(
-          MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
-          pane, picture, zoom, pan,
-        )?.let { interior(it) }
-      } else {
-        null
-      }
-      // Only the authority that pressed may release; a revoked one is
-      // already balanced by the host, so the stale release is discarded.
-      if (session.controlLease === heldLease) {
-        session.sendControlPointer("rightUp", atRelease ?: down, heldLease)
-      }
-      return true
-    }
-    if (session.controlInputArmed && picture != null) {
-      val lease = currentLease()
-      if (lease != null) {
-        val at = MirrorGeometry.frameFraction(
-          MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
-          pane, picture, zoom, pan,
-        )
-        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
-          event.actionButton == MotionEvent.BUTTON_SECONDARY &&
-          at != null && MirrorGeometry.isInsideFrame(at)
-        ) {
-          val down = interior(at)
-          rightDown = down to lease
-          session.sendControlPointer("rightDown", down, lease)
-          // The Mac's pointer is the feedback in Touchpad mode, never here:
-          // this is an explicit secondary click with a real grant behind it.
-          if (!trackpadActive) {
-            feedback.secondaryTap(
-              MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
-            )
-          }
-          return true
-        }
-      }
+    if (event.isHardwarePointer()) {
+      if (event.actionMasked == MotionEvent.ACTION_SCROLL) return hardwareSample(event, wheel = true)
+      if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+        event.actionButton == MotionEvent.BUTTON_SECONDARY
+      ) return hardwareSample(event, secondary = true)
     }
     return super.onGenericMotionEvent(event)
+  }
+
+  private fun hardwareSample(event: MotionEvent, wheel: Boolean = false, secondary: Boolean = false): Boolean {
+    hardware.cancel()
+    val picture = picture ?: return false
+    val lease = currentLease() ?: return false
+    if (densityChanged || trackpadActive || strokeMode != StrokeMode.NONE) return false
+    val point = MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble())
+    fun fraction(p: MirrorGeometry.Point) = MirrorGeometry.frameFraction(p, pane, picture, zoom, pan)
+    val end = if (wheel) {
+      val config = ViewConfiguration.get(context)
+      val modern = android.os.Build.VERSION.SDK_INT >= 26
+      val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) *
+        (if (modern) config.scaledHorizontalScrollFactor else 48f * density)
+      val dy = event.getAxisValue(MotionEvent.AXIS_VSCROLL) *
+        (if (modern) config.scaledVerticalScrollFactor else 48f * density)
+      fraction(MirrorGeometry.Point(point.x + dx / density, point.y + dy / density)) ?: return false
+    } else null
+    val events = hardware.sample(
+      lease, session.controlWriterIdle, !canStartTrackpad && lease.picture.window == null,
+      fraction(point), picture, secondary, end,
+    )
+    if (hardware.hasHover && !hoverScheduled) {
+      hoverScheduled = true
+      Choreographer.getInstance().postFrameCallback(hoverFrame)
+    }
+    if (events.isNotEmpty()) {
+      sendPointerEvents(events, lease)
+      if (secondary) feedback.secondaryTap(point)
+    }
+    return events.isNotEmpty() || hardware.hasHover
   }
 
   private companion object {

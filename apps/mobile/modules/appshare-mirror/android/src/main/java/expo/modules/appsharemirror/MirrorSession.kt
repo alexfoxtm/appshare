@@ -475,6 +475,7 @@ class MirrorSession internal constructor(
   )
   private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
+  internal val controlWriterIdle: Boolean get() = controlWrites == 0 && wireTurn?.isCompleted != false
   @Volatile internal var lastControlStopReason: ControlStopReason? = null
     private set
   /** Latched on Main while one lease retirement is being published. */
@@ -2800,13 +2801,14 @@ class MirrorSession internal constructor(
   /** Main thread only. Only adjacent moves waiting for their wire turn coalesce. */
   internal fun sendControlPointer(
     action: String, fraction: MirrorGeometry.Point, lease: MirrorControlLease, tap: Boolean = false,
+    hover: Boolean = false,
   ) {
     val pending = if (tap && action == "leftUp" && lease.picture.window == null && publishedLease === lease &&
       windowList?.viewerModes?.mirror?.fieldTap == true
     ) {
       MirrorControlLease.FieldTap(UUID.randomUUID().toString(), nanoTime() + FIELD_TAP_NANOS)
     } else null
-    lease.pendingFieldTap = pending
+    if (!hover) lease.pendingFieldTap = pending
     submitControlEvent(
       MirrorControlEvent.Pointer(action, fraction.x, fraction.y, pending?.token), lease,
       release = action == "leftUp" || action == "rightUp",

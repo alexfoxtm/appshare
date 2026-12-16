@@ -238,6 +238,7 @@ final class AppShareMirrorView: ExpoView {
       // Two contacts must both reach this view so a second finger can
       // cancel a pending tap instead of being swallowed by UIKit.
       isMultipleTouchEnabled = true
+      installHardwareInput()
       // A presentation is the mounted view lifetime, not one props update:
       // keep the registration while this view still owns it.
       let registration: UUID
@@ -797,6 +798,98 @@ final class AppShareMirrorView: ExpoView {
     return raw
   }
 
+  // MARK: - Mouse and trackpad
+
+  private var hardware = MirrorHardwarePointer<MirrorControlLease>()
+  private var hoverLink: CADisplayLink?
+  private var wheelLease: MirrorControlLease?
+  private weak var secondaryTouch: UITouch?
+  private lazy var wheel = UIPanGestureRecognizer(target: self, action: #selector(wheelChanged))
+
+  private func installHardwareInput() {
+    guard wheel.view == nil else { return }
+    wheel.allowedScrollTypesMask = .all
+    wheel.allowedTouchTypes = []
+    wheel.cancelsTouchesInView = false
+    addGestureRecognizer(wheel)
+    let hover = UIHoverGestureRecognizer(target: self, action: #selector(hoverChanged))
+    hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    hover.cancelsTouchesInView = false
+    addGestureRecognizer(hover)
+  }
+
+  private func cancelHardwareInput() {
+    wheelLease = nil
+    hardware.cancel()
+    hoverLink?.invalidate()
+    hoverLink = nil
+  }
+
+  private var pointerLease: MirrorControlLease? {
+    session.currentPointerLease(from: self, registration: callbackRegistration)
+  }
+
+  @objc private func wheelChanged(_ recognizer: UIPanGestureRecognizer) {
+    hardware.cancel()
+    let delta = recognizer.translation(in: self)
+    recognizer.setTranslation(.zero, in: self)
+    if recognizer.state == .began { wheelLease = pointerLease }
+    defer {
+      if recognizer.state != .began && recognizer.state != .changed { wheelLease = nil }
+    }
+    guard recognizer.state == .began || recognizer.state == .changed || recognizer.state == .ended,
+          let wheelLease, wheelLease == pointerLease else { return }
+    hardwareSample(recognizer.location(in: self), delta: delta)
+  }
+
+  @objc private func hoverChanged(_ recognizer: UIHoverGestureRecognizer) {
+    hardware.cancel()
+    guard recognizer.state == .began || recognizer.state == .changed,
+          wheelLease == nil, secondaryTouch == nil else { return }
+    hardwareSample(recognizer.location(in: self))
+    if hardware.hasHover && hoverLink == nil {
+      let link = CADisplayLink(target: self, selector: #selector(flushHover))
+      hoverLink = link
+      link.add(to: .main, forMode: .common)
+    }
+  }
+
+  @objc private func flushHover() {
+    hoverLink?.invalidate()
+    hoverLink = nil
+    guard let at = hardware.take(lease: pointerLease, idle: session.controlWriterIdle),
+          let stroke = session.beginControlStroke(from: self, registration: callbackRegistration, hover: true)
+    else { return }
+    stroke.send(.pointer(action: "move", x: at.x, y: at.y))
+    stroke.end()
+  }
+
+  private func hardwareSample(_ at: CGPoint, secondary: Bool = false, delta: CGPoint? = nil) {
+    guard activeTouches.isEmpty, let picture, let lease = pointerLease else { return }
+    let point = MirrorGeometry.Point(x: at.x, y: at.y)
+    var end: MirrorGeometry.Point?
+    if let delta {
+      end = frameFraction(at: .init(x: at.x + delta.x, y: at.y + delta.y), picture: picture)
+      guard end != nil else { return }
+    }
+    let events = hardware.sample(
+      lease: lease, idle: session.controlWriterIdle,
+      direct: session.inputMode == .directTouch && !lease.singleWindow,
+      raw: frameFraction(at: point, picture: picture), picture: picture, secondary: secondary, wheelEnd: end)
+    guard !events.isEmpty,
+          let stroke = session.beginControlStroke(from: self, registration: callbackRegistration) else { return }
+    for event in events {
+      switch event {
+      case let .pointer(action, fraction):
+        stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
+        if action == "rightUp" { touchFeedback.secondaryTap(at: fraction) }
+      case let .scroll(x, y, dx, dy):
+        stroke.send(.scroll(x: x, y: y, dx: dx, dy: dy))
+      }
+    }
+    stroke.end()
+  }
+
   // MARK: - Touches
 
   private func point(_ touch: UITouch) -> MirrorGeometry.Point {
@@ -840,6 +933,15 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    hardware.cancel()
+    var touches = touches
+    if event?.buttonMask.contains(.secondary) == true,
+       let mouse = touches.first(where: { $0.type == .indirectPointer }) {
+      secondaryTouch = mouse
+      hardwareSample(mouse.location(in: self), secondary: true)
+      touches.remove(mouse)
+      if touches.isEmpty { return }
+    }
     // The first contact owns the gesture. A later grant or a replacement
     // finger cannot convert an ongoing local stroke into remote input.
     if activeTouches.isEmpty {
@@ -897,6 +999,9 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    var touches = touches
+    if let secondaryTouch { touches.remove(secondaryTouch) }
+    guard !touches.isEmpty else { return }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
     if trackpadActive {
       trackpadMoved(touches)
@@ -952,6 +1057,9 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    var touches = touches
+    if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
+    guard !touches.isEmpty else { return }
     let lifted = touches.first.map { point($0) }
     for touch in touches { activeTouches.removeValue(forKey: touch) }
     if trackpadActive {
@@ -962,6 +1070,9 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    var touches = touches
+    if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
+    guard !touches.isEmpty else { return }
     if trackpadActive {
       for touch in touches { activeTouches.removeValue(forKey: touch) }
       discardTrackpad()
@@ -1134,6 +1245,7 @@ final class AppShareMirrorView: ExpoView {
   /// sends a click: a committed press is balanced once, and fingers still
   /// down stay latched out until they lift.
   private func discardGesture(balancePress: Bool) {
+    cancelHardwareInput()
     cancelHoldTimer()
     cancelTrailingDelivery()
     pinch = nil
@@ -1370,6 +1482,7 @@ final class AppShareMirrorView: ExpoView {
   /// later Touchpad seeds from its first valid point.
   func inputModeChanged() {
     MainActor.assumeIsolated {
+      cancelHardwareInput()
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
       touchFeedback.clear()
@@ -1540,6 +1653,7 @@ final class AppShareMirrorView: ExpoView {
   /// releases on revocation).
   private func controlChanged() {
     guard !session.controlInputArmed else { return }
+    cancelHardwareInput()
     mayControlStroke = false
     discardTrackpad()
     pendingFraction = nil
@@ -1559,6 +1673,7 @@ final class AppShareMirrorView: ExpoView {
 
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
+    cancelHardwareInput()
     hideAim(immediate: true)
     mayControlStroke = false
     discardTrackpad()

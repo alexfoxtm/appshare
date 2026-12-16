@@ -169,6 +169,7 @@ const config: ExpoConfig = {
       "keychain-access-groups": [iosKeychainGroup],
     },
     infoPlist: {
+      UIApplicationSupportsIndirectInputEvents: true,
       AppShareDefaultKeychainGroup: iosKeychainGroup,
       ...(APP_VARIANT === "production" && !isIosPersonalTeamBuild
         ? { AppSharePairingEnabled: true, AppShareMirrorLiveEnabled: true }

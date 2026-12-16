@@ -20,6 +20,43 @@ class MirrorTrackpadTest {
     events.filterIsInstance<MirrorTrackpadEvent.Pointer>()
 
   @Test
+  fun hardwarePointerDropsSupersededOrUnauthorizedSamples() {
+    val mouse = MirrorHardwarePointer<Any>()
+    val grant = Any()
+    val at = point(0.25, 0.5)
+    val to = point(0.5, 0.375)
+    fun hover(raw: MirrorGeometry.Point = at) = mouse.sample(grant, true, true, raw, picture)
+    hover()
+    hover(to)
+    assertEquals(to, mouse.take(grant, true))
+    assertEquals(null, mouse.take(grant, true))
+    hover()
+    hover(point(0.25, -0.1))
+    assertEquals(null, mouse.take(grant, true))
+    hover()
+    assertEquals(null, mouse.take(Any(), true))
+    hover()
+    assertEquals(null, mouse.take(grant, false))
+    hover()
+    mouse.cancel()
+    assertEquals(null, mouse.take(grant, true))
+    mouse.sample(grant, true, false, at, picture)
+    assertEquals(null, mouse.take(grant, true))
+    assertTrue(mouse.sample(null, true, true, at, picture, secondary = true).isEmpty())
+    assertTrue(mouse.sample(grant, false, true, at, picture, wheelEnd = to).isEmpty())
+    assertEquals(
+      listOf(MirrorTrackpadEvent.Pointer("rightDown", at), MirrorTrackpadEvent.Pointer("rightUp", at)),
+      mouse.sample(grant, true, false, at, picture, secondary = true),
+    )
+    hover()
+    assertEquals(
+      listOf(MirrorTrackpadEvent.Scroll(at.x, at.y, 0.25, -0.125)),
+      mouse.sample(grant, true, false, at, picture, wheelEnd = to),
+    )
+    assertEquals(null, mouse.take(grant, true))
+  }
+
+  @Test
   fun seedsOnceFromTheFirstValidPointAndKeepsItAcrossLifts() {
     val trackpad = MirrorTrackpadInterpreter()
     trackpad.begin(point(0.5, 0.5), picture, 0.0)
