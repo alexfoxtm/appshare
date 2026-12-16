@@ -279,12 +279,6 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.ignoreShadowsDisplay = true                 // the crop is the window's frame; its shadow would be clipped anyway
             config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
         }
-        // One fresh bound for everything this start does, made at the call: a deadline computed
-        // earlier (before the encoder, a look, or a predecessor's stop) can already be spent when
-        // ScreenCaptureKit is asked, and then startCapture is never called and nothing answers.
-        let deadline = ContinuousClock.now + .seconds(CaptureStartWatch.limit)
-        let began = ProcessInfo.processInfo.systemUptime
-
         // The slot is reserved before the first suspension. A start that begins while this one waits
         // takes the reservation, and this one then installs nothing over it.
         // Ownership is checked and the predecessor is taken out of the slot in one locked step, and its
@@ -305,13 +299,19 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard taken.owned else { throw CancellationError() }
         let ticket = taken.ticket
-        let scoped = taken.scoped
-        if let previous = taken.previous { await halt(previous, scoped: scoped) }
+        // The predecessor's own stream says whether its stop is held to 2 s: this start's setting is
+        // not its.
+        if let previous = taken.previous { await halt(previous, scoped: taken.scoped) }
         guard stateLock.withLock({ reservation.owns(ticket) }) else { throw CancellationError() }
+        // One fresh bound for everything this start does, made after the predecessor's stop: one
+        // computed earlier (before the encoder, a look, or that stop) can already be spent when
+        // ScreenCaptureKit is asked, and then startCapture is never called and nothing answers.
+        let deadline = ContinuousClock.now + .seconds(CaptureStartWatch.limit)
+        let began = ProcessInfo.processInfo.systemUptime
         // ScreenCaptureKit's own calls can block on a wedged capture service (or on the audio side
-        // hanging under it), so they run on the capture queue, bounded like the start that follows:
-        // the caller's actor, the main actor in StreamCoordinator, stays free to run the bound and
-        // answer the device. A setup that finishes after the bound is stopped, never installed.
+        // hanging under it). They run on the capture queue inside that bound: a setup that never
+        // returns is retired by the wait, so the start still answers, and one that finishes after
+        // the bound is stopped, never installed.
         let setup = StartSetup()
         let captureQueue = queue
         do {
@@ -385,14 +385,22 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
             // A start that never answered was retired by its bounded wait, and a late answer is
-            // retired then. One that answered and delivered no frame is stopped here.
-            if !(error is ScopedCaptureWait.TimedOut) { await halt(stream, scoped: scoped) }
+            // retired then. One that answered and delivered no frame is stopped here, with this
+            // start's own stream kind. For a stall the stop runs on its own: the slot is empty and
+            // the callbacks are cleared, so nothing waits for it, and the answer is not held behind
+            // it (the device gives up at 10 s).
+            if error is CaptureStartStalled {
+                let scoped = scopedUnavailable != nil
+                Task.detached { [weak self] in await self?.halt(stream, scoped: scoped) }
+            } else if !(error is ScopedCaptureWait.TimedOut) {
+                await halt(stream, scoped: scopedUnavailable != nil)
+            }
             throw error
         }
         // A newer reservation or a stop during an ordinary start can leave this stream detached
         // when ScreenCaptureKit reports success. Retire only this stream before returning.
         let lostOwnership = stateLock.withLock { () -> Bool in
-            guard !reservation.owns(ticket) || (!scoped && self.stream !== stream) else { return false }
+            guard !reservation.owns(ticket) || (scopedUnavailable == nil && self.stream !== stream) else { return false }
             if self.stream === stream {
                 self.stream = nil
                 self.onFrame = nil
@@ -405,7 +413,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             return true
         }
         if lostOwnership {
-            await halt(stream, scoped: scoped)
+            await halt(stream, scoped: scopedUnavailable != nil)
             throw CancellationError()
         }
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""

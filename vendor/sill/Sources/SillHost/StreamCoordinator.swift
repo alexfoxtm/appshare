@@ -4440,7 +4440,7 @@ package final class StreamCoordinator {
             guard !shuttingDown else { active = .none; broadcastList(); return }
             if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
                 // The menu says why, in the same words as the log; the device's own paths say them too.
-                status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
                 print("Capture: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
             }
             if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
@@ -5044,6 +5044,7 @@ package final class StreamCoordinator {
         injector.displayScale = displayScale
         print("Streaming \(describe) at \(width)×\(height), \(rate) fps\(rate < askedFPS ? " (of \(askedFPS): what the encoder keeps up with at this size)" : ""), \(HostConfig.mbps(startingBitrate)) Mbps")
         status.update {
+            $0.captureStartFailure = nil
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: rate,
                                                   mbps: bitrate / 1_000_000,
                                                   onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
@@ -9146,8 +9147,12 @@ extension StreamCoordinator {
                 if CaptureAccessProbe.isRefusal(error) { captureRefused() }
                 let aborted = abort()
                 if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
-                    // The device reads this as its picker's denial note; the Mac's menu says it too.
-                    status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                    // The Mac's menu names the failure; the device's words differ: a start that
+                    // never answered may need the Mac restarted, one that answered without a
+                    // picture points at the window first.
+                    status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
+                }
+                if error is ScopedCaptureWait.TimedOut {
                     note(CaptureStartWatch.failureNote)
                 } else if captureGate.verdict == .denied {
                     note(keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail)
@@ -14785,7 +14790,14 @@ extension StreamCoordinator {
                 guard pipeline.activate() else { lost(); return }
                 watchIndependentMirror(picture, live: live, lost: lost)
             } catch {
-                fail("independent capture", "The selected display did not start streaming. Choose again.", error: error)
+                let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut
+                if stalled {
+                    // The Mac's menu and the log say it too; the device reads the session's note.
+                    status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
+                    print("Mirror start: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
+                }
+                fail("independent capture", stalled ? CaptureStartWatch.failureNote
+                     : "The selected display did not start streaming. Choose again.", error: error)
             }
             return
         }
@@ -14887,7 +14899,7 @@ extension StreamCoordinator {
             let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut
             if stalled {
                 // The Mac's menu and the log say it too; the device reads the session's note.
-                status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
                 print("Mirror start: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
             }
             fail("capture pipeline", stalled ? CaptureStartWatch.failureNote

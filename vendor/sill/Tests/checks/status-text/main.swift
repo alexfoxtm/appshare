@@ -287,5 +287,40 @@ let broken = present(snapshot(.advertising("AppShare on Studio Mac")), error: "P
 check(!broken.isStatusLine && broken.header == "AppShare Couldn’t Start" && broken.glyph == .attention,
       "a startup error keeps the card")
 
+// MARK: A capture start that failed: its own plain line, whatever the virtual display says
+
+let startNote = "Screen capture didn’t start. Restart this Mac if it keeps happening."
+var stalled = snapshot(.advertising("AppShare on Studio Mac"), devices: [ipad])
+stalled.captureStartFailure = startNote
+let stalledPresentation = present(stalled)
+check(stalledPresentation.captureStartNote == startNote, "a failed capture start is its own line in the card")
+check(stalledPresentation.subtitle?.contains("Screen capture") != true,
+      "the capture start failure is not folded into the header's explanation")
+check(!stalledPresentation.isStatusLine, "a capture start failure alone keeps the card")
+let plainCard = NSHostingView(rootView: StatusCard(presentation: present(snapshot(.advertising("AppShare on Studio Mac"), devices: [ipad])))).fittingSize
+let stalledCard = NSHostingView(rootView: StatusCard(presentation: stalledPresentation)).fittingSize
+check(stalledCard.height > plainCard.height,
+      "the card draws the capture start line (height \(stalledCard.height) over \(plainCard.height))")
+
+var noDeviceStalled = HostStatusSnapshot()
+noDeviceStalled.captureStartFailure = startNote
+check(!present(noDeviceStalled, coordinator: false).isStatusLine,
+      "a capture start failure is more than the header, with no device there")
+
+// It is not the virtual display's: that line keeps its own field, and the source row never reads
+// a capture start failure as "streamed where it is".
+var staged = snapshot(.advertising("AppShare on Studio Mac"), devices: [ipad], stream: window)
+staged.virtualDisplayOn = true
+staged.lastStageFailure = "capture on the display failed"
+check(present(staged).captureStartNote == nil, "a virtual display fallback is not a capture start failure")
+var startOnly = staged
+startOnly.lastStageFailure = nil
+startOnly.captureStartFailure = startNote
+check(present(startOnly).source?.detail?.contains("real window") == true
+      && present(startOnly).source?.detail?.contains("Screen capture") == false,
+      "the source row keeps the virtual display's own words, not the capture start's")
+check(present(staged).source?.detail?.contains("capture on the display failed") == true,
+      "the source row still says why the last window streamed where it is")
+
 print("status-text: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

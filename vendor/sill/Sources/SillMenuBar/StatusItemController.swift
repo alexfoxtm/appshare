@@ -515,6 +515,7 @@ enum MenuBuilder {
                 guard let p = card else { out += indent + "[card]\n"; continue }
                 out += indent + "[card] \(p.header)\n"
                 if let s = p.subtitle { out += indent + "       \(s)\n" }
+                if let note = p.captureStartNote { out += indent + "       ⚠ \(note)\n" }
                 if let session = p.session { out += indent + "       · \(session.title) — \(session.detail)\n" }
                 for row in [p.source].compactMap({ $0 }) + p.devices {
                     out += indent + "       · \(row.title)\(row.detail.map { " — \($0)" } ?? "")\n"
