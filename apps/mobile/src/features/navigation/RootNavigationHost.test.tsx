@@ -101,9 +101,20 @@ vi.mock("react-native", () => ({
   ),
 }));
 
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 24, bottom: 12, left: 6, right: 4 }),
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  const SafeAreaInsetsContext = React.createContext<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } | null>(null);
+  return {
+    SafeAreaInsetsContext,
+    useSafeAreaInsets: () =>
+      React.useContext(SafeAreaInsetsContext) ?? { top: 24, bottom: 12, left: 6, right: 4 },
+  };
+});
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAndroidFloatingTabs: () => appearance.floating,

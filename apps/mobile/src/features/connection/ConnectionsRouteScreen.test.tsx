@@ -79,9 +79,20 @@ vi.mock("react-native-svg", () => ({
   Circle: () => null,
   Path: () => null,
 }));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 32, bottom: 20, left: 0, right: env.right }),
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  const SafeAreaInsetsContext = React.createContext<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } | null>(null);
+  return {
+    SafeAreaInsetsContext,
+    useSafeAreaInsets: () =>
+      React.useContext(SafeAreaInsetsContext) ?? { top: 32, bottom: 20, left: 0, right: env.right },
+  };
+});
 vi.mock("react-native-keyboard-controller", () => ({
   useKeyboardState: (select: (state: typeof env.keyboard) => number) => select(env.keyboard),
 }));

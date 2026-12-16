@@ -1,7 +1,7 @@
 import { T, useGT, useMessages } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
 import { LegendList } from "@legendapp/list/react-native";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
@@ -201,13 +201,11 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
 
   return (
     <SettingsScreen title={gt`License notice`}>
-      <ScrollView
+      <AppearanceScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-5 pt-4"
+        contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{
-          paddingLeft: Math.max(20, insets.left),
-          paddingRight: Math.max(20, insets.right),
           paddingBottom: Math.max(insets.bottom, 18) + 18 + navigationClearance,
         }}
         showsVerticalScrollIndicator={false}
@@ -229,7 +227,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
             {entry.noticeText}
           </Text>
         </View>
-      </ScrollView>
+      </AppearanceScrollView>
     </SettingsScreen>
   );
 }
