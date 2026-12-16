@@ -46,7 +46,10 @@ import { useDevicePreferences } from "./useDevicePreferences";
 
 const HEADER_HORIZONTAL_PADDING = 16;
 const HEADER_ICON_SIZE = 48;
-const COMPACT_HEADER_WIDTH = 400;
+// The full row (appearance, title, layout, network, Add Mac and search) leaves the
+// title only its flex leftover: at 417 pt that is ~89 pt, less than "Favorites"
+// needs, so it wraps. Below 440 the two secondary controls fold into the menu.
+const COMPACT_HEADER_WIDTH = 440;
 const AMBER = "#805200";
 
 type PinIntent = { readonly environmentId: EnvironmentId; readonly pinned: boolean };

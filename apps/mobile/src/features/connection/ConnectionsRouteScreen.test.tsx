@@ -580,6 +580,10 @@ test.skipIf(android)(
     for (const [width, isPad, compact] of [
       [320, true, true],
       [375, true, true],
+      // Half of an 11" iPad in Split View: the full row left the title ~89 pt
+      // and it wrapped, so this width folds too.
+      [417, true, true],
+      [440, true, false],
       [1024, true, false],
       [375, false, false],
     ] as const) {
