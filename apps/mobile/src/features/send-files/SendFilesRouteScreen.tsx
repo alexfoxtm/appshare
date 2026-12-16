@@ -1,4 +1,4 @@
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation, usePreventRemove } from "@react-navigation/native";
 import type { NavigationProp, RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -64,7 +64,10 @@ function SendFilesUnavailable() {
       <AppText accessibilityRole="header" className="text-center text-lg font-t3-bold">
         {gt`Can’t send files`}
       </AppText>
-      <AppText accessibilityLiveRegion="polite" className="text-center text-sm text-foreground-muted">
+      <AppText
+        accessibilityLiveRegion="polite"
+        className="text-center text-sm text-foreground-muted"
+      >
         {gt`Open a saved Mac to send files.`}
       </AppText>
       <Button label={gt`Back`} icon="chevron.left" tone="secondary" onPress={leave} />
@@ -91,7 +94,6 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   const live = useRef(false);
   const lastPick = useRef<"photos" | "files">("files");
   const asking = useRef(false);
-  const leaveConfirmed = useRef(false);
   const owner = selection.owner;
   const macName = selection.name;
 
@@ -100,11 +102,14 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     setModel(next);
   }, []);
 
-  // Opens on focus, closes on leave. A failed admission shows why instead of
-  // a dead screen; the saved-Mac menu only offers this when native has it.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes the native send run in step with this route's focus
+  // Opens when this route is the focused screen and closes when it is removed.
+  // A covering route is not an exit: native keeps the run and its picks, and
+  // iOS retires an owner for good on close, so it must not be closed and
+  // reopened under the same owner. A failed admission shows why instead of a
+  // dead screen; the saved-Mac menu only offers this when native has it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes the native send run with this route's lifetime
   useLayoutEffect(() => {
-    if (!isFocused) return;
+    if (!navigation.isFocused()) return;
     if (claimed.current !== selection) {
       if (!consumeSend(selection)) {
         setPhase("unavailable");
@@ -145,45 +150,41 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
         // A build without the module has nothing to close.
       }
     };
-  }, [commit, isFocused, owner, selection]);
+  }, [commit, navigation, owner, selection]);
 
-  // Back while sending asks once, then leaves through the same action. A run
-  // that is not sending leaves quietly; native closes it on unmount.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the navigator's removal while this run is sending
-  useEffect(() => {
-    const sending = model?.event?.sending === true;
-    if (phase !== "open" || !sending || !isFocused) return;
-    return navigation.addListener("beforeRemove", (event) => {
-      if (leaveConfirmed.current) return;
-      event.preventDefault();
-      if (asking.current) return;
-      asking.current = true;
-      confirm({
-        title: gt`Stop sending?`,
-        message: gt`Files already sent stay on ${{ macName }}. The rest stop.`,
-        confirmText: gt`Stop and leave`,
-        cancelText: gt`Keep sending`,
-        destructive: true,
-        onCancel: () => {
-          asking.current = false;
-        },
-        onConfirm: () => {
-          asking.current = false;
+  // Back, the native swipe and the platform dismissal all pass through
+  // usePreventRemove while a send is running: it also puts this route in the
+  // PreventRemove context, so native-stack holds the UIKit dismissal instead
+  // of popping the screen under JS. The callback's action already remembers
+  // which routes were asked, so dispatching it leaves exactly once.
+  const sending = model?.event?.sending === true;
+  usePreventRemove(phase === "open" && sending && isFocused, ({ data }) => {
+    if (asking.current) return;
+    asking.current = true;
+    confirm({
+      title: gt`Stop sending?`,
+      message: gt`Files already sent stay on ${{ macName }}. The rest stop.`,
+      confirmText: gt`Stop and leave`,
+      cancelText: gt`Keep sending`,
+      destructive: true,
+      onCancel: () => {
+        asking.current = false;
+      },
+      onConfirm: () => {
+        asking.current = false;
+        // The run may have finished while the dialog was open; leaving still
+        // happens once, and there is nothing left to stop then.
+        if (modelRef.current?.event?.sending) {
           try {
             stopHomeFiles(owner);
           } catch {
             // Closing the run on unmount still ends it.
           }
-          leaveConfirmed.current = true;
-          try {
-            navigation.dispatch(event.data.action);
-          } finally {
-            leaveConfirmed.current = false;
-          }
-        },
-      });
+        }
+        navigation.dispatch(data.action);
+      },
     });
-  }, [gt, isFocused, macName, model, navigation, owner, phase]);
+  });
 
   const leave = useCallback(() => {
     if (navigation.canGoBack()) navigation.goBack();
@@ -280,9 +281,15 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   const buttonAction = (button: SendFilesButton) => {
     switch (button) {
       case "choose-photos":
-        return { label: gt`Choose Photos`, onPress: () => runTap({ kind: "pick", source: "photos" }) };
+        return {
+          label: gt`Choose Photos`,
+          onPress: () => runTap({ kind: "pick", source: "photos" }),
+        };
       case "choose-files":
-        return { label: gt`Choose Files`, onPress: () => runTap({ kind: "pick", source: "files" }) };
+        return {
+          label: gt`Choose Files`,
+          onPress: () => runTap({ kind: "pick", source: "files" }),
+        };
       case "send":
         return { label: gt`Send`, onPress: () => runTap({ kind: "send" }) };
       case "add-more":

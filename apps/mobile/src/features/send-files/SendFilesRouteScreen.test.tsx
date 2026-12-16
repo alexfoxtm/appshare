@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   native: null as unknown,
   events: new Set<(event: HomeFilesEvent) => void>(),
   navListeners: {} as Record<string, Array<(event: unknown) => void>>,
+  prevent: null as null | ((options: { data: { action: unknown } }) => void),
   confirms: [] as ConfirmRequest[],
   announcements: [] as string[],
   viewProps: null as ViewProps | null,
@@ -44,18 +45,13 @@ const state = vi.hoisted(() => ({
   goBack: vi.fn(),
   dispatch: vi.fn(),
   navigate: vi.fn(),
-}));
-
-vi.mock("expo", () => ({ requireOptionalNativeModule: () => state.native }));
-
-vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => state.focused,
-  useNavigation: () => ({
+  // One stable navigation object, as a real navigator gives every render.
+  navigation: {
     isFocused: () => state.focused,
     canGoBack: () => state.canGoBack,
-    goBack: state.goBack,
-    navigate: state.navigate,
-    dispatch: state.dispatch,
+    goBack: () => state.goBack(),
+    navigate: (...args: unknown[]) => state.navigate(...args),
+    dispatch: (action: unknown) => state.dispatch(action),
     addListener: (event: string, listener: (payload: unknown) => void) => {
       (state.navListeners[event] ??= []).push(listener);
       return () => {
@@ -64,7 +60,22 @@ vi.mock("@react-navigation/native", () => ({
         );
       };
     },
-  }),
+  },
+}));
+
+vi.mock("expo", () => ({ requireOptionalNativeModule: () => state.native }));
+
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => state.focused,
+  // The real hook also registers this route in the PreventRemove context so
+  // native-stack holds its dismissal; the route's contract is the callback.
+  usePreventRemove: (
+    prevent: boolean,
+    callback: (options: { data: { action: unknown } }) => void,
+  ) => {
+    state.prevent = prevent ? callback : null;
+  },
+  useNavigation: () => state.navigation,
 }));
 
 vi.mock("react-native", async () => {
@@ -142,6 +153,7 @@ async function mount(
 ) {
   state.events = new Set();
   state.navListeners = {};
+  state.prevent = null;
   state.confirms = [];
   state.announcements = [];
   state.viewProps = null;
@@ -191,16 +203,16 @@ it("opens one run on mount and closes it on leave", async () => {
   expect(native.closeHomeFiles).toHaveBeenCalledWith(selection.owner);
 });
 
-it("closes when the route loses focus and opens again on return", async () => {
+it("keeps the run while the route is covered and closes it on unmount", async () => {
   const { native, selection, rerender, unmount } = await mount();
   expect(native.openHomeFiles).toHaveBeenCalledOnce();
   state.focused = false;
   await rerender(selection);
-  expect(native.closeHomeFiles).toHaveBeenCalledOnce();
-  state.focused = true;
-  await rerender(selection);
-  expect(native.openHomeFiles).toHaveBeenCalledTimes(2);
+  // A covering route is not an exit: iOS retires an owner for good on close.
+  expect(native.closeHomeFiles).not.toHaveBeenCalled();
+  expect(native.openHomeFiles).toHaveBeenCalledOnce();
   await unmount();
+  expect(native.closeHomeFiles).toHaveBeenCalledOnce();
 });
 
 it("has no dead entry when native cannot open a run", async () => {
@@ -266,9 +278,7 @@ it("keeps the run through a background stop and shows the model's words", async 
         owner: selection.owner,
         link: "ready",
         sending: true,
-        items: [
-          { id: "1", name: "clip.mov", bytes: 100, state: "sending", sentBytes: 40 },
-        ],
+        items: [{ id: "1", name: "clip.mov", bytes: 100, state: "sending", sentBytes: 40 }],
       });
   });
   await act(async () => {
@@ -279,7 +289,14 @@ it("keeps the run through a background stop and shows the model's words", async 
         sending: false,
         stop: "background",
         items: [
-          { id: "1", name: "clip.mov", bytes: 100, state: "failed", sentBytes: 40, reason: "no-answer" },
+          {
+            id: "1",
+            name: "clip.mov",
+            bytes: 100,
+            state: "failed",
+            sentBytes: 40,
+            reason: "no-answer",
+          },
         ],
       });
   });
@@ -317,19 +334,40 @@ it("asks once before leaving a sending run, then stops and leaves", async () => 
         items: [{ id: "1", name: "clip.mov", bytes: 100, state: "sending", sentBytes: 10 }],
       });
   });
-  const listeners = state.navListeners["beforeRemove"] ?? [];
-  expect(listeners).toHaveLength(1);
-  const event = { preventDefault: vi.fn(), data: { action: { type: "POP" } } };
+  expect(state.prevent).not.toBeNull();
+  const action = { type: "POP" };
   await act(async () => {
-    for (const listener of listeners) listener(event);
-    for (const listener of listeners) listener(event);
+    state.prevent?.({ data: { action } });
+    state.prevent?.({ data: { action } });
   });
-  expect(event.preventDefault).toHaveBeenCalled();
+  // One dialog at a time, however many times the removal is asked.
   expect(state.confirms).toHaveLength(1);
   expect(state.confirms[0]?.title).toBe("Stop sending?");
   await act(async () => state.confirms[0]?.onConfirm());
   expect(native.stopHomeFiles).toHaveBeenCalledWith(selection.owner);
-  expect(state.dispatch).toHaveBeenCalledWith({ type: "POP" });
+  expect(state.dispatch).toHaveBeenCalledOnce();
+  expect(state.dispatch).toHaveBeenCalledWith(action);
+  await unmount();
+});
+
+it("Keep sending stays, and a later Back asks again", async () => {
+  const { native, selection, unmount } = await mount();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: true,
+        items: [{ id: "1", name: "clip.mov", bytes: 100, state: "sending", sentBytes: 10 }],
+      });
+  });
+  await act(async () => state.prevent?.({ data: { action: { type: "POP" } } }));
+  expect(state.confirms).toHaveLength(1);
+  await act(async () => state.confirms[0]?.onCancel?.());
+  expect(native.stopHomeFiles).not.toHaveBeenCalled();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await act(async () => state.prevent?.({ data: { action: { type: "POP" } } }));
+  expect(state.confirms).toHaveLength(2);
   await unmount();
 });
 
@@ -339,7 +377,39 @@ it("leaves a run that is not sending without a question", async () => {
     for (const listener of state.events)
       listener({ owner: selection.owner, link: "ready", sending: false, items: [] });
   });
-  expect(state.navListeners["beforeRemove"] ?? []).toHaveLength(0);
+  expect(state.prevent).toBeNull();
+  await unmount();
+});
+
+it("Stop and leave still leaves once when sending ends while the dialog is open", async () => {
+  const { native, selection, unmount } = await mount();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: true,
+        items: [{ id: "1", name: "clip.mov", bytes: 100, state: "sending", sentBytes: 10 }],
+      });
+  });
+  const action = { type: "POP" };
+  await act(async () => state.prevent?.({ data: { action } }));
+  expect(state.confirms).toHaveLength(1);
+  // The run finishes under the dialog: nothing left to stop, but the answer
+  // must still leave exactly once.
+  await act(async () => {
+    for (const listener of state.events)
+      listener({
+        owner: selection.owner,
+        link: "ready",
+        sending: false,
+        items: [{ id: "1", name: "clip.mov", bytes: 100, state: "sent", sentBytes: 100 }],
+      });
+  });
+  await act(async () => state.confirms[0]?.onConfirm());
+  expect(native.stopHomeFiles).not.toHaveBeenCalled();
+  expect(state.dispatch).toHaveBeenCalledOnce();
+  expect(state.dispatch).toHaveBeenCalledWith(action);
   await unmount();
 });
 
@@ -354,9 +424,30 @@ it("Send Remaining retries a refusal or a missing answer, never an unconfirmed i
         stop: "lost",
         items: [
           { id: "ready", name: "a.jpg", bytes: 10, state: "ready", sentBytes: 0 },
-          { id: "no-answer", name: "b.jpg", bytes: 10, state: "failed", sentBytes: 0, reason: "no-answer" },
-          { id: "refused", name: "c.jpg", bytes: 10, state: "failed", sentBytes: 0, reason: "refused" },
-          { id: "unreadable", name: "d.jpg", bytes: 10, state: "failed", sentBytes: 0, reason: "unreadable" },
+          {
+            id: "no-answer",
+            name: "b.jpg",
+            bytes: 10,
+            state: "failed",
+            sentBytes: 0,
+            reason: "no-answer",
+          },
+          {
+            id: "refused",
+            name: "c.jpg",
+            bytes: 10,
+            state: "failed",
+            sentBytes: 0,
+            reason: "refused",
+          },
+          {
+            id: "unreadable",
+            name: "d.jpg",
+            bytes: 10,
+            state: "failed",
+            sentBytes: 0,
+            reason: "unreadable",
+          },
           { id: "unconfirmed", name: "e.jpg", bytes: 10, state: "unconfirmed", sentBytes: 10 },
         ],
       });

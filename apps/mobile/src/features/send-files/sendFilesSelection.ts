@@ -51,4 +51,5 @@ export function acceptHomeFiles(
   open: boolean,
   event: HomeFilesEvent,
 ): HomeFilesEvent | null {
-  return open && event.owner === owner ? event : null;}
+  return open && event.owner === owner ? event : null;
+}

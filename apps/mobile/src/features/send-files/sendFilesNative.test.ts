@@ -13,9 +13,9 @@ function nativeModule() {
     sendHomeFiles: vi.fn(),
     stopHomeFiles: vi.fn(),
     closeHomeFiles: vi.fn(),
-    addListener: vi.fn(
-      (_event: string, _listener: (event: HomeFilesEvent) => void) => ({ remove: vi.fn() }),
-    ),
+    addListener: vi.fn((_event: string, _listener: (event: HomeFilesEvent) => void) => ({
+      remove: vi.fn(),
+    })),
   };
 }
 
