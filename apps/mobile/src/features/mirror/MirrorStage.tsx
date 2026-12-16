@@ -2483,6 +2483,8 @@ export function MirrorStage(props: {
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
+              left: insets.left,
+              right: insets.right,
             }}
             width={width}
             fontScale={fontScale}

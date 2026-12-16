@@ -48,8 +48,13 @@ export function MirrorWindowChooser(props: {
   /** Ready windows, or null while the Mac prepares them. */
   readonly choices: readonly WindowChoice[] | null;
   readonly disconnecting: boolean;
-  /** What the stage reserves: the safe top and the capsule band below. */
-  readonly padding: { readonly top: number; readonly bottom: number };
+  /** What the stage reserves: the safe edges and the capsule band below. */
+  readonly padding: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
   readonly width: number;
   readonly fontScale: number;
   readonly onChoose: (choiceId: string) => void;
@@ -78,13 +83,14 @@ export function MirrorWindowChooser(props: {
   if (app !== null && !filters.some((filter) => filter.app === app)) setApp(null);
   const rows = windowChooserRows(choices);
   const shown = visibleWindowRows(rows, { query, app });
-  const columns = windowChooserColumns({
-    width: props.width - HORIZONTAL_PAD * 2,
-    fontScale: props.fontScale,
-  });
+  const listWidth = Math.max(
+    0,
+    props.width - props.padding.left - props.padding.right - HORIZONTAL_PAD * 2,
+  );
+  const columns = windowChooserColumns({ width: listWidth, fontScale: props.fontScale });
   const stacked = props.fontScale >= WINDOW_CHOOSER_STACK_FONT_SCALE;
-  const rowWidth =
-    (Math.max(0, props.width - HORIZONTAL_PAD * 2) - WINDOW_CHOOSER_GAP * (columns - 1)) / columns;
+  // Whole points: a rounded-up row would push the last column onto its own line.
+  const rowWidth = Math.floor((listWidth - WINDOW_CHOOSER_GAP * (columns - 1)) / columns);
   const listable = props.state === "choices" && !props.choosing;
   const needle = query.trim();
   const count =
@@ -157,7 +163,14 @@ export function MirrorWindowChooser(props: {
   };
 
   return (
-    <View className="absolute inset-0 bg-black" style={{ paddingTop: props.padding.top }}>
+    <View
+      className="absolute inset-0 bg-black"
+      style={{
+        paddingTop: props.padding.top,
+        paddingLeft: props.padding.left,
+        paddingRight: props.padding.right,
+      }}
+    >
       <View className="flex-row items-center gap-3 px-4 pb-2">
         <AppText
           accessibilityRole="header"
@@ -253,7 +266,7 @@ export function MirrorWindowChooser(props: {
                       tintColorClassName="accent-secondary-foreground"
                     />
                   </View>
-                  <View className="flex-1 gap-0.5">
+                  <View className={stacked ? "gap-0.5" : "flex-1 gap-0.5"}>
                     <AppText
                       numberOfLines={stacked ? 3 : 2}
                       className="text-base font-t3-medium text-secondary-foreground"

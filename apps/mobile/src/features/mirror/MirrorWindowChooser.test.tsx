@@ -254,7 +254,7 @@ vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ addListener: () => () => {} }),
+  useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
 }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
