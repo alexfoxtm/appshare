@@ -77,6 +77,42 @@ check(sweep(16, withheld: 1) == .pressured, "withheld frames alone are pressure"
 check(sweep(17, pacing: .init(needsKeyframe: true, awaitingFirst: false)) == .pressured,
       "post-loss recovery stays pressured with an empty queue")
 
+// Startup is not recovery, and it is not health either: real congestion is pressure, a clean
+// second is idle, and an ACK alone never makes it healthy.
+credit = ViewerCredit(now: 0, away: true)
+_ = credit.acknowledge(0, now: 0.04)
+credit.handed(1_000_000, frameAt: 0)
+viewer = MirrorPressure(credit: credit)
+let startup = FramePacing.State()
+check(sweep(0.5, pacing: startup) == .idle, "a fresh in-flight first keyframe is not pressure")
+check(sweep(1.5, pacing: startup) == .pressured, "a first keyframe stalled past the stale window is pressure")
+credit.congestedSeconds = 1
+check(sweep(0.5, pacing: startup) == .pressured, "throughput congestion during startup is pressure")
+credit.congestedSeconds = 0
+credit.handed(1_000, frameAt: 1.55)
+_ = credit.acknowledge(credit.sent, now: 1.6)
+viewer.acknowledged(credit)
+check(sweep(1.7, pacing: startup) == .idle, "an ACK during startup is never health")
+
+var startingLegacy = MirrorPressure()
+check(startingLegacy.sample(pacing: .init(), withheld: 0, backlog: .init(frames: 1, oldestWait: 1),
+                            credit: nil, waiting: false, bitrate: bitrate, allowance: 0, now: 0) == .pressured,
+      "a late legacy queue during startup is pressure")
+startingLegacy = MirrorPressure()
+startingLegacy.drainedLegacyFrame()
+check(startingLegacy.sample(pacing: .init(), withheld: 0, backlog: .init(),
+                            credit: nil, waiting: false, bitrate: bitrate, allowance: 0, now: 0) == .idle,
+      "legacy drainage during startup is not health")
+
+// An ACK batch can span the picture floor: the newest end, not the last one, decides.
+credit = ViewerCredit(now: 0, away: true)
+_ = credit.acknowledge(0, now: 0.04)
+credit.handed(500, frameAt: 0)
+viewer = MirrorPressure(credit: credit)
+credit.handed(500, frameAt: 0.5)
+ack(1_000, at: 1)
+check(sweep(1.1) == .healthy, "an ACK batch spanning the picture floor counts this picture's newest end")
+
 var legacy = MirrorPressure()
 func socket(_ backlog: FramePacing.Backlog = .init()) -> MirrorPressure.Reading {
     legacy.sample(pacing: playing, withheld: 0, backlog: backlog, credit: nil,

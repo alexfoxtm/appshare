@@ -10,8 +10,9 @@ import Foundation
 /// an absent long edge is Auto, and `autoFPS` true is Auto. An explicit choice is never moved by
 /// pressure, and a legacy viewer (`autoFPS` nil) keeps the rate it asked for.
 ///
-/// Each server reading represents one second. Idle breaks both streaks and leaves the
-/// post-pressure settle window untouched. Only healthy seconds count toward recovery.
+/// Each server reading represents one second. Idle breaks both good streaks and leaves the
+/// post-pressure settle window untouched; it neither adds pressure nor clears it. Only healthy
+/// seconds count toward recovery and clear the fall's clock.
 enum AutoStreamPolicy {
     /// The long edge Auto opens at: about 1280×720 on a 16:9 display.
     static let initialLongEdge = 1280
@@ -65,7 +66,9 @@ enum AutoStreamPolicy {
         init() {}
 
         /// A viewer's request: its Mirror start or a viewport. An explicit value replaces what was
-        /// there; an Auto dimension keeps the level it reached and starts its dwell over.
+        /// there; an Auto dimension keeps the level it reached and starts its dwell over. It is no
+        /// evidence of health, so pressure already counted still counts: a viewer changing
+        /// viewports every second cannot postpone the fall.
         mutating func request(longEdge: Int?, fps: Int, autoFPS: Bool?, remote: Bool) {
             self.remote = remote
             requestedFPS = max(floorFPS, fps)
@@ -76,15 +79,16 @@ enum AutoStreamPolicy {
             caps.autoFPS = autoFPS == true
             if caps.autoLongEdge, !wasAutoLongEdge { longEdgeLevel = initialLongEdge }
             if caps.autoFPS, !wasAutoFPS { fpsLevel = startFPS }
-            resetStreaks()
+            resetDwell()
             if !auto { settled = 0 }
             publish()
         }
 
-        private mutating func resetStreaks() {
+        /// The good streaks only: idle and a request are not evidence of health, and only a
+        /// healthy second clears pressure (the fall's clock keeps running through them).
+        private mutating func resetDwell() {
             goodFPS = 0
             goodLongEdge = 0
-            pressured = 0
         }
 
         /// One second's sample. Returns whether the published caps changed, so the caller only
@@ -95,7 +99,7 @@ enum AutoStreamPolicy {
             let before = caps
             switch reading {
             case .idle:
-                resetStreaks()
+                resetDwell()
                 return false
             case .pressured:
                 goodFPS = 0

@@ -8,7 +8,10 @@ host = os.path.join(root, 'Sources', 'SillHost')
 src = open(os.path.join(host, 'AutoStreamPolicy.swift')).read()
 out = os.path.join(root, '.build', 'checks', 'auto-stream-policy')
 mutants = [
-    ("idle preserving stale streaks", "case .idle:\n                resetStreaks()", "case .idle:"),
+    ("idle preserving stale streaks", "case .idle:\n                resetDwell()", "case .idle:"),
+    ("idle clearing pressure", "case .idle:\n                resetDwell()", "case .idle:\n                resetDwell()\n                pressured = 0"),
+    ("a request clearing pressure", "            resetDwell()\n            if !auto { settled = 0 }", "            resetDwell()\n            pressured = 0\n            if !auto { settled = 0 }"),
+    ("pressure surviving health", "case .healthy:\n                pressured = 0", "case .healthy:"),
     ("manual retaining old pressure", "if !auto { settled = 0 }", ""),
     ("Auto opens at the raised edge", "static let initialLongEdge = 1280", "static let initialLongEdge = 1920"),
     ("a fall after two bad seconds", "static let fallAfter = 3", "static let fallAfter = 2"),

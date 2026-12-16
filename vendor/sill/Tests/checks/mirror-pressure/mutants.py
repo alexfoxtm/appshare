@@ -5,11 +5,15 @@ F = os.path.join(ROOT, "Sources/SillHost/MirrorPressure.swift")
 P = os.path.join(ROOT, "Sources/SillHost/FramePacing.swift")
 M = [
     ("startup treated as recovery", "pacing.recovering", "pacing.needsKeyframe"),
+    ("startup window charged", "!startup && (credit.video.count > 0 || waiting)", "(credit.video.count > 0 || waiting)"),
+    ("startup treated as healthy", "acknowledgedVideo && !waiting && !startup", "acknowledgedVideo && !waiting"),
+    ("legacy startup treated as healthy", "drainedVideo && backlog.frames == 0 && !startup", "drainedVideo && backlog.frames == 0"),
     ("recovery ignored", " || pacing.recovering", ""),
     ("loss ignored", "withheld > withheldAtStart", "false"),
     ("prior loss counted", "withheld > withheldAtStart", "withheld > 0"),
     ("old generation ACK counted", "end > creditFloor", "end > 0"),
-    ("non-video ACK counted", "credit.justAcked.last?.end", "Optional(credit.acknowledged)"),
+    ("non-video ACK counted", "credit.justAcked.map(\\.end).max()", "Optional(credit.acknowledged)"),
+    ("oldest end counts", "credit.justAcked.map(\\.end).max()", "credit.justAcked.first?.end"),
     ("last ACK replaces progress", "{ acknowledgedVideo = true }", "{ acknowledgedVideo = true } else { acknowledgedVideo = false }"),
     ("delivery replayed", "            acknowledgedVideo = false", ""),
     ("socket drain counts as ACK", "return acknowledgedVideo &&", "return (acknowledgedVideo || drainedVideo) &&"),

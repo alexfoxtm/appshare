@@ -16,7 +16,9 @@ struct MirrorPressure {
     }
 
     mutating func acknowledged(_ credit: ViewerCredit) {
-        if let end = credit.justAcked.last?.end, end > creditFloor { acknowledgedVideo = true }
+        // A second's completions are not promised in order: the newest end decides whether
+        // this picture got video through.
+        if let end = credit.justAcked.map(\.end).max(), end > creditFloor { acknowledgedVideo = true }
     }
 
     mutating func drainedLegacyFrame() {
@@ -33,22 +35,26 @@ struct MirrorPressure {
         }
         if credit?.confirmed == false { return .idle }
         if withheld > withheldAtStart || pacing.recovering { return .pressured }
-        guard !pacing.awaitingFirst else { return .idle }
+        // Startup is not recovery, and it is not health either: before the first frame is
+        // admitted no sample may read healthy, but real congestion (a stalled picture, a late
+        // queue) is still pressure. The first keyframe's own in-flight window is not charged:
+        // it may legitimately fill the window while it is being taken.
+        let startup = pacing.awaitingFirst
 
         if let credit {
             // Normal in-flight video can overlap every sweep. Only charge the bytes
             // outside a progressing keyframe's separate allowance against its window.
-            let behind = (credit.video.count > 0 || waiting)
+            let behind = !startup && (credit.video.count > 0 || waiting)
                 && !credit.fits(0, bitrate: bitrate, followingKeyframe: credit.advancingKeyframe(now: now))
             if behind || credit.congestedSeconds > 0 || credit.staleVideo(now: now, allowance: allowance) {
                 return .pressured
             }
-            return acknowledgedVideo && !waiting ? .healthy : .idle
+            return acknowledgedVideo && !waiting && !startup ? .healthy : .idle
         }
 
         if backlog.oldestWait >= FramePacing.homeLate || backlog.lateWait > FramePacing.homeLate {
             return .pressured
         }
-        return drainedVideo && backlog.frames == 0 ? .healthy : .idle
+        return drainedVideo && backlog.frames == 0 && !startup ? .healthy : .idle
     }
 }

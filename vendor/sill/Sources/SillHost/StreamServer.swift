@@ -3993,7 +3993,9 @@ final class StreamServer {
               let display = mirror?.display ?? scopedPublication?.grant?.mirrorDisplay,
               admitsMirror(display: display, generation: generation, epoch: mirror?.epoch ?? scopedCaptureEpoch,
                            client: client) else {
-            client.mirrorPressure = MirrorPressure(credit: client.credit)
+            // Keep the sampler: a second that is not admitted (a flicker of the lock, the
+            // foreground or the publication) must not throw away an ACK that belongs to this
+            // picture generation. A new generation resets it where the generation is set.
             return
         }
         let reading = client.mirrorPressure.sample(

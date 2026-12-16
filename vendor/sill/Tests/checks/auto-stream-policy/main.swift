@@ -233,7 +233,7 @@ do {
     eq(s.caps.fps, 30, "the first step comes on the 8th")
 }
 
-// MARK: idle breaks both streaks and cannot spend the settle window
+// MARK: idle breaks the good streaks and cannot spend the settle window
 
 do {
     var s = Policy.State()
@@ -251,13 +251,50 @@ do {
     eq(raised.longEdge, 1920, "fresh delivery can raise the edge again")
     bad(&s, 2)
     check(!s.sample(.idle), "idle reports no change under pressure")
-    bad(&s, 2)
-    eq(s.caps, raised, "pressure separated by idle cannot cause a fall")
-    check(s.sample(.pressured), "the third fresh pressured reading causes a fall")
+    check(s.sample(.pressured), "idle does not erase pressure: the third pressured second still falls")
+    eq(s.caps.fps, 24, "the fall came after two pressured seconds, an idle, and one more")
     for _ in 0..<40 { s.sample(.idle) }
     good(&s, 27)
     eq(s.caps.fps, 24, "idle cannot spend the settle window")
     check(s.sample(.healthy), "fresh delivery completes recovery to 30")
+}
+
+// MARK: a request restarts the dwell but does not erase pressure
+
+do {
+    var s = Policy.State()
+    s.request(longEdge: nil, fps: 60, autoFPS: true, remote: true)
+    bad(&s, 2)
+    s.request(longEdge: nil, fps: 60, autoFPS: true, remote: true)
+    eq(s.caps.fps, 30, "a request keeps the level")
+    check(s.sample(.pressured), "the third pressured second still falls after a request")
+    eq(s.caps.fps, 24, "a viewer changing viewports cannot postpone the fall")
+}
+
+// MARK: a healthy second, not idle, clears the fall's clock
+
+do {
+    var s = Policy.State()
+    s.request(longEdge: nil, fps: 60, autoFPS: true, remote: true)
+    bad(&s, 2)
+    good(&s, 1)
+    bad(&s, 2)
+    eq(s.caps.fps, 30, "health cleared the two pressured seconds: two more do not fall")
+    check(s.sample(.pressured), "the next pressured second is the third again")
+    eq(s.caps.fps, 24, "and it falls")
+}
+
+// MARK: a link alternating pressure and idle still falls
+
+do {
+    var s = Policy.State()
+    s.request(longEdge: nil, fps: 60, autoFPS: true, remote: true)
+    _ = s.sample(.pressured)
+    _ = s.sample(.idle)
+    _ = s.sample(.pressured)
+    _ = s.sample(.idle)
+    check(s.sample(.pressured), "the third pressured second after idles falls")
+    eq(s.caps.fps, 24, "a link alternating pressure and idle still falls")
 }
 
 // MARK: a manual viewer can enable either Auto dimension without a pressure transition
