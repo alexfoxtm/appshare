@@ -270,10 +270,9 @@ package final class StreamCoordinator {
     /// stopped, and only Allow Control for it or removing its pairing clears it. In memory
     /// only: quitting AppShare forgets it.
     private var mirrorStopHolds = MirrorControlPolicy.StopHolds()
-    /// Whether a control hold (`taken`/`stopped`) is named to phones at all. Off until the
-    /// phone counts a cancelled key press as a lifted finger (a repeat after a takeover would
-    /// take control back). One switch for both holds; nothing else sends `controlHold`.
-    private static let namesControlHold = false
+    /// Whether a control hold (`taken`/`stopped`) is named to phones at all. One switch for
+    /// both holds; nothing else sends `controlHold`.
+    private static let namesControlHold = true
     private var mirrorCapture: MirrorCapture?
     /// One Mirror viewer's Auto policy, kept only for the picture generation it was asked for.
     /// Explicit long edges and rates live in it too: Auto moves only the dimensions the viewer
@@ -10607,7 +10606,8 @@ extension StreamCoordinator {
                     return ViewerMirrorState(displays: choices, display: capture.displayUUID,
                                              canControl: false, pictureScope: capture.generation.uuidString.lowercased(),
                                              controlHold: namedControlHold(mirrorHandoverViewer(id, mirroring: true).flatMap {
-                                                 MirrorHandoverPolicy.hold($0, owner: viewerModeOwner,
+                                                 // As the claim reads it: an owner without a Mirror can't be taken over.
+                                                 MirrorHandoverPolicy.hold($0, owner: mirrorCapture?.recipient,
                                                                            accessibility: AXIsProcessTrusted())
                                              }))
                 }
@@ -13211,7 +13211,7 @@ extension StreamCoordinator {
         return viewerModes[id]?.mirrorControlIsStopped == true
     }
 
-    /// A hold to name, or none while the phone still miscounts a cancelled key press.
+    /// A hold to name to the phone, or none with the switch off.
     private func namedControlHold(_ hold: MirrorControlHold?) -> MirrorControlHold? {
         Self.namesControlHold ? hold : nil
     }
