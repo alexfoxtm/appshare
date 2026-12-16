@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   focus: null as (() => void) | null,
   blur: null as (() => void) | null,
   management: null as unknown,
+  network: null as ((state: { type: string; isConnected: boolean }) => void) | null,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -45,6 +46,17 @@ vi.mock("react-native", () => ({
     addEventListener: () => ({ remove: () => {} }),
   },
   Platform: { OS: "ios" },
+}));
+
+vi.mock("expo-network", () => ({
+  addNetworkStateListener: (listener: (state: { type: string; isConnected: boolean }) => void) => {
+    mocks.network = listener;
+    return {
+      remove: () => {
+        mocks.network = null;
+      },
+    };
+  },
 }));
 
 vi.mock("../../navigation/useNavigationContentClearance", () => ({
@@ -217,6 +229,7 @@ function setup() {
   let disposed = false;
   mocks.focus = null;
   mocks.blur = null;
+  mocks.network = null;
   mocks.management = {
     isAvailable: () => true,
     readStatus: () => {
@@ -275,6 +288,11 @@ function setup() {
       await act(async () => {
         mocks.blur?.();
         mocks.blur = null;
+      });
+    },
+    async network(state: { readonly type: string; readonly isConnected: boolean }) {
+      await act(async () => {
+        mocks.network?.(state);
       });
     },
     async click(label: string) {
@@ -1479,6 +1497,33 @@ it("stops with an enclosed Stop mark, one guarded operation and no checkbox sema
     expect(page.hasText("fra")).toBe(false);
     expect(page.hasText("192.0.2.20:41641")).toBe(false);
     expect(page.hasText("AppShare Network is stopped.")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("rereads the status after a network handover while the screen stays focused", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+
+    // The platform monitor reports the current path when it starts: not a change.
+    await page.network({ type: "WIFI", isConnected: true });
+    expect(page.readCalls()).toBe(1);
+
+    // A Wi-Fi to cellular handover neither blurs the screen nor backgrounds
+    // the app, so only the path monitor can announce it.
+    await page.network({ type: "CELLULAR", isConnected: true });
+    expect(page.readCalls()).toBe(2);
+    await page.deliver(page.reads[1]!, SIGNED_IN);
+    expect(page.hasText("Signed in")).toBe(true);
+
+    // Leaving the screen releases the monitor: a late event reads nothing.
+    await page.blur();
+    await page.network({ type: "WIFI", isConnected: true });
+    expect(page.readCalls()).toBe(2);
   } finally {
     await page.dispose();
   }

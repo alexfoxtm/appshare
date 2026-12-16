@@ -1,5 +1,6 @@
 import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import * as Network from "expo-network";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AccessibilityInfo, AppState } from "react-native";
@@ -396,10 +397,10 @@ export function SettingsAppShareNetworkRouteScreen({
     if (pending) settleSignOut(recoverPendingSignOut(pending.generation, next));
   }, [applyRead, management, settleSignOut]);
 
-  // Opening the browser may leave the navigation screen focused throughout.
-  // A network change (Wi-Fi to cellular, path re-resolution) does not blur
-  // this screen, so a native status-refresh event must reread too: the
-  // handler performs a fresh readStatus, never applying a cached value.
+  // Opening the browser may leave the navigation screen focused throughout,
+  // and a Wi-Fi/cellular handover neither blurs this screen nor backgrounds
+  // the app. The platform path monitor is the event that reports it; every
+  // trigger performs a fresh readStatus, never applying a cached value.
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -414,9 +415,28 @@ export function SettingsAppShareNetworkRouteScreen({
           cancelSignIn();
         }
       });
+      // The monitor reports the current path once when it starts; only a later
+      // change can make the shown status stale.
+      let lastPath: string | undefined;
+      let networkSubscription: { remove(): void } | undefined;
+      try {
+        networkSubscription = Network.addNetworkStateListener((state) => {
+          const next = state.isConnected === true ? (state.type ?? "unknown") : "offline";
+          if (lastPath === undefined) {
+            lastPath = next;
+            return;
+          }
+          if (next === lastPath) return;
+          lastPath = next;
+          void refresh();
+        });
+      } catch {
+        // No path monitor in this build: focus and foreground refresh remain.
+      }
       return () => {
         setFocused(false);
         subscription.remove();
+        networkSubscription?.remove();
         unsubscribeStatus?.();
         readGeneration.current += 1;
         cancelSignIn();

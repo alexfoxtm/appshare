@@ -245,9 +245,9 @@ export interface AppShareNetworkManagement {
   readonly stop?: () => Promise<AppShareStopResult>;
   readonly signOut: () => Promise<AppShareSignOutResult>;
   /**
-   * Reread trigger for native status-refresh events (link handover, path
-   * re-resolution). Absent when the module emits no such event; the screen
-   * then refreshes on focus and foregrounding only.
+   * Optional native status-refresh emitter. Settings subscribes when the
+   * module provides one and rereads; no platform emits it today, so the
+   * screen also refreshes on focus, foreground and the platform path monitor.
    */
   readonly subscribeStatus?: (listener: () => void) => () => void;
 }

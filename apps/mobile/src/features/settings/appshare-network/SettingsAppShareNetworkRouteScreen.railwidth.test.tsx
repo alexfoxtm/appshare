@@ -72,6 +72,10 @@ vi.mock("react-native", () => ({
   },
 }));
 
+vi.mock("expo-network", () => ({
+  addNetworkStateListener: () => ({ remove: () => {} }),
+}));
+
 vi.mock("react-native-safe-area-context", async () => {
   const React = await import("react");
   const SafeAreaInsetsContext = React.createContext<{
