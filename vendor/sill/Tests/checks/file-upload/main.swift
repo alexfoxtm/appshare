@@ -274,6 +274,19 @@ func run() async throws {
     let previous = try Data(contentsOf: dest.appendingPathComponent(name))
     require(placed == content && previous == old && path != dest.appendingPathComponent(name).path, "exclusive save")
     require(getxattr(path, "com.apple.quarantine", nil, 0, 0, 0) > 0, "missing quarantine")
+    // A saved row is the Mac's receipt, not the sender's session: a later disconnect, lock or
+    // revoke keeps it (hidden while locked), and only Dismiss clears it. The outgoing side
+    // keeps its failed result the same way.
+    guard case .saved(let savedToken, let savedURL) = receiver.status else { fatalError("no saved row") }
+    receiver.interrupt(ObjectIdentifier(a))
+    require(receiver.status == .saved(savedToken, savedURL), "a disconnect cleared the saved row")
+    receiver.interrupt()
+    require(receiver.status == .saved(savedToken, savedURL), "a lock cleared the saved row")
+    receiver.interrupt(ObjectIdentifier(b), reason: "unconsented")
+    require(receiver.status == .saved(savedToken, savedURL), "another device's revoke cleared the saved row")
+    receiver.dismiss(savedToken)
+    require(receiver.status == .idle, "dismiss did not clear the saved row")
+    print("PASS a saved row outlives its sender's disconnect, a lock and a revoke, and Dismiss clears it")
     require(UploadPaths.shellFormatPaths(["/x^", "/y=z", "/a'\u{301}"]) == "'/x^' '/y=z' '/a'\\''\u{301}'", "scalar quoting")
     require(UploadWire.Frame.parse(first.encoded()!, fromDevice: false) == nil, "wrong direction")
     require(!UploadWire.validName("../name") && !UploadWire.validName(".hidden") && !UploadWire.validName("a:b"), "filename policy")
