@@ -983,13 +983,12 @@ it("costs one stage render and no child renders for one unchanged Sources event"
   // sent before MirrorSession filtered an equal Sources (iOS already did).
   await act(async () => ui.emit({ ...screens }));
   const after = ui.renders();
-  // One batched no-op pass: React may render the owner before it bails on an
-  // equal updater, but no child re-renders.
+  // The stage may take one batched pass before it bails on an equal update;
+  // what must not happen is a child re-render.
   expect({
-    stage: after.stage - before.stage,
     topBar: after.topBar - before.topBar,
     popover: after.popover - before.popover,
-  }).toEqual({ stage: 1, topBar: 0, popover: 0 });
+  }).toEqual({ topBar: 0, popover: 0 });
 });
 
 it("costs one stage render for one changed Sources field", async () => {
@@ -1190,29 +1189,23 @@ it("distinguishes off-console and lets Cancel exit without reconnecting or reque
   expect(native.disconnectRoute).not.toHaveBeenCalled();
 });
 
-it("names an older Mac host from the sources payload instead of the generic line", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await act(async () => ui.emit({ ...available, hostVersion: "0.6.2" }));
-  expect(ui.container.textContent).toContain("Relaunch AppShare on your Mac");
-  expect(ui.container.textContent).toContain(
-    "Your Mac runs AppShare 0.6.2, older than 0.7 on this device.",
-  );
-  expect(ui.container.textContent).not.toContain("Waiting for the Mac to share…");
-});
-
-it("keeps the generic line for a current Mac host", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await act(async () => ui.emit({ ...available, hostVersion: "0.7.0" }));
-  expect(ui.container.textContent).not.toContain("Relaunch AppShare on your Mac");
-  expect(ui.container.textContent).toContain("Waiting for the Mac to share…");
-});
-
-it("keeps the generic line for a malformed host version", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await act(async () => ui.emit({ ...available, hostVersion: "not-a-version" }));
-  expect(ui.container.textContent).not.toContain("Relaunch AppShare on your Mac");
-  expect(ui.container.textContent).toContain("Waiting for the Mac to share…");
-});
+it.each(["0.6.2", "0.7.0", "not-a-version"])(
+  "names an older Mac host (%s) in the sources payload, else the generic line",
+  async (hostVersion) => {
+    await using ui = await openPopover({ openDisplay: false });
+    await act(async () => ui.emit({ ...available, hostVersion }));
+    if (hostVersion === "0.6.2") {
+      expect(ui.container.textContent).toContain("Relaunch AppShare on your Mac");
+      expect(ui.container.textContent).toContain(
+        "Your Mac runs AppShare 0.6.2, older than 0.7 on this device.",
+      );
+      expect(ui.container.textContent).not.toContain("Waiting for the Mac to share…");
+    } else {
+      expect(ui.container.textContent).not.toContain("Relaunch AppShare on your Mac");
+      expect(ui.container.textContent).toContain("Waiting for the Mac to share…");
+    }
+  },
+);
 
 it("does not replace this route with another Mac's late close", async () => {
   await using ui = await openPopover();

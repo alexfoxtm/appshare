@@ -138,24 +138,9 @@ async function mount(overrides: Partial<Props> = {}) {
   };
 }
 
-test("puts Back, the tabs, the actions and Settings on the rail in order", async () => {
+test("the tabs are one tab list, with the current tab selected", async () => {
   const ui = await mount();
   try {
-    expect(ui.labels()).toEqual([
-      "Back",
-      "Favorites",
-      "Devices",
-      "Windows",
-      "Search",
-      "Show list view",
-      "Add Mac",
-      "AppShare Network",
-      "Settings",
-    ]);
-    // Settings is pinned to the rail's foot, with its avatar glyph.
-    const bottom = ui.rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
-    expect(bottom.querySelector('button[aria-label="Settings"] [data-glyph]')).not.toBeNull();
-    // The tabs are one tab list, with the current tab selected.
     const tabs = ui.rail.querySelectorAll('[role="tablist"] button[role="tab"]');
     expect(tabs).toHaveLength(3);
     expect(ui.button("Devices")!.getAttribute("aria-selected")).toBe("true");

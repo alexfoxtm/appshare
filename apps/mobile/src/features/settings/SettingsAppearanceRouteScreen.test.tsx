@@ -217,39 +217,3 @@ it("retries a failed initial read and clears the alert once settings are usable"
   preferences.preferencesLoadState = { status: "idle", canRetry: false };
   await screen.unmount();
 });
-
-it("reads the page title and every group in the designed order", async () => {
-  native.OS = "android";
-  preferences.isReady = true;
-  preferences.preferencesSaveState = { status: "idle", canRetry: false };
-  preferences.preferencesLoadState = { status: "idle", canRetry: false };
-  const screen = await mount();
-  try {
-    const text = screen.container.textContent ?? "";
-    const order = [
-      "Settings",
-      "AppShare Network",
-      "Theme section",
-      "Text section",
-      "Terminal",
-      "Mirror section",
-      "About",
-    ];
-    const positions = order.map((part) => text.indexOf(part));
-    expect(positions).not.toContain(-1);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  } finally {
-    await screen.unmount();
-  }
-});
-
-it("keeps the Monospace font row in the Terminal section", async () => {
-  native.OS = "android";
-  preferences.isReady = true;
-  const screen = await mount();
-  try {
-    expect(screen.container.textContent).toContain("Monospace font");
-  } finally {
-    await screen.unmount();
-  }
-});

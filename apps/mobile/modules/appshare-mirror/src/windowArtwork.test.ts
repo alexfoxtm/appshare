@@ -17,26 +17,17 @@ function choice(id: string, app: string): WindowChoice {
 }
 
 describe("windowArtworkUri", () => {
-  it("shares one icon across every row with an equal app name", () => {
-    const choices = [choice("a1", "Safari"), choice("a2", "Safari"), choice("b1", "Notes")];
-    const icons = [artwork("a1", "safari")];
-    expect(windowArtworkUri(icons, choices, choices[0]!)).toBe("safari");
-    expect(windowArtworkUri(icons, choices, choices[1]!)).toBe("safari");
-    expect(windowArtworkUri(icons, choices, choices[2]!)).toBeUndefined();
-  });
+  const choices = [choice("a1", "Safari"), choice("a2", "Safari"), choice("b1", "Notes")];
 
-  it("keeps the symbol when no icon was sent", () => {
-    const choices = [choice("a1", "Safari")];
-    expect(windowArtworkUri([], choices, choices[0]!)).toBeUndefined();
-  });
-
-  it("never lends an icon to a different app", () => {
-    const choices = [choice("a1", "Safari"), choice("b1", "Notes")];
-    expect(windowArtworkUri([artwork("a1")], choices, choices[1]!)).toBeUndefined();
-  });
-
-  it("finds an icon sent for any row of the app, not only the first", () => {
-    const choices = [choice("a1", "Safari"), choice("a2", "Safari")];
-    expect(windowArtworkUri([artwork("a2", "second")], choices, choices[0]!)).toBe("second");
+  it.each([
+    // one icon is shared by every row of the same app name, wherever it was sent
+    { name: "first row", icons: [artwork("a1", "safari")], row: 0, uri: "safari" },
+    { name: "second row of the app", icons: [artwork("a1", "safari")], row: 1, uri: "safari" },
+    { name: "icon sent for the second row", icons: [artwork("a2", "second")], row: 0, uri: "second" },
+    // no icon, or one for a different app, draws nothing
+    { name: "no icon", icons: [], row: 0, uri: undefined },
+    { name: "other app's icon", icons: [artwork("a1")], row: 2, uri: undefined },
+  ])("$name -> $uri", ({ icons, row, uri }) => {
+    expect(windowArtworkUri(icons, choices, choices[row]!)).toBe(uri);
   });
 });

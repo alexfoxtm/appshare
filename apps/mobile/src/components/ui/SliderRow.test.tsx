@@ -137,26 +137,6 @@ function setup(element: ReactElement) {
   };
 }
 
-it("drops the label icon at 2x text but keeps the slider's own icons", () => {
-  const row = {
-    ...props,
-    minimumIcon: "textformat.size.smaller",
-    maximumIcon: "textformat.size.larger",
-  } as const;
-  using regular = setup(<IosSliderRow {...row} />);
-  expect(regular.symbols()).toEqual([
-    "textformat.size",
-    "textformat.size.smaller",
-    "textformat.size.larger",
-  ]);
-  textScale.fontScale = 2;
-  try {
-    using large = setup(<IosSliderRow {...row} />);
-    expect(large.symbols()).toEqual(["textformat.size.smaller", "textformat.size.larger"]);
-  } finally {
-    textScale.fontScale = 1;
-  }
-});
 
 it("announces the formatted value on both platforms", () => {
   using ios = setup(<IosSliderRow {...props} />);

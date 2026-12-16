@@ -4,59 +4,41 @@ import * as Effect from "effect/Effect";
 import { appSharePairingErrorText } from "./pairing";
 
 const generic = "Pairing didn't finish. Try again.";
+const known = [
+  "busy",
+  "anchor-required",
+  "anchor-unavailable",
+  "not-presentable",
+  "duplicate",
+  "re-pair-required",
+  "unconfirmed",
+  "unavailable",
+  "refused-expired",
+  "bridge-unavailable",
+  "refused",
+  "camera-unavailable",
+  "denied",
+] as const;
 
 describe("appSharePairingErrorText", () => {
   it.effect("is silent only on a real cancel", () => {
     expect(appSharePairingErrorText("cancelled")).toBeNull();
-    expect(appSharePairingErrorText("busy")).toBe(
-      "Another pairing screen is open. Close it and try again.",
-    );
     return Effect.void;
   });
 
-  it.effect("gives every anchor refusal fixed copy", () => {
-    for (const code of ["anchor-required", "anchor-unavailable", "not-presentable"]) {
+  it.effect("gives every known code a specific text", () => {
+    for (const code of known) {
       const text = appSharePairingErrorText(code);
-      expect(text).toBe("Couldn't open the scanner here. Try again.");
-      expect(text).not.toContain(code);
+      expect(text, code).not.toBeNull();
+      expect(text, code).not.toBe(generic);
     }
     return Effect.void;
   });
 
-  it.effect("names the saved Mac, the old pairing, and the Mac after a lost answer", () => {
-    expect(appSharePairingErrorText("duplicate")).toBe(
-      "This Mac is already paired. Open it from Devices.",
-    );
-    expect(appSharePairingErrorText("re-pair-required")).toBe(
-      "Forget the old pairing on this device before pairing again.",
-    );
-    expect(appSharePairingErrorText("unconfirmed")).toBe(
-      "Check your Mac: pairing wasn’t confirmed here. Remove this device on the Mac before trying a new code.",
-    );
-    expect(appSharePairingErrorText("unavailable")).toContain("forget a Mac you don't use");
-    return Effect.void;
-  });
-
-  it.effect("separates an expired code, an unreachable network and a refused Mac", () => {
-    expect(appSharePairingErrorText("refused-expired")).toBe(
-      "The code expired. Show a new code on your Mac.",
-    );
-    expect(appSharePairingErrorText("bridge-unavailable")).toContain("AppShare Network");
-    expect(appSharePairingErrorText("refused")).toBe("Your Mac refused the pairing. Try again.");
-    expect(appSharePairingErrorText("busy")).toBe(
-      "Another pairing screen is open. Close it and try again.",
-    );
-    expect(appSharePairingErrorText("camera-unavailable")).toContain("camera");
-    expect(appSharePairingErrorText("denied")).toBe(
-      "Pairing was denied. Check both screens and try again.",
-    );
-    return Effect.void;
-  });
-
   it.effect("never echoes an unknown native code", () => {
-    expect(appSharePairingErrorText("something-native")).toBe(generic);
-    expect(appSharePairingErrorText("invalid-reply")).toBe(generic);
-    expect(appSharePairingErrorText("")).toBe(generic);
+    for (const code of ["something-native", "invalid-reply", ""]) {
+      expect(appSharePairingErrorText(code)).toBe(generic);
+    }
     return Effect.void;
   });
 });

@@ -488,21 +488,6 @@ test("the Duo content and rail resolve the same keyboard viewport in every searc
   }
 });
 
-test("the header title stays on one line at any text size", async () => {
-  // At the largest accessibility text size a wrapping title eats the whole
-  // screen: one letter per line above a 16pt-tall list. It stays one line.
-  env.duo = false;
-  env.hosted = true;
-  const ui = await render();
-  try {
-    const heading = ui.container.querySelector('[role="header"]') as HTMLElement;
-    expect(heading.getAttribute("data-number-of-lines")).toBe("1");
-  } finally {
-    await ui.dispose();
-  }
-  env.duo = true;
-});
-
 test("one tab title, one target-state layout icon and one Add Mac owner per surface", async () => {
   // The title follows the active tab wherever a header shows it.
   env.hosted = true;

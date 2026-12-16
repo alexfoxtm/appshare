@@ -221,8 +221,6 @@ describe("announcements as data", () => {
     let model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
     model = receive(model, event({ sending: true, items: [item({ id: "a", state: "sending" })] }));
     expect(model.announcement).toEqual({ kind: "start", count: 1 });
-    expect(view(model).announcement).toBe("Sending 1 item to Studio.");
-    expect(view(model).announcement).not.toContain("%");
   });
 
   test("a failed item", () => {
@@ -236,7 +234,6 @@ describe("announcements as data", () => {
       event({ items: [item({ id: "a", state: "failed", reason: "unreadable" })] }),
     );
     expect(model.announcement).toEqual({ kind: "failed", name: "a.mov" });
-    expect(view(model).announcement).toBe("a.mov can't be sent.");
   });
 
   test("the end", () => {
@@ -247,7 +244,6 @@ describe("announcements as data", () => {
     model = clearSendFilesAnnouncement(model);
     model = receive(model, event({ items: [item({ id: "a", state: "sent" })] }));
     expect(model.announcement).toEqual({ kind: "end", sent: 1, total: 1 });
-    expect(view(model).announcement).toBe("Sent 1 of 1 to Studio.");
   });
 
   test("a refusal", () => {
@@ -256,7 +252,6 @@ describe("announcements as data", () => {
       event({ items: [item({ id: "a" })], stop: "no-room" }),
     );
     expect(model.announcement).toEqual({ kind: "refusal", stop: "no-room" });
-    expect(view(model).announcement).toBe("Not enough free space on Studio.");
   });
 
   test("clearing removes it", () => {

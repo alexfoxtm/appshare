@@ -86,15 +86,15 @@ describe("shouldInvalidatePending", () => {
 });
 
 describe("isDisplayOpeningBlocked", () => {
-  test("refuses while a window share is pending", () => {
-    expect(isDisplayOpeningBlocked(true, true)).toBe(true);
-  });
-
-  test("refuses when the pane has no room for the card", () => {
-    expect(isDisplayOpeningBlocked(false, false)).toBe(true);
-  });
-
-  test("admits a settled share in a pane that can hold the card", () => {
-    expect(isDisplayOpeningBlocked(false, true)).toBe(false);
+  test.each([
+    // share still pending, room for the card -> refuses
+    [true, true, true],
+    // no room for the card, settled or not -> refuses
+    [false, false, true],
+    [true, false, true],
+    // settled share and room -> admits
+    [false, true, false],
+  ])("isDisplayOpeningBlocked(pending=%s, room=%s) is %s", (pending, room, blocked) => {
+    expect(isDisplayOpeningBlocked(pending, room)).toBe(blocked);
   });
 });
