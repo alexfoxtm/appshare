@@ -139,7 +139,11 @@ struct IPadRefreshPane: View {
                 }
                 xcodeSection(page)
             } else {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+                Section {
+                    ProgressView()
+                        .accessibilityLabel("Loading iPhone and iPad details")
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .alert("Remove “\(removal?.row.device.name ?? "")”?",
