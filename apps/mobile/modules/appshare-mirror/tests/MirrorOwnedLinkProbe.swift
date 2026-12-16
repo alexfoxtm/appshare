@@ -1471,12 +1471,16 @@ struct MirrorOwnedLinkProbe {
     check(!session.controlInputArmed, "No input during the switch")
     check(session.inputMode == .directTouch, "Input off is Direct Touch on the wire")
     check(session.sources.spacesOwnership == ownership, "The attachment stays for the row")
+    // Control Center opens over the switch: the remembered Touchpad survives it.
+    session.pauseControlForPictureLoss(owner: session.ownerEpoch)
 
     // The Mac renews with a fresh scope: no input until the new desktop frame.
     let renewedScope = "99999999-9999-4999-8999-999999999999"
     link.list(offer(6, control: true, scope: renewedScope, spaces: true))
     check(session.sources.controlState == "pending", "A renewed grant waits for its frame")
     check(!session.controlInputArmed, "No input before the new desktop is drawn")
+    check(session.resumeControlAfterPictureLoss(owner: session.ownerEpoch, grant: grant), "The app is back")
+    check(!session.controlInputArmed, "Being back arms nothing before the frame")
     check(session.sources.switchingSpace == "3", "The mark stays until the new desktop is drawn")
     check(session.sources.spacesOwnership != ownership, "A renewed grant is a new attachment")
     session.surfaceAccepted(grant, sequence: 4, size: size)
@@ -1484,6 +1488,19 @@ struct MirrorOwnedLinkProbe {
     check(session.sources.switchingSpace == nil, "The mark clears on the frame")
     check(session.inputMode == .touchpad, "The same revision restores Touchpad")
     check(session.sources.canSelectSpaces, "The renewed offer is selectable again")
+
+    // A renewal the phone can't accept (a scope it already used) closes the
+    // link, so the Mac does not keep a grant nobody holds.
+    let again = Signal()
+    link.didWrite = { kind in if kind == .trackpadGesture { again.fire() } }
+    _ = try session.selectSpace(
+      owner: owner, focus: focus, ownership: session.sources.spacesOwnership!,
+      revision: session.sources.spaces!.revision, space: "1")
+    await again.wait()
+    link.list(offer(7, consent: "pending", inputPaused: true))
+    link.list(offer(8, control: true, scope: controlScope, spaces: true))
+    check(isClosed(session.connection), "A rejected renewal closes the link")
+    check(!session.controlInputArmed, "and gives no input")
     await session.disconnect()
   }
 

@@ -307,7 +307,7 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
 
   /**
    * The Mac's answer to our switch, or [MirrorSpaceSwitchAnswer.NONE] when no
-   * switch is waiting. [now] is the caller's monotonic clock in ms.
+   * switch is waiting. [now] is the caller's monotonic clock in ns.
    */
   fun observeSwitch(facts: MirrorSpaceConsentFacts, now: Long): MirrorSpaceSwitchAnswer {
     val wait = switchWait ?: return MirrorSpaceSwitchAnswer.NONE

@@ -3268,7 +3268,9 @@ final class MirrorSession {
     audio?.suspend()
     guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
     else { return }
-    pausedTrackpadRevision = inputMode == .touchpad ? controlRevision : nil
+    // A desktop switch already dropped the mode and remembers the choice.
+    if inputMode == .touchpad { pausedTrackpadRevision = controlRevision }
+    else if !controlSuspendedForSwitch { pausedTrackpadRevision = nil }
     controlPausedForPictureLoss = true
     retireKeyboardGeneration()
     fenceInput()
@@ -3710,8 +3712,10 @@ final class MirrorSession {
     scope: String, generation: String, pending: String, offer: MirrorControlOffer
   ) {
     guard let lease = controlLease, !lease.singleWindow else {
+      // The Mac already granted this scope; only closing the link ends it there.
       endControlSwitch()
       retireControlState()
+      closeControlLink()
       return
     }
     guard let presentation = lease.presentation, presentation == viewCallbackOwner,
@@ -3729,6 +3733,7 @@ final class MirrorSession {
     else {
       endControlSwitch()
       retireControlState()
+      closeControlLink()
       return
     }
     spentControlIDs.insert(scope)
