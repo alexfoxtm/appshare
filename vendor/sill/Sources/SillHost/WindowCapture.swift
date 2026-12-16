@@ -53,6 +53,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var reservation = VirtualDesktopMode.CaptureReservation()
     private var completeFrameSeen = false
     private var waitsForFirstFrame = false
+    /// The bound of the start in flight while it waits for its first complete frame. A frame at or
+    /// after it is dropped, never shown. Guarded by stateLock, belongs to stream.
+    private var startWatch: CaptureStartWatch?
     private var captureMode: Mode = .desktop   // guarded by stateLock, belongs to stream
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
     var onFrame: ((SCStream, CVPixelBuffer, CMTime) -> Void)?
@@ -219,6 +222,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             adaptiveEncoder = nil
             scopedUnavailable = nil
             mirror = nil
+            startWatch = nil
             return (expected, scoped)
         }
         await halt(stream, scoped: scoped)
@@ -245,7 +249,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     @discardableResult
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
                exactWindowList: Bool = false, mode: Mode = .desktop,
-               scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
+               scaleWords: String? = nil, waitForFirstFrame: Bool = false,
                scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
                attachedHandler: ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)? = nil,
@@ -275,6 +279,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.ignoreShadowsDisplay = true                 // the crop is the window's frame; its shadow would be clipped anyway
             config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
         }
+        // One fresh bound for everything this start does, made at the call: a deadline computed
+        // earlier (before the encoder, a look, or a predecessor's stop) can already be spent when
+        // ScreenCaptureKit is asked, and then startCapture is never called and nothing answers.
+        let deadline = ContinuousClock.now + .seconds(CaptureStartWatch.limit)
+        let began = ProcessInfo.processInfo.systemUptime
 
         // The slot is reserved before the first suspension. A start that begins while this one waits
         // takes the reservation, and this one then installs nothing over it.
@@ -290,15 +299,44 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 adaptiveEncoder = nil
                 self.scopedUnavailable = nil
                 mirror = nil
+                startWatch = nil
             }
             return (slot.owned, slot.previous, scoped, ticket)
         }
         guard taken.owned else { throw CancellationError() }
         let ticket = taken.ticket
-        if let previous = taken.previous { await halt(previous, scoped: taken.scoped) }
+        let scoped = taken.scoped
+        if let previous = taken.previous { await halt(previous, scoped: scoped) }
         guard stateLock.withLock({ reservation.owns(ticket) }) else { throw CancellationError() }
-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        // ScreenCaptureKit's own calls can block on a wedged capture service (or on the audio side
+        // hanging under it), so they run on the capture queue, bounded like the start that follows:
+        // the caller's actor, the main actor in StreamCoordinator, stays free to run the bound and
+        // answer the device. A setup that finishes after the bound is stopped, never installed.
+        let setup = StartSetup()
+        let captureQueue = queue
+        do {
+            try await ScopedCaptureWait.run(until: deadline) { done in
+                captureQueue.async { [weak self] in
+                    guard let self else { done(CancellationError()); return }
+                    do {
+                        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+                        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
+                        guard setup.offer(stream) else {
+                            // The wait is over: a stream this start will never use is not left running.
+                            stream.stopCapture { _ in }
+                            return
+                        }
+                        done(nil)
+                    } catch {
+                        done(error)
+                    }
+                }
+            }
+        } catch {
+            if let late = setup.take() { late.stopCapture { _ in } }
+            throw error
+        }
+        guard let stream = setup.take() else { throw ScopedCaptureWait.TimedOut() }
         // `mirrorBounds` only records what this stream's frames say about themselves. Delivery is as
         // it is without it.
         let mirrorState = mirrorBounds.map {
@@ -321,34 +359,40 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             scopedFailure = nil
             self.waitsForFirstFrame = waitForFirstFrame
             completeFrameSeen = false
+            startWatch = waitForFirstFrame ? CaptureStartWatch(beganAt: began) : nil
             adaptiveEncoder = adaptiveOptions.flatMap { $0.enabled ? $0.encoderID : nil }
             return true
         }
         guard installed else { throw CancellationError() }
-        queue.sync {
-            adaptive?.cancelWake()
-            adaptive = adaptiveOptions.map { AdaptiveCapture(stream: stream, options: $0, fps: fps) }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.adaptive?.cancelWake()
+            self.adaptive = adaptiveOptions.map { AdaptiveCapture(stream: stream, options: $0, fps: fps) }
         }
         do {
-            try await stream.startBoundedCapture(until: scopedDeadline)
+            try await stream.startBoundedCapture(until: deadline)
+            if waitForFirstFrame { try await awaitFirstFrame(of: stream) }
         } catch {
             stateLock.withLock {
-                if self.stream === stream {
-                    self.stream = nil
-                    self.onFrame = nil
-                    self.onAttachedFrame = nil
-                    adaptiveEncoder = nil
-                    self.scopedUnavailable = nil
-                    mirror = nil
-                }
+                guard self.stream === stream else { return }
+                self.stream = nil
+                self.onFrame = nil
+                self.onAttachedFrame = nil
+                adaptiveEncoder = nil
+                self.scopedUnavailable = nil
+                mirror = nil
+                startWatch = nil
             }
             queue.async(execute: DispatchWorkItem { [weak self] in self?.discardAdaptive(for: stream) })
+            // A start that never answered was retired by its bounded wait, and a late answer is
+            // retired then. One that answered and delivered no frame is stopped here.
+            if !(error is ScopedCaptureWait.TimedOut) { await halt(stream, scoped: scoped) }
             throw error
         }
         // A newer reservation or a stop during an ordinary start can leave this stream detached
         // when ScreenCaptureKit reports success. Retire only this stream before returning.
         let lostOwnership = stateLock.withLock { () -> Bool in
-            guard !reservation.owns(ticket) || (scopedDeadline == nil && self.stream !== stream) else { return false }
+            guard !reservation.owns(ticket) || (!scoped && self.stream !== stream) else { return false }
             if self.stream === stream {
                 self.stream = nil
                 self.onFrame = nil
@@ -356,17 +400,62 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 adaptiveEncoder = nil
                 self.scopedUnavailable = nil
                 mirror = nil
+                startWatch = nil
             }
             return true
         }
         if lostOwnership {
-            await halt(stream, scoped: scopedUnavailable != nil)
+            await halt(stream, scoped: scoped)
             throw CancellationError()
         }
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
         print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
               + crop + (scaleWords.map { ", " + $0 } ?? ""))
         return stream
+    }
+
+    /// Waits, without blocking the caller's actor, for the first complete frame of a start or for
+    /// the bound. A frame at or after the bound is dropped by the sample handler and never ends this.
+    private func awaitFirstFrame(of stream: SCStream) async throws {
+        while true {
+            let now = ProcessInfo.processInfo.systemUptime
+            let state = stateLock.withLock { () -> (ours: Bool, seen: Bool, stalled: Bool) in
+                (self.stream === stream, completeFrameSeen, startWatch?.stalled(at: now) ?? false)
+            }
+            if !state.ours { throw CancellationError() }
+            if state.seen { return }
+            if state.stalled {
+                print("Capture: no first frame within \(Int(CaptureStartWatch.limit)) s of the start; stopping it. \(CaptureStartWatch.failureNote)")
+                throw CaptureStartStalled(limit: CaptureStartWatch.limit)
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The stream a bounded setup made, shared with the stop of one that finished after the bound.
+    private final class StartSetup: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stream: SCStream?
+        private var waiting = true
+
+        /// The setup made `stream`: true when the wait is still waiting, so it is handed over;
+        /// false when the wait is over, and the caller stops it.
+        func offer(_ stream: SCStream) -> Bool {
+            lock.withLock {
+                guard waiting else { return false }
+                self.stream = stream
+                return true
+            }
+        }
+
+        /// The wait ended: the stream if it was made in time, else nil. A later offer is refused.
+        func take() -> SCStream? {
+            lock.withLock {
+                waiting = false
+                defer { stream = nil }
+                return stream
+            }
+        }
     }
 
     /// Held by the type: `SCStreamConfiguration.backgroundColor` is unowned(unsafe) and would not keep
@@ -382,6 +471,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 adaptiveEncoder = nil
                 scopedUnavailable = nil
                 mirror = nil
+                startWatch = nil
             }
             return (self.stream, scopedUnavailable != nil)
         }
@@ -553,6 +643,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             adaptiveEncoder = nil
             scopedUnavailable = nil
             mirror = nil
+            startWatch = nil
             return true
         }
         if took { await halt(expected, scoped: true) }
@@ -615,11 +706,13 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             await stream.stopBoundedCapture(until: scoped ? ContinuousClock.now + .seconds(2) : nil)
         }
         // stopCapture returning does not mean the sample-handler queue has drained. Wait for it,
-        // so no late frame reaches the next encoder at the old size.
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        // so no late frame reaches the next encoder at the old size. Bounded: a queue wedged in
+        // the framework must not hold the caller forever either.
+        let queue = self.queue
+        try? await ScopedCaptureWait.run(until: ContinuousClock.now + .seconds(1)) { done in
             queue.async(execute: DispatchWorkItem { [weak self] in
                 if let stream { self?.discardAdaptive(for: stream) }
-                c.resume()
+                done(nil)
             })
         }
     }
@@ -833,6 +926,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard let (first, attached, mode) = stateLock.withLock({ () -> (Bool, ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?, Mode)? in
             guard stream === self.stream else { return nil }
+            // A frame at or after the start's bound is late: it is dropped, and the start fails.
+            if var watch = startWatch {
+                guard watch.frame(at: ProcessInfo.processInfo.systemUptime) else {
+                    startWatch = watch
+                    Stats.shared.bump("cap.startLateFrame")
+                    return nil
+                }
+                startWatch = nil   // the first frame in time ends the start's watch
+            }
             let first = !completeFrameSeen
             completeFrameSeen = true
             return (first, onAttachedFrame, captureMode)
@@ -875,6 +977,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.onFrame = nil
             self.onAttachedFrame = nil
             adaptiveEncoder = nil
+            startWatch = nil
             let ns = error as NSError
             let recoverable = ScopedCaptureRecovery.permits(errorDomain: ns.domain, code: ns.code)
             let loss = ScopedLoss.streamError(ns.code, recoverable: recoverable)
