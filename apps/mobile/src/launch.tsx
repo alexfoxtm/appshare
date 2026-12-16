@@ -1,5 +1,12 @@
 import * as SplashScreen from "expo-splash-screen";
-import { Component, createElement, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import {
+  Component,
+  createElement,
+  useEffect,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -151,11 +158,10 @@ export function LaunchRoot(props: { readonly loader: AppLoader; readonly onRetry
     loader.loaded === null ? LOADING_STATE : loadedState(loader.loaded),
   );
 
-  // The entry point warms the app module while the splash is up. When it was already
-  // warm on mount, the initial state renders it directly and there is nothing to settle:
-  // resolving again here could overwrite crash recovery and remount a crashing app.
-  // Snapshot at mount: a load that finishes between the first render and this effect
-  // still needs settling, so checking inside the effect would hang on the loading screen.
+  // The entry point warms the app module while the splash is up. When it was already warm on
+  // mount, the initial state renders it directly: resolving again could overwrite crash
+  // recovery and remount a crashing app. Snapshot at mount, since a load finishing before this
+  // effect still needs settling.
   const [warmedAtMount] = useState(() => loader.loaded !== null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the app module loads outside React; this settles its result into the launch UI while mounted

@@ -1,12 +1,8 @@
 /**
- * Regression pin for the audit-round-2 slider fix: while a drag is in
- * progress the announced value must follow the snapped draft (formatted via
- * `formatValue`), not the last committed value; ending the edit commits the
- * snapped draft and clears the announcement back to the committed value.
- *
- * Mutation that must fail this pin: dropping the `draftValue` mirror (the
- * announcement stays at the committed value mid-drag), or reverting
- * `accessibilityValue`/`stateDescription` to a pre-computed label.
+ * Regression pin for the audit-round-2 slider fix: during a drag the announced value follows
+ * the snapped draft (via `formatValue`), not the last committed value; ending the edit commits
+ * the draft and clears the announcement. Dropping the `draftValue` mirror or pre-computing the
+ * label must fail it.
  */
 
 import { act, type ReactElement, type ReactNode } from "react";
