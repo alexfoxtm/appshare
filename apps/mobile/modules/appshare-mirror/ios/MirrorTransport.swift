@@ -862,14 +862,18 @@ enum MirrorCommittedText {
       case "\u{8}": tap(MirrorHID.backspace)
       case "\u{7f}": tap(MirrorHID.forwardDelete)
       default:
-        // One refused unit makes the Mac drop the whole event; skip the
-        // cluster that carries it so the rest of the run still arrives.
-        guard !character.unicodeScalars.contains(where: refused) else { continue }
-        let bytes = String(character).utf8.count
+        // One refused unit makes the Mac drop the whole event; drop just
+        // that unit so the rest of the cluster and run still arrives.
+        var kept = ""
+        for scalar in character.unicodeScalars where !refused(scalar) {
+          kept.unicodeScalars.append(scalar)
+        }
+        guard !kept.isEmpty else { continue }
+        let bytes = kept.utf8.count
         if runBytes + bytes > maxTextBytes { flush() }
-        // A single cluster over the bound can never travel as accepted text.
+        // What is left of one cluster over the bound cannot travel as text.
         guard bytes <= maxTextBytes else { continue }
-        run.append(character)
+        run.append(contentsOf: kept)
         runBytes += bytes
       }
     }

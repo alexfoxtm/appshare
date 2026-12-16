@@ -10,6 +10,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   private let field = MirrorKeyboardField()
   private weak var host: UIView?
   private let send: ([MirrorInput]) -> Void
+  private let sendCommitted: ([MirrorInput]) -> Void
   private var isDiscarding = false
   /// The responder ended without this bridge asking (system dismissal or
   /// focus loss). Never fired while discarding on purpose.
@@ -20,9 +21,13 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     didSet { field.pressesHandler = onPresses }
   }
 
-  init(host: UIView, send: @escaping ([MirrorInput]) -> Void) {
+  init(
+    host: UIView, send: @escaping ([MirrorInput]) -> Void,
+    sendCommitted: @escaping ([MirrorInput]) -> Void
+  ) {
     self.host = host
     self.send = send
+    self.sendCommitted = sendCommitted
     super.init()
     field.delegate = self
     field.autocorrectionType = .no
@@ -42,7 +47,13 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     field.alpha = 0.01
     field.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
     field.keyHandler = { [weak self] usage, modifiers, down in
-      self?.send([.key(hidUsage: usage, down: down, modifiers: modifiers)])
+      // A press joins the paced queue behind committed text; its release
+      // goes at once, balancing a key that may already be on the wire.
+      if down {
+        self?.sendCommitted([.key(hidUsage: usage, down: true, modifiers: modifiers)])
+      } else {
+        self?.send([.key(hidUsage: usage, down: false, modifiers: modifiers)])
+      }
     }
     host.addSubview(field)
   }
@@ -81,7 +92,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     // read in textFieldDidChangeSelection and sent once.
     if textField.markedTextRange != nil { return true }
     if string.isEmpty, range.length > 0 {
-      send([
+      sendCommitted([
         .key(hidUsage: MirrorHID.backspace, down: true, modifiers: 0),
         .key(hidUsage: MirrorHID.backspace, down: false, modifiers: 0),
       ])
@@ -107,12 +118,12 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   private func sendText(_ text: String) {
     let events = MirrorCommittedText.events(text)
     guard !events.isEmpty else { return }
-    send(events)
+    sendCommitted(events)
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     guard !isDiscarding else { return false }
-    send([
+    sendCommitted([
       .key(hidUsage: MirrorHID.returnKey, down: true, modifiers: 0),
       .key(hidUsage: MirrorHID.returnKey, down: false, modifiers: 0),
     ])

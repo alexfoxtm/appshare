@@ -1800,9 +1800,11 @@ final class AppShareMirrorView: ExpoView {
       guard let stroke = session.beginKeyboardStroke(from: self, registration: callbackRegistration) else { return false }
       keyboardStroke = stroke
       let generation = keyboardGeneration
-      let bridge = MirrorKeyboardBridge(host: self) { [weak self] events in
-        self?.sendKeyboard(events, generation: generation)
-      }
+      let bridge = MirrorKeyboardBridge(host: self, send: { [weak self] events in
+        self?.sendKeyboard(events, generation: generation, committed: false)
+      }, sendCommitted: { [weak self] events in
+        self?.sendKeyboard(events, generation: generation, committed: true)
+      })
       bridge.onPresses = { [weak self] presses, phase in self?.notePresses(presses, phase: phase) }
       bridge.onResign = { [weak self] in self?.keyboardResigned(generation: generation) }
       keyboardBridge = bridge
@@ -1876,11 +1878,16 @@ final class AppShareMirrorView: ExpoView {
   }
 
   /// One keystroke is one stroke: text, or a key pair in order, under the
-  /// lease captured when the keyboard was shown.
-  private func sendKeyboard(_ events: [MirrorInput], generation: UInt64) {
+  /// lease captured when the keyboard was shown. Committed text takes the
+  /// session's paced queue; a lone key edge keeps its immediate write.
+  private func sendKeyboard(_ events: [MirrorInput], generation: UInt64, committed: Bool = false) {
     guard generation == keyboardGeneration, let stroke = keyboardStroke, !events.isEmpty
     else { return }
-    for event in events { stroke.send(event) }
+    if committed {
+      stroke.send(committedText: events)
+    } else {
+      for event in events { stroke.send(event) }
+    }
   }
 
   private func cancelHoldTimer() {

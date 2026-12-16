@@ -314,21 +314,31 @@ extension MirrorViewerModeRequest {
 final class MirrorControlStroke {
   let lease: MirrorControlLease
   private let write: (MirrorInput, Bool) -> Void
+  /// Committed text, paced by the session; nil for strokes that never type.
+  private let writeText: (([MirrorInput]) -> Void)?
   private let finish: () -> Void
   private(set) var isOpen = true
 
   init(
     lease: MirrorControlLease, write: @escaping (MirrorInput, Bool) -> Void,
-    finish: @escaping () -> Void
+    writeText: (([MirrorInput]) -> Void)? = nil, finish: @escaping () -> Void
   ) {
     self.lease = lease
     self.write = write
+    self.writeText = writeText
     self.finish = finish
   }
 
   func send(_ event: MirrorInput, tapRelease: Bool = false) {
     guard isOpen else { return }
     write(event, tapRelease)
+  }
+
+  /// One committed string as ordered events; the session paces it and drops
+  /// what is left when this stroke's lease or keyboard lifetime ends.
+  func send(committedText events: [MirrorInput]) {
+    guard isOpen, !events.isEmpty else { return }
+    writeText?(events)
   }
 
   func end() {

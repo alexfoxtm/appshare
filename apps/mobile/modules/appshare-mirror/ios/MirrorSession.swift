@@ -2488,6 +2488,19 @@ final class MirrorSession {
   /// Bounded control write chain: an unbounded queue of held keys is a leak.
   private var controlWritesPending = 0
   private static let maxPendingControlWrites = 32
+  /// A committed string's writes, paced: each unit is one text run or one key
+  /// tap (down then up), handed over whole, and only a few units are on the
+  /// wire at once. Later text waits here instead of taking the queue's last
+  /// places; a press, Stop, lease change, background, lock or keyboard close
+  /// drops what is left. Units already handed over keep their order.
+  private var pendingTextUnits: [[MirrorInput]] = []
+  private var pendingTextLease: MirrorControlLease?
+  private var pendingTextEpoch: UInt64?
+  private var textUnitsInFlight = 0
+  private var pumpingText = false
+  private static let maxTextUnitsInFlight = 2
+  /// Writes the pacer leaves free for keys, releases and control messages.
+  private static let controlWriteReserve = 4
   /// The mode-change fence over the ordered input queue; reset per connection.
   private var inputFence = MirrorInputFence<PointerPress>()
   /// The last pointer fraction that reached the wire, for the fence's balancing up.
@@ -2936,6 +2949,7 @@ final class MirrorSession {
   /// reached the wire is released exactly once under the lease that pressed it.
   private func fenceInput() {
     pendingControlMove = nil
+    dropPendingText()
     hostFocus.bridge?.forgetTap()
     let owed = inputFence.modeChanged()
     guard !owed.isEmpty else { return }
@@ -3207,6 +3221,9 @@ final class MirrorSession {
       write: { [weak self] event, _ in
         self?.writeControl(event, lease: lease, keyboardEpoch: keyboard)
       },
+      writeText: { [weak self] events in
+        self?.writeCommittedText(events, lease: lease, keyboardEpoch: keyboard)
+      },
       finish: {})
   }
 
@@ -3218,6 +3235,7 @@ final class MirrorSession {
     keyboardEpoch &+= 1
     controlKeyboard = false
     keyboardPresentation = nil
+    dropPendingText()
   }
 
   /// The responder ended on its own (system dismissal or focus loss). Only the
@@ -3309,8 +3327,34 @@ final class MirrorSession {
 
   private func writeControl(
     _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false,
-    repeatTap: RepeatingTap? = nil
+    repeatTap: RepeatingTap? = nil, paced: Bool = false, onSettled: (() -> Void)? = nil
   ) {
+    if !paced, pendingTextLease != nil, pendingTextLease != lease || pendingTextEpoch != keyboardEpoch {
+      dropPendingText()
+    }
+    if !paced, pendingTextLease != nil {
+      switch event {
+      case .text:
+        // A committed string is paced; a stray text event joins the same
+        // queue so it can never jump it.
+        pendingTextUnits.append([event])
+        pumpPendingText()
+        return
+      case let .key(_, down, _) where down:
+        // A new press waits behind the committed string. Its release does
+        // not: it balances a key already on the wire or is refused.
+        pendingTextUnits.append([event])
+        pumpPendingText()
+        return
+      case let .pointer(action, _, _) where action == "leftDown" || action == "rightDown":
+        // A press takes the wire; what is left of the string is dropped.
+        dropPendingText()
+      default:
+        break
+      }
+    }
+    let settleTicket = ControlWriteTicket()
+    func settled() { settleTicket.once { onSettled?() } }
     let key: (usage: UInt32, down: Bool, modifiers: UInt32)? = {
       if case let .key(hidUsage, down, modifiers) = event { return (hidUsage, down, modifiers) }
       return nil
@@ -3376,6 +3420,7 @@ final class MirrorSession {
       let currentRelease = key?.down == false && keyboardEpoch == self.keyboardEpoch
       if controlLease == lease && !controlSuspendedForSwitch
         && (currentRelease || balancing || releasingPointer) { closeControlLink() }
+      settled()
       return
     }
     let move: PendingControlMove?
@@ -3393,6 +3438,7 @@ final class MirrorSession {
     }
     pendingControlMove = move
     guard controlWritesPending < Self.maxPendingControlWrites else {
+      settled()
       closeControlLink()
       return
     }
@@ -3461,11 +3507,15 @@ final class MirrorSession {
             session.lastPointerPoint = move?.point ?? MirrorGeometry.Point(x: pointer.x, y: pointer.y)
           }
           ticket.once { session.controlWritesPending -= 1 }
+          settled()
+          session.wakeTextPacer()
         }
         return true
       },
       onRejected: { session in
         ticket.once { session.controlWritesPending -= 1 }
+        settled()
+        session.wakeTextPacer()
         if fenceRefused || retiredKey { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && !session.controlSuspendedForSwitch
@@ -3473,11 +3523,101 @@ final class MirrorSession {
       },
       onFailure: { session in
         ticket.once { session.controlWritesPending -= 1 }
+        settled()
+        session.wakeTextPacer()
         // The fence refused this edge as stale or already released: the link
         // is healthy, and the fence's own release balances any held press.
         if fenceRefused || retiredKey { return }
         if session.controlEpoch == lease.epoch { session.closeControlLink() }
       })
+  }
+
+  // MARK: - Paced committed text
+
+  /// One committed string from the keyboard, queued behind anything already
+  /// queued and paced onto the wire. A different lease or keyboard lifetime
+  /// replaces what is left; pieces already handed over keep their order.
+  func writeCommittedText(_ events: [MirrorInput], lease: MirrorControlLease, keyboardEpoch: UInt64?) {
+    guard !events.isEmpty else { return }
+    if pendingTextLease != lease || pendingTextEpoch != keyboardEpoch { dropPendingText() }
+    pendingTextLease = lease
+    pendingTextEpoch = keyboardEpoch
+    pendingTextUnits.append(contentsOf: Self.textUnits(events))
+    pumpPendingText()
+  }
+
+  /// One text run, or a key's down and up together: a unit reaches the wire
+  /// whole, so a pressed key always has its release queued behind it.
+  static func textUnits(_ events: [MirrorInput]) -> [[MirrorInput]] {
+    var units: [[MirrorInput]] = []
+    var index = 0
+    while index < events.count {
+      if case let .key(usage, true, _) = events[index], index + 1 < events.count,
+        case let .key(released, false, _) = events[index + 1], released == usage {
+        units.append([events[index], events[index + 1]])
+        index += 2
+      } else {
+        units.append([events[index]])
+        index += 1
+      }
+    }
+    return units
+  }
+
+  /// Hands the next units over while a few are in flight and the queue keeps
+  /// its reserve. Drops everything left once the lease, keyboard lifetime or
+  /// armed input no longer holds.
+  private func pumpPendingText() {
+    guard !pumpingText else { return }
+    pumpingText = true
+    defer { pumpingText = false }
+    while let lease = pendingTextLease, let epoch = pendingTextEpoch {
+      // Cheap stored state only: this can run from a settle callback, and
+      // the lease checks that take locks are for the write's own authorize.
+      guard controlLease == lease, keyboardEpoch == epoch, link != nil else {
+        dropPendingText()
+        break
+      }
+      guard textUnitsInFlight < Self.maxTextUnitsInFlight,
+        let unit = pendingTextUnits.first,
+        controlWritesPending + unit.count <= Self.maxPendingControlWrites - Self.controlWriteReserve
+      else { break }
+      pendingTextUnits.removeFirst()
+      textUnitsInFlight += 1
+      var remaining = unit.count
+      for event in unit {
+        writeControl(
+          event, lease: lease, keyboardEpoch: epoch, paced: true,
+          onSettled: { [weak self] in
+            remaining -= 1
+            guard remaining == 0, let self else { return }
+            self.textUnitsInFlight -= 1
+            // Never pump inside the commit: it holds the admission lock the
+            // armed-lease checks take. One main-actor turn later is still
+            // ordered, because the queue is FIFO and the pump is idempotent.
+            Task { @MainActor [weak self] in self?.pumpPendingText() }
+          })
+      }
+    }
+    if pendingTextUnits.isEmpty && textUnitsInFlight == 0 {
+      pendingTextLease = nil
+      pendingTextEpoch = nil
+    }
+  }
+
+  /// Wakes the pacer one main-actor turn later, outside the write commit
+  /// that holds the admission lock the armed-lease checks take.
+  private func wakeTextPacer() {
+    guard pendingTextLease != nil else { return }
+    Task { @MainActor [weak self] in self?.pumpPendingText() }
+  }
+
+  /// Drops what is left of a committed string. Units already handed to the
+  /// wire are not recalled; their releases stay in order behind them.
+  private func dropPendingText() {
+    pendingTextUnits.removeAll()
+    pendingTextLease = nil
+    pendingTextEpoch = nil
   }
 
   /// Arm the lease only for a frame admitted after the approval fence. A
@@ -3939,6 +4079,7 @@ final class MirrorSession {
   }
 
   private func closeControlLink() {
+    dropPendingText()
     // retireConnection clears the link and catalog before publishing teardown.
     _ = closeConnection(expectedEpoch: connectEpoch, reason: "refused", error: .notOffered)
   }
