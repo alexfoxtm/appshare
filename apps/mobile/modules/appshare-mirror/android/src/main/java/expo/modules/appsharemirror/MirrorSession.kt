@@ -99,6 +99,11 @@ class MirrorSession internal constructor(
     }
   var sources: Sources = Sources()
     set(value) {
+      // iOS publishes a Sources only when it differs from the held one
+      // (`didSet` equality); Android republished an equal catalog on every
+      // window list, which crossed the bridge and re-rendered the whole
+      // stage for nothing. Same rule here: content is the change.
+      if (value == field) return
       field = value
       onSources?.invoke(value)
     }
