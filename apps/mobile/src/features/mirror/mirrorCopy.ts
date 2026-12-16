@@ -76,8 +76,6 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   notConnected: () => m(msg("Not connected to this Mac.")),
   pairingRequired: () => m(msg("Pair with this Mac first.")),
   macOffline: () => m(msg("This Mac is offline.")),
-  networkSignedOut: () => m(msg("Sign in again to reach this Mac.")),
-  updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
   busy: () => m(msg("The Mac is busy.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   cancelled: () => m(msg("Cancelled.")),

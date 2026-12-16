@@ -241,8 +241,6 @@ export type MirrorError = {
     | "notConnected"
     | "pairingRequired"
     | "macOffline"
-    | "networkSignedOut"
-    | "updateRequired"
     | "busy"
     | "timeout"
     | "cancelled"
