@@ -86,7 +86,8 @@ internal class PairingScanSession(
 
   fun startCamera() {
     if (!canInteract() || prompt !is PairingScanPrompt.Scan) return
-    camera?.start(::onFrame) { close("pairing-unavailable") }
+    // A camera that cannot start says so: it is not a missing feature.
+    camera?.start(::onFrame) { close("camera-unavailable") }
   }
 
   fun pauseCamera() {

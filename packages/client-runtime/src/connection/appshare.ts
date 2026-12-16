@@ -825,6 +825,7 @@ const pairingUnavailable = () =>
 const SAFE_PAIRING_ERRORS: ReadonlySet<string> = new Set([
   "pairing-unavailable",
   "camera-unconfigured",
+  "camera-unavailable",
   "invalid-request",
   "anchor-required",
   "anchor-unavailable",

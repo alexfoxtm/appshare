@@ -489,7 +489,9 @@ export function PairEnvironmentSheet(props: {
             cause.code === "anchor-unavailable" ||
             cause.code === "not-presentable" ||
             cause.code === "pairing-unavailable" ||
-            cause.code === "camera-unconfigured",
+            cause.code === "camera-unconfigured" ||
+            cause.code === "camera-unavailable" ||
+            cause.code === "busy",
         );
       }
       return;

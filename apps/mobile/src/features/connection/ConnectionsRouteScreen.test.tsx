@@ -20,6 +20,7 @@ const env = vi.hoisted(() => ({
   navigations: [] as string[],
   pairingMounted: 0,
   pairingMounts: 0,
+  tabSets: [] as string[],
   pairingClose: null as null | (() => void),
   searchInput: null as null | { value?: string; onChangeText?: (text: string) => void },
   homePairing: true,
@@ -290,6 +291,7 @@ afterEach(() => {
   env.layout = "grid";
   env.keyboard.isVisible = false;
   env.insetKeyboardHeight = undefined;
+  env.tabSets.length = 0;
   vi.unstubAllGlobals();
 });
 
@@ -315,7 +317,7 @@ async function render(withNavigation = false) {
   await act(async () =>
     root.render(
       env.hosted ? (
-        <HomeTabsProvider tab={env.tab} setTab={() => {}}>
+        <HomeTabsProvider tab={env.tab} setTab={(next) => env.tabSets.push(next)}>
           {content}
         </HomeTabsProvider>
       ) : (
@@ -571,6 +573,25 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
   ui = await render();
   try {
     expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(1);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("a saved Mac switches to Devices without closing the sheet", async () => {
+  // The sheet hides the saved list, so the re-read it triggers shows on close:
+  // what can be pinned here is the tab switch its handler also does.
+  Object.assign(env, { hosted: true, duo: true, tab: "favorites" });
+  const ui = await render();
+  try {
+    await act(async () =>
+      ui.container.querySelector<HTMLButtonElement>('button[aria-label="Add Mac"]')!.click(),
+    );
+    const finish = [...ui.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Finish pairing",
+    )!;
+    await act(async () => finish.click());
+    expect(env.tabSets).toEqual(["devices"]);
   } finally {
     await ui.dispose();
   }

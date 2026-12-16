@@ -139,7 +139,7 @@ class PairingCoordinatorTest {
     assertTrue(coordinator.start(invite(), "node-1", "Studio"))
 
     assertEquals(PairingState.FAILED, coordinator.snapshot().phase)
-    assertEquals("declined", coordinator.snapshot().error)
+    assertEquals("denied", coordinator.snapshot().error)
     assertTrue(home.rows.isEmpty())
     assertTrue(closed.get())
   }

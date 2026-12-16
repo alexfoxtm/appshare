@@ -24,7 +24,10 @@ const candidate =
     ? undefined
     : (requireOptionalNativeModule<NativePairing>("AppShareNetwork") ?? undefined);
 
-const nativePairing = typeof candidate?.scanAndPair === "function" ? candidate : undefined;
+const nativePairing =
+  typeof candidate?.scanAndPair === "function" && typeof candidate.cancelPairing === "function"
+    ? candidate
+    : undefined;
 
 /** Configuration only: the entry point exists and its switch is on. Never probes the camera. */
 export const isAppSharePairingAvailable = (): boolean =>

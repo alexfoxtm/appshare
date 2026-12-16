@@ -21,12 +21,6 @@ export function appSharePairingErrorText(code: string): string | null {
           "The camera isn't configured for scanning. Use a version of AppShare that supports pairing.",
         ),
       );
-    case "camera-denied":
-      return m(msg("Allow camera access in Settings, then reopen the scanner."));
-    case "camera-restricted":
-      return m(
-        msg("Camera access is restricted on this device. Check Screen Time or device management."),
-      );
     case "camera-unavailable":
       return m(msg("The camera can't start right now. Another app may be using it. Try again."));
     case "denied":
@@ -39,7 +33,13 @@ export function appSharePairingErrorText(code: string): string | null {
     case "identity-mismatch":
       return m(msg("The Mac's identity didn't match. Try again."));
     case "duplicate":
-      return m(msg("This Mac is already saved. Forget this Mac here, then pair again."));
+      return m(msg("This Mac is already paired. Open it from Devices."));
+    case "unavailable":
+      return m(
+        msg(
+          "This phone can't save another Mac right now. If the list is full, forget a Mac you don't use, then try again.",
+        ),
+      );
     case "re-pair-required":
       return m(msg("Forget the old pairing on this device before pairing again."));
     case "unconfirmed":
@@ -73,7 +73,6 @@ export function appSharePairingErrorText(code: string): string | null {
       return m(msg("Your Mac declined the pairing."));
     case "refused":
       return m(msg("Your Mac refused the pairing. Try again."));
-    case "expired":
     case "refused-expired":
       return m(msg("The code expired. Show a new code on your Mac."));
     case "refused-stopped":

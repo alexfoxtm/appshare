@@ -177,7 +177,7 @@ class PairingCoordinator(
   }
 
   /** The person's Don't Match for exactly [attemptId]. */
-  fun decline(attemptId: Long): Boolean = cancel(attemptId, "declined")
+  fun decline(attemptId: Long): Boolean = cancel(attemptId, "denied")
 
   /**
    * Cancels [attemptId], or the current attempt when null, with a safe reason. False when there

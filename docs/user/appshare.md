@@ -14,7 +14,7 @@ AppShare shows your Mac on your phone or tablet. Watch a whole display or a sing
 2. On the phone, tap **Add Mac → Find nearby Macs**, choose your Mac and scan the code it shows.
 3. Both screens show six digits. If they match, accept on the phone and press **Trust** on the Mac.
 
-Away from the Mac's Wi-Fi, pair over **AppShare Network** instead: sign in to the same account on both devices, open **Settings → AppShare Network → Pair Device…** on the Mac, then tap **Add Mac → Scan to connect** on the phone and scan the code. The scan connects to the Mac showing the code, and nothing personal is sent before the six digits match. iPhone and iPad can do this too.
+Away from the Mac's Wi-Fi, pair over **AppShare Network** instead: sign in to the same account on both devices, open **Settings → AppShare Network → Pair Device…** on the Mac, then tap **Add Mac → Scan to connect** on the phone and scan the code. The scan connects to the Mac showing the code. iPhone and iPad can do this too; on Android, nothing personal is sent before the six digits match.
 
 Pair only devices you own. A paired device can control your Mac and open a Terminal on it. Saved Macs stay hidden while the phone is locked.
 
