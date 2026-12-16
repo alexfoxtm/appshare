@@ -8,7 +8,8 @@ Mac's consent, the control lease, and the no-grant refusal paths stay.
 A paired client now controls by default: the phone asks for control by itself
 whenever the Mac offers it, and no Request control button or menu row exists.
 The Mac withholds control after **Stop Control** until it allows it again or
-the phone reconnects.
+the phone reconnects. When the Mac says another device has control, the phone
+waits for its own person: a touch, a key or a Mirror opened by hand takes it.
 
 ## The pins
 

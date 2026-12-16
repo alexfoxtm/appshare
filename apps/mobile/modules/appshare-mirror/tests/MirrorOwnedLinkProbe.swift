@@ -168,16 +168,18 @@ private let size = MirrorGeometry.Size(width: 1440, height: 900)
 
 private func offer(
   _ revision: Int, active: Bool = true, note: Bool = false, control: Bool = false,
-  display: String = displayA, scopeID: String = picture, consent: String? = nil
+  display: String = displayA, scopeID: String = picture, consent: String? = nil,
+  hold: String? = nil
 ) -> String {
   let scope = control ? #""controlScope":"44444444-4444-4444-8444-444444444444","# : ""
   let phase = control ? "granted" : consent
   let request = phase == "offered" ? "" : #","request":"11111111-1111-4111-8111-111111111112""#
   let approval = phase.map { #""controlConsent":{"version":1,"phase":"\#($0)"\#(request)},"# } ?? ""
+  let holdField = hold.map { #""controlHold":"\#($0)","# } ?? ""
   let grant = """
     "active":"mirror",
     "mirror":{"displays":[{"id":"\(displayA)","name":"Built-in"},{"id":"\(displayB)","name":"External"}],
-      "display":"\(display)","canControl":true,\(scope)\(approval)"pictureScope":"\(scopeID)"},
+      "display":"\(display)","canControl":true,\(scope)\(approval)\(holdField)"pictureScope":"\(scopeID)"},
     """
   return """
     {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},"viewerModes":{
@@ -676,6 +678,38 @@ struct MirrorOwnedLinkProbe {
     ], "Unknown preferences never delay or decorate control Stop")
     link.list(offer(5, consent: "offered"))
     try await stop.value
+
+    // Another device has control: the list names the hold, never an offer. One
+    // touch answers that one list once and leaves no ask behind.
+    func refusesClaim(_ label: String) {
+      do {
+        try session.takeControl(owner: owner, focus: focus, isAppActive: { true })
+        check(false, label)
+      } catch { check((error as? MirrorModuleError)?.code == "notOffered", label) }
+    }
+    refusesClaim("An ordinary offer is asked, never claimed")
+    link.list(offer(6, hold: "taken"))
+    check(session.sources.controlHold == "taken" && session.sources.controlState == nil,
+      "A hold is never an offer")
+    let claimed = nextWrite()
+    try session.takeControl(owner: owner, focus: focus, isAppActive: { true })
+    await claimed.wait()
+    check(body() == [
+      "generation": "11111111-1111-4111-8111-111111111116", "mode": "mirror",
+      "display": displayA, "control": false, "mirrorControlConsent": 1,
+    ], "A claim is the marked ask under the held list")
+    refusesClaim("One list is claimed once")
+    link.list(offer(6, hold: "taken"))
+    check(session.sources.controlHold == "taken" && session.ownerToken == owner,
+      "The same list may come again before the answer")
+    link.list(offer(7, hold: "stopped"))
+    check(session.sources.controlHold == "stopped", "Stop Control names itself")
+    refusesClaim("A stopped device cannot claim")
+    link.list(offer(8, hold: "later"))
+    check(session.sources.controlHold == nil, "An unknown code is no hold")
+    link.list(offer(9, consent: "offered", hold: "taken"))
+    check(session.sources.controlHold == nil && session.sources.controlState == "available",
+      "The Mac's offer ends the hold")
     await session.disconnect()
   }
 

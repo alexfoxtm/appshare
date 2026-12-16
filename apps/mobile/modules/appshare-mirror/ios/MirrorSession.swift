@@ -52,6 +52,8 @@ final class MirrorSession {
     /// duplicates of that offer and through active; a new random UUID after
     /// denial, withdrawal, timeout, a new offer or any presentation change.
     var controlRevision: String? = nil
+    /// Why a live picture has no control offer: "taken" or "stopped".
+    var controlHold: String? = nil
     /// True only while control is active and the live current keyboard
     /// responder belongs to this presentation. Independent of IME height.
     var controlKeyboard = false
@@ -1398,7 +1400,7 @@ final class MirrorSession {
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
-      controlKeyboard: keyboard, hostVersion: windowList.hostVersion,
+      controlHold: controlHold?.rawValue, controlKeyboard: keyboard, hostVersion: windowList.hostVersion,
       deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
   }
 
@@ -2550,6 +2552,41 @@ final class MirrorSession {
       canPresentControl?() == true, offer.picture == picture.scope
     else { return .unavailable }
     return .available
+  }
+
+  /// The Mac's hold, once no ask, grant or stop of this connection is unresolved.
+  var controlHold: MirrorControlHold? {
+    guard !closing, link != nil, controlAsk == nil, controlLease == nil, controlStop == nil,
+      windowFocus == nil else { return nil }
+    return windowList.flatMap(MirrorControlWire.hold)
+  }
+
+  /// The person used this device while another one has control. One-shot: it
+  /// leaves no ask behind, so the Mac may move the picture before it offers,
+  /// and the ordinary ask follows that offer. One list is answered once.
+  func takeControl(
+    owner: String, focus: MirrorRouteFocus, isAppActive: @escaping @MainActor () -> Bool
+  ) throws {
+    guard ownerToken == owner, focus === eligibleControlFocus else { throw MirrorModuleError.superseded }
+    guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
+    guard pendingShare == nil, pendingRegrant == nil, let modes = windowList?.viewerModes,
+      let display = modes.mirror?.display
+    else { throw MirrorModuleError.notOffered }
+    let generation = modes.generation
+    let admitted: (MirrorSession) -> Bool = {
+      $0.windowList?.viewerModes?.generation == generation
+        && !$0.spentControlIDs.contains(generation) && $0.controlHold == .taken
+    }
+    guard admitted(self) else { throw MirrorModuleError.notOffered }
+    let payload = try JSONEncoder().encode(
+      MirrorViewerModeRequest.controlAsk(generation: generation, display: display))
+    enqueueWrite(
+      .viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive,
+      authorize: { session, committing in
+        guard admitted(session) else { return false }
+        if committing { session.spentControlIDs.insert(generation) }
+        return true
+      })
   }
 
   /// One ask for input on the running full display. The Mac decides; this
@@ -3721,9 +3758,11 @@ final class MirrorSession {
     guard sources.controlState != state || sources.controlKeyboard != keyboard
       || sources.mirrorAudio != audio?.snapshot
       || sources.controlRevision != controlRevision || sources.onlyDisplay != confirmedOnlyDisplay
+      || sources.controlHold != controlHold?.rawValue
     else { return }
     var next = sources
     next.controlState = state
+    next.controlHold = controlHold?.rawValue
     next.controlKeyboard = keyboard
     next.controlRevision = controlRevision
     next.onlyDisplay = confirmedOnlyDisplay

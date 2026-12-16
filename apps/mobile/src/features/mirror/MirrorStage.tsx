@@ -1584,10 +1584,19 @@ export function MirrorStage(props: {
   // The Display card keeps the error; over the picture it has had its say.
   const [spentError, setSpentError] = useState<string | null>(null);
   if (spentError !== null && spentError !== session.error) setSpentError(null);
+  const controlLine =
+    session.control.hold === "taken"
+      ? mirrorStatusCopy.controlTaken()
+      : session.control.hold === "stopped"
+        ? mirrorStatusCopy.controlStopped()
+        : session.sources.deniedPermission === "accessibility"
+          ? (problem?.steps[0]?.label ?? null)
+          : null;
   const update = useMirrorUpdate({
     // Without a picture the panel shows the error and the session speaks it.
     action: notice === null && (!livePicture || actionLine === spentError) ? null : actionLine,
     pending: livePicture ? pendingStatus : null,
+    control: livePicture ? controlLine : null,
     slow: livePicture && session.slowLink && session.share?.phase === "sharing",
     hidden: dropdownOpen || waitingForWindow || !props.active || !props.foreground,
     isRouteActive: props.isRouteActive,
@@ -2348,8 +2357,22 @@ export function MirrorStage(props: {
             }
             accessibilityRole="image"
             accessibilityValue={zoom.value}
-            accessibilityActions={zoom.actions}
-            onAccessibilityAction={(event) => void zoom.run(event.nativeEvent.actionName)}
+            accessibilityActions={
+              session.control.hold === "taken"
+                ? [
+                    ...(zoom.actions ?? []),
+                    { name: "takeControl", label: resolve(msg("Take control")) },
+                  ]
+                : zoom.actions
+            }
+            onAccessibilityAction={(event) =>
+              void (event.nativeEvent.actionName === "takeControl"
+                ? session.control.take()
+                : zoom.run(event.nativeEvent.actionName))
+            }
+            onTakeControl={() => {
+              if (!dropdownOpen) void session.control.take();
+            }}
             onViewportChange={(event) => zoom.record(event.nativeEvent)}
             style={{ flex: 1 }}
           />

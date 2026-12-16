@@ -25,6 +25,7 @@ final class AppShareMirrorView: ExpoView {
 
   let onViewportChange = EventDispatcher()
   let onPictureReady = EventDispatcher()
+  let onTakeControl = EventDispatcher()
 
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
@@ -937,7 +938,34 @@ final class AppShareMirrorView: ExpoView {
     return false
   }
 
+  /// Reports that the person used this device while another one has control.
+  /// The input itself goes nowhere: a stroke keeps the lease it landed with.
+  private func takeControlIfHeld() {
+    guard session.controlHold == .taken, picture != nil, session.liveViewHost === self else { return }
+    onTakeControl([:])
+  }
+
+  /// While another device has control this view holds the hardware keyboard the
+  /// Mac's field just gave up, so a key can take control back. No software
+  /// keyboard follows: this view is not a text input.
+  override var canBecomeFirstResponder: Bool { session.controlHold == .taken }
+
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    // A lone modifier may be the start of a system shortcut such as Cmd-Tab.
+    let typed = presses.contains { press in
+      press.key.map {
+        !MirrorHardwareKeys.isModifierKey(UInt16(truncatingIfNeeded: $0.keyCode.rawValue))
+      } ?? false
+    }
+    guard session.controlHold == .taken, typed else {
+      super.pressesBegan(presses, with: event)
+      return
+    }
+    takeControlIfHeld()
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if activeTouches.isEmpty { takeControlIfHeld() }
     hardware.cancel()
     var touches = touches
     if event?.buttonMask.contains(.secondary) == true,
@@ -1793,6 +1821,7 @@ final class AppShareMirrorView: ExpoView {
     if let registration = callbackRegistration, session.viewCallbackOwner == registration {
       session.keyboardEnded()
     }
+    if session.controlHold == .taken, window != nil { becomeFirstResponder() }
   }
 
   /// Drop this view's keyboard without retiring the session's live lifetime:

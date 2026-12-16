@@ -8,20 +8,23 @@ import type { MirrorPanelPadding, MirrorRect } from "./mirrorLayout";
 export function useMirrorUpdate(input: {
   readonly action: string | null;
   readonly pending: string | null;
+  /** Why the live picture has no control. */
+  readonly control: string | null;
   readonly slow: boolean;
   readonly hidden: boolean;
   readonly isRouteActive: () => boolean;
 }) {
-  const { action, pending, hidden, isRouteActive } = input;
+  const { action, pending, control, hidden, isRouteActive } = input;
   const slow = input.slow ? mirrorStatusCopy.slowLink() : null;
-  const text = action ?? pending ?? slow;
+  const text = action ?? pending ?? control ?? slow;
   // Keep an interrupted condition spoken until it actually clears, even if a
   // higher-priority message or a menu temporarily replaces it.
   const spoken = useRef(new Set<string>());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announce the visible update through the native screen reader
   useEffect(() => {
     for (const line of spoken.current) {
-      if (line !== action && line !== pending && line !== slow) spoken.current.delete(line);
+      if (line !== action && line !== pending && line !== control && line !== slow)
+        spoken.current.delete(line);
     }
     if (
       hidden ||
@@ -33,7 +36,7 @@ export function useMirrorUpdate(input: {
       return;
     spoken.current.add(text);
     AccessibilityInfo.announceForAccessibility(text);
-  }, [action, pending, slow, text, hidden, isRouteActive]);
+  }, [action, pending, control, slow, text, hidden, isRouteActive]);
   return text === null ? null : { text, slow: text === slow };
 }
 
