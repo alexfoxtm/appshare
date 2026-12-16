@@ -7,7 +7,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import * as Haptics from "expo-haptics";
 import { useRef, useState } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 import { AppText } from "./AppText";
 import { SymbolView } from "./AppSymbol";
@@ -19,6 +19,7 @@ export type { SliderRowProps } from "./SliderRow.types";
 
 export function SliderRow(props: SliderRowProps) {
   const { colors } = useControlTheme();
+  const { fontScale } = useWindowDimensions();
   // The value of the drag in progress; null until the drag moves.
   const draft = useRef<number | null>(null);
   // Mirrors the draft so the announced value follows the drag; the ref keeps the commit exact.
@@ -37,15 +38,24 @@ export function SliderRow(props: SliderRowProps) {
     void Haptics.selectionAsync().catch(() => undefined);
     props.onChange(next);
   };
+  // While dragging, the visible number follows the finger; the saved value
+  // still changes only when the edit ends in commit().
+  const shownValue = draftValue === null ? props.value : snap(draftValue);
   return (
     <View className={props.disabled ? "gap-1 p-4 opacity-[0.45]" : "gap-1 p-4"}>
       <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-        <View className="max-w-full grow flex-row items-center gap-4">
-          <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
-          <AppText className="shrink text-lg text-foreground">{props.label}</AppText>
+        <View className="max-w-full grow flex-row items-center gap-3">
+          {fontScale < 2 ? (
+            <View className="size-6 items-center justify-center">
+              <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
+            </View>
+          ) : null}
+          <AppText textRole="body" className="shrink text-foreground">
+            {props.label}
+          </AppText>
         </View>
-        <AppText className="max-w-full text-base font-t3-medium text-foreground-muted">
-          {props.formatValue(props.value)}
+        <AppText textRole="footnote" className="max-w-full text-foreground-muted">
+          {props.formatValue(shownValue)}
         </AppText>
       </View>
       <View className="flex-row items-center gap-3">
@@ -62,9 +72,7 @@ export function SliderRow(props: SliderRowProps) {
               tint(colors["--color-primary"]),
               disabled(Boolean(props.disabled)),
               accessibilityLabel(props.accessibilityLabel ?? props.label),
-              accessibilityValue(
-                props.formatValue(draftValue === null ? props.value : snap(draftValue)),
-              ),
+              accessibilityValue(props.formatValue(shownValue)),
             ]}
             onValueChange={(value) => {
               // Accessibility adjustments do not begin a touch editing session.

@@ -31,6 +31,7 @@ interface AndroidSliderProps {
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
+    useWindowDimensions: () => ({ fontScale: 1 }),
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -152,6 +153,8 @@ it("announces the snapped draft while an iOS drag is in progress", () => {
   act(() => iosCaptured.props?.onEditingChanged?.(true));
   act(() => iosCaptured.props?.onValueChange?.(16.7));
   expect(accessibilityValueOf(screen.modifiers())).toBe("17 pt");
+  // The visible number follows the finger too, not only the announcement.
+  expect(screen.text()).toContain("17 pt");
 
   // Ending the edit commits the snapped draft and clears the announcement.
   act(() => iosCaptured.props?.onEditingChanged?.(false));
@@ -168,6 +171,7 @@ it("announces the snapped draft while an Android drag is in progress", () => {
 
   act(() => androidCaptured.props?.onValueChange?.(16.7));
   expect(stateDescriptionOf(screen.modifiers())).toBe("17 pt");
+  expect(screen.text()).toContain("17 pt");
 
   act(() => androidCaptured.props?.onValueChangeFinished?.());
   expect(onChange).toHaveBeenCalledTimes(1);

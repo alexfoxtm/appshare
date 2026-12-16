@@ -27,6 +27,7 @@ const layout = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   useWindowDimensions: () => ({ fontScale: preferences.fontScale }),
   Pressable: ({
     children,

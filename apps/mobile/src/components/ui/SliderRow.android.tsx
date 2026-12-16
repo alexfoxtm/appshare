@@ -2,7 +2,7 @@ import { Host, Slider } from "@expo/ui/jetpack-compose";
 import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import * as Haptics from "expo-haptics";
 import { useRef, useState } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 import { AppText } from "./AppText";
 import { SymbolView } from "./AppSymbol";
@@ -13,6 +13,7 @@ export type { SliderRowProps } from "./SliderRow.types";
 
 export function SliderRow(props: SliderRowProps) {
   const { colors, colorScheme } = useControlTheme();
+  const { fontScale } = useWindowDimensions();
   // Compose finishes both touch drags and accessibility progress changes.
   const draft = useRef<number | null>(null);
   // Mirrors the draft so the announced value follows the drag; the ref keeps the commit exact.
@@ -32,16 +33,25 @@ export function SliderRow(props: SliderRowProps) {
     void Haptics.selectionAsync().catch(() => undefined);
     props.onChange(next);
   };
+  // While dragging, the visible number follows the finger; the saved value
+  // still changes only when Compose finishes the edit in commit().
+  const shownValue = draftValue === null ? props.value : snap(draftValue);
 
   return (
     <View className={props.disabled ? "gap-1 p-4 opacity-[0.45]" : "gap-1 p-4"}>
       <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-        <View className="max-w-full grow flex-row items-center gap-4">
-          <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
-          <AppText className="shrink text-lg text-foreground">{props.label}</AppText>
+        <View className="max-w-full grow flex-row items-center gap-3">
+          {fontScale < 2 ? (
+            <View className="size-6 items-center justify-center">
+              <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
+            </View>
+          ) : null}
+          <AppText textRole="body" className="shrink text-foreground">
+            {props.label}
+          </AppText>
         </View>
-        <AppText className="max-w-full text-base font-t3-medium text-foreground-muted">
-          {props.formatValue(props.value)}
+        <AppText textRole="footnote" className="max-w-full text-foreground-muted">
+          {props.formatValue(shownValue)}
         </AppText>
       </View>
       <View className="flex-row items-center gap-3">
@@ -62,9 +72,7 @@ export function SliderRow(props: SliderRowProps) {
             modifiers={[
               semantics({
                 contentDescription: props.accessibilityLabel ?? props.label,
-                stateDescription: props.formatValue(
-                  draftValue === null ? props.value : snap(draftValue),
-                ),
+                stateDescription: props.formatValue(shownValue),
               }),
             ]}
             onValueChange={(value) => {

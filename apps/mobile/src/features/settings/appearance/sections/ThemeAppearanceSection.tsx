@@ -1,6 +1,6 @@
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
@@ -114,7 +114,14 @@ function ModeCard(props: {
 
 function SectionLabel({ children }: { readonly children: string }) {
   return (
-    <Text accessibilityRole="header" className="px-2 text-sm font-t3-medium text-foreground-muted">
+    <Text
+      accessibilityRole="header"
+      className={
+        Platform.OS === "android"
+          ? "px-4 text-sm font-t3-medium text-foreground-muted"
+          : "px-2 text-sm font-t3-medium text-foreground-muted"
+      }
+    >
       {children}
     </Text>
   );
