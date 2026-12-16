@@ -49,6 +49,12 @@ internal object HomeTerminalPaste {
   }
 
   /**
+   * The clipboard text as the encoder should see it: a CRLF pair is one line
+   * break, so a Windows-style line runs (and counts) once, not twice.
+   */
+  fun normalizedText(text: String): String = text.replace("\r\n", "\n")
+
+  /**
    * Commands an unbracketed paste would run: the encoder writes every line
    * break as one CR (Enter), so each CR executes the line before it. The tail
    * after the last CR only reaches the line editor.
@@ -56,11 +62,12 @@ internal object HomeTerminalPaste {
   fun commandsRun(encoded: ByteArray): Int = encoded.count { it == 0x0D.toByte() }
 
   /**
-   * A bracketed paste is inert until Enter, so only an unbracketed one that
-   * runs more than one command asks first.
+   * A bracketed paste is inert until Enter, so only an unbracketed one asks
+   * first - and any line break is enough: one line plus a newline runs the
+   * moment the program's prompt returns, even though only one command runs.
    */
   fun needsConfirmation(bracketed: Boolean, encoded: ByteArray): Boolean =
-    !bracketed && commandsRun(encoded) > 1
+    !bracketed && commandsRun(encoded) > 0
 
   /** The renderer framed this paste because the remote program asked for it. */
   fun isBracketed(encoded: ByteArray): Boolean =
@@ -83,23 +90,34 @@ internal object HomeTerminalPaste {
     boundaries.add(0)
     val iterator = BreakIterator.getCharacterInstance()
     iterator.setText(text)
+    var previous = 0
+    var bytes = 0
     var index = iterator.next()
     while (index != BreakIterator.DONE) {
-      boundaries.add(text.substring(0, index).toByteArray(Charsets.UTF_8).size)
+      // One cluster at a time with a running byte offset: never re-encode the
+      // whole prefix, which made a large paste quadratic.
+      bytes += text.substring(previous, index).toByteArray(Charsets.UTF_8).size
+      boundaries.add(bytes)
+      previous = index
       index = iterator.next()
     }
     if (boundaries.last() != encoded.size) boundaries.add(encoded.size)
+    // The closer is one ESC[201~: a frame may end before it or start with it,
+    // never inside it, so a cut paste can only lose the whole closer.
+    val closerStart = if (isBracketed(encoded)) encoded.size - BRACKETED_END.size else encoded.size
     val frames = ArrayList<ByteArray>()
     var start = 0
     var boundary = 1
     while (start < encoded.size) {
       var end = start
       while (boundary < boundaries.size && boundaries[boundary] - start <= FRAME_BYTES) {
+        if (start < closerStart && boundaries[boundary] > closerStart) break
         end = boundaries[boundary]
         boundary += 1
       }
       if (end == start) {
         end = minOf(start + FRAME_BYTES, encoded.size)
+        if (start < closerStart && end > closerStart) end = closerStart
         while (boundary < boundaries.size && boundaries[boundary] <= end) boundary += 1
       }
       frames.add(encoded.copyOfRange(start, end))

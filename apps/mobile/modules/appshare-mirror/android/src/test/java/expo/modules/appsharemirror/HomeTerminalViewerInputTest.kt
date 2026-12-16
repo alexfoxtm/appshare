@@ -180,4 +180,47 @@ class HomeTerminalViewerInputTest {
       covered.contains("suspendInput()"),
     )
   }
+
+  @Test
+  fun aCoveredViewerForgetsThePendingPaste() {
+    val covered = elseArm(body(source(androidView), "private fun applyViewerActive("))
+    assertTrue(
+      "a paste must never survive into whatever the viewer shows next",
+      covered.contains("forgetPendingPaste()"),
+    )
+  }
+
+  @Test
+  fun aRealForegroundLossForgetsThePendingPaste() {
+    val lose = body(source(androidView), "private fun loseForeground(")
+    assertTrue(
+      "the confirmed paste is one-shot: a real leave drops it",
+      lose.contains("forgetPendingPaste()"),
+    )
+  }
+
+  @Test
+  fun aConfirmedPasteIsDeliveredOnceOnTheDialogsOwnReturn() {
+    val deliver = body(source(androidView), "private fun deliverConfirmedPaste(")
+    val forget = deliver.indexOf("pendingPaste = null")
+    val send = deliver.indexOf("session.sendPaste")
+    assertTrue("the paste is forgotten before its one attempt", forget in 0 until send)
+    assertFalse(
+      "an ordinary resume must never deliver a confirmed paste",
+      body(source(androidView), "private fun resumeInput(").contains("deliverConfirmedPaste"),
+    )
+    assertTrue(
+      "the owned dialog's focus return is the one delivery point",
+      body(source(androidView), "private fun gainForeground(").contains("deliverConfirmedPaste()"),
+    )
+  }
+
+  @Test
+  fun theLengthAnswerComesBeforeTheLineBreakQuestion() {
+    val paste = body(source(androidView), "private fun pasteFromClipboard(")
+    val admits = paste.indexOf("HomeTerminalPaste.admits")
+    val question = paste.indexOf("needsConfirmation")
+    assertTrue("the paste path must check the cap", admits >= 0)
+    assertTrue("too long is answered before the question is asked", question > admits)
+  }
 }

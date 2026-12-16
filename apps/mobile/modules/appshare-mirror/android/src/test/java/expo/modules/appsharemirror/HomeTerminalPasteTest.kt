@@ -1,6 +1,8 @@
 package expo.modules.appsharemirror
 
 import java.io.File
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,6 +48,42 @@ class HomeTerminalPasteTest {
     assertFalse(HomeTerminalPaste.admits(max - 99, 100))
     assertFalse(HomeTerminalPaste.admits(1, max))
     assertFalse(HomeTerminalPaste.admits(0, 0))
+  }
+
+  @Test
+  fun anyLineBreakOutsideBracketedPasteAsksFirst() {
+    assertFalse(HomeTerminalPaste.needsConfirmation(false, "ls".toByteArray()))
+    // One line plus a newline runs the moment the prompt returns: it asks too.
+    assertTrue(HomeTerminalPaste.needsConfirmation(false, "ls\r".toByteArray()))
+    assertTrue(HomeTerminalPaste.needsConfirmation(false, "ls\rpwd".toByteArray()))
+    // A bracketed paste is inert until Enter: the program gets it whole.
+    assertFalse(HomeTerminalPaste.needsConfirmation(true, "ls\rpwd\r".toByteArray()))
+  }
+
+  @Test
+  fun aWindowsLineBreakIsOneLineBreak() {
+    assertEquals("ls\npwd\r", HomeTerminalPaste.normalizedText("ls\r\npwd\r"))
+    assertEquals(1, HomeTerminalPaste.commandsRun("ls\r".toByteArray()))
+  }
+
+  @Test
+  fun theCloserIsNeverSplitAcrossFrames() {
+    val text = "👍🏽".repeat(3000)
+    val encoded = HomeTerminalPaste.BRACKETED_START + text.toByteArray() +
+      HomeTerminalPaste.BRACKETED_END
+    val frames = HomeTerminalPaste.frames(encoded)
+    assertTrue(frames.size > 1)
+    assertArrayEquals(encoded, frames.reduce { whole, frame -> whole + frame })
+    assertTrue(frames.all { it.size <= HomeTerminalPaste.FRAME_BYTES })
+    val closerStart = encoded.size - HomeTerminalPaste.BRACKETED_END.size
+    var end = 0
+    for (frame in frames.dropLast(1)) {
+      end += frame.size
+      assertFalse(
+        "a frame ended inside the closer at $end",
+        end > closerStart && end < closerStart + HomeTerminalPaste.BRACKETED_END.size,
+      )
+    }
   }
 
   @Test

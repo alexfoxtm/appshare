@@ -157,7 +157,6 @@ internal class HomeTerminalSession(
       return PasteOutcome.REFUSED
     }
     if (!HomeTerminalPaste.admits(bytes.size, pendingInput.bytes)) return PasteOutcome.TOO_LONG
-    if (HomeTerminalPaste.frames(bytes).isEmpty()) return PasteOutcome.REFUSED
     if (!pendingInput.tryReserve(bytes.size)) return PasteOutcome.TOO_LONG
     if (outbound.trySend(Outbound.Paste(bytes, input.generation, bracketed)).isFailure) {
       pendingInput.release(bytes.size)

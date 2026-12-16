@@ -134,6 +134,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         publishModifier()
       }
     } else {
+      // A covered viewer forgets a pending paste: it may never be delivered
+      // into whatever shows next.
+      forgetPendingPaste()
       // The editor is disabled below, but user bytes queued before the blur
       // still carry the old generation: retire it so they can never reach the
       // host through a later return. The attachment and its output stay.
@@ -145,11 +148,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   /** Republishes user input only for the exact current presentation. */
-  private fun resumeInput(): Boolean {
-    val resumed = active?.resumeInput() == true
-    if (resumed) deliverConfirmedPaste()
-    return resumed
-  }
+  private fun resumeInput(): Boolean = active?.resumeInput() == true
 
   init {
     addView(terminal, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -347,6 +346,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       return
     }
     heldFocusLoss = false
+    // A real loss forgets a pending paste: it is one-shot, and the next
+    // resume must never deliver it into a different moment.
+    forgetPendingPaste()
     val now = SystemClock.elapsedRealtime()
     session.suspendInput()
     if (!suspension.suspend(now)) return
@@ -376,6 +378,13 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         terminal.descendantFocusability =
           if (viewerActive) terminalFocusability else ViewGroup.FOCUS_BLOCK_DESCENDANTS
         terminal.setNativeInputEnabled(viewerActive)
+        // The confirmed paste belongs to the dialog's own focus return: it is
+        // delivered once here, never on a later resume.
+        if (viewerActive) {
+          resumeInputAfterFocusGain()
+          deliverConfirmedPaste()
+        }
+        return
       }
       // A viewer loss retires input without suspending the owner; a real
       // focus regain republishes it only while the viewer is showing.
@@ -838,14 +847,21 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (clip.itemCount == 0) return
     val text = clip.getItemAt(0).coerceToText(context)?.toString()
     if (text.isNullOrEmpty()) return
-    val encoded = terminal.nativeEncodePaste(text) ?: return
+    // A CRLF pair is one line break: it runs and counts once.
+    val encoded = terminal.nativeEncodePaste(HomeTerminalPaste.normalizedText(text)) ?: return
     val bracketed = HomeTerminalPaste.isBracketed(encoded)
     val commands = HomeTerminalPaste.commandsRun(encoded)
+    // The length answer comes before the question: an oversized paste is
+    // refused whole and never held on a property for a dialog.
+    if (!HomeTerminalPaste.admits(encoded.size, session.pendingInputBytes)) {
+      showPasteDialog(title = "The clipboard is too long to paste.", positive = "OK", negative = null)
+      return
+    }
     if (HomeTerminalPaste.needsConfirmation(bracketed, encoded)) {
       // Only the encoded bytes are kept while the person decides, never the text.
       pendingPaste = PendingPaste(encoded, bracketed)
       showPasteDialog(
-        title = "Paste and run $commands commands?",
+        title = pasteTitle(commands),
         positive = "Paste",
         negative = "Cancel",
         message = "Each command runs in the Terminal.",
@@ -855,8 +871,8 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
           pendingPaste = null
           return@showPasteDialog
         }
+        // The answer only arms it: the owned focus return delivers it once.
         pendingPaste = PendingPaste(paste.bytes, paste.bracketed, confirmed = true)
-        deliverConfirmedPaste()
       }
       return
     }
@@ -867,19 +883,21 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
   }
 
+  private fun pasteTitle(commands: Int): String =
+    if (commands == 1) "Paste and run 1 command?" else "Paste and run $commands commands?"
+
   /**
-   * Delivers a confirmed paste once input is live again. The owned dialog
-   * retires input while it holds focus, so the answer usually arrives before
-   * the focus returns; the paste then waits for the validated resume instead of
-   * being lost or forced through a suspended episode.
+   * Delivers a confirmed paste exactly once, on the owned dialog's own focus
+   * return. Whatever happens next, it is forgotten here: a later resume never
+   * delivers it into another moment.
    */
   private fun deliverConfirmedPaste() {
     val paste = pendingPaste ?: return
     if (!paste.confirmed) return
+    pendingPaste = null
     if (!viewerActive || phase != "ready" || suspension.isSuspended) return
     val session = active ?: return
     if (!session.inputState().active) return
-    pendingPaste = null
     if (session.sendPaste(paste.bytes, paste.bracketed) ==
       HomeTerminalSession.PasteOutcome.TOO_LONG
     ) {
@@ -952,6 +970,15 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   /** A session that retires drops any paste it was asking about. */
   private fun clearPaste() {
+    dismissPasteDialog()
+    pendingPaste = null
+  }
+
+  /**
+   * A real foreground loss or a covered viewer forgets a pending paste, asked
+   * or confirmed: one paste is one moment, never delivered into another.
+   */
+  private fun forgetPendingPaste() {
     dismissPasteDialog()
     pendingPaste = null
   }
