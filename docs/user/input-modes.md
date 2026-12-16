@@ -2,7 +2,7 @@
 
 Control the shared Mac from your phone with **Direct Touch** or **Trackpad**. Direct Touch is the default: your finger is the pointer. Trackpad moves a cursor with relative finger travel, like a laptop trackpad, and the cursor stays where you left it.
 
-The switch lives in the Mirror controls and appears only while you hold active control of a full-display share. Switching modes never asks for control: if control ends, the switch goes away until you request control again.
+The switch lives in the Mirror controls and appears only while you hold active control of a full-display share. Switching modes never asks for control: if control ends, the switch goes away until the Mac allows control again.
 
 ## Direct Touch
 
