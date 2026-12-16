@@ -1995,8 +1995,11 @@ class MirrorSession internal constructor(
     val mirror = controlDesktopLocked() ?: return false
     val presentation = pictureBinding?.presentation
     if (lease.picture.window != null) return false
+    // A short focus loss (shade, dialog) suspends input but keeps the surface:
+    // the renewal is recorded awaiting its frame, and input still waits for
+    // focus, so the switch survives instead of closing the link.
     if (presentation == null || presentation !== lease.presentation ||
-      !presentationDisplayedLocked(presentation)
+      !presentationDisplayedLocked(presentation, allowUnfocusedRelease = controlFocusSuspended)
     ) return false
     if (lease.focus?.isCurrent == false) return false
     if (mirror.display != lease.display || mirror.pictureScope != lease.picture.scope ||

@@ -1208,6 +1208,48 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A shade pulled down during our switch is a short focus loss, not a
+   * control loss: the switch stays, the renewal that arrives while unfocused
+   * is recorded awaiting its frame instead of closing the link, and input
+   * waits for focus.
+   */
+  @Test
+  fun aSwitchSurvivesAShortFocusLoss() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer, spaces = true)
+      val session = control.session
+      val presentation = control.presentation
+      val lease = control.lease
+      try {
+        startDesktopSwitch(peer, control)
+        session.focusLost(presentation)
+        settle()
+        // The Mac renews while the shade is down.
+        peer.send(2, """
+          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+           "viewerModes":{"generation":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+           "offered":["mirror"],"active":"mirror",
+           "mirror":{"display":"${lease.display}","displays":[{"id":"${lease.display}","name":"Built-in"}],
+           "pictureScope":"${lease.picture.scope}","canControl":true,
+           "controlScope":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+           "controlConsent":{"version":1,"phase":"granted","request":"${lease.request}"}}}}
+        """.toByteArray())
+        withTimeout(5_000) {
+          while (session.controlLease?.scope == lease.scope) yield()
+        }
+        assertTrue(
+          "the picture stays",
+          session.connection is MirrorSession.Connection.Connected,
+        )
+        assertFalse("input waits for focus and the frame", session.controlInputArmed)
+        assertEquals("3", session.sources.switchingSpace)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A finger held when the Mac starts our desktop switch: C dies, so the Mac
    * releases it and the phone must forget its own release instead of writing
    * one under the suspended lease, which would be refused and close the
