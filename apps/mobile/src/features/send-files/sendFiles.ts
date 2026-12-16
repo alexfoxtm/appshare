@@ -324,9 +324,10 @@ function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
   if (event.items.length === 0) return "ready";
   if (event.items.every((item) => item.state === "sent")) return "done";
   if (event.items.some((item) => item.state === "unconfirmed")) return "broken-off";
-  if (event.items.some((item) => item.state === "failed")) return "some-failed";
+  // A file that can't go never hides Send for the ones that can.
   if (event.items.some((item) => item.state === "ready")) return "picked";
   if (event.items.some((item) => item.state === "preparing")) return "preparing";
+  if (event.items.some((item) => item.state === "failed")) return "some-failed";
   return "ready";
 }
 
@@ -351,7 +352,6 @@ function buttonsFor(state: SendFilesScreenState, canSendRemaining: boolean): Sen
     case "done":
       return ["done", "send-more"];
     case "some-failed":
-      return ["done"];
     case "stopped":
     case "broken-off":
       return canSendRemaining ? ["send-remaining", "done"] : ["done"];

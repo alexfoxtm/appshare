@@ -308,6 +308,37 @@ describe("what the screen shows", () => {
     expect(shown.buttons).toEqual(["send", "add-more"]);
   });
 
+  test("one file that can't go never hides Send for the rest", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          items: [
+            item({ id: "big", state: "failed", reason: "too-large" }),
+            item({ id: "a" }),
+            item({ id: "b", state: "preparing" }),
+          ],
+        }),
+      ),
+    );
+    expect(shown.buttons).toEqual(["send", "add-more"]);
+    expect(shown.sendIds).toEqual(["a"]);
+  });
+
+  test("a refused file can be tried again, an unreadable one can't", () => {
+    const buttons = (reason: "refused" | "unreadable") =>
+      view(
+        receive(
+          createSendFilesModel(OWNER),
+          event({
+            items: [item({ id: "a", state: "sent" }), item({ id: "b", state: "failed", reason })],
+          }),
+        ),
+      ).buttons;
+    expect(buttons("refused")).toEqual(["send-remaining", "done"]);
+    expect(buttons("unreadable")).toEqual(["done"]);
+  });
+
   test("sending names the file and its percent", () => {
     const shown = view(
       receive(
