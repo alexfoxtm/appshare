@@ -13,7 +13,9 @@ connection, picture epoch, display, bounds, lock, foreground, pairing, Accessibi
 access and owner still hold, with no local prompt, the consent still suspended for the same
 request and nothing of the old scope left, within ten seconds. Each fact denied alone is refused,
 with its reason. The session suspends a grant into a pending consent with the same request, one
-at a time, resumes only that request, and clears the suspension with the consent.
+at a time, resumes only that request, and clears the suspension with the consent. A Stop naming
+the list from before the switch is refused and leaves the suspension, so the switch can still
+resume; a Stop naming the new list ends it.
 
 **Compiles:** the real `Switcher.swift`, `Gesture.swift`, `ScopedDivider.swift`,
 `StreamMessage.swift`, `Compatibility.swift`, `MacTerminal.swift`, `RemoteIdentity.swift`,
