@@ -11,10 +11,12 @@ SESSION = "Sources/SillHost/HostViewerModeSession.swift"
 POLICY = "Sources/SillHost/MirrorControlPolicy.swift"
 MUTANTS = [
     ("Stop Control does not set the mark", SESSION,
-     """            mirrorControlStopped = true
-            generation = UUID()""",
-     """            mirrorControlStopped = false
-            generation = UUID()"""),
+     """    func markMirrorControlStopped() {
+        lock.withLock {
+            mirrorControlStopped = true""",
+     """    func markMirrorControlStopped() {
+        lock.withLock {
+            mirrorControlStopped = false"""),
     ("Allow does not clear the mark", SESSION,
      """            guard connection == identity, mirrorControlStopped else { return false }
             mirrorControlStopped = false""",
@@ -23,6 +25,13 @@ MUTANTS = [
     ("Allow acts on another connection", SESSION,
      "guard connection == identity, mirrorControlStopped else { return false }",
      "guard mirrorControlStopped else { return false }"),
+    ("a replaced connection loses the Stop hold", SESSION,
+     """        guard previous.mirrorControlIsStopped else { return }
+        lock.withLock {
+            mirrorControlStopped = true""",
+     """        guard previous.mirrorControlIsStopped else { return }
+        lock.withLock {
+            mirrorControlStopped = false"""),
     ("a Space change's retirement sets the mark", SESSION,
      """            guard mirrorControlConsent, mirrorControl == nil, active == .mirror else { return }
             generation = UUID()""",

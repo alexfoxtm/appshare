@@ -146,6 +146,11 @@ package final class StreamCoordinator {
         let picture: MirrorCapture
         let pipeline: IndependentMirrorCapture
         var watch: Task<Void, Never>?
+        /// When this viewer last asked (its Mirror or a control ask): waiting devices
+        /// take the owner's place newest ask first.
+        var askedAt: TimeInterval
+        /// The departed owner handed this viewer the primary grant; its capture keeps running.
+        var promoted = false
     }
     private var gatheredDesktop: (owner: ObjectIdentifier, layout: MirrorDesktopLayout, monitor: MonitorInput)?
     private struct DesktopRestore {
@@ -1601,6 +1606,8 @@ package final class StreamCoordinator {
                 let id = ObjectIdentifier(connection)
                 self.gestureArrivals[id] = nil
                 let usedViewerModes = self.viewerModes[id] != nil
+                // A waiting paired Mirror takes the slot before the old session is torn down.
+                self.handOverOnDeparture(id)
                 self.resetViewerMode(id)
                 self.viewerModes[id] = nil
                 self.keyframeRequestAt[id] = nil
@@ -1863,6 +1870,8 @@ package final class StreamCoordinator {
             Task { @MainActor in
                 let id = ObjectIdentifier(connection)
                 guard let self, self.viewerModes[id]?.selected == selection else { return }
+                // The picture is ending for good: hand the slot over before it is reset.
+                self.handOverOnDeparture(id)
                 self.resetViewerMode(id)
                 self.forgetPicker(id)
             }
@@ -10419,7 +10428,7 @@ extension StreamCoordinator {
                 let choices = MatchDisplay.choices(capture.displays, current: capture.displayUUID,
                                                    mirrorControlConsent: session.mirrorControlConsent,
                                                    canMatch: mayMatchDisplay(id))
-                if independentMirrors[id] != nil {
+                if independentMirrors[id] != nil, viewerModeOwner != id {
                     guard publication.isIndependentMirror(id, generation: capture.generation) else { return nil }
                     return ViewerMirrorState(displays: choices, display: capture.displayUUID,
                                              canControl: false, pictureScope: capture.generation.uuidString.lowercased())
@@ -12376,6 +12385,8 @@ extension StreamCoordinator {
                 switch goodbye.reason {
                 case "disconnect":
                     explicitDisconnects.insert(id)
+                    // The owner is leaving for good: the slot moves before its authority ends.
+                    handOverOnDeparture(id)
                     resetViewerMode(id)
                     fileTransfer.peerDisconnected(id)
                     if let key = routes[id]?.fingerprint, backgroundHold?.fingerprint == key {
@@ -12901,15 +12912,20 @@ extension StreamCoordinator {
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
         if let viewer = independentMirrors.removeValue(forKey: id) {
-            publication.removeIndependentMirror(id, generation: viewer.picture.generation)
             viewer.watch?.cancel()
             viewer.pipeline.stop()
-            lastPublished[id] = nil
-            return
+            if !viewer.promoted {
+                publication.removeIndependentMirror(id, generation: viewer.picture.generation)
+                lastPublished[id] = nil
+                return
+            }
+            // A promoted viewer is also the primary: its grant and control end below,
+            // together with its independent registration.
         }
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
         publication.revoke(mirror.generation)
         retireMirrorControl(capture: mirror, keepDesktop: true)
+        publication.removeIndependentMirror(id, generation: mirror.generation)
         mirrorAudio = nil
         mirrorAudioRequests.removeAll()
         if mirrorMicApp != nil { clearMirrorMic(mirror.recipient) }
@@ -12941,6 +12957,110 @@ extension StreamCoordinator {
         lastPublished[id] = nil
         audioFollow()
         finishScopedCapture(epoch: mirror.epoch, stream: capture.currentStream)
+    }
+
+    // MARK: Mirror handover (same-device replacement, owner departure)
+
+    /// The one place Mirror ownership and control move from one connection to another. The old
+    /// owner's authority ends before the new one may type: its input scope rotates
+    /// (`setMirrorInput(false)`), held and repeating keys go up, an open pointer stroke gets its
+    /// up, its pending question and consent are retired, and its capture stops. The slot is then
+    /// the new connection's: the caller gives it the normal owner path or promotes a waiting
+    /// Mirror in place.
+    @discardableResult
+    package func moveMirrorOwnership(from previous: ObjectIdentifier, to next: ObjectIdentifier) -> Bool {
+        guard previous != next, viewerModeOwner == previous else { return false }
+        if let mirror = mirrorCapture, mirror.recipient == previous {
+            retireMirrorControl(capture: mirror)
+        } else {
+            // No picture to name the device: the session's own consent and the injector's held
+            // input still end, so nothing the old connection holds outlives the move.
+            injector.stopRepeating()
+            injector.releaseKeys(of: previous, revoked: true)
+            viewerModes[previous]?.revokeMirrorControl()
+        }
+        viewerModeOwner = nil
+        stopMirror(for: previous)
+        viewerModeOwner = next
+        return true
+    }
+
+    /// The owner is leaving for good: a waiting paired Mirror takes the slot before the old
+    /// session is reset, so the handover retires the old authority instead of tearing down the
+    /// survivor too.
+    private func handOverOnDeparture(_ id: ObjectIdentifier) {
+        guard viewerModeOwner == id, mirrorCapture?.recipient == id,
+              let successor = waitingMirrorSuccessor(replacing: id),
+              moveMirrorOwnership(from: id, to: successor) else { return }
+        promoteMirror(successor)
+    }
+
+    /// The waiting Mirror that takes a departed owner's place, newest ask first, from the paired,
+    /// encrypted, local devices the normal control offer could serve.
+    private func waitingMirrorSuccessor(replacing departed: ObjectIdentifier) -> ObjectIdentifier? {
+        let waiting: [MirrorHandoverPolicy.Viewer] = independentMirrors.compactMap { id, viewer in
+            guard let session = viewerModes[id], let connection = connections[id],
+                  connections[id] === connection else { return nil }
+            let route = routes[id]
+            return .init(connection: id, fingerprint: route?.fingerprint, paired: sessionPaired(id),
+                         encrypted: route?.encrypted == true, local: route?.admitsNewViewerProfile == true,
+                         mirroring: session.activeMode == .mirror
+                             && publication.isIndependentMirror(id, generation: viewer.picture.generation),
+                         controlConsent: session.mirrorControlConsent,
+                         automaticControl: session.automaticMirrorControl,
+                         askedAt: viewer.askedAt)
+        }
+        return MirrorHandoverPolicy.promoted(waiting, replacing: departed)
+    }
+
+    /// A spectator that already runs its own capture takes the slot in place: its picture keeps
+    /// running from its own pipeline, and the owner grant lets the normal consent path mint input.
+    private func promoteMirror(_ id: ObjectIdentifier) {
+        guard viewerModeOwner == id, mirrorCapture == nil,
+              var viewer = independentMirrors[id], let session = viewerModes[id],
+              session.activeMode == .mirror else { return }
+        let picture = viewer.picture
+        let grant = ScopedPublication.Grant(generation: picture.generation, recipient: id, clipboard: false,
+                                            microphone: false, appAudio: false, mirrorDisplay: picture.display)
+        guard publication.promoteIndependentMirror(id, grant: grant, epoch: picture.epoch) else {
+            // Nothing was taken from the survivor: it keeps its picture as a spectator.
+            viewerModeOwner = nil
+            return
+        }
+        viewer.promoted = true
+        independentMirrors[id] = viewer
+        mirrorCapture = picture
+        mirrorSpaceTransitions = 0
+        watchMirrorSpaces(epoch: picture.epoch)
+        refreshMirrorSpaces(on: picture.display)
+        publishPicker(id)
+        // The owner's watch the primary start would have run: keep the offer's Space fresh and
+        // retire a grant the moment Accessibility or a pause takes it away.
+        mirrorWatch = Task { @MainActor [weak self] in
+            var nextSpaceLook = ContinuousClock.now + .seconds(2)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.viewerModeOwner == id, self.mirrorCapture?.epoch == picture.epoch else { return }
+                let lostAccessibility = !AXIsProcessTrusted()
+                    && (self.publication.mirrorInputScope(for: id, generation: picture.generation) != nil
+                        || self.viewerModes[id]?.mirrorControlState != nil)
+                if lostAccessibility {
+                    self.retireMirrorControl(capture: picture, keepDesktop: true)
+                    self.publishPicker(id)
+                }
+                if ContinuousClock.now >= nextSpaceLook, self.mirrorSpaceSwitch == nil {
+                    nextSpaceLook = .now + .seconds(2)
+                    let previous = self.mirrorSpaces?.offer
+                    self.refreshMirrorSpaces(on: picture.display)
+                    if self.mirrorInputPaused, self.retireMirrorControlIfNeeded(capture: picture) {
+                        self.publishPicker(id)
+                    } else if previous != self.mirrorSpaces?.offer {
+                        self.republishPickers()
+                    }
+                }
+            }
+        }
+        print("Mirror control handed to the paired device still mirroring.")
     }
 
     private var canRequestSingleWindow: Bool {
@@ -13335,6 +13455,9 @@ extension StreamCoordinator {
             if session.supportsTerminalConsent { closeTerminalConsentLink(id) }
             return
         }
+        if request.mode == .mirror, independentMirrors[id] != nil {
+            independentMirrors[id]?.askedAt = ProcessInfo.processInfo.systemUptime
+        }
         if let enabled = request.onlyDisplay {
             guard pictureCommitted, request.generation == session.offerGeneration,
                   let scope = request.scope,
@@ -13382,7 +13505,8 @@ extension StreamCoordinator {
                 publishPicker(id)
                 return
             }
-            guard pendingDesktopRestore.isEmpty, independentMirrors.isEmpty,
+            guard pendingDesktopRestore.isEmpty,
+                  independentMirrors.keys.allSatisfy({ $0 == id }),
                   !viewerModes.contains(where: { $0.key != id && $0.value.selected?.mode == .mirror }) else {
                 _ = session.mirrorFocusNote("Disconnect the other Mirror viewer first.", under: selection)
                 publishPicker(id)
@@ -13554,7 +13678,35 @@ extension StreamCoordinator {
             if let encoder { capture.recoverKeyframe(using: encoder) }
             return
         }
-        if request.mode == .mirror, independentMirrors[id] != nil || (viewerModeOwner != nil && viewerModeOwner != id) {
+        // A paired device's newer connection replaces its older Mirror owner while that
+        // one is still present: the leftover ends now, not after the Mac's 12–15 s
+        // dead-peer bound, and this connection takes the normal owner path below.
+        // Only the same verified pairing identity replaces, never a device name.
+        if request.mode == .mirror, let owner = viewerModeOwner, owner != id,
+           let ownerSession = viewerModes[owner],
+           MirrorHandoverPolicy.replacesOwner(
+               .init(connection: id, fingerprint: routes[id]?.fingerprint, paired: sessionPaired(id),
+                     encrypted: routes[id]?.encrypted == true, local: routes[id]?.admitsNewViewerProfile == true,
+                     mirroring: true, controlConsent: session.mirrorControlConsent,
+                     automaticControl: session.automaticMirrorControl,
+                     askedAt: independentMirrors[id]?.askedAt ?? 0),
+               owner: .init(connection: owner, fingerprint: routes[owner]?.fingerprint,
+                            paired: sessionPaired(owner), encrypted: routes[owner]?.encrypted == true,
+                            local: routes[owner]?.admitsNewViewerProfile == true,
+                            // A Mirror owner is one whose own selection is Mirror, live or still starting.
+                            mirroring: ownerSession.selected?.mode == .mirror,
+                            controlConsent: ownerSession.mirrorControlConsent,
+                            automaticControl: ownerSession.automaticMirrorControl,
+                            askedAt: independentMirrors[owner]?.askedAt ?? 0)) {
+            moveMirrorOwnership(from: owner, to: id)
+            // The older connection is a leftover: nothing more may arrive on it.
+            connections[owner]?.cancel()
+            if MirrorHandoverPolicy.carriesStopControl(.sameDeviceReplacement) {
+                session.carryMirrorControlStopped(from: ownerSession)
+            }
+        }
+        if request.mode == .mirror, viewerModeOwner != id,
+           independentMirrors[id] != nil || viewerModeOwner != nil {
             stopMirror(for: id)
             let current = { [weak self] in
                 guard let self else { return false }
@@ -14201,7 +14353,8 @@ extension StreamCoordinator {
                         lost()
                         Task { @MainActor in self?.captureRefused() }
                     })
-                independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline)
+                independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline,
+                                                           askedAt: ProcessInfo.processInfo.systemUptime)
                 func live() -> Bool {
                     current() && independentMirrors[id]?.picture.epoch == epoch && scopedCaptureStillAllowed()
                         && CGDisplayIsOnline(displayID) > 0 && CGDisplayIsActive(displayID) > 0

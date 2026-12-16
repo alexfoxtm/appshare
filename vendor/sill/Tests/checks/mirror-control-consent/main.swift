@@ -276,6 +276,22 @@ check(held.allowMirrorControl(heldConnection), "this connection's Allow clears i
 check(!held.mirrorControlIsStopped, "Allow leaves control available again")
 check(!held.allowMirrorControl(heldConnection), "a second Allow has nothing to clear")
 
+// A newer connection of the same device replaces the older one while it is still present:
+// the person's answer was about the device, so the hold carries. A reconnect after the old
+// connection is gone carries nothing, and another device's session is never touched.
+let olderConnection = HostViewerModeSession(mirrorControlConsent: true)
+olderConnection.markMirrorControlStopped()
+let newerConnection = HostViewerModeSession(mirrorControlConsent: true)
+newerConnection.carryMirrorControlStopped(from: olderConnection)
+check(newerConnection.mirrorControlIsStopped, "a replaced connection carries the Stop hold")
+check(HostViewerModeSession(mirrorControlConsent: true).mirrorControlIsStopped == false,
+      "a fresh reconnect after the old connection is gone starts unstopped")
+let untouchedConnection = HostViewerModeSession(mirrorControlConsent: true)
+untouchedConnection.carryMirrorControlStopped(from: HostViewerModeSession(mirrorControlConsent: true))
+check(!untouchedConnection.mirrorControlIsStopped, "nothing carries from a connection that was not stopped")
+check(newerConnection.allowMirrorControl(newerConnection.identity), "the new connection's Allow clears the carried hold")
+check(!newerConnection.mirrorControlIsStopped, "the carried hold is gone after Allow")
+
 // A retirement that is not a Stop never marks the connection: pause, Space, loss and prompts
 // all let control come back by itself.
 let retired = HostViewerModeSession(mirrorControlConsent: true)

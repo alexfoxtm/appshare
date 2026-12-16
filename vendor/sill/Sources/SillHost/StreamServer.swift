@@ -2587,7 +2587,9 @@ final class StreamServer {
                       client.route.encrypted, client.route.fingerprint != nil else { return }
             }
             let independent = scopedPublication.independentMirror(for: id)
-            if let independent {
+            // A promoted Mirror is the owner now: its picture runs from its own capture, but its
+            // list is judged by the normal owner state (control consent included), not as a spectator's.
+            if let independent, !scopedPublication.isPromoted(id) {
                 guard message.kind == .windowList, generation == independent.generation,
                       let mirror = modeState?.mirror, !mirror.canControl, mirror.controlScope == nil,
                       mirror.controlConsent == nil, mirror.pictureScope == independent.generation.uuidString.lowercased(),

@@ -723,6 +723,18 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    /// A newer connection of the same paired device replaced an older one while it was
+    /// still present: the person's Stop Control answer was about that device, so the hold
+    /// carries over. A reconnect after the old connection is gone carries nothing.
+    func carryMirrorControlStopped(from previous: HostViewerModeSession) {
+        guard previous.mirrorControlIsStopped else { return }
+        lock.withLock {
+            mirrorControlStopped = true
+            generation = UUID()
+            clearMirrorControlLocked()
+        }
+    }
+
     /// Allow Control at the Mac: the exact connection the row was drawn for may be offered
     /// control again. False for another connection's identity, or when nothing was stopped.
     @discardableResult
