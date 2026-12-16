@@ -320,9 +320,7 @@ struct PairDeviceView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize(horizontal: false, vertical: true)
-                if case .comparing(let device, _, _, _, _) = phase {
-                    Text("Compare the six digits with \(device). Confirm on both screens only if they match.")
-                } else if offer.byDevice {
+                if offer.byDevice {
                     Text(Self.askedLine(offer))
                 } else if let who = offer.requestedBy {
                     Text("\(who) asked to pair.")
@@ -406,7 +404,7 @@ struct PairDeviceView: View {
                 }
                 ComparisonDigits(code: code)
                     .frame(maxWidth: .infinity)
-                Text("Trust only if both screens show the same six digits. A trusted device can control this Mac and use Terminal when enabled. If the digits differ, choose Don’t Trust.")
+                Text("A trusted device can control this Mac and use Terminal when enabled. If the digits differ, choose Don’t Trust.")
                     .font(.callout)
                     .foregroundStyle(AppShareAppearance.secondary)
                     .fixedSize(horizontal: false, vertical: true)
