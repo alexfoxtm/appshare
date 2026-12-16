@@ -27,7 +27,7 @@ final class MirrorPictureSurface: UIView {
   private var openingHold = MirrorOpeningHold()
   private var openingHoldTask: Task<Void, Never>?
   /// Dim enough that an old picture cannot read as live, light enough to keep
-  /// the window's shape while the next one opens.
+  /// the picture's shape while the next display opens.
   private static let openingHoldOpacity: Float = 0.45
 
   /// The Mac's picture, and the opaque cover the app-switcher snapshot must
@@ -84,7 +84,7 @@ final class MirrorPictureSurface: UIView {
       appActive: UIApplication.shared.applicationState == .active,
       hosted: superview != nil && window != nil),
       let remaining = session?.pictureOpeningRemaining,
-      openingHold.begin(owner: next.owner, deadline: remaining)
+      openingHold.begin(deadline: remaining)
     else {
       setPictureContents(nil)
       return
