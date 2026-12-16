@@ -430,6 +430,37 @@ export function PairEnvironmentSheet(props: {
         dontMatch: gt`Don't Match`,
         succeededBody: gt`This Mac is saved. You can close this screen.`,
         failedBody: gt`Pairing didn't finish. Tap Done and reopen the scanner.`,
+        // Every string the native scanner can show; its own defaults are English.
+        tryAgain: gt`Try Again`,
+        viewfinderLabel: gt`Camera allowed. Point it at the code on your Mac.`,
+        listeningCaption: gt`Point at the code on your Mac.`,
+        invalidCaption: gt`That’s not an AppShare code.`,
+        notDeterminedTitle: gt`Allow Camera to scan the pairing code on your Mac.`,
+        notDeterminedBody: gt`The camera stays off until you allow it. Nothing is scanned or sent before then.`,
+        restrictedTitle: gt`Camera is restricted on this device.`,
+        restrictedBody: gt`Camera access is restricted (for example by Screen Time or a device policy), so scanning isn’t available. You can still cancel.`,
+        unsupportedTitle: gt`Scanning isn’t available on this device.`,
+        unsupportedBody: gt`This device can’t scan QR codes. Pairing from a scan needs a device with a camera.`,
+        unavailableTitle: gt`Pairing isn’t available.`,
+        unavailableBody: gt`The pairing switch is off in this build, so the camera stays off.`,
+        unconfiguredTitle: gt`The camera isn’t configured.`,
+        unconfiguredBody: gt`This build is missing its camera description, so the camera stays off.`,
+        hardwareUnavailableTitle: gt`The camera can’t start right now.`,
+        hardwareUnavailableBody: gt`Something else may be using it. Try again, or cancel.`,
+        startFailedTitle: gt`The scanner couldn’t start.`,
+        startFailedBody: gt`Try again. If it keeps failing, cancel and reopen the screen.`,
+        recognizedBody: gt`This build stops after the scan. Nothing was sent or saved.`,
+        startingCaption: gt`Starting pairing…`,
+        startingBody: gt`The code was accepted. Waiting for the Mac to show its comparison.`,
+        checkingCamera: gt`Checking camera.`,
+        compareWaitingCaption: gt`Now choose Trust on your Mac if it shows the same six digits.`,
+        waitingForMac: gt`Waiting for your Mac…`,
+        failedTitle: gt`Pairing failed.`,
+        succeededTitle: gt`Paired.`,
+        foundAnnouncement: gt`Code found.`,
+        compareAnnouncement: gt`Compare the code with your Mac.`,
+        pairedAnnouncement: gt`Paired.`,
+        failedAnnouncement: gt`Pairing failed.`,
       },
     });
     // A completion that arrives after this sheet unmounted must not close
@@ -629,7 +660,7 @@ export function PairEnvironmentSheet(props: {
         {scanAvailable && (scanning || anchorTag !== null || networkError !== null) ? (
           <View collapsable={false} className="gap-2">
             <Text accessibilityRole="header" className="font-t3-bold text-foreground">
-              AppShare Network
+              {gt`AppShare Network`}
             </Text>
             <Text className="text-sm text-foreground-muted">
               <T>

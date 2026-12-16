@@ -688,6 +688,12 @@ networkTest("hands the scanner the permission copy it can translate", async () =
     allowCamera: "Allow Camera",
     cameraPermission: "Allow camera access in Settings, then reopen the scanner.",
     openSettings: "Open Settings",
+    // States the native default used to keep in English.
+    notDeterminedTitle: "Allow Camera to scan the pairing code on your Mac.",
+    restrictedTitle: "Camera is restricted on this device.",
+    waitingForMac: "Waiting for your Mac…",
+    failedTitle: "Pairing failed.",
+    succeededTitle: "Paired.",
   });
 });
 
