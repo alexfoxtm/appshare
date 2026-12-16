@@ -2478,8 +2478,14 @@ final class MirrorSession {
     owner: String, focus: MirrorRouteFocus?, visible: Bool, revision: String,
     isAppActive: @escaping @MainActor () -> Bool
   ) throws {
-    guard ownerToken == owner, focus?.isActive != false, isAppActive()
-    else { throw MirrorModuleError.notOffered }
+    guard ownerToken == owner else { throw MirrorModuleError.notOffered }
+    guard visible else {
+      // Hiding the phone's own IME is local: a spent grant, focus or revision
+      // must not leave the keyboard stuck.
+      dismissLocalKeyboard()
+      return
+    }
+    guard focus?.isActive != false, isAppActive() else { throw MirrorModuleError.notOffered }
     guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
       issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
     else { throw MirrorModuleError.superseded }
@@ -2488,26 +2494,28 @@ final class MirrorSession {
         throw MirrorModuleError.superseded
       }
     }
-    guard visible else {
-      // Bind the manual Hide before the view drops the keyboard lifetime, so
-      // it names the editor that was focused when the person hid it.
-      hostFocus.bridge?.recordManualHide()
-      // The mounted view retires its own keyboard lifetime while draining
-      // held keys; without a view there is nothing to drain.
-      if liveViewHost != nil {
-        _ = setKeyboardVisible(false)
-      } else {
-        retireKeyboardGeneration()
-      }
-      publishControlChange()
-      return
-    }
     guard controlInputArmed else { throw MirrorModuleError.notOffered }
     if let focus, controlFocus !== focus { throw MirrorModuleError.superseded }
     guard setKeyboardVisible(true) else { throw MirrorModuleError.notOffered }
     // Explicit Show clears a manual Hide. It cannot open on its own here:
     // the native path above already owns the keyboard action.
     hostFocus.bridge?.recordExplicitShow()
+    publishControlChange()
+  }
+
+  /// Hide the phone's IME on request. Local: it needs no control lease, sends
+  /// no input to the Mac, and is safe to repeat.
+  func dismissLocalKeyboard() {
+    // Bind the manual Hide before the view drops the keyboard lifetime, so it
+    // names the editor that was focused when the person hid it.
+    hostFocus.bridge?.recordManualHide()
+    // The mounted view retires its own keyboard lifetime while draining held
+    // keys; without a view there is nothing to drain.
+    if liveViewHost != nil {
+      _ = setKeyboardVisible(false)
+    } else {
+      retireKeyboardGeneration()
+    }
     publishControlChange()
   }
 

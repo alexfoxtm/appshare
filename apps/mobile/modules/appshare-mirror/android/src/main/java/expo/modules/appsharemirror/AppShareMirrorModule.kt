@@ -214,6 +214,11 @@ class AppShareMirrorModule : Module() {
       session.setControlKeyboardRoute(token, focus, visible, revision)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("dismissKeyboard").Coroutine { ->
+      ensureObservers()
+      session.dismissLocalKeyboard()
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()

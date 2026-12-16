@@ -198,6 +198,7 @@ function makeApi() {
     setRouteKeyboard: vi.fn(
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
+    dismissKeyboard: vi.fn(async () => {}),
     sendRouteKey: vi.fn(
       async (
         _owner: string,
@@ -1099,6 +1100,31 @@ it("sends the keyboard intent it drew instead of inverting at delivery", async (
     false,
     controlRevisionOf(1),
   );
+  expect(harness.api.dismissKeyboard).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("dismisses the phone keyboard after control ends without asking the Mac", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+
+  // Stop, withdrawal or sync loss: the Mac no longer offers control.
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", screenSources({ controlKeyboard: false }));
+  });
+  expect(harness.latest().control.phase).not.toBe("active");
+
+  await act(async () => {
+    void harness.latest().control.setKeyboard(false);
+  });
+  expect(harness.api.dismissKeyboard).toHaveBeenCalledTimes(1);
+  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
+
+  // Sending input still needs the Mac's grant: a Show does nothing here.
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
   await harness.dispose();
 });
 

@@ -415,6 +415,13 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("dismissKeyboard") { (promise: Promise) in
+      Task { @MainActor in
+        self.session.dismissLocalKeyboard()
+        promise.resolve()
+      }
+    }
+
     AsyncFunction("sendRouteKey") {
       (owner: String, focusId: String, hidUsage: Double, modifiers: Double, revision: String,
         promise: Promise) in

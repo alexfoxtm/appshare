@@ -951,6 +951,33 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * Hiding the phone's IME is local: it outlives the grant and the revision
+   * that carried it, and it never reopens control.
+   */
+  @Test
+  fun keyboardHideOutlivesItsGrant() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      try {
+        viewer.armWindowControl(peer, packets)
+        val revision = requireNotNull(viewer.session.sources.controlRevision)
+        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, true, revision)
+        assertTrue(viewer.keyboard.receive())
+        viewer.session.stopControlRoute(viewer.owner, viewer.focus, revision)
+        assertFalse("the grant's own hide", viewer.keyboard.receive())
+        assertNull(viewer.session.controlLease)
+        // The revision is spent, yet Hide still reaches the IME.
+        viewer.session.setControlKeyboardRoute(viewer.owner, viewer.focus, false, revision)
+        assertFalse("a spent revision still hides", viewer.keyboard.receive())
+        assertNull("hiding never reopens control", viewer.session.controlLease)
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A subscription belongs to one connection epoch: after reconnect the old
    * one can neither engage nor deliver, even with an otherwise matching
    * session scope string.

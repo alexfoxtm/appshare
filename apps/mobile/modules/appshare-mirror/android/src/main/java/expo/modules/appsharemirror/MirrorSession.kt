@@ -2262,6 +2262,14 @@ class MirrorSession internal constructor(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, visible: Boolean, revision: String,
   ) {
     shareMutex.withLock {
+      if (!visible) {
+        // Hiding the phone's own IME is local: a spent grant or revision must
+        // not leave the keyboard stuck. Held keys are balanced by the view,
+        // and a stale lease fails closed there.
+        dismissControlKeyboardLocked()
+        publishControlSourcesLocked()
+        return@withLock
+      }
       requireRouteShareLocked(RouteShare(owner, focus))
       requireSelectedHomeLocked()
       requireControlRevisionLocked(revision)
@@ -2274,27 +2282,42 @@ class MirrorSession internal constructor(
       } else if (lease.picture.window == null) {
         throw error("notOffered")
       }
-      lease.pendingFieldTap = null
-      if (!visible) {
-        // Bind the manual Hide before the view drops the keyboard lifetime, so
-        // it names the editor that was focused when the person hid it.
-        hostFocus.bridge?.recordManualHide()
-      }
-      if (controlKeyboardVisible == visible) {
-        // A wanted keyboard with no live responder is a failed show, not a
-        // settled state: ask again instead of ignoring the toggle.
-        if (!visible || controlKeyboardResponder) return@withLock
-      } else {
-        controlKeyboardVisible = visible
-      }
-      onControlKeyboard?.invoke(visible)
-      if (visible) {
-        // Explicit Show clears a manual Hide. It cannot open on its own here:
-        // the native path above already owns the keyboard action.
-        hostFocus.bridge?.recordExplicitShow()
-      }
+      if (controlKeyboardVisible && controlKeyboardResponder) return@withLock
+      controlKeyboardVisible = true
+      onControlKeyboard?.invoke(true)
+      // Explicit Show clears a manual Hide. It cannot open on its own here:
+      // the native path above already owns the keyboard action.
+      hostFocus.bridge?.recordExplicitShow()
       publishControlSourcesLocked()
     }
+  }
+
+  /**
+   * Hide the phone's IME on request. Local: it needs no control lease, sends
+   * no input to the Mac, and is safe to repeat.
+   */
+  internal fun dismissLocalKeyboard() {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        dismissControlKeyboardLocked()
+        publishControlSourcesLocked()
+      }
+    }
+  }
+
+  /**
+   * Retire the wanted keyboard and drive the view's own IME dismissal. Runs
+   * under [shareMutex]; the view balances held keys under their leases.
+   */
+  private fun dismissControlKeyboardLocked() {
+    publishedLease?.pendingFieldTap = null
+    if (publishedLease != null) {
+      // Bind the manual Hide before the view drops the keyboard lifetime, so
+      // it names the editor that was focused when the person hid it.
+      hostFocus.bridge?.recordManualHide()
+    }
+    controlKeyboardVisible = false
+    onControlKeyboard?.invoke(false)
   }
 
   /**

@@ -547,20 +547,26 @@ export function MirrorStage(props: {
   const capsuleSlotFree = showChrome;
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
+  // Hiding is local, so a drawn IME stays dismissible after the grant ends.
+  const keyboardDrawn = session.control.keyboardVisible || keyboardVisible;
   const keyboardControl = capsuleSlotFree
     ? {
-        checked: session.control.keyboardVisible,
+        checked: keyboardDrawn,
         disabled:
           !showPicture ||
           MirrorView === null ||
           !zoom.mounted ||
-          session.control.phase !== "active" ||
-          !session.control.canToggleKeyboard,
+          (!keyboardDrawn &&
+            (session.control.phase !== "active" || !session.control.canToggleKeyboard)),
         onToggle: () => {
           if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
-          if (session.control.phase !== "active" || !session.control.canToggleKeyboard) return;
+          if (
+            !keyboardDrawn &&
+            (session.control.phase !== "active" || !session.control.canToggleKeyboard)
+          )
+            return;
           // The label and this intent come from one drawn visibility.
-          void session.control.setKeyboard(!session.control.keyboardVisible).then((message) => {
+          void session.control.setKeyboard(!keyboardDrawn).then((message) => {
             if (message !== null) setNotice(message);
           });
         },
@@ -711,7 +717,7 @@ export function MirrorStage(props: {
    * control presentation, so a lost grant sends nothing to the Mac.
    */
   const dismissIme = (): Promise<string | null> => {
-    if (!keyboardVisible) return Promise.resolve(null);
+    if (!keyboardVisible && !session.control.keyboardVisible) return Promise.resolve(null);
     return session.control.setKeyboard(false).then((message) => {
       if (message !== null) setNotice(message);
       return message;

@@ -2108,11 +2108,18 @@ export function useMirrorSession(
   /** Show or hide the native keyboard for the exact active grant. */
   const setControlKeyboard = useCallback(
     async (presentation: ControlPresentation, visible: boolean): Promise<string | null> => {
-      if (keyboardInFlightRef.current !== null) return null;
-      if (controlAttemptRef.current?.kind === "stop") return null;
-      if (presentation.consent !== "active") return null;
-      if (!isControlRevision(presentation.revision)) return null;
-      if (!isControlTargetCurrent(presentation, false)) return null;
+      if (visible) {
+        if (keyboardInFlightRef.current !== null) return null;
+        if (controlAttemptRef.current?.kind === "stop") return null;
+        if (presentation.consent !== "active") return null;
+        if (!isControlRevision(presentation.revision)) return null;
+        if (!isControlTargetCurrent(presentation, false)) return null;
+      } else {
+        // Hiding is local: fence a show in flight instead of waiting on it.
+        keyboardInFlightRef.current = null;
+        keyboardOpRef.current += 1;
+        setKeyboardBusy(false);
+      }
       const op = ++keyboardOpRef.current;
       keyboardInFlightRef.current = op;
       setKeyboardBusy(true);
@@ -2135,6 +2142,22 @@ export function useMirrorSession(
     },
     [isControlTargetCurrent],
   );
+
+  /**
+   * Hide the phone's own keyboard. Local, so it never waits for a control
+   * presentation; any show still in flight is fenced off first.
+   */
+  const dismissKeyboard = useCallback(async (): Promise<string | null> => {
+    keyboardInFlightRef.current = null;
+    keyboardOpRef.current += 1;
+    setKeyboardBusy(false);
+    try {
+      await getAppShareMirror().dismissKeyboard?.();
+      return null;
+    } catch (value) {
+      return toMessage(value);
+    }
+  }, []);
 
   /**
    * Ask native for one input mode on the exact active grant. The ask carries
@@ -2622,10 +2645,15 @@ export function useMirrorSession(
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
       // The stage names the intent from the same drawn visibility the label
       // shows; a host publication arriving later cannot invert the press.
+      // Showing needs the exact active grant; hiding is local and always works.
       setKeyboard: (visible) =>
-        controlPresentation === null
-          ? Promise.resolve(null)
-          : setControlKeyboard(controlPresentation, visible),
+        visible
+          ? controlPresentation === null
+            ? Promise.resolve(null)
+            : setControlKeyboard(controlPresentation, true)
+          : controlPresentation !== null
+            ? setControlKeyboard(controlPresentation, false)
+            : dismissKeyboard(),
       inputMode:
         inputMode === null || controlPresentation === null
           ? localInputMode

@@ -295,7 +295,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val pointerRelease: () -> ByteArray? = { capturePointerRelease() }
     installedPointerRelease = pointerRelease
     session.onCapturePointerRelease = pointerRelease
-    val keyboard: (Boolean) -> Unit = { visible -> if (visible) showKeyboard() else hideKeyboard() }
+    val keyboard: (Boolean) -> Unit = { visible ->
+      if (visible) showKeyboard() else hideKeyboard(force = true)
+    }
     installedKeyboard = keyboard
     session.onControlKeyboard = keyboard
     val controlKey: (Int, Long) -> Unit = { usage, modifiers -> sendHIDKey(usage, modifiers) }
@@ -1773,10 +1775,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /**
    * Hide the IME and retire this view's editor. A newer view's keyboard is
-   * left alone: only held edges of this view are balanced.
+   * left alone: only held edges of this view are balanced. A forced hide is
+   * the session asking for the person's own keyboard to go away, so it drops
+   * the IME even when this view no longer owns the presentation.
    */
-  private fun hideKeyboard() {
-    if (!ownsKeyboardPresentation()) {
+  private fun hideKeyboard(force: Boolean = false) {
+    if (!force && !ownsKeyboardPresentation()) {
       balanceHeldKeys()
       invalidateEditor()
       return

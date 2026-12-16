@@ -120,6 +120,7 @@ const native = vi.hoisted(() => ({
     vi.fn<(owner: string, focus: string, revision: string, enabled: boolean) => Promise<void>>(),
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
+  dismissKeyboard: vi.fn<() => Promise<void>>(),
   setRouteInputMode:
     vi.fn<(owner: string, focus: string, mode: string, revision: string) => Promise<void>>(),
   sendRouteKey:
@@ -759,6 +760,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.setOnlyDisplay.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
+  native.dismissKeyboard.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -2789,12 +2791,15 @@ it("short landscape with no IME room keeps one keyboard owner: dismissal reachab
       false,
       "11111111-1111-4111-8111-111111111111",
     );
-    // Lost grant: the control stays drawn but disabled, and sends nothing.
+    // Lost grant: the IME is still up, so Hide stays reachable and dismisses
+    // it locally without another Mac call.
     await act(async () => ui.emit(screens));
     await ui.rerender();
     expect(keyboardButtons()).toHaveLength(1);
-    expect(keyboardButtons()[0]!.disabled).toBe(true);
+    expect(keyboardButtons()[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
+    expect(keyboardButtons()[0]!.disabled).toBe(false);
     await act(async () => keyboardButtons()[0]!.click());
+    expect(native.dismissKeyboard).toHaveBeenCalledTimes(1);
     expect(native.setRouteKeyboard).toHaveBeenCalledTimes(1);
   } finally {
     keyboard.visible = false;
@@ -3975,13 +3980,13 @@ it("draws the real bar with Keyboard, help and Stop reachable", async () => {
     for (const label of [
       "Disconnect",
       "Open display options",
-      "Show keyboard",
+      "Hide keyboard",
       "Gestures and help",
       "More options",
     ]) {
       expect(ui.button(label), label).not.toBeNull();
     }
-    expect(ui.container.querySelectorAll('[aria-label="Show keyboard"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Hide keyboard"]')).toHaveLength(1);
     expect(ui.button("Disconnect")?.disabled).toBe(false);
   } finally {
     keyboard.visible = false;
@@ -4032,7 +4037,7 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
     // The 55 pt strip above the IME cannot hold the 44 pt strip below the bar:
     // no accessory row is invented, and the one Keyboard button is in the bar.
     expect(ui.container.querySelector('[aria-label="Key row"]')).toBeNull();
-    expect(ui.container.querySelectorAll('[aria-label="Show keyboard"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Hide keyboard"]')).toHaveLength(1);
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
