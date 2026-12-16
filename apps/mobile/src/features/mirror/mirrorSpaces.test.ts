@@ -24,6 +24,7 @@ import {
   requestSpace,
   showsStaleNote,
   spaceNumber,
+  spacesMenuModel,
   spacesRowLayout,
   spacesShortcutFits,
   validSpaces,
@@ -150,6 +151,41 @@ describe("canOfferSpaces", () => {
     expect(canOfferSpaces(offer(), undefined)).toBe(false);
     expect(canOfferSpaces(undefined, true)).toBe(false);
     expect(canOfferSpaces(offer({ current: "9" }), true)).toBe(false);
+  });
+});
+
+describe("spacesMenuModel", () => {
+  const base = {
+    spaces: offer(),
+    canSelect: true,
+    ownership: OWNERSHIP,
+    receiver: true,
+  };
+
+  test("shows the Mac's offer with no width input at all", () => {
+    expect(spacesMenuModel(base)).toEqual({ current: 2, count: 3 });
+    // The capsule shortcut can be width-starved; the menu row never is.
+    expect(capsuleSpacesModel({ ...base, availableWidth: 200, labels: true, fontScale: 1, zoomSwitch: true })).toBeNull();
+  });
+
+  test("hides without a receiver, ownership or a valid marked offer", () => {
+    expect(spacesMenuModel({ ...base, receiver: false })).toBeNull();
+    expect(spacesMenuModel({ ...base, ownership: undefined })).toBeNull();
+    expect(spacesMenuModel({ ...base, ownership: "" })).toBeNull();
+    expect(spacesMenuModel({ ...base, spaces: undefined })).toBeNull();
+    expect(spacesMenuModel({ ...base, spaces: offer({ consentSwitch: undefined }) })).toBeNull();
+  });
+
+  test("keeps the row during a switch, when canSelect is false, only for a listed space", () => {
+    // The Mac's pending list keeps the desktops and the mark stays visible.
+    expect(spacesMenuModel({ ...base, canSelect: false, switching: "3" })).toEqual({
+      current: 2,
+      count: 3,
+    });
+    // canSelect false with no switch gets no row: nothing could act.
+    expect(spacesMenuModel({ ...base, canSelect: false })).toBeNull();
+    // A mark for a space the offer no longer lists has no chip to mark.
+    expect(spacesMenuModel({ ...base, canSelect: false, switching: "9" })).toBeNull();
   });
 });
 
