@@ -9,6 +9,7 @@ import { AndroidNavigationSurface } from "./AndroidNavigationSurface";
 import { HomeTabsProvider } from "./HomeTabsContext";
 import {
   activeRootDestinationId,
+  canComposeOnRoute,
   isHomeTabDestination,
   shouldShowRootNavigation,
   type RootNavigationDestinationId,
@@ -46,7 +47,7 @@ export function RootNavigationHost(props: { readonly children: ReactNode }) {
       <AndroidNavigationSurface
         visible={visible}
         activeId={activeId}
-        canCompose={home.isHomePairingAvailable()}
+        canCompose={home.isHomePairingAvailable() && canComposeOnRoute(routeName)}
         onCompose={compose}
         onSelect={select}
       >

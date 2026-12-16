@@ -45,17 +45,18 @@ class HomePairingWindowTest {
     assertTrue(tabletop.preview.bottom <= 300)
     assertTrue(tabletop.sheet.top >= 320)
 
-    // Left page 0..452, right page 528..1000.
+    // Left page 0..452, right page 528..1000. The instructions take the first
+    // page, the side the Add Mac form sheet docks to; the preview faces them.
     val book = PairingHinge(460, 0, 520, 800, vertical = true, separating = true)
     val ltr = pairingLayout(1000, 800, book, 100, true, 8, 48, rtl = false)
-    assertEquals(PairingRect(0, 0, 452, 800), ltr.preview)
-    assertEquals(PairingRect(528, 0, 1000, 700), ltr.sheet)
-    assertEquals(PairingRect(528, 700, 1000, 800), ltr.cancel)
+    assertEquals(PairingRect(0, 0, 452, 700), ltr.sheet)
+    assertEquals(PairingRect(0, 700, 452, 800), ltr.cancel)
+    assertEquals(PairingRect(528, 0, 1000, 800), ltr.preview)
 
     val rtl = pairingLayout(1000, 800, book, 100, true, 8, 48, rtl = true)
-    assertEquals(PairingRect(528, 0, 1000, 800), rtl.preview)
-    assertEquals(PairingRect(0, 0, 452, 700), rtl.sheet)
-    assertEquals(PairingRect(0, 700, 452, 800), rtl.cancel)
+    assertEquals(PairingRect(528, 0, 1000, 700), rtl.sheet)
+    assertEquals(PairingRect(528, 700, 1000, 800), rtl.cancel)
+    assertEquals(PairingRect(0, 0, 452, 800), rtl.preview)
 
     // Left page 0..892, right page 958..1000 (42 wide): too narrow for text.
     val narrow = pairingLayout(

@@ -86,6 +86,7 @@ it("compacts to the 48dp floor instead of stacking over the header", () => {
     resolveNavigationContentClearance({
       layout: "one-ui-floating",
       bottomInset: 48,
+      compose: true,
       fabSize: stacked.composeSize,
       pillHeight: stacked.height,
       stacked: stacked.stacked,
@@ -149,6 +150,7 @@ it("compacts the Material bar and its compose button before they cover the heade
     resolveNavigationContentClearance({
       layout: "material-bar",
       bottomInset: 48,
+      compose: true,
       fabSize: compact.fabSize,
       pillHeight: compact.itemHeight,
     }),
@@ -278,6 +280,7 @@ it("reserves the pill or FAB height plus the gesture inset", () => {
   const oneUi = resolveNavigationContentClearance({
     layout: "one-ui-floating",
     bottomInset: 24,
+    compose: true,
     fabSize: 56,
     pillHeight: 56,
   });
@@ -286,6 +289,7 @@ it("reserves the pill or FAB height plus the gesture inset", () => {
   const stacked = resolveNavigationContentClearance({
     layout: "one-ui-floating",
     bottomInset: 24,
+    compose: true,
     fabSize: 56,
     pillHeight: 56,
     stacked: true,
@@ -302,6 +306,7 @@ it("reserves the pill or FAB height plus the gesture inset", () => {
   const bar = resolveNavigationContentClearance({
     layout: "material-bar",
     bottomInset: 24,
+    compose: true,
     fabSize: 56,
     pillHeight: 56,
   });
@@ -311,9 +316,44 @@ it("reserves the pill or FAB height plus the gesture inset", () => {
   const rail = resolveNavigationContentClearance({
     layout: "material-rail",
     bottomInset: 24,
+    compose: true,
     fabSize: 56,
     pillHeight: 56,
   });
   // The rail leaves the gesture area to the FAB.
   expect(rail).toBe(bar + 24);
+});
+
+it("reserves no compose space on a page without the compose action", () => {
+  // The pill still floats over the page; only the FAB's share goes away.
+  expect(
+    resolveNavigationContentClearance({
+      layout: "one-ui-floating",
+      bottomInset: 24,
+      compose: false,
+      fabSize: 56,
+      pillHeight: 56,
+      stacked: true,
+      gap: 8,
+    }),
+  ).toBe(56 + FLOATING_NAVIGATION.bottom + FLOATING_NAVIGATION.shadow + 24);
+  // Material's bar is in flow and the rail has no bottom chrome: nothing floats.
+  expect(
+    resolveNavigationContentClearance({
+      layout: "material-bar",
+      bottomInset: 24,
+      compose: false,
+      fabSize: 56,
+      pillHeight: 56,
+    }),
+  ).toBe(0);
+  expect(
+    resolveNavigationContentClearance({
+      layout: "material-rail",
+      bottomInset: 24,
+      compose: false,
+      fabSize: 56,
+      pillHeight: 56,
+    }),
+  ).toBe(0);
 });

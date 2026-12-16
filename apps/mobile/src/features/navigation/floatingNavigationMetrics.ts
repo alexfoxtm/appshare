@@ -244,31 +244,31 @@ export function materialNavigationMetrics(input: {
 }
 
 /**
- * The bottom padding scroll content needs above its own margin so the last row
- * can leave from under the floating chrome: the pill in One UI, the extended
- * FAB in Material (the bar is in flow), plus the gesture inset when the chrome
- * itself does not consume it.
+ * Bottom padding that lets the last row leave from under the floating chrome, plus the
+ * gesture inset when the chrome does not consume it. No compose action, no FAB space.
  */
 export function resolveNavigationContentClearance(input: {
   readonly layout: AndroidNavigationLayout;
   readonly bottomInset: number;
+  readonly compose: boolean;
   readonly fabSize: number;
   readonly pillHeight: number;
   readonly stacked?: boolean;
   readonly gap?: number;
 }): number {
+  const fab = input.compose ? input.fabSize : 0;
   switch (input.layout) {
     case "one-ui-floating":
       return (
-        (input.stacked ? input.fabSize + (input.gap ?? FLOATING_NAVIGATION.gap) : 0) +
+        (input.stacked && input.compose ? fab + (input.gap ?? FLOATING_NAVIGATION.gap) : 0) +
         input.pillHeight +
         FLOATING_NAVIGATION.bottom +
         FLOATING_NAVIGATION.shadow +
         input.bottomInset
       );
     case "material-bar":
-      return input.fabSize + 32;
+      return fab + (input.compose ? 32 : 0);
     case "material-rail":
-      return input.fabSize + 32 + input.bottomInset;
+      return input.compose ? fab + 32 + input.bottomInset : 0;
   }
 }
