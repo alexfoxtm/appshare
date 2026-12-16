@@ -115,6 +115,7 @@ import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
+  spacesMenuModel,
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
@@ -1862,6 +1863,17 @@ export function MirrorStage(props: {
             openPopover();
           },
         };
+  // The menu row is not the capsule shortcut: it has its own page and scrolls
+  // there, so it shows whenever the Mac offers it, at every width, and keeps
+  // showing while a switch runs (canSelect is false then).
+  const spacesMenu =
+    spacesMenuModel({
+      spaces: session.sources.screen.spaces,
+      canSelect: session.sources.screen.canSelectSpaces,
+      ownership: spacesOwnership,
+      receiver: onSelectSpace !== undefined,
+      switching: session.sources.screen.switchingSpace,
+    }) ?? undefined;
 
   const opening = openingRef.current;
   /**
@@ -2166,9 +2178,9 @@ export function MirrorStage(props: {
                 },
               }}
               spaces={
-                capsuleSpacesControl
+                spacesMenu
                   ? {
-                      value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
+                      value: `${spacesMenu.current} / ${spacesMenu.count}`,
                       row: (
                         <MirrorSpacesRow
                           spaces={session.sources.screen.spaces}

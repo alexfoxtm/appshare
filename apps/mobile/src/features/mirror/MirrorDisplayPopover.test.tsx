@@ -1020,6 +1020,46 @@ async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await act(async () => ui.emitViewport(viewport));
 }
 
+it("keeps the Spaces row at a width where the capsule shortcut cannot fit", async () => {
+  // 390 pt: the capsule pane is 358, short of the 705 the shortcut needs with
+  // every other control showing. The menu row has its own page and must stay.
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () => ui.emit(spacesControl));
+  await ui.press("More options");
+  const row = ui.button("Spaces");
+  expect(row).not.toBeNull();
+  expect(row!.getAttribute("aria-valuetext")).toBe("2 / 3");
+});
+
+it("keeps the Spaces row marked while a switch runs with nothing selectable", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () =>
+    ui.emit({
+      ...spacesControl,
+      screen: { ...spacesControl.screen, canSelectSpaces: false, switchingSpace: "3" },
+    }),
+  );
+  await ui.press("More options");
+  const row = ui.button("Spaces");
+  expect(row).not.toBeNull();
+  expect(row!.getAttribute("aria-valuetext")).toBe("2 / 3");
+});
+
+it("hides the Spaces row without the ownership of a live attachment", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await act(async () =>
+    ui.emit({
+      ...spacesControl,
+      screen: { ...spacesControl.screen, spacesOwnership: undefined },
+    }),
+  );
+  await ui.press("More options");
+  expect(ui.button("Spaces")).toBeNull();
+});
+
 /** The one chrome surface's rect: top bar on iPad/Galaxy, right rail on Duo. */
 const chromeRect = ({ style }: HTMLElement) => {
   const width = Number.parseFloat(style.width);
@@ -1988,6 +2028,22 @@ const activeControl: Sources = {
     controlState: "active",
     controlRevision: "11111111-1111-4111-8111-111111111111",
     controlKeyboard: false,
+  },
+};
+
+/** An active grant the Mac also marked for desktop switching, with its row data. */
+const spacesControl: Sources = {
+  ...activeControl,
+  screen: {
+    ...activeControl.screen,
+    spaces: {
+      revision: "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f",
+      current: "2",
+      ids: ["1", "2", "3"],
+      consentSwitch: 1,
+    },
+    canSelectSpaces: true,
+    spacesOwnership: "own-fixture",
   },
 };
 
