@@ -629,6 +629,140 @@ struct MirrorOwnedLinkProbe {
     stroke.send(.pointer(action: "leftUp", x: 0.5, y: 0.5))
     await released.wait()
 
+    func keyEdge(_ write: (MirrorWireKind, Data?)) -> (usage: Int, down: Bool)? {
+      guard write.0 == .input, let payload = write.1,
+        let object = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary,
+        let key = object["key"] as? NSDictionary,
+        let usage = key["hidUsage"] as? Int, let down = key["down"] as? Bool
+      else { return nil }
+      return (usage, down)
+    }
+    func textPiece(_ write: (MirrorWireKind, Data?)) -> String? {
+      guard write.0 == .input, let payload = write.1,
+        let object = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary
+      else { return nil }
+      return (object["text"] as? NSDictionary)?["_0"] as? String
+    }
+    func keyEdges(from start: Int) -> [(index: Int, usage: Int, down: Bool)] {
+      link.writes.indices.dropFirst(start).compactMap { index in
+        guard let edge = keyEdge(link.writes[index]) else { return nil }
+        return (index, edge.usage, edge.down)
+      }
+    }
+    /// Waits until the link stops writing, bounded, so a stalled paste fails
+    /// the check instead of hanging the probe.
+    func settleWrites() async {
+      var last = -1
+      var stable = 0
+      for _ in 0..<20_000 {
+        await Task.yield()
+        let count = link.writes.count
+        if count == last {
+          stable += 1
+          if stable >= 200 { return }
+        } else {
+          stable = 0
+          last = count
+        }
+      }
+    }
+    let pasteTexts: [String] = pasteEvents.compactMap { event in
+      guard case let .text(text) = event else { return nil }
+      return text
+    }
+
+    // A key pressed during a paste is handed over whole and behind it: no up
+    // may overtake its down, and no key may stay down after the paste. The
+    // Mac repeats a held key by itself, so a stranded down would repeat.
+    let hold5 = Signal()
+    link.holdWrites = hold5
+    link.heldWriteEntered = Signal()
+    let keyStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    await link.heldWriteEntered.wait()
+    let presses: [(usage: UInt32, modifiers: UInt32)] = [
+      (MirrorHID.backspace, 0), (MirrorHID.returnKey, 0), (MirrorHID.escape, 0),
+      (6, MirrorHID.command),
+    ]
+    for (usage, modifiers) in presses {
+      stroke.send(.key(hidUsage: usage, down: true, modifiers: modifiers))
+      stroke.send(.key(hidUsage: usage, down: false, modifiers: modifiers))
+    }
+    hold5.fire()
+    await settleWrites()
+    let edges = keyEdges(from: keyStart)
+    var heldUsages: Set<Int> = []
+    for edge in edges {
+      if edge.down {
+        check(!heldUsages.contains(edge.usage), "No key goes down twice: \(edge.usage)")
+        heldUsages.insert(edge.usage)
+      } else {
+        check(heldUsages.remove(edge.usage) != nil, "Every key up follows its down: \(edge.usage)")
+      }
+    }
+    check(heldUsages.isEmpty, "No key stays down after the paste: \(heldUsages.sorted())")
+    if let lastText = link.writes.indices.dropFirst(keyStart).last(where: { textPiece(link.writes[$0]) != nil }) {
+      for (usage, _) in presses {
+        if let down = edges.last(where: { $0.usage == Int(usage) && $0.down }) {
+          check(down.index > lastText, "Pressed key \(usage) waits behind the paste")
+        } else {
+          check(false, "Pressed key \(usage) went down")
+        }
+      }
+    }
+    check(link.closes == closes, "Keys during a paste keep the link")
+    link.didWrite = nil
+
+    // A pointer move, a hover and a scroll carry no keyboard lifetime: they
+    // must not cut the paste short.
+    let hold6 = Signal()
+    link.holdWrites = hold6
+    link.heldWriteEntered = Signal()
+    let pointerStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    await link.heldWriteEntered.wait()
+    let pointerStroke = session.beginControlStroke(
+      from: view, registration: session.viewCallbackOwner)!
+    pointerStroke.send(.pointer(action: "move", x: 0.2, y: 0.2))
+    let hoverStroke = session.beginControlStroke(
+      from: view, registration: session.viewCallbackOwner, hover: true)!
+    hoverStroke.send(.pointer(action: "move", x: 0.3, y: 0.3))
+    pointerStroke.send(.scroll(x: 0.4, y: 0.4, dx: 10, dy: 10))
+    hold6.fire()
+    await settleWrites()
+    let textsAfterPointer = link.writes.dropFirst(pointerStart).compactMap(textPiece)
+    check(textsAfterPointer == pasteTexts, "Pointer move, hover and scroll keep the paste going")
+    check(link.closes == closes, "Pointer strokes keep the link")
+    link.didWrite = nil
+
+    // A held key-row key is refused while text waits: its down would be queued
+    // without its repeat acknowledgement, and its up would go out first.
+    let hold7 = Signal()
+    link.holdWrites = hold7
+    link.heldWriteEntered = Signal()
+    let repeatStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    await link.heldWriteEntered.wait()
+    let keyOwner = session.ownerToken!
+    let keyRevision = session.sources.controlRevision!
+    var stillHeld = true
+    let repeatTask = Task {
+      try await session.sendKey(
+        owner: keyOwner, focus: focus, hidUsage: MirrorHID.escape, modifiers: 0,
+        revision: keyRevision, repeating: { stillHeld })
+    }
+    // Let the refusal reach the write queue before the held link is released.
+    for _ in 0..<100 { await Task.yield() }
+    hold7.fire()
+    let repeatFailure = await errorCode(repeatTask)
+    await settleWrites()
+    check(repeatFailure == "notOffered", "A held key-row key is refused while text waits")
+    check(
+      keyEdges(from: repeatStart).allSatisfy { $0.usage != Int(MirrorHID.escape) },
+      "The refused repeat wrote no key edge")
+    stillHeld = false
+    link.didWrite = nil
+
     // Stop in the middle drops the rest and keeps the link.
     let hold4 = Signal()
     link.holdWrites = hold4
