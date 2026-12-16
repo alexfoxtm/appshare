@@ -26,9 +26,11 @@ If the Mac has several displays, **Display** lists them. **Match** is an extra d
 
 ## Control the Mac
 
-You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off until you choose **Allow Control** there or the phone connects again, and a locked screen ends it too.
+You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off for that phone, also after it reconnects, until you choose **Allow Control** there. A locked screen ends control too.
 
 A second paired phone can watch at the same time. When the phone that controls leaves, the Mac gives control to a waiting paired phone.
+
+With two paired devices open, the one you touched last has control and the other keeps watching. Tap its picture to take control back; that first tap does nothing else on the Mac.
 
 - Your finger is the pointer, or switch to **Trackpad** to move a cursor. See [Mirror input modes](./input-modes.md).
 - A mouse or trackpad connected to the phone works too, including right-click and scrolling.
