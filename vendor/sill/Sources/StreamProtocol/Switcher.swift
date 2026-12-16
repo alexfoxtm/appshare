@@ -679,6 +679,22 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
     }
 }
 
+public enum MatchDisplay {
+    public static let name = "Match this device"
+
+    /// The exact marked Mirror Hello makes Match discoverable. Some marked clients still
+    /// omit the pane size, so the host checks both dimensions before switching displays.
+    public static func choices(_ displays: [ViewerMirrorState.Display], current: String,
+                               mirrorControlConsent: Bool, canMatch: @autoclosure () -> Bool) -> [ViewerMirrorState.Display] {
+        guard mirrorControlConsent, current != ViewerModeRequest.matchingDisplay,
+              displays.count < ViewerMirrorState.maxDisplays,
+              !displays.contains(where: { $0.id == ViewerModeRequest.matchingDisplay }),
+              canMatch() else { return displays }
+        return displays + [.init(id: ViewerModeRequest.matchingDisplay, name: name,
+                                 role: ViewerMirrorState.Display.virtualRole)]
+    }
+}
+
 /// Kind 216's flat Terminal request: `{"generation":"…","mode":"terminal","terminalConsent":1}` and
 /// nothing else. The same rule as the existing `singleWindow` marker: exact fields, one scalar
 /// each, no nulls, no display, no control, no client-chosen identifiers.

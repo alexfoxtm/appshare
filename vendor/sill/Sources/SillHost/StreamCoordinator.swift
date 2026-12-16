@@ -10360,12 +10360,9 @@ extension StreamCoordinator {
         if let session = viewerModes[id], let connection = connections[id] {
             let mirror: ViewerMirrorState? = (independentMirrors[id]?.picture ?? mirrorCapture).flatMap { capture in
                 guard capture.recipient == id, session.activeMode == .mirror else { return nil }
-                var choices = capture.displays
-                if capture.displayUUID != ViewerModeRequest.matchingDisplay,
-                   choices.count < ViewerMirrorState.maxDisplays, mayMatchDisplay(id) {
-                    choices.append(.init(id: ViewerModeRequest.matchingDisplay, name: "Match this device",
-                                         role: ViewerMirrorState.Display.virtualRole))
-                }
+                let choices = MatchDisplay.choices(capture.displays, current: capture.displayUUID,
+                                                   mirrorControlConsent: session.mirrorControlConsent,
+                                                   canMatch: mayMatchDisplay(id))
                 if independentMirrors[id] != nil {
                     guard publication.isIndependentMirror(id, generation: capture.generation) else { return nil }
                     return ViewerMirrorState(displays: choices, display: capture.displayUUID,
@@ -13410,7 +13407,7 @@ extension StreamCoordinator {
         }
         if request.display == ViewerModeRequest.matchingDisplay, request.mode == .mirror,
            matchingDisplays[id] == nil,
-           (request.w == nil || request.h == nil || !mayMatchDisplay(id)) {
+           (request.w == nil || request.h == nil || !session.mirrorControlConsent || !mayMatchDisplay(id)) {
             session.rejected(request)
             publishPicker(id)
             return
@@ -13900,7 +13897,7 @@ extension StreamCoordinator {
         }
         var created: DesktopDisplays.Display?
         if selection.display == ViewerModeRequest.matchingDisplay {
-            guard let w = request.w, let h = request.h, mayMatchDisplay(id),
+            guard let w = request.w, let h = request.h, viewerModes[id]?.mirrorControlConsent == true, mayMatchDisplay(id),
                   let peer = routes[id]?.fingerprint.map(Base64URL.encode),
                   matchingDisplays[id] == nil else {
                 fail("virtual display", "The Mac could not create a matching display.")
@@ -13963,7 +13960,7 @@ extension StreamCoordinator {
         }
         if created != nil {
             if displays.count == ViewerMirrorState.maxDisplays { displays.removeLast() }
-            displays.append(.init(id: ViewerModeRequest.matchingDisplay, name: "Match this device",
+            displays.append(.init(id: ViewerModeRequest.matchingDisplay, name: MatchDisplay.name,
                                   role: ViewerMirrorState.Display.virtualRole))
         }
         let accessibility = AXIsProcessTrusted()
