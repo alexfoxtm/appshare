@@ -11,7 +11,8 @@ export interface SendFilesViewProps {
   readonly stateLine?: string;
   readonly guidance: readonly string[];
   readonly progress?: { readonly label: string; readonly percent: number };
-  readonly primary: Action;
+  /** `quiet` for a way out (Cancel, Stop, Back): only a step forward is filled. */
+  readonly primary: Action & { readonly quiet?: boolean };
   readonly secondary?: Action;
   readonly items: readonly {
     readonly id: string;
@@ -37,6 +38,7 @@ export function SendFilesView({
   items,
   clearance,
 }: SendFilesViewProps) {
+  const { quiet, ...main } = primary;
   return (
     <ScreenScrollView
       className="flex-1 bg-sheet"
@@ -86,7 +88,7 @@ export function SendFilesView({
         ) : null}
         <View className="flex-row flex-wrap gap-3">
           <View className="grow shrink">
-            <Button {...primary} fullWidth tone="primary" />
+            <Button {...main} fullWidth tone={quiet ? "secondary" : "primary"} />
           </View>
           {secondary ? (
             <View className="grow shrink">
