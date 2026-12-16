@@ -286,7 +286,7 @@ export function ConnectionsRouteScreen({
             ) : null}
             {hostedRootNavigation ? null : (
               <Pressable
-                accessibilityLabel={gt`Appearance settings`}
+                accessibilityLabel={gt`Settings`}
                 accessibilityRole="button"
                 hitSlop={8}
                 onPress={() => navigation.navigate("SettingsAppearance")}

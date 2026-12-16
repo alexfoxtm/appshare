@@ -1,5 +1,5 @@
 import { T } from "gt-react-native";
-import { ScrollView, type StyleProp, type TextStyle, View } from "react-native";
+import { ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../../../components/ui/AppText";
 import {
@@ -24,12 +24,6 @@ export function TextAppearancePreview(props: { readonly fontSize: number }) {
       >
         <T>The quick brown fox jumps over the lazy dog.</T>
       </Text>
-      <Text
-        className="text-foreground-muted"
-        style={{ fontSize: sizes.s, lineHeight: Math.round(sizes.s * 1.4) }}
-      >
-        <T>Messages, labels, and headings scale with this size.</T>
-      </Text>
     </View>
   );
 }
@@ -43,54 +37,14 @@ export function TerminalAppearancePreview(props: { readonly fontSize: number }) 
     fontSize: props.fontSize,
     lineHeight,
   } as const;
-  const span = (color: string, extra?: TextStyle): StyleProp<TextStyle> => [
-    lineStyle,
-    { color, ...extra },
-  ];
-
   return (
-    <View className="p-4">
-      <Text style={span(theme.foreground)}>
-        <Text style={span(theme.palette[2])}>→ </Text>
-        <Text style={span(theme.palette[6])}>appshare </Text>
-        <Text style={span(theme.palette[4])}>git:(</Text>
-        <Text style={span(theme.palette[1])}>main</Text>
-        <Text style={span(theme.palette[4])}>)</Text>
-        <Text style={span(theme.palette[3])}> ✗</Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.foreground)}> vpr dev</Text>
+    <View className="p-4" style={{ backgroundColor: theme.background }}>
+      <Text style={{ ...lineStyle, color: theme.foreground }}>
+        <Text style={{ ...lineStyle, color: theme.palette[2] }}>~ % </Text>
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample shell command */}
+        echo 0123456789
       </Text>
-      <Text style={span(theme.foreground)}>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.palette[2])}>VITE v7.1.1</Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.mutedForeground)}> ready in</Text>
-        <Text style={span(theme.foreground)}> 1.24s</Text>
-      </Text>
-      <Text style={span(theme.foreground)}>
-        <Text style={span(theme.palette[2])}>→ </Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.mutedForeground)}>Local: </Text>
-        <Text style={span(theme.palette[6], { textDecorationLine: "underline" })}>
-          http://127.0.0.1:5173/
-        </Text>
-      </Text>
-      <Text style={span(theme.foreground)}>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.palette[2])}>✓ 85 passed</Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.palette[3])}> △ 2 warnings</Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.palette[1])}> ✗ 0 failed</Text>
-      </Text>
-      <Text style={span(theme.foreground)}>
-        <Text style={span(theme.background, { backgroundColor: theme.palette[2] })}>
-          {" READY "}
-        </Text>
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- sample terminal output */}
-        <Text style={span(theme.mutedForeground)}> watching for changes</Text>{" "}
-        <Text style={span(theme.cursorForeground)}>▏</Text>
-      </Text>
+      <Text style={{ ...lineStyle, color: theme.foreground }}>0123456789</Text>
     </View>
   );
 }

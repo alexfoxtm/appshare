@@ -528,7 +528,7 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
     expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(
       hostedAndroid ? 0 : 1,
     );
-    expect(ui.container.querySelector('button[aria-label="Appearance settings"]') === null).toBe(
+    expect(ui.container.querySelector('button[aria-label="Settings"]') === null).toBe(
       hostedAndroid,
     );
   } finally {
@@ -608,7 +608,7 @@ test.skipIf(android)(
           expect(parseFloat(trigger.style.height)).toBeGreaterThanOrEqual(44);
         }
         expect(ui.container.querySelector('[role="header"]')?.textContent).toBe("Devices");
-        for (const label of ["Search", "Add Mac", "Appearance settings"]) {
+        for (const label of ["Search", "Add Mac", "Settings"]) {
           const buttons = ui.container.querySelectorAll(`button[aria-label="${label}"]`);
           expect(buttons).toHaveLength(1);
           expect(buttons[0]!.closest('[data-testid="header-menu"]')).toBeNull();

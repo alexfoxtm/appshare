@@ -9,7 +9,10 @@ export function AndroidNavigationAppearanceSection() {
   const gt = useGT();
   const { isReady, androidNavigationStyle, setAndroidNavigationStyle } = useAppearancePreferences();
   return (
-    <SettingsSection title={gt({ context: "navigation bar style" })`Navigation`}>
+    <SettingsSection
+      titleAccessibilityRole="header"
+      title={gt({ context: "navigation bar style" })`Navigation`}
+    >
       <View accessibilityRole="radiogroup">
         <SettingsChoiceRow
           label="One UI"
@@ -20,7 +23,7 @@ export function AndroidNavigationAppearanceSection() {
         />
         <SettingsChoiceRow
           label="Material"
-          description={gt`The standard Android navigation bar.`}
+          description={gt`A bottom bar or side rail, depending on available space.`}
           disabled={!isReady}
           selected={androidNavigationStyle === "material"}
           onPress={() => setAndroidNavigationStyle("material")}
