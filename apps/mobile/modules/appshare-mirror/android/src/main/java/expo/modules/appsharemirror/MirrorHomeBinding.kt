@@ -26,9 +26,6 @@ object MirrorSessionStore {
 
   suspend fun awaitHomeSettled() = registry.awaitHomeSettled()
 
-  /** The installed Home source, if native composition installed one. */
-  internal fun homeSource(): MirrorHomeRouteSource? = registry.homeSource()
-
   internal fun get(context: Context): MirrorSession =
     registry.get { source -> MirrorHomeBinding.createSession(context, source) }
 
@@ -69,9 +66,6 @@ internal class MirrorSessionRegistry {
   }
 
   @Synchronized
-  fun homeSource(): MirrorHomeRouteSource? = source
-
-  @Synchronized
   fun get(createSession: (MirrorHomeRouteSource?) -> MirrorSession): MirrorSession {
     session?.let { return it }
     sessionStarted = true
@@ -89,21 +83,9 @@ internal class MirrorSessionRegistry {
 /** Installed by native composition using the runtime's shared, already loaded saved store. */
 fun interface MirrorHomeRouteSource {
   /** Capture the published authorization synchronously. This must do no I/O. */
-  fun captureTicket(macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket
-  fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean) =
-    captureTicket(macId, null, deadlineNanos, isCurrent)
-  /**
-   * Best-effort admission fact for a retry after a transport loss: the exact
-   * saved row and revision are still current. A stale true costs at most one
-   * bounded attempt; the retry dials LAN first and the overlay fallback
-   * decides for itself whether its engine runs.
-   */
-  fun canRetry(macId: String, revision: String?): Boolean = false
-  val requiresRevision: Boolean get() = false
+  fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket
 
   interface Ticket {
-    fun removed() {}
-    fun observeRevocation(retire: () -> Unit): () -> Unit = {}
     /** Open on I/O and dispose partial resources on failure. */
     fun open(): Link
 
@@ -132,7 +114,6 @@ internal object MirrorHomeBinding {
       return MirrorSession()
     }
     return createSession(true, info.versionName, info.longVersionCode, Build.MODEL, source) { MirrorHevcDecoder() }
-      .also { it.audioDevice = AndroidMirrorAudio(context.applicationContext) }
   }
 
   internal fun <D> createSession(
@@ -148,18 +129,9 @@ internal object MirrorHomeBinding {
     val decoder = makeDecoder()
     val session = MirrorSession(decoder)
     val binding = MirrorPictureBinding(session, decoder)
-    val homeTransport = MirrorHomeTransport(
-      source, MirrorNegotiatedHello(
-        version, build.toString(), 1, device,
-        // Only a revision-bound Home route can prove the selected Mac; a
-        // revisionless source never advertises control.
-        mirrorControlConsent = MirrorControlConsent.VERSION.takeIf { source.requiresRevision },
-        // The version 2 window shape rides only the exact marked Hello.
-        singleWindow = if (source.requiresRevision) 2 else 1,
-      ), binding.pictureSink, openTimeoutMillis,
+    session.homeTransport = MirrorHomeTransport(
+      source, MirrorNegotiatedHello(version, build.toString(), 1, device), binding.pictureSink, openTimeoutMillis,
     )
-    session.homeTransport = homeTransport
-    session.canReconnect = homeTransport::canRetry
     return session
   }
 }
@@ -170,15 +142,9 @@ internal class MirrorHomeTransport(
   private val pictureSink: MirrorLivePictureSink,
   private val openTimeoutMillis: Long,
 ) {
-  val requiresRevision get() = source.requiresRevision
-  val singleWindowVersion get() = hello.singleWindow
-
-  /** The route's own admission preflight; see [MirrorHomeRouteSource.canRetry]. */
-  fun canRetry(macId: String, revision: String?): Boolean = source.canRetry(macId, revision)
-
-  fun capture(macId: String, revision: String?, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
+  fun capture(macId: String, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
     val deadline = System.nanoTime() + openTimeoutMillis * 1_000_000
-    val ticket = homeRouteCall { source.captureTicket(macId, revision, deadline, isCurrent) }
+    val ticket = homeRouteCall { source.captureTicket(macId, deadline, isCurrent) }
     return MirrorHomeOpen(macId, owner, ticket, deadline, isCurrent, hello, pictureSink)
   }
 }
@@ -186,18 +152,15 @@ internal class MirrorHomeTransport(
 internal class MirrorHomeOpen(
   private val macId: String,
   private val owner: Int,
-  val ticket: MirrorHomeRouteSource.Ticket,
+  ticket: MirrorHomeRouteSource.Ticket,
   private val deadline: Long,
   private val isCurrent: () -> Boolean,
   hello: MirrorNegotiatedHello,
-  pictureSink: MirrorLivePictureSink? = null,
-  channel: MirrorLiveChannel = MirrorLiveChannel.MIRROR,
+  pictureSink: MirrorLivePictureSink,
 ) {
   // Exactly one path takes the pending ticket: retirement or transfer into the borrowed socket.
   private val pending = AtomicReference<MirrorHomeRouteSource.Ticket?>(ticket)
-  private val transport = MirrorLiveTransport(
-    { _, originalDeadline -> borrow(originalDeadline) }, hello, pictureSink, channel = channel,
-  )
+  private val transport = MirrorLiveTransport({ _, originalDeadline -> borrow(originalDeadline) }, hello, pictureSink)
 
   suspend fun open(
     onMessage: suspend (MirrorInbound) -> Unit, onClose: suspend (MirrorGoodbye) -> Unit,

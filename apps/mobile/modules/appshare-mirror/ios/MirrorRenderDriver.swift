@@ -162,12 +162,6 @@ final class MirrorRenderDriver: @unchecked Sendable {
     }
   }
 
-  /// A rehost is not a presentation: drop the cached assignment so the next
-  /// acknowledgement requires a fresh commit under the new host.
-  func discardReadyCandidate() {
-    lock.withLock { ready = nil }
-  }
-
   private func isLatest(_ ack: Ack) -> Bool {
     ack.nonce == attachToken && policy.activeGrant == ack.grant && policy.lastSequence == ack.sequence
   }

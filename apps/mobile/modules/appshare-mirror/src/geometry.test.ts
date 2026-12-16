@@ -13,7 +13,6 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   buildViewport,
   clampToFrame,
-  coveringRect,
   coverZoomFor,
   emptyViewport,
   fittedSize,
@@ -25,7 +24,6 @@ import {
   panePointToFrameFraction,
   panePointToPicturePixel,
   panLimits,
-  pictureRect,
   settleZoom,
   visibleFraction,
 } from "./geometry.ts";
@@ -33,7 +31,6 @@ import type { Size, Viewport } from "./types.ts";
 import type { MirrorMount, MirrorViewEvent, MountStep } from "./viewport.ts";
 import {
   applyAttachedFrame,
-  applyFill,
   applyFirstFrame,
   applyFit,
   applyGeometryChange,
@@ -198,13 +195,9 @@ describe("behaviour checks (pure)", () => {
 
   test("3: a pinch passes the cover and stops at 5x cover", () => {
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "window");
-    // Fill is the base choice; a plain setZoom to the cover is still Fit.
-    const atCover = viewportOf(applyFill(state));
-    expect(atCover.zoom).toBe(atCover.coverZoom);
+    const atCover = viewportOf(applySetZoom(state, cover));
     expect(atCover.isCover).toBe(true);
     expect(atCover.fitAvailable).toBe(true);
-    const pinchedToCover = viewportOf(applySetZoom(state, cover));
-    expect(pinchedToCover.isCover).toBe(false);
     const past = viewportOf(applySetZoom(state, cover * 5));
     expect(past.zoom).toBe(past.maxZoom);
     const clamped = viewportOf(applySetZoom(state, cover * 5 + 3));
@@ -222,52 +215,6 @@ describe("behaviour checks (pure)", () => {
     expect(view.pan).toEqual({ x: 0, y: 0 });
   });
 
-  test("4b: the base is a mode; a pinch magnifies on top and never changes it", () => {
-    const fit = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
-    const pinchedFromFit = applyPinchStep(applyPinchBegin(fit),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, cover * 1.5);
-    expect(viewportOf(pinchedFromFit).zoom).toBeGreaterThan(cover);
-    expect(viewportOf(pinchedFromFit).isCover).toBe(false);
-    expect(viewportOf(applyPinchEnd(pinchedFromFit)).isCover).toBe(false);
-
-    const filled = applyFill(fit);
-    const pinchedFromFill = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 2);
-    expect(viewportOf(pinchedFromFill).isCover).toBe(true);
-    expect(viewportOf(applyPinchEnd(pinchedFromFill)).isCover).toBe(true);
-
-    // The base is the floor: pulling in, a command or a settle never goes
-    // under the cover, so Fill never reports Fit and Fill together.
-    const pulledIn = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 0.25);
-    expect(viewportOf(pulledIn).zoom).toBe(cover);
-    expect(viewportOf(applyPinchEnd(pulledIn)))
-      .toMatchObject({ zoom: cover, isFit: false, isCover: true });
-    expect(viewportOf(applySetZoom(filled, 0.5)).zoom).toBe(cover);
-    expect(viewportOf(applyZoomBy(filled, 0.5)).zoom).toBe(cover);
-
-    // Fill keeps the anchored pan; Fit recentres.
-    const panned = applyPinchStep(applyPinchBegin(fit),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 3);
-    expect(viewportOf(panned).pan.x).toBeGreaterThan(0);
-    expect(viewportOf(applyFill(panned)).pan.x).toBeGreaterThan(0);
-
-    // An inward pinch at the Fill floor is a no-op: the factor is clamped at
-    // the base before the anchor math, so the pan is not the rejected zoom's.
-    const pannedFill = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 150, y: 200 }, 1);
-    const before = viewportOf(pannedFill).pan.x;
-    expect(before).toBeGreaterThan(0);
-    const atFloor = applyPinchStep(applyPinchBegin(pannedFill),
-      { x: pane.width / 2, y: pane.height / 2 },
-      { x: pane.width / 2, y: pane.height / 2 }, 0.9);
-    expect(viewportOf(atFloor).zoom).toBe(cover);
-    expect(viewportOf(atFloor).pan.x).toBeCloseTo(before, 6);
-    expect(viewportOf(applyPinchEnd(atFloor)).pan.x).toBeCloseTo(before, 6);
-
-    expect(viewportOf(applyFit(filled)).isCover).toBe(false);
-  });
-
   test("7: rotation keeps fit, tracks cover, and never invents a cover from matching shapes", () => {
     // At fit with different shapes: still zoom 1, still fit.
     const fitted = applyGeometryChange(
@@ -275,39 +222,27 @@ describe("behaviour checks (pure)", () => {
       { pane: { width: 760, height: 340 } });
     expect(viewportOf(fitted)).toMatchObject({ zoom: 1, isFit: true });
     // At cover above fit: the zoom is the new cover.
-    const covering = applyFill(
-      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"));
+    const covering = applySetZoom(
+      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), cover);
     const turned = applyGeometryChange(covering, { pane: { width: 760, height: 340 } });
     const turnedView = viewportOf(turned);
     expect(turnedView.zoom).toBe(turnedView.coverZoom);
     expect(turnedView.isCover).toBe(true);
-    // A Fit zoom sitting exactly on the old cover also retargets: the port's
-    // order is zoom 1 first, then the old-cover retarget, whatever the base.
-    const fitAtCover = applySetZoom(
-      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), cover);
-    const fitTurned = viewportOf(
-      applyGeometryChange(fitAtCover, { pane: { width: 760, height: 340 } }));
-    expect(fitTurned.zoom).toBe(fitTurned.coverZoom);
-    expect(fitTurned.isCover).toBe(false);
-    // Matching shapes at zoom 1: Fit is the base, so turning to different
-    // shapes must not invent a Fill.
+    // Matching shapes at zoom 1 (both fit and cover), turned so shapes differ.
     const same = { width: 1376, height: 944 };
     const matched = applyFirstFrame(initialMirrorViewState(same), { ...same }, "screen");
-    expect(viewportOf(matched)).toMatchObject({ isFit: true, isCover: false });
+    expect(viewportOf(matched)).toMatchObject({ isFit: true, isCover: true });
     const diverged = applyGeometryChange(matched, { pane: { width: 1376, height: 800 } });
     const divergedView = viewportOf(diverged);
     expect(divergedView).toMatchObject({
       zoom: 1, isFit: true, isCover: false, fitAvailable: false,
     });
-    // A Fill base started at cover on matching shapes keeps Fill and tracks the
-    // new cover once the shapes differ.
+    // The same for a screen that was started with startAt="cover".
     const covered = applyFirstFrame(
       initialMirrorViewState(same, { startAt: "cover" }), { ...same }, "screen");
     expect(viewportOf(covered).zoom).toBe(1);
     const coveredTurned = applyGeometryChange(covered, { pane: { width: 1376, height: 800 } });
-    expect(viewportOf(coveredTurned)).toMatchObject({
-      zoom: viewportOf(coveredTurned).coverZoom, isFit: false, isCover: true,
-    });
+    expect(viewportOf(coveredTurned)).toMatchObject({ zoom: 1, isFit: true, isCover: false });
   });
 
   test("8: a tap maps to the pixel under the finger within one pixel", () => {
@@ -540,7 +475,7 @@ describe("behaviour checks (pure)", () => {
     const nan = { width: Number.NaN, height: 660 };
     expect(coverZoomFor(nan, picture)).toBe(1);
     const view = buildViewport({
-      pictureReady: true, pane: zero, picture, base: "fit", zoom: 1,
+      pictureReady: true, pane: zero, picture, zoom: 1,
       pan: { x: 0, y: 0 }, gesture: "idle",
     });
     expect(view.canZoom).toBe(false);
@@ -562,69 +497,5 @@ describe("behaviour checks (pure)", () => {
     const doubled = viewportOf(applyZoomBy(state, 2));
     expect(doubled.zoom).toBe(2);
     expect(doubled.pan.y).toBe(0);
-  });
-
-  test("Fill covers the viewport on both axes and is centred", () => {
-    // Pane shapes on both sides of each picture's, so each axis is the cover
-    // axis once: a portrait phone pane with a wide Mac screen, the same pane
-    // with a tall window, a landscape pane, and the Duo's wide picture slot.
-    const cases: Array<{ pane: Size; picture: Size }> = [
-      { pane: { width: 393, height: 852 }, picture: { width: 1512, height: 982 } },
-      { pane: { width: 393, height: 852 }, picture: { width: 600, height: 1300 } },
-      { pane: { width: 852, height: 393 }, picture: { width: 1512, height: 982 } },
-      { pane: { width: 832, height: 1250 }, picture: { width: 1440, height: 900 } },
-    ];
-    for (const { pane: slot, picture: frame } of cases) {
-      const filled = applyFill(applyFirstFrame(initialMirrorViewState(slot), frame, "screen"));
-      const view = viewportOf(filled);
-      const rect = pictureRect({
-        pane: slot,
-        fitted: view.fitted,
-        zoom: view.zoom,
-        pan: view.pan,
-      });
-      // Aspect-fill: no band on either axis.
-      expect(rect.width).toBeGreaterThanOrEqual(slot.width - 1e-9);
-      expect(rect.height).toBeGreaterThanOrEqual(slot.height - 1e-9);
-      // Centred: the overflow is equal on both sides of each axis.
-      expect(rect.x).toBeCloseTo(-(rect.x + rect.width - slot.width), 9);
-      expect(rect.y).toBeCloseTo(-(rect.y + rect.height - slot.height), 9);
-      // One scale for both axes: the picture keeps its shape, never stretches.
-      expect(rect.width / rect.height).toBeCloseTo(frame.width / frame.height, 9);
-    }
-  });
-
-  test("a Fill rect computed for a stale pane is grown to cover the real one", () => {
-    // The native side can apply a rect computed for an earlier pane (a fold,
-    // a rotation or a keyboard change between the event and the layout).
-    // Fill must never show that stale letterbox: coveringRect grows it about
-    // its centre, keeping its shape.
-    const stalePane: Size = { width: 393, height: 400 };
-    const frame: Size = { width: 1512, height: 982 };
-    const stale = pictureRect({
-      pane: stalePane,
-      fitted: fittedSize(stalePane, frame),
-      zoom: coverZoomFor(stalePane, frame),
-      pan: { x: 0, y: 0 },
-    });
-    const real: Size = { width: 393, height: 852 };
-    const covered = coveringRect(stale, real);
-    expect(covered.width).toBeGreaterThanOrEqual(real.width - 1e-9);
-    expect(covered.height).toBeGreaterThanOrEqual(real.height - 1e-9);
-    expect(covered.x).toBeCloseTo(-(covered.x + covered.width - real.width), 9);
-    expect(covered.y).toBeCloseTo(-(covered.y + covered.height - real.height), 9);
-    expect(covered.width / covered.height).toBeCloseTo(stale.width / stale.height, 9);
-    // Already covering: returned exactly, pan included.
-    const panned = { x: 10, y: -20, width: real.width + 40, height: real.height + 40 };
-    expect(coveringRect(panned, real)).toEqual(panned);
-    // A Fit rect is centred, not covering, and is never grown.
-    expect(
-      pictureRect({
-        pane: real,
-        fitted: { width: 393, height: 255 },
-        zoom: 1,
-        pan: { x: 0, y: 0 },
-      }),
-    ).toEqual({ x: 0, y: (852 - 255) / 2, width: 393, height: 255 });
   });
 });

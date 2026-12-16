@@ -5,45 +5,49 @@ import "./src/i18n/intl-polyfills";
 import "./src/features/files/text-decoder-polyfill";
 // Record errors thrown while the rest of the app loads.
 import "./src/features/observability/observe";
-import { createAppLoader, LaunchRoot } from "./src/launch";
+// Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
+import { waitForEarlyStartup } from "./src/startup";
 import { registerRootComponent } from "expo";
-import { createElement, type ComponentType } from "react";
+import { createElement, useEffect, useState, type ComponentType } from "react";
 import { LogBox } from "react-native";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   LogBox.ignoreAllLogs();
 }
 
+let loadedApp: ComponentType | null = null;
+let loadAppPromise: Promise<ComponentType> | null = null;
+
 function loadApp(): ComponentType {
+  if (loadedApp !== null) return loadedApp;
   require("react-native-gesture-handler");
   const { featureFlags } = require("react-native-screens") as typeof import("react-native-screens");
   // Enables iOS FormSheet sizing for nested native stacks in non-fitToContents sheets.
   featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
-  return (require("./src/App") as typeof import("./src/App")).default;
+  loadedApp = (require("./src/App") as typeof import("./src/App")).default;
+  return loadedApp;
 }
 
-// Startup mounts registries while it evaluates, so the guarded loader imports it lazily: a
-// failure must reach LaunchRoot, which owns presenting it, instead of escaping before it mounts.
-function loadStartup(): Promise<void> {
-  return import("./src/startup").then(({ waitForEarlyStartup }) => waitForEarlyStartup());
+function startAppLoad(): Promise<ComponentType> {
+  loadAppPromise ??= waitForEarlyStartup().then(loadApp);
+  return loadAppPromise;
 }
 
-function resetStartup(): void {
-  void import("./src/startup").then(
-    ({ resetEarlyStartup }) => resetEarlyStartup(),
-    () => {
-      // Startup failed to evaluate; reloading the runtime is the only recovery left.
-    },
-  );
+void startAppLoad();
+
+function LaunchRoot() {
+  const [App, setApp] = useState<ComponentType | null>(() => loadedApp);
+  useEffect(() => {
+    if (App !== null) return;
+    let active = true;
+    void startAppLoad().then((resolved) => {
+      if (active) setApp(() => resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [App]);
+  return App === null ? null : createElement(App);
 }
 
-const appLoader = createAppLoader(() => loadStartup().then(loadApp));
-
-// Warm the app module while the splash is up; LaunchRoot owns presenting a failure.
-void appLoader.load().catch(() => {});
-
-function AppLaunchRoot() {
-  return createElement(LaunchRoot, { loader: appLoader, onRetry: resetStartup });
-}
-
-registerRootComponent(AppLaunchRoot);
+registerRootComponent(LaunchRoot);

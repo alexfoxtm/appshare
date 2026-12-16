@@ -29,22 +29,7 @@ enum DeviceIdentity {
     static let tag = Data("dev.appshare.ipad.device-key".utf8)
 
     private static let lock = NSLock()
-    enum State {
-        case present(RemoteIdentity), absent, locked, unavailable
-    }
-
-    static func state() -> State {
-        lock.withLock {
-            let (key, status) = read(tag)
-            switch status {
-            case .found:
-                guard let key, let identity = RemoteIdentity(privateKey: key) else { return .unavailable }
-                return .present(identity)
-            case .notFound: return .absent
-            case .failed(let code): return code == errSecInteractionNotAllowed ? .locked : .unavailable
-            }
-        }
-    }
+    private static var cached: RemoteIdentity?
 
     struct IdentityError: Error {
         let description: String
@@ -90,8 +75,10 @@ enum DeviceIdentity {
     /// Session dials must use this and throw when it is nil.
     static func existing() -> RemoteIdentity? {
         lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
         guard case (let key?, .found) = read(tag) else { return nil }
         guard let identity = RemoteIdentity(privateKey: key) else { return nil }
+        cached = identity
         return identity
     }
 
@@ -100,22 +87,25 @@ enum DeviceIdentity {
     /// live bridge, just before TLS: a failed attempt must not mint a key.
     /// Any other failed read (device locked, Keychain refusing for a moment)
     /// throws, and never makes a second key under the tag.
-    static func loadOrCreate(beforeCreate: () throws -> Void) throws -> RemoteIdentity {
+    static func loadOrCreate(beforeCreate: () -> Void = {}) throws -> RemoteIdentity {
         lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
         let (stored, answer) = read(tag)
         switch DeviceKeyPolicy.load(answer) {
         case .use:
             guard let stored, let identity = RemoteIdentity(privateKey: stored) else {
                 throw IdentityError(description: "the Keychain gave back no usable key")
             }
+            cached = identity
             return identity
         case .make:
             // A previously locked Keychain may only now have proved the old key absent.
-            try beforeCreate()
+            beforeCreate()
             let key = try makeKey()
             guard let identity = RemoteIdentity(privateKey: key) else {
                 throw IdentityError(description: "the key couldn't make a certificate")
             }
+            cached = identity
             return identity
         case .fail(let status):
             throw IdentityError(description: "the Keychain didn't answer: \(status)")
@@ -135,6 +125,7 @@ enum DeviceIdentity {
     /// Forgets the key (Forget / reset path).
     static func forget() {
         lock.lock(); defer { lock.unlock() }
+        cached = nil
         let query: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrAccessGroup as String: keyGroup,
@@ -158,18 +149,11 @@ enum DeviceIdentity {
     private static func read(_ tag: Data) -> (SecKey?, DeviceKeyPolicy.Answer) {
         var query = keyQuery(tag)
         query[kSecReturnRef as String] = true
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-        var items: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &items)
+        var item: CFTypeRef?
+        let status = withKeyGroup(query) { SecItemCopyMatching($0, &item) }
         guard status == errSecSuccess else { return (nil, answer(status)) }
-        guard let results = items as? [[String: Any]], results.count == 1, let attributes = results.first,
-              let ref = attributes[kSecValueRef as String], CFGetTypeID(ref as CFTypeRef) == SecKeyGetTypeID(),
-              attributes[kSecAttrKeySizeInBits as String] as? Int == 256,
-              attributes[kSecAttrAccessGroup as String] as? String == keyGroup,
-              attributes[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
-        else { return (nil, .failed(errSecInvalidItemRef)) }
-        return ((ref as! SecKey), .found)
+        guard let item, CFGetTypeID(item) == SecKeyGetTypeID() else { return (nil, .failed(errSecInvalidItemRef)) }
+        return ((item as! SecKey), .found)
     }
 
     /// Whether the Keychain gives back `key` under the tag, by the query the
@@ -186,7 +170,6 @@ enum DeviceIdentity {
         guard let want = SPKI.fingerprint(of: key) else { return .notFound }
         let keys = ((items as? [AnyObject]) ?? [])
             .filter { CFGetTypeID($0) == SecKeyGetTypeID() }.map { $0 as! SecKey }
-        guard keys.count <= 1 else { return .failed(errSecInvalidItemRef) }
         return keys.contains { SPKI.fingerprint(of: $0) == want } ? .found : .notFound
     }
 

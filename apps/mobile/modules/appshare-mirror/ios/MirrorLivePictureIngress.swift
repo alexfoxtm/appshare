@@ -19,7 +19,9 @@ final class MirrorLivePictureIngress {
     gate.setDownstream { [weak self] tag, nonce in
       Task { @MainActor [weak self] in
         guard let self, self.admission.isCurrent(tag: tag, nonce: nonce) else { return }
-        self.session?.requestKeyframe(origin: tag)
+        self.session?.requestKeyframe(origin: Self.grant(tag)) { [weak self] in
+          self?.admission.isCurrent(tag: tag, nonce: nonce) == true
+        }
       }
     }
     let installed = session.installPictureBinding { grant in
@@ -30,11 +32,6 @@ final class MirrorLivePictureIngress {
       return true
     }
     guard installed else { return nil }
-    // The control fence must be this decoder's admission counter, not the
-    // store's stub decoder: only a frame admitted by the ingress that can
-    // actually present it may arm input. Weak and fail-closed: a retired
-    // handoff yields nil, which never arms.
-    _ = session.installAdmissionSource { [weak decoder] in decoder?.admissionSequence }
   }
 
   @MainActor
@@ -47,7 +44,7 @@ final class MirrorLivePictureIngress {
     MirrorLivePictureSink(
       grant: { [weak self] owner in
         guard let self, let grant = self.session?.pictureGrant(owner: owner),
-          self.admission.shouldAdmit(traveling: grant)
+          self.admission.shouldAdmit(traveling: Self.tag(grant))
         else { return nil }
         return grant
       },
@@ -58,8 +55,9 @@ final class MirrorLivePictureIngress {
 
   @MainActor
   @discardableResult
-  func attachForGrant(_ tag: MirrorSession.PictureGrant) -> Bool {
-    guard session?.pictureGrant(owner: tag.owner) == tag else { return false }
+  func attachForGrant(_ grant: MirrorSession.PictureGrant) -> Bool {
+    guard session?.pictureGrant(owner: grant.owner) == grant else { return false }
+    let tag = Self.tag(grant)
     let previous = admission.current()
     guard let binding = admission.attach(tag: tag) else { return false }
     if previous == binding {
@@ -83,7 +81,8 @@ final class MirrorLivePictureIngress {
 
   @MainActor
   @discardableResult
-  func revoke(expected tag: MirrorSession.PictureGrant, expectedNonce: UInt64) -> Bool {
+  func revoke(expected: MirrorSession.PictureGrant, expectedNonce: UInt64) -> Bool {
+    let tag = Self.tag(expected)
     guard admission.revoke(expectedTag: tag, expectedNonce: expectedNonce) else { return false }
     _ = decoder.invalidateAttachment(expected: tag)
     _ = surface.revoke(expectedTag: tag, expectedNonce: expectedNonce)
@@ -92,14 +91,13 @@ final class MirrorLivePictureIngress {
 
   @MainActor
   func currentBinding() -> (grant: MirrorSession.PictureGrant, nonce: UInt64)? {
-    admission.current().map { ($0.tag, $0.nonce) }
+    admission.current().map { (Self.grant($0.tag), $0.nonce) }
   }
 
   @MainActor
   private func ingest(_ picture: MirrorLivePicture) {
-    let traveling = picture.grant
-    guard picture.inbound.owner == picture.grant.owner,
-      session?.pictureGrant(owner: picture.grant.owner) == picture.grant,
+    let traveling = Self.tag(picture.grant)
+    guard session?.pictureGrant(owner: picture.grant.owner) == picture.grant,
       admission.shouldAdmit(traveling: traveling)
     else { return }
     let inbound = picture.inbound
@@ -110,7 +108,15 @@ final class MirrorLivePictureIngress {
   @MainActor
   private func ack(_ ack: MirrorRenderDriver.Ack) -> Bool {
     guard admission.isCurrent(tag: ack.grant, nonce: ack.nonce) else { return false }
-    return session?.surfaceAccepted(ack.grant, sequence: ack.sequence, size: ack.size) ?? false
+    return session?.surfaceAccepted(Self.grant(ack.grant), sequence: ack.sequence, size: ack.size) ?? false
+  }
+
+  private static func tag(_ grant: MirrorSession.PictureGrant) -> MirrorPictureGrantTag {
+    MirrorPictureGrantTag(owner: grant.owner, generation: grant.generation, scope: grant.scope)
+  }
+
+  private static func grant(_ tag: MirrorPictureGrantTag) -> MirrorSession.PictureGrant {
+    MirrorSession.PictureGrant(owner: tag.owner, generation: tag.generation, scope: tag.scope)
   }
 }
 

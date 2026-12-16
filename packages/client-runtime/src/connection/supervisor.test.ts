@@ -171,7 +171,7 @@ function blockedIdentity() {
 function blockedUserAction() {
   return new ConnectionBlockedError({
     reason: "unsupported",
-    detail: "This Mac can’t open a workspace session in AppShare.",
+    detail: "This Mac's AppShare version does not serve T3 Code sessions yet.",
     hop: "device",
     userActionRequired: true,
   });

@@ -1,11 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-  <!-- PairingCamera uses CameraX and the pairing activity checks CAMERA; LanEnrollment checks
-       ACCESS_LOCAL_NETWORK. Declared here because this module can be autolinked without
-       appshare-home, which currently supplies both permissions to the app. -->
-  <uses-permission android:name="android.permission.CAMERA" />
-  <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
   <application>
     <activity
       android:name=".AppSharePairingActivity"

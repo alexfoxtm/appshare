@@ -126,60 +126,6 @@ class MirrorGeometryTest {
     )
   }
 
-  @Test fun fittedEdgeTapsAreInside() {
-    // 393 dp wide pane, 1440 px picture: the fitted width is 392.99999999999994,
-    // so an exactly-on-edge tap lands a few ulps outside the frame.
-    val pane = size(393, 759)
-    val picture = size(1440, 900)
-    val fitted = MirrorGeometry.fittedSize(pane, picture)
-    assertTrue("the fit edge really is not exactly 393: ${fitted.width}", fitted.width < 393.0)
-    val middle = pane.height / 2
-    val left = MirrorGeometry.frameFraction(
-      MirrorGeometry.Point(0.0, middle), pane, picture, 1.0, MirrorGeometry.Point.ZERO,
-    )!!
-    val right = MirrorGeometry.frameFraction(
-      MirrorGeometry.Point(pane.width, middle), pane, picture, 1.0, MirrorGeometry.Point.ZERO,
-    )!!
-    assertTrue("the near fit edge really is a few ulps out: ${left.x}", left.x < 0.0)
-    assertTrue("the far fit edge really is a few ulps out: ${right.x}", right.x > 1.0)
-    assertTrue(MirrorGeometry.isInsideFrame(left))
-    assertTrue(MirrorGeometry.isInsideFrame(right))
-    // The letterbox above the picture is still outside.
-    val bar = MirrorGeometry.frameFraction(
-      MirrorGeometry.Point(pane.width / 2, 0.0), pane, picture, 1.0, MirrorGeometry.Point.ZERO,
-    )!!
-    assertFalse(MirrorGeometry.isInsideFrame(bar))
-  }
-
-  @Test fun oneUlpPastTheEdgeIsInside() {
-    val ulp = Math.ulp(1.0)
-    assertTrue(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(-ulp, 0.5)))
-    assertTrue(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(1.0 + ulp, 0.5)))
-    assertTrue(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(0.5, -ulp)))
-    assertTrue(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(0.5, 1.0 + ulp)))
-    // A real miss is still a miss.
-    assertFalse(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(-1e-6, 0.5)))
-    assertFalse(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(1.0 + 1e-6, 0.5)))
-    assertFalse(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(0.5, -1e-6)))
-    assertFalse(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(0.5, 1.0 + 1e-6)))
-  }
-
-  @Test fun farEdgeNamesTheLastPixelCentre() {
-    val picture = size(1440, 900)
-    val far = MirrorGeometry.clampToFrame(MirrorGeometry.Point(1.0, 1.0), picture)
-    assertEquals((1440 - 0.5) / 1440, far.x, 0.0)
-    assertEquals((900 - 0.5) / 900, far.y, 0.0)
-    // Without a known picture the same convention holds with the documented cap.
-    assertEquals(
-      MirrorGeometry.Point(1.0 - 1e-9, 1.0 - 1e-9),
-      MirrorGeometry.clampToFrame(MirrorGeometry.Point(1.0, 1.0)),
-    )
-    // The press stores the clamped point, so no pointer ever sends exactly 1.
-    val press = MirrorPress()
-    assertEquals(far, press.begin(MirrorGeometry.Point(1.0, 1.0), picture))
-    assertEquals(far, press.release(null, picture))
-  }
-
   private fun size(width: Int, height: Int): MirrorGeometry.Size =
     MirrorGeometry.Size(width.toDouble(), height.toDouble())
 

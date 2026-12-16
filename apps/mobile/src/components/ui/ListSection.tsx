@@ -6,12 +6,10 @@ import { AppText as Text } from "./AppText";
 
 export function ListSection(props: {
   readonly title?: string;
-  readonly titleAccessibilityRole?: "header";
   readonly titleIcon?: ReactNode;
   readonly trailing?: ReactNode;
   readonly children: ReactNode;
   readonly footer?: string;
-  readonly footerAccessibilityLiveRegion?: "polite" | "assertive";
 }) {
   return (
     <View className="gap-2">
@@ -25,11 +23,7 @@ export function ListSection(props: {
             }
           >
             {props.titleIcon}
-            <Text
-              accessibilityRole={props.titleAccessibilityRole}
-              textRole="footnote"
-              className="shrink font-t3-medium text-foreground-muted"
-            >
+            <Text textRole="footnote" className="shrink font-t3-medium text-foreground-muted">
               {props.title}
             </Text>
           </View>
@@ -46,11 +40,7 @@ export function ListSection(props: {
         {props.children}
       </View>
       {props.footer ? (
-        <Text
-          accessibilityLiveRegion={props.footerAccessibilityLiveRegion}
-          textRole="footnote"
-          className="px-4 text-foreground-muted"
-        >
+        <Text textRole="footnote" className="px-4 text-foreground-muted">
           {props.footer}
         </Text>
       ) : null}

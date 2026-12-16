@@ -7,28 +7,13 @@ import Network
 public final class LANAuthenticatedSession: @unchecked Sendable {
     private let connection: NWConnection
     private let authorizedPath: @Sendable (NWPath?) -> Bool
-    /// Observed route facts for the Settings path projection. Display only:
-    /// numeric LAN literals, never a token, name or port.
-    let interfaceKind: String
-    let localAddress: String?
-    let peerAddress: String?
     private let lock = NSLock()
     private var ready = false
-    fileprivate(set) var pairingTLS: LANPairing.TLS?
     private var closed = false
     private var unobserve: (@Sendable () -> Void)?
 
-    fileprivate init(
-        connection: NWConnection,
-        interfaceKind: String = "unknown",
-        localAddress: String? = nil,
-        peerAddress: String? = nil,
-        authorizedPath: @escaping @Sendable (NWPath?) -> Bool
-    ) {
+    fileprivate init(connection: NWConnection, authorizedPath: @escaping @Sendable (NWPath?) -> Bool) {
         self.connection = connection
-        self.interfaceKind = interfaceKind
-        self.localAddress = localAddress
-        self.peerAddress = peerAddress
         self.authorizedPath = authorizedPath
     }
 
@@ -51,7 +36,7 @@ public final class LANAuthenticatedSession: @unchecked Sendable {
         cleanup?()
     }
 
-    fileprivate func watch(_ lease: any LANLease) -> Bool {
+    fileprivate func watch(_ lease: LANRouteLease) -> Bool {
         guard let cleanup = lease.observeRevocation({ [weak self] in self?.close() }) else { return false }
         let attached = lock.withLock {
             guard !closed else { return false }
@@ -70,8 +55,8 @@ public final class LANAuthenticatedSession: @unchecked Sendable {
         lock.withLock { if !closed { connection.start(queue: queue) } }
     }
 
-    fileprivate func markReady(_ evidence: LANPairing.TLS?) {
-        lock.withLock { pairingTLS = evidence; ready = true }
+    fileprivate func markReady() {
+        lock.withLock { ready = true }
     }
 
     fileprivate func pathChanged(_ path: NWPath) {
@@ -93,29 +78,13 @@ enum LANSessionOpener {
         isCurrent: @escaping @Sendable () -> Bool,
         identityIfPresent: @escaping @Sendable () -> RemoteIdentity?
     ) async throws -> LANAuthenticatedSession {
-        guard lease.savedOwner.isCurrent,
-              LANRecognitionTag.matches(lease.observation.hit.tag, recognitionKey: lease.saved.recognition),
-              lease.saved.source != "wifi" || lease.observation.interface.type == .wifi else {
+        let candidate = lease.candidate
+        let saved = lease.saved
+        let deadline = DispatchTime.now() + .seconds(PairingWire.dialTimeout)
+        guard candidate.peer == saved.peer, candidate.macID == saved.macID,
+              PairedMacs.isValid(saved), let pin = Base64URL.decode(saved.fingerprint) else {
             throw LANSessionOpenError.stale
         }
-        return try await bound(lease: lease, pin: lease.saved.pin, alpn: PairingWire.sessionALPN,
-                               deadline: .now() + .seconds(PairingWire.dialTimeout),
-                               isCurrent: isCurrent, identityIfPresent: identityIfPresent)
-    }
-
-    static func pair(lease: LANEnrollmentLease, pin: Data, digest: Data, until: UInt64,
-                     isCurrent: @escaping @Sendable () -> Bool) async throws -> LANAuthenticatedSession {
-        guard lease.interface.type == .wifi, pin.count == 32 else { throw LANSessionOpenError.stale }
-        return try await bound(lease: lease, pin: pin, alpn: PairingWire.pairingALPN,
-                               deadline: DispatchTime(uptimeNanoseconds: until), isCurrent: isCurrent) {
-            guard let identity = DeviceIdentity.existing(), identity.fingerprint == digest else { return nil }
-            return identity
-        }
-    }
-
-    private static func bound(lease: any LANLease, pin: Data, alpn: String, deadline: DispatchTime,
-                              isCurrent: @escaping @Sendable () -> Bool,
-                              identityIfPresent: @escaping @Sendable () -> RemoteIdentity?) async throws -> LANAuthenticatedSession {
         let ownerIsCurrent: @Sendable () -> Bool = {
             lease.isCurrent && isCurrent() && lease.isCurrent
         }
@@ -136,7 +105,7 @@ enum LANSessionOpener {
                         pending.fail(LANSessionOpenError.stale)
                         return
                     }
-                    guard let route = LANBoundRoute(lease.observation) else {
+                    guard let route = LANBoundRoute(lease) else {
                         pending.fail(LANSessionOpenError.noPath)
                         return
                     }
@@ -148,7 +117,7 @@ enum LANSessionOpener {
                         pending.fail(LANSessionOpenError.stale)
                         return
                     }
-                    start(route: route, lease: lease, pin: pin, alpn: alpn, identity: identity, ownerIsCurrent: ownerIsCurrent, pending: pending)
+                    start(route: route, lease: lease, pin: pin, identity: identity, ownerIsCurrent: ownerIsCurrent, pending: pending)
                 }
             }
         } onCancel: {
@@ -160,18 +129,14 @@ enum LANSessionOpener {
         return session
     }
 
-    private static func start(route: LANBoundRoute, lease: any LANLease, pin: Data, alpn: String, identity: RemoteIdentity,
+    private static func start(route: LANBoundRoute, lease: LANRouteLease, pin: Data, identity: RemoteIdentity,
                               ownerIsCurrent: @escaping @Sendable () -> Bool, pending: LANPendingOpen) {
         let eventQueue = DispatchQueue(label: "dev.appshare.lan-session.events")
         let verification = Verification()
         let tls = SessionDialer.tlsOptions(identity: identity, pin: pin, verification: verification,
-                                           alpn: alpn, requireChallenge: alpn == PairingWire.pairingALPN, queue: eventQueue)
+                                           alpn: PairingWire.sessionALPN, queue: eventQueue)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        // A silent peer must not keep this link "connected" forever: the
-        // bounded keepalive errors the socket, and MirrorLiveTransport
-        // already reports a read failure as a lost transport.
-        LANKeepalive.configure(tcp)
         let parameters = NWParameters(tls: tls, tcp: tcp)
         guard let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options else {
             pending.fail(LANSessionOpenError.noPath)
@@ -187,12 +152,7 @@ enum LANSessionOpener {
         parameters.serviceClass = .interactiveVideo
 
         let connection = NWConnection(to: route.endpoint, using: parameters)
-        let session = LANAuthenticatedSession(
-            connection: connection,
-            interfaceKind: route.interfaceKind,
-            localAddress: route.localAddress,
-            peerAddress: route.peerAddress
-        ) { path in
+        let session = LANAuthenticatedSession(connection: connection) { path in
             ownerIsCurrent() && route.matches(path)
         }
         connection.pathUpdateHandler = { [weak session] path in session?.pathChanged(path) }
@@ -201,21 +161,12 @@ enum LANSessionOpener {
             switch state {
             case .ready:
                 guard let pending else { return }
-                guard verification.matched, let digest = verification.presented else { pending.fail(LANSessionOpenError.pinMismatch); return }
-                guard SessionDialer.negotiatedALPN(connection) == alpn else {
+                guard verification.matched else { pending.fail(LANSessionOpenError.pinMismatch); return }
+                guard SessionDialer.negotiatedALPN(connection) == PairingWire.sessionALPN else {
                     pending.fail(LANSessionOpenError.alpnMismatch)
                     return
                 }
-                var evidence: LANPairing.TLS?
-                if alpn == PairingWire.pairingALPN {
-                    guard let client = verification.client, client == identity.fingerprint,
-                          let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
-                          sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata.securityProtocolMetadata) == .TLSv13,
-                          let negotiated = SessionDialer.negotiatedALPN(connection), route.interface.type == .wifi
-                    else { pending.fail(LANSessionOpenError.identityUnavailable); return }
-                    evidence = .init(negotiatedALPN: negotiated, localSPKIHash: client, leafSPKIHash: digest)
-                }
-                session.markReady(evidence)
+                session.markReady()
                 guard session.connectionIfCurrent() != nil else {
                     pending.fail(LANSessionOpenError.stale)
                     return
@@ -308,17 +259,17 @@ private final class LANPendingOpen: @unchecked Sendable {
     }
 }
 
-struct LANBoundRoute {
+private struct LANBoundRoute {
     let interface: NWInterface
     let endpoint: NWEndpoint
     private let destination: Data
-    private let sources: Set<LANLinkSource>
+    private let sources: Set<Source>
 
-    init?(_ lease: LANEnrollmentLease) {
-        let candidate = lease.hit
+    init?(_ lease: LANRouteLease) {
+        let candidate = lease.candidate
         let interface = lease.interface
         guard interface.type == .wifi || interface.type == .wiredEthernet,
-              interface.index == lease.interfaceIndex, lease.isCurrent,
+              interface.index == lease.interfaceIndex, candidate.interfaceIndex == lease.interfaceIndex,
               candidate.interfaceName == interface.name, candidate.door != .plain,
               !candidate.hostHint.utf8.contains(0),
               let port = UInt16(exactly: candidate.port), port > 0,
@@ -326,9 +277,10 @@ struct LANBoundRoute {
               let literal = LANDiscoverySeam.normalizedLinkLiteral(
                   candidate.hostHint, interfaceName: interface.name, allowLoopback: false
               ) else { return nil }
-        guard let (host, destination) = LANLinkSource.destination(literal, index: lease.interfaceIndex) else { return nil }
-        let sources = LANLinkSource.current(name: interface.name, index: lease.interfaceIndex)
-            .filter { $0.reaches(destination) }
+        let host = NWEndpoint.Host(literal)
+        guard let destination = Self.address(host),
+              !literal.contains("%") || host.interface?.index == interface.index else { return nil }
+        let sources = Self.onLinkSources(interface: interface, destination: destination)
         guard !sources.isEmpty else { return nil }
         self.interface = interface
         self.endpoint = .hostPort(host: host, port: endpointPort)
@@ -336,30 +288,9 @@ struct LANBoundRoute {
         self.sources = sources
     }
 
-    private var currentSources: Set<LANLinkSource> {
-        LANLinkSource.current(name: interface.name, index: UInt32(interface.index))
-    }
-
     var isCurrent: Bool {
-        !sources.isDisjoint(with: currentSources)
+        !sources.isDisjoint(with: Self.onLinkSources(interface: interface, destination: destination))
     }
-
-    /// "wifi", "ethernet" or "unknown" for the observed bound interface.
-    var interfaceKind: String {
-        switch interface.type {
-        case .wifi: return "wifi"
-        case .wiredEthernet: return "ethernet"
-        default: return "unknown"
-        }
-    }
-
-    /// First source address on the bound interface, as a numeric literal.
-    var localAddress: String? {
-        sources.compactMap { HomePathAddress.format($0.address) }.sorted().first
-    }
-
-    /// The Mac's numeric LAN address.
-    var peerAddress: String? { HomePathAddress.format(destination) }
 
     func matches(_ path: NWPath?) -> Bool {
         guard let path, path.status == .satisfied,
@@ -368,36 +299,21 @@ struct LANBoundRoute {
               path.availableInterfaces.contains(where: { $0.index == interface.index && $0.name == interface.name }),
               case .hostPort(_, let expectedPort) = endpoint,
               case .hostPort(let peer, let port)? = path.remoteEndpoint,
-              port == expectedPort, LANLinkSource.address(peer) == destination,
+              port == expectedPort, Self.address(peer) == destination,
               peer.interface.map({ $0.index == interface.index }) ?? true,
               case .hostPort(let local, _)? = path.localEndpoint,
-              let source = LANLinkSource.address(local), local.interface.map({ $0.index == interface.index }) ?? true
+              let source = Self.address(local), local.interface.map({ $0.index == interface.index }) ?? true
         else { return false }
-        return sources.intersection(currentSources)
+        return sources.intersection(Self.onLinkSources(interface: interface, destination: destination))
             .contains { $0.address == source }
     }
-}
 
-/// A browse snapshot is only a filter. The dial independently captures and
-/// retains the exact source/mask pairs that reached its chosen destination.
-struct LANLinkSource: Hashable {
-    let address: Data
-    let mask: Data
-
-    func reaches(_ destination: Data) -> Bool {
-        address.count == destination.count && mask.count == destination.count &&
-            address != destination && mask.contains(where: { $0 != 0 }) &&
-            zip(zip(address, destination), mask).allSatisfy { ($0.0 & $1) == ($0.1 & $1) }
+    private struct Source: Hashable {
+        let address: Data
+        let mask: Data
     }
 
-    static func destination(_ literal: String, index: UInt32) -> (NWEndpoint.Host, Data)? {
-        let host = NWEndpoint.Host(literal)
-        guard let bytes = address(host),
-              !literal.contains("%") || host.interface?.index == Int(index) else { return nil }
-        return (host, bytes)
-    }
-
-    fileprivate static func address(_ host: NWEndpoint.Host) -> Data? {
+    private static func address(_ host: NWEndpoint.Host) -> Data? {
         switch host {
         case .ipv4(let value): return value.rawValue
         case .ipv6(let value): return value.rawValue
@@ -428,22 +344,25 @@ struct LANLinkSource: Hashable {
         }
     }
 
-    static func current(name: String, index: UInt32) -> Set<LANLinkSource> {
-        guard index > 0, if_nametoindex(name) == index else { return [] }
+    private static func onLinkSources(interface: NWInterface, destination: Data) -> Set<Source> {
+        guard if_nametoindex(interface.name) == interface.index else { return [] }
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let list else { return [] }
         defer { freeifaddrs(list) }
         let required = UInt32(IFF_UP | IFF_RUNNING)
         let excluded = UInt32(IFF_LOOPBACK | IFF_POINTOPOINT)
-        var sources = Set<LANLinkSource>()
+        var sources = Set<Source>()
         for entry in sequence(first: list, next: { $0.pointee.ifa_next }) {
             let current = entry.pointee
             guard current.ifa_flags & required == required, current.ifa_flags & excluded == 0,
-                  String(cString: current.ifa_name) == name,
+                  String(cString: current.ifa_name) == interface.name,
                   let address = current.ifa_addr, let mask = current.ifa_netmask,
-                  let source = bytes(address), let netmask = bytes(mask, family: address.pointee.sa_family)
+                  let source = bytes(address), let netmask = bytes(mask, family: address.pointee.sa_family),
+                  source.count == destination.count, netmask.count == destination.count,
+                  source != destination, netmask.contains(where: { $0 != 0 }),
+                  zip(zip(source, destination), netmask).allSatisfy({ ($0.0 & $1) == ($0.1 & $1) })
             else { continue }
-            sources.insert(LANLinkSource(address: source, mask: netmask))
+            sources.insert(Source(address: source, mask: netmask))
         }
         return sources
     }

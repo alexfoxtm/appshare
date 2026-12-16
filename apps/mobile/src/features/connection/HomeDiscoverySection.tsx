@@ -1,11 +1,9 @@
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
-import { useLayoutEffect, useRef, useState } from "react";
-import { AccessibilityInfo, AppState, View } from "react-native";
+import { useLayoutEffect, useState } from "react";
+import { AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { Button } from "../../components/ui/Button";
 import { observeHomeDiscovery, type HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 
 // A Bonjour instance is arbitrary text. Omit ambiguous labels whole, including
@@ -30,7 +28,7 @@ function discoveryStatus(gt: ReturnType<typeof useGT>, snapshot: HomeDiscoverySn
     case "unavailable":
       return gt`Nearby discovery is unavailable on this device.`;
     case "failed":
-      return gt`Couldn’t search the local network. Try again in a moment.`;
+      return gt`Couldn’t search the local network. Reopen Environments to try again.`;
     case "ready":
       return snapshot.names.length || snapshot.unnamedCount
         ? gt`Nearby names are unverified. Finding a Mac doesn’t pair it.`
@@ -38,39 +36,20 @@ function discoveryStatus(gt: ReturnType<typeof useGT>, snapshot: HomeDiscoverySn
   }
 }
 
-// Discovery names are unauthenticated Bonjour labels. They are never matched
-// against saved peers: only the pairing handshake proves identity, and this
-// snapshot carries no identity. A saved Mac with the same name stays separate.
-export function HomeDiscoverySection({
-  onPolicyDenied,
-  hidden = false,
-}: {
-  readonly onPolicyDenied?: (denied: boolean) => void;
-  readonly hidden?: boolean;
-}) {
+export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => void }) {
   const gt = useGT();
   const navigation = useNavigation();
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
-  const [initialReaderEnabled, setInitialReaderEnabled] = useState(false);
-  const readerOverride = useRef<boolean | null>(null);
-  const retryDiscovery = useRef<() => void>(() => {});
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop native browsing at the event boundary, even for batched blur and focus
   useLayoutEffect(() => {
     let mounted = true;
     let current: { dispose?: () => void } | null = null;
-    // A reader change supersedes the initial query without replaying the visible status.
-    const reader = AccessibilityInfo.addEventListener("screenReaderChanged", (enabled) => {
-      readerOverride.current = enabled;
-    });
     const stop = () => {
       const previous = current;
       current = null;
       previous?.dispose?.();
-      if (mounted) {
-        setSnapshot(null);
-        onPolicyDenied?.(false);
-      }
+      if (mounted) setSnapshot(null);
     };
     const start = () => {
       if (!mounted || current || !navigation.isFocused() || AppState.currentState !== "active")
@@ -78,32 +57,19 @@ export function HomeDiscoverySection({
       const owner: { dispose?: () => void } = {};
       current = owner;
       setSnapshot({ phase: "searching", names: [], unnamedCount: 0 });
-      readerOverride.current = null;
-      setInitialReaderEnabled(false);
-      void AccessibilityInfo.isScreenReaderEnabled()
-        .catch(() => false)
-        .then((enabled) => {
-          if (current === owner && readerOverride.current === null)
-            setInitialReaderEnabled(enabled);
-        });
       try {
         const dispose = observeHomeDiscovery((next) => {
           if (current !== owner || !navigation.isFocused() || AppState.currentState !== "active")
             return;
           setSnapshot(next);
-          onPolicyDenied?.(next.phase === "policyDenied");
+          // Unlock can restore the saved Home identity without changing any nearby names.
+          onUpdate();
         });
         if (current === owner) owner.dispose = dispose;
         else dispose();
       } catch {
         if (current === owner) setSnapshot({ phase: "failed", names: [], unnamedCount: 0 });
       }
-    };
-    // A failed search keeps its owner, so start() alone cannot run again: drop
-    // that owner first, then let start() re-check focus and activity.
-    retryDiscovery.current = () => {
-      stop();
-      start();
     };
     const blur = navigation.addListener("blur", stop);
     const focus = navigation.addListener("focus", start);
@@ -117,75 +83,26 @@ export function HomeDiscoverySection({
       blur();
       focus();
       state.remove();
-      reader.remove();
       stop();
     };
-  }, [navigation, onPolicyDenied]);
+  }, [navigation, onUpdate]);
 
-  const status = snapshot && discoveryStatus(gt, snapshot);
-  const announcement = hidden || snapshot?.phase === "searching" ? null : status;
-  const handled = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS ignores live regions, so announce only committed status changes
-  useLayoutEffect(() => {
-    if (!announcement) {
-      handled.current = announcement;
-      return;
-    }
-    if (
-      handled.current !== announcement &&
-      (readerOverride.current ?? initialReaderEnabled) &&
-      navigation.isFocused() &&
-      AppState.currentState === "active"
-    ) {
-      handled.current = announcement;
-      AccessibilityInfo.announceForAccessibility(announcement);
-    }
-  }, [announcement, initialReaderEnabled, navigation]);
-
-  if (hidden || !snapshot) return null;
-  const displayNames = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];
-  const names = [...new Set(displayNames)];
+  if (!snapshot) return null;
+  const names = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];
   const unnamed =
     snapshot.phase === "ready" &&
-    (snapshot.unnamedCount > 0 || displayNames.length < snapshot.names.length);
+    (snapshot.unnamedCount > 0 || names.length < snapshot.names.length);
   return (
-    <View className="gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3">
-      <View className="flex-row items-center gap-2">
-        <SymbolView name="wifi" size={15} tintColorClassName="accent-foreground-muted" />
-        <Text accessibilityRole="header" className="shrink font-t3-medium">
-          <T>Nearby Macs</T>
-        </Text>
-      </View>
-      <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
-        {status}
+    <View className="mt-5 gap-2 px-2">
+      <Text accessibilityRole="header" className="font-t3-medium">
+        <T>Nearby Macs</T>
       </Text>
-      {snapshot.phase === "failed" ? (
-        <Button
-          label={gt`Try again`}
-          onPress={() => retryDiscovery.current()}
-          size="compact"
-          tone="secondary"
-        />
-      ) : null}
-      {names.length > 0 ? (
-        <View className="flex-row flex-wrap gap-2">
-          {names.map((name) => (
-            <View
-              key={name}
-              className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border-subtle px-3 py-1"
-            >
-              <SymbolView
-                name="desktopcomputer"
-                size={13}
-                tintColorClassName="accent-foreground-muted"
-              />
-              <Text textRole="footnote" className="shrink">
-                {name}
-              </Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
+      <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
+        {discoveryStatus(gt, snapshot)}
+      </Text>
+      {[...new Set(names)].map((name) => (
+        <Text key={name}>{name}</Text>
+      ))}
       {unnamed ? (
         <Text textRole="footnote" className="text-foreground-muted">
           <T>A nearby Mac didn’t provide a name we can show.</T>

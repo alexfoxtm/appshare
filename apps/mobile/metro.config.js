@@ -51,7 +51,6 @@ async function generateMobileThirdPartyLicenses() {
   );
   const manifest = await generateThirdPartyLicenseManifest({
     configFile: path.join(workspaceRoot, "third-party-licenses.config.json"),
-    workspaceRoot,
     packageManifests: [{ bundle: "mobile", path: path.join(__dirname, "package.json") }],
   });
 

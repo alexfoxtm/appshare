@@ -4,16 +4,7 @@ import {
   type TerminalOutputState,
 } from "@t3tools/client-runtime/state/terminal";
 import { useGT } from "gt-react-native";
-import {
-  memo,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  type Ref,
-  type ComponentType,
-} from "react";
+import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import {
   Pressable,
   ScrollView,
@@ -38,10 +29,8 @@ import {
   getMobileTerminalTheme,
   type TerminalTheme,
 } from "./terminalTheme";
-import type { HomeTerminalViewProps } from "./homeTerminalView";
 import { useTerminalSurfaceBuffer } from "./useTerminalSurfaceBuffer";
 import { createTerminalOutputWriter } from "./terminalOutputWriter";
-import { monoFontCoversNerdGlyphs, replaceNerdFontGlyphs } from "./terminalPromptCells";
 
 interface TerminalInputEvent {
   readonly data: string;
@@ -109,11 +98,6 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
     : props.isRunning
       ? gt`Native terminal unavailable. Using text fallback.`
       : gt`Open terminal to start a shell.`;
-  // The text fallback draws with the app font, which may lack Nerd Font
-  // coverage; map prompt symbols to their documented fallbacks then.
-  const displayBuffer = monoFontCoversNerdGlyphs(monoFontFamily)
-    ? props.buffer
-    : replaceNerdFontGlyphs(props.buffer);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -166,7 +150,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
               lineHeight: Math.round(fontSize * 1.35),
             }}
           >
-            {displayBuffer || "$ "}
+            {props.buffer || "$ "}
           </Text>
         </ScrollView>
       </View>
@@ -220,51 +204,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
   );
 });
 
-type PairedSurfaceProps = Omit<HomeTerminalViewProps, "terminalStyle"> & {
-  readonly pairedView: ComponentType<HomeTerminalViewProps>;
-  readonly fontSize: number;
-  readonly theme: TerminalTheme;
-};
-
-function useTerminalStyle(fontSize: number, theme: TerminalTheme) {
-  const { themeAppearance, monoFontFamily } = useAppearancePreferences();
-  return useMemo(
-    () => ({
-      appearanceScheme: themeAppearance,
-      backgroundColor: theme.background,
-      foregroundColor: theme.foreground,
-      mutedForegroundColor: theme.mutedForeground,
-      fontSize,
-      fontFamily: monoFontFamily,
-      themeConfig: buildGhosttyThemeConfig(theme),
-    }),
-    [themeAppearance, monoFontFamily, fontSize, theme],
-  );
-}
-
-// A paired session feeds the same native terminal directly. Neither its input
-// nor its output is mirrored into the thread buffer or the text fallback.
-function PairedTerminalSurface({
-  pairedView: NativeView,
-  fontSize,
-  theme,
-  ...view
-}: PairedSurfaceProps) {
-  const terminalStyle = useTerminalStyle(fontSize, theme);
-  return <NativeView {...view} terminalStyle={terminalStyle} />;
-}
-
-export const TerminalSurface = memo(function TerminalSurface(
-  props: TerminalSurfaceProps | PairedSurfaceProps,
-) {
-  return "pairedView" in props ? (
-    <PairedTerminalSurface {...props} />
-  ) : (
-    <BufferedTerminalSurface {...props} />
-  );
-});
-
-function BufferedTerminalSurface(props: TerminalSurfaceProps) {
+export const TerminalSurface = memo(function TerminalSurface(props: TerminalSurfaceProps) {
   // The text fallback draws escape sequences literally, so it gets displayed text, not the replay.
   const buffer = useTerminalSurfaceBuffer(
     resolveNativeTerminalSurfaceView() || props.output === null
@@ -272,7 +212,7 @@ function BufferedTerminalSurface(props: TerminalSurfaceProps) {
       : { terminalKey: props.terminalKey, buffer: terminalOutputText(props.output) },
   );
   return <ReadyTerminalSurface key={props.terminalKey} {...props} buffer={buffer} />;
-}
+});
 
 const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
   ref,
@@ -280,9 +220,8 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
   ...props
 }: ReadyTerminalSurfaceProps) {
   const fontSize = props.fontSize ?? MOBILE_TYPOGRAPHY.label.fontSize;
-  const { themeAppearance, themeId } = useAppearancePreferences();
+  const { themeAppearance, themeId, monoFontFamily } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
-  const terminalStyle = useTerminalStyle(fontSize, theme);
   const { onInput, onResize } = props;
   const NativeTerminalSurfaceView = resolveNativeTerminalSurfaceView();
   const gridCols = grid?.cols;
@@ -346,14 +285,20 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
       <View style={props.style}>
         <NativeTerminalSurfaceView
           ref={nativeRef}
-          {...terminalStyle}
+          appearanceScheme={themeAppearance}
           autoFocus={!props.readOnly && (props.autoFocus ?? true)}
           readOnly={props.readOnly ?? false}
+          backgroundColor={theme.background}
           focusRequest={props.isRunning && !props.readOnly ? (props.keyboardFocusRequest ?? 0) : 0}
+          foregroundColor={theme.foreground}
+          mutedForegroundColor={theme.mutedForeground}
           terminalKey={props.terminalKey}
           initialBuffer={streaming ? "" : props.buffer}
+          fontSize={fontSize}
+          fontFamily={monoFontFamily}
           sharedGrid={sharedGrid}
           style={{ flex: 1 }}
+          themeConfig={buildGhosttyThemeConfig(theme)}
           onInput={handleNativeInput}
           onPaste={(event) => {
             if (props.isRunning && !props.readOnly) props.onPaste?.(event.nativeEvent.text);

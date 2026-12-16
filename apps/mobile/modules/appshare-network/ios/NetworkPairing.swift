@@ -27,9 +27,9 @@ import Foundation
 // and the six digits show while both are in flight. Whichever finishes
 // first drives:
 // - Host first: a refusal surfaces its reason (one bounded `busy` retry on a
-//   fresh channel after the hinted backoff); a grant saves only when it says
-//   the Mac compared AND this device's person accepted the same digits,
-//   else `denied` (no one-sided grant).
+//   fresh channel after the hinted backoff); `ok` without `compared` (an
+//   older Mac) saves at once; `ok` with `compared` needs the local accept,
+//   else `denied`.
 // - User first: Codes Match sends `PairCompareAnswer` only while no result
 //   is in (a send failure keeps the held read, so a buffered result still
 //   counts and no second read is started); Don't Match closes and sends
@@ -88,7 +88,6 @@ struct VerifiedPairing: Equatable {
     var macKey: String
     var environmentID: String
     var mac: PairedMac
-    var deviceDigest: Data
 }
 
 enum NetworkPairing {
@@ -134,11 +133,9 @@ enum NetworkPairing {
     ///   matching HMAC binds the fingerprints but does not authenticate the
     ///   ID the Mac claims.
     /// - `result.recognitionKey` must decode to 32 bytes.
-    /// - `result.compared == true` AND `localAccepted` are both required
-    ///   (both people said yes, mirroring `afterComparison`). A kind 20
-    ///   without `compared` (an older Mac, or a grant that never asked) and
-    ///   a compared result without the local accept are both refused: a new
-    ///   Network QR never saves on one side's vote.
+    /// - `result.compared == true` requires `localAccepted` (both people
+    ///   said yes, mirroring `afterComparison`); a kind 20 without `compared`
+    ///   (an older Mac) saves at once, as before.
     static func validate(result: PairResult,
                          key: SymmetricKey,
                          pin: Data,
@@ -164,9 +161,7 @@ enum NetworkPairing {
         guard let name = result.name, !SafeLabel.isEmpty(name) else {
             return .failure(.proofRejected)
         }
-        // Both votes before any save: the Mac's comparison and this person's
-        // acceptance. Missing either is a refusal, never a one-sided grant.
-        guard result.compared == true, localAccepted else {
+        if result.compared == true, !localAccepted {
             return .failure(.denied)
         }
         return .success((macID: macID, recognitionKey: recognition, name: SafeLabel.clean(name)))
@@ -432,9 +427,8 @@ enum NetworkPairing {
     /// One held kind 20, processed with upstream `afterComparison` semantics.
     /// `decided` is the person's answer when it arrived before the result
     /// (nil when the host answered first). Immediate refusals surface their
-    /// reason, including a host-side decline; an `ok` saves only with both
-    /// the Mac's comparison and this person's acceptance (`validate`), so a
-    /// grant that closed without asking saves nothing.
+    /// reason, including a host-side decline; an `ok` without `compared` (an
+    /// older Mac that granted and closed at once) saves without any tap.
     private static func process(link: EmbeddedPairLink,
                                 channel: any PairingChannel,
                                 key: SymmetricKey,
@@ -455,8 +449,7 @@ enum NetworkPairing {
             let mac = PairedMac(peer: link.node, macID: checked.macID, fingerprint: macKey,
                                 recognitionKey: checked.recognitionKey, name: checked.name)
             return .success(VerifiedPairing(peer: link.node, appID: checked.macID, macKey: macKey,
-                                            environmentID: environmentID(link.node), mac: mac,
-                                            deviceDigest: channel.deviceFingerprint))
+                                            environmentID: environmentID(link.node), mac: mac))
         }
     }
 

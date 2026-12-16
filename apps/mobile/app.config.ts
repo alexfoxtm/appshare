@@ -12,8 +12,6 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
-const homePairing =
-  APP_VARIANT === "production" && !isIosPersonalTeamBuild && repoEnv.APPSHARE_HOME_PAIRING === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -140,11 +138,6 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
-// The OS draws permission prompts and settings in the phone's language, outside gt. These are
-// the catalog languages; each file localizes the Info.plist keys under `ios`. English needs no
-// file: it is the Info.plist text itself and the fallback for every language not listed.
-const SYSTEM_LOCALES = ["es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv"] as const;
-
 const config: ExpoConfig = {
   name: variant.appName,
   slug: "appshare",
@@ -161,7 +154,6 @@ const config: ExpoConfig = {
   updates: {
     enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED === "1",
   },
-  locales: Object.fromEntries(SYSTEM_LOCALES.map((locale) => [locale, `./locales/${locale}.json`])),
   ios: {
     icon: variant.assets.iosIcon,
     supportsTablet: true,
@@ -169,18 +161,15 @@ const config: ExpoConfig = {
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
     appleTeamId: "5H4D7574Z4",
-    // No Associated Domains entitlement: the installed profile does not carry it
-    // and the app opens no universal links (empty list used to still emit the key).
+    associatedDomains: [],
     entitlements: {
       "keychain-access-groups": [iosKeychainGroup],
     },
     infoPlist: {
-      UIApplicationSupportsIndirectInputEvents: true,
       AppShareDefaultKeychainGroup: iosKeychainGroup,
       ...(APP_VARIANT === "production" && !isIosPersonalTeamBuild
         ? { AppSharePairingEnabled: true, AppShareMirrorLiveEnabled: true }
         : {}),
-      ...(homePairing ? { AppShareHomePairingEnabled: true } : {}),
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",
@@ -214,7 +203,7 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: homePairing ? "dev.appshare.android.debug" : variant.androidPackage,
+    package: variant.androidPackage,
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
@@ -288,9 +277,6 @@ const config: ExpoConfig = {
         icon: variant.assets.androidNotificationIcon,
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
-        // The installed Apple profiles carry no aps-environment entitlement;
-        // local notifications keep working and nothing registers for remote push.
-        enableRemoteNotifications: false,
       },
     ],
     "expo-web-browser",
@@ -366,17 +352,13 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
-    "./plugins/withPinnedIosPods.cjs",
     "./plugins/withIosBonjourBuildConfigurations.cjs",
-    "./plugins/withIosSceneOrientation.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     // expo-dev-client appends exp+appshare to the Android main activity; keep it out of production.
     ...(APP_VARIANT === "production" ? ["./plugins/withAndroidProductionDevClientScheme.cjs"] : []),
     "./plugins/withAndroidGradleHeap.cjs",
-    "./plugins/withAndroidObserve.cjs",
-    ["./plugins/withAppShareHomeAndroid.cjs", { enabled: homePairing }],
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",

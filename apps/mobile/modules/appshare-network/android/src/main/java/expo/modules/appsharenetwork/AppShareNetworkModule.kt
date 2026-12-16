@@ -1,7 +1,6 @@
 package expo.modules.appsharenetwork
 
 import android.os.Build
-import com.facebook.react.bridge.ReactContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
@@ -14,13 +13,9 @@ import sill.protocol.Json
  *
  * Safe JavaScript surface only:
  * - `call(request)`: the engine management allowlist, as a JSON envelope.
- * - `signIn(requestId)`: native-owned interactive sign-in; JS names one opaque
- *   request id and gets only a safe phase or error (never the login URL).
- * - `cancelSignIn(requestId)`: synchronous, exactly that request.
  * - `getMacs()`: JSON `[{peer, macId, name}]`, safe IDs and labels only.
  * - `pairingState()`: JSON `{phase, error?}`.
- * - `isPairingAvailable()`, `scanAndPair(options)`: native pairing presentation;
- *   `scanAndPair` runs on the main queue and resolves once with a safe envelope.
+ * - `isPairingAvailable()`, `scanAndPair(options)`: dormant native presentation.
  * - `forgetPairing(peer)`, `resetPairings()`.
  *
  * No Expo function takes a pairing URL or answers the comparison. The
@@ -47,29 +42,14 @@ class AppShareNetworkModule : Module() {
     return NetworkRuntime.get(context)
   }
 
-  private fun networkOrNull(): NetworkRuntime? {
-    if (!supported()) return null
-    val context = appContext.reactContext ?: return null
-    return NetworkRuntime.get(context)
-  }
-
   override fun definition() = ModuleDefinition {
     Name("AppShareNetwork")
 
     Events("onPairingChanged")
 
     OnCreate {
-      if (supported()) {
-        NetworkRuntime.registerPairingModule(pairingOwner) { observable ->
-          if (!destroyed) sendEvent("onPairingChanged", observable)
-        }
-        networkOrNull()?.restoreIfEnabled()
-      }
-    }
-
-    OnActivityEntersForeground {
-      if (!destroyed && supported() && NetworkRuntime.ownsPairingModule(pairingOwner)) {
-        networkOrNull()?.restoreIfEnabled()
+      if (supported()) NetworkRuntime.registerPairingModule(pairingOwner) { observable ->
+        if (!destroyed) sendEvent("onPairingChanged", observable)
       }
     }
 
@@ -78,31 +58,6 @@ class AppShareNetworkModule : Module() {
       // Admit the operation on Expo's default modules queue. The logout wait
       // suspends only after the engine work is enqueued.
       else network().callEnvelope(request)
-    }
-
-    // Native-owned interactive sign-in: JS names one opaque request id and
-    // gets only a safe phase or error. The login URL never crosses this
-    // boundary; the driver opens the verified URL in the Android browser.
-    AsyncFunction("signIn") { requestId: String, promise: Promise ->
-      val runtime = networkOrNull()
-      if (runtime == null) {
-        promise.resolve(
-          Json.write(
-            PairingCodes.failureMap(if (supported()) "unavailable" else "unsupported-os"),
-          ),
-        )
-      } else {
-        runtime.signIn(requestId, pairingOwner, { !destroyed && NetworkRuntime.ownsPairingModule(pairingOwner) }, appContext.reactContext as? ReactContext) { reply ->
-          promise.resolve(reply)
-        }
-      }
-    }
-
-    // Synchronous and request-scoped: a cancel that wins before admission is
-    // remembered, and a late native handoff is discarded.
-    Function("cancelSignIn") { requestId: String ->
-      val runtime = networkOrNull()
-      if (runtime != null) runtime.cancelSignIn(requestId)
     }
 
     Function("getMacs") {
@@ -133,11 +88,7 @@ class AppShareNetworkModule : Module() {
 
     OnDestroy {
       destroyed = true
-      if (supported()) {
-        // Module loss ends its sign-in attempt before the pairing owner is dropped.
-        NetworkRuntime.cancelPendingSignIn(pairingOwner)
-        NetworkRuntime.unregisterPairingModule(pairingOwner)
-      }
+      if (supported()) NetworkRuntime.unregisterPairingModule(pairingOwner)
       pairing.destroy()
     }
   }

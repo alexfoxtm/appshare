@@ -186,25 +186,6 @@ internal class MirrorSurfaceController(
   }
   private val records = IdentityHashMap<SurfaceTexture, Record>()
   private var stopped = false
-  /** Reused per sample; TextureView copies it into its own matrix on set. */
-  private val matrix = Matrix()
-  private val transformTarget = object : MirrorTransformTarget {
-    override fun draw(transform: MirrorSurfaceTransform) {
-      if (transform.valid) {
-        matrix.setScale(transform.scaleX, transform.scaleY, transform.centerX, transform.centerY)
-        matrix.postTranslate(transform.translateX, transform.translateY)
-      } else {
-        matrix.reset()
-      }
-      texture.setTransform(matrix)
-    }
-
-    override fun invalidate() {
-      texture.invalidate()
-    }
-  }
-  private val transformDriver = MirrorTransformDriver(transformTarget)
-  private var highRefresh = false
 
   private val lifecycle = MirrorSurfaceLifecycle(
     sink = sink,
@@ -255,8 +236,7 @@ internal class MirrorSurfaceController(
 
   /**
    * Applies the view's zoom and pan to the picture, reusing the same geometry
-   * the touch model uses. No-op without a bound picture, and no second draw
-   * or invalidate when the sample repeats the transform already shown.
+   * the touch model uses. No-op without a bound picture.
    */
   fun applyTransform(
     pane: MirrorGeometry.Size,
@@ -265,27 +245,23 @@ internal class MirrorSurfaceController(
     pan: MirrorGeometry.Point,
     density: Float,
   ) {
-    transformDriver.apply(pane, picture, zoom, pan.x, pan.y, density)
-  }
-
-  /**
-   * While a zoom or pan is being drawn, ask the compositor for the panel's
-   * highest refresh rate; drop the request when the stroke ends. This is a
-   * local display hint only: the Mac's stream rate and the kind 9 viewport
-   * are untouched. View.setRequestedFrameRate is API 35, so older systems
-   * keep their default vote.
-   */
-  fun requestHighRefresh(active: Boolean) {
-    if (active == highRefresh) return
-    highRefresh = active
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-    texture.setRequestedFrameRate(
-      if (active) {
-        View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-      } else {
-        View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-      },
-    )
+    if (picture == null || !MirrorGeometry.isDrawable(pane, picture)) {
+      texture.setTransform(Matrix())
+      return
+    }
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    // TextureView stretches the picture to the view by default; scale that
+    // default by the drawn size in dp over the pane.
+    val scaleX = (fitted.width * zoom / pane.width).toFloat()
+    val scaleY = (fitted.height * zoom / pane.height).toFloat()
+    val matrix = Matrix()
+    // The parent receives its new size before the match-parent TextureView.
+    // Both the scale and its pivot must use the new pane.
+    val centerX = (pane.width * density / 2).toFloat()
+    val centerY = (pane.height * density / 2).toFloat()
+    matrix.setScale(scaleX, scaleY, centerX, centerY)
+    matrix.postTranslate((pan.x * density).toFloat(), (pan.y * density).toFloat())
+    texture.setTransform(matrix)
   }
 
   private fun recordFor(surface: Surface): Record? = records.values.firstOrNull { it.surface === surface }

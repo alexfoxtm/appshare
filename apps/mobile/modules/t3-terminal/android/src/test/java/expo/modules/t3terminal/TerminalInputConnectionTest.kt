@@ -15,15 +15,12 @@ class TerminalInputConnectionTest {
   private val input = EditText(RuntimeEnvironment.getApplication())
   private val sentText = TerminalSentText()
   private val deletes = mutableListOf<Int>()
-  private val forwardDeletes = mutableListOf<Int>()
   private var writable = true
   private val connection = TerminalInputConnection(
     input.onCreateInputConnection(EditorInfo())!!,
     sentText,
     { writable },
-    { if (writable) deletes += it },
-    { if (writable) forwardDeletes += it },
-  )
+  ) { if (writable) deletes += it }
 
   private fun type(text: String) {
     connection.commitText(text, 1)
@@ -39,27 +36,6 @@ class TerminalInputConnectionTest {
     connection.deleteSurroundingText(Int.MAX_VALUE, 0)
 
     assertEquals(listOf(1, 2, 1024), deletes)
-  }
-
-  @Test
-  fun imeForwardDeletionReachesTheTerminalInBothLengthApis() {
-    type("abc")
-    // Forward deletes never consume the text history: only the backward half
-    // of a mixed request removes what this editor already sent.
-    connection.deleteSurroundingText(0, 2)
-    connection.deleteSurroundingTextInCodePoints(0, 3)
-    connection.deleteSurroundingText(1, 1)
-    connection.deleteSurroundingText(0, Int.MAX_VALUE)
-
-    assertEquals(listOf(1), deletes)
-    assertEquals(listOf(2, 3, 1, 1024), forwardDeletes)
-
-    // A retired writer receives neither direction.
-    writable = false
-    connection.deleteSurroundingText(1, 1)
-    writable = true
-    assertEquals(listOf(1), deletes)
-    assertEquals(listOf(2, 3, 1, 1024), forwardDeletes)
   }
 
   @Test

@@ -132,48 +132,6 @@ export function settleZoom(zoom: number, coverZoom: number): number {
 }
 
 /**
- * The drawn picture rectangle in pane coordinates (§5.1): the fitted picture
- * at `zoom`, centred, moved by `pan`.
- */
-export function pictureRect(args: {
-  pane: Size;
-  fitted: Size;
-  zoom: number;
-  pan: Point;
-}): Rect {
-  const { pane, fitted, zoom, pan } = args;
-  const width = fitted.width * zoom;
-  const height = fitted.height * zoom;
-  return {
-    x: (pane.width - width) / 2 + pan.x,
-    y: (pane.height - height) / 2 + pan.y,
-    width,
-    height,
-  };
-}
-
-/**
- * The same rectangle grown about its centre, keeping its shape, until it
- * covers `pane` on both axes. Fill draws through this: a pane that changed
- * under a stored zoom can never leave a band on one side. A rectangle that
- * already covers the pane (a pan included) is returned exactly.
- */
-export function coveringRect(rect: Rect, pane: Size): Rect {
-  const { width, height } = rect;
-  if (!(width > 0) || !(height > 0) || !(pane.width > 0) || !(pane.height > 0)) return rect;
-  const grow = Math.max(1, pane.width / width, pane.height / height);
-  if (!Number.isFinite(grow) || grow <= 1) return rect;
-  const grownWidth = width * grow;
-  const grownHeight = height * grow;
-  return {
-    x: (pane.width - grownWidth) / 2,
-    y: (pane.height - grownHeight) / 2,
-    width: grownWidth,
-    height: grownHeight,
-  };
-}
-
-/**
  * Shown part of the picture as fractions, 0...1. At fit the whole picture
  * shows; zoomed in, the pan crops it.
  */
@@ -183,9 +141,12 @@ export function visibleFraction(args: {
   zoom: number;
   pan: Point;
 }): Rect {
-  const { pane } = args;
-  const { x: left, y: top, width: drawnWidth, height: drawnHeight } = pictureRect(args);
+  const { pane, fitted, zoom, pan } = args;
+  const drawnWidth = fitted.width * zoom;
+  const drawnHeight = fitted.height * zoom;
   if (!(drawnWidth > 0) || !(drawnHeight > 0)) return { x: 0, y: 0, width: 0, height: 0 };
+  const left = pane.width / 2 - drawnWidth / 2 + pan.x;
+  const top = pane.height / 2 - drawnHeight / 2 + pan.y;
   const shownLeft = Math.max(0, left);
   const shownTop = Math.max(0, top);
   const shownRight = Math.min(pane.width, left + drawnWidth);
@@ -296,14 +257,11 @@ export function emptyViewport(): Viewport {
  * Derives the full viewport from the settled state. `zoom > 1` is an exact
  * comparison: the native side stores exactly 1 at fit, after a settle, after
  * `fit()` and at a fit start — there is no threshold in `fitAvailable`.
- * `isCover` is the base mode, not an equality with the cover: a pinch from
- * Fit can pass the cover and still read Fit.
  */
 export function buildViewport(args: {
   pictureReady: boolean;
   pane: Size;
   picture: Size;
-  base: "fit" | "fill";
   zoom: number;
   pan: Point;
   gesture: "idle" | "pinching";
@@ -330,7 +288,7 @@ export function buildViewport(args: {
     fitted,
     visible: visibleFraction({ pane, fitted, zoom, pan }),
     isFit: zoom === MIRROR_MIN_ZOOM,
-    isCover: args.base === "fill",
+    isCover: zoom === coverZoom,
     fitAvailable: zoom > MIRROR_MIN_ZOOM,
     gesture,
   };

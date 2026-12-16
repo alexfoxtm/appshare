@@ -43,37 +43,28 @@ internal class TerminalSentText {
 
 // The hidden input clears after every change, so text an IME deletes was
 // already sent to the terminal. Some keyboards delete through these calls
-// instead of KEYCODE_DEL, so forward them as one DEL per code point before the
-// cursor and one ESC[3~ per unit after it.
+// instead of KEYCODE_DEL, so forward them as one DEL per code point.
 internal class TerminalInputConnection(
   target: InputConnection,
   private val sentText: TerminalSentText,
   private val canTrackDeletes: () -> Boolean,
-  private val sendDeletes: (count: Int) -> Unit,
-  private val sendForwardDeletes: (count: Int) -> Unit
+  private val sendDeletes: (count: Int) -> Unit
 ) : InputConnectionWrapper(target, true) {
   override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-    if (canTrackDeletes()) {
-      if (beforeLength > 0) sendDelete(sentText.removeUnits(beforeLength))
-      deleteForward(afterLength)
+    if (beforeLength > 0 && canTrackDeletes()) {
+      forwardDeletes(sentText.removeUnits(beforeLength))
     }
     return super.deleteSurroundingText(beforeLength, afterLength)
   }
 
   override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-    if (canTrackDeletes()) {
-      if (beforeLength > 0) sendDelete(sentText.removeCodePoints(beforeLength))
-      deleteForward(afterLength)
+    if (beforeLength > 0 && canTrackDeletes()) {
+      forwardDeletes(sentText.removeCodePoints(beforeLength))
     }
     return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
   }
 
-  private fun sendDelete(count: Int) {
+  private fun forwardDeletes(count: Int) {
     sendDeletes(count.coerceAtMost(MAX_DELETE_LENGTH))
-  }
-
-  /** The terminal owns everything after its cursor, so each unit is ESC[3~. */
-  private fun deleteForward(count: Int) {
-    if (count > 0) sendForwardDeletes(count.coerceAtMost(MAX_DELETE_LENGTH))
   }
 }

@@ -3,15 +3,12 @@ package expo.modules.t3terminal
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -34,13 +31,9 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
       super.onCreateInputConnection(outAttrs)?.let { connection ->
-        TerminalInputConnection(
-          connection,
-          sentText,
-          { !readOnly },
-          { count -> if (!readOnly) onInput(mapOf("data" to "\u007F".repeat(count))) },
-          { count -> if (!readOnly) onInput(mapOf("data" to "\u001b[3~".repeat(count))) },
-        )
+        TerminalInputConnection(connection, sentText, { !readOnly }) { count ->
+          if (!readOnly) onInput(mapOf("data" to "\u007F".repeat(count)))
+        }
       }
   }
   private val onInput by EventDispatcher()
@@ -48,8 +41,6 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private val onCapture by EventDispatcher()
   var captureRequest: Double = 0.0
     set(value) {
-      // Capture is a JS path; native mode never reads Terminal cells out.
-      if (nativeMode) return
       if (field == value || value <= 0) return
       field = value
       val frame = if (terminalHandle !=
@@ -74,17 +65,6 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var terminalHandle = 0L
   private var fedBuffer = ""
   private var streamedOutput: TerminalOutputBuffer? = null
-  // Every output chunk is fed at once, but the snapshot decode that draws it is
-  // coalesced to one per display frame: a streaming log decodes once per frame,
-  // not once per chunk.
-  private val snapshotFrames = TerminalSnapshotScheduler(
-    postFrame = { onFrame ->
-      val callback = Choreographer.FrameCallback { onFrame() }
-      Choreographer.getInstance().postFrameCallback(callback)
-      SnapshotFrameHandle { Choreographer.getInstance().removeFrameCallback(callback) }
-    },
-    render = ::renderSnapshot,
-  )
   private var cols = 0
   private var rows = 0
   private var cellSize = 0 to 0
@@ -98,20 +78,11 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var cursorColorValue = Color.parseColor("#009FFF")
   private var paletteColors = IntArray(0)
 
-  // Native-only mode: the same renderer, grid, scrolling, selection and theme
-  // code, with a private responder in place of the editor and no JS sink.
-  private val nativeInputView = TerminalNativeInputView(context)
-  private var nativeSink: TerminalNativeSink? = null
-  private var nativeMode = false
-  private var nativeInputEnabled = false
-  private var nativeReported: Pair<Int, Int>? = null
-  private var nativeReportedCell: Pair<Int, Int>? = null
-  private var nativeCreateFailed = false
-
   var terminalKey: String = ""
     set(value) {
       if (field == value) return
       field = value
+      contentDescription = "t3-terminal-$value"
       recreateTerminal()
     }
 
@@ -289,177 +260,9 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     if (changed) emitResize()
   }
 
-  // MARK: - Native-only mode
-
-  /**
-   * Hands this view to one native owner. The ordinary JS props, events,
-   * buffer, capture and editor path stay out of the way; the same renderer,
-   * grid, scrolling, selection and theme code keep running.
-   */
-  fun enterNativeMode(sink: TerminalNativeSink) {
-    if (nativeMode) return
-    nativeMode = true
-    nativeSink = sink
-    nativeInputEnabled = false
-    nativeReported = null
-    nativeReportedCell = null
-    nativeCreateFailed = false
-    // The paired owner has no clipboard export; selection itself stays local.
-    terminalCanvas.copyEnabled = false
-    // The Home Terminal's documented default; a terminalStyle replaces it.
-    fontSize = 10.5f
-    inputView.clearFocus()
-    hideKeyboard()
-    container.removeView(inputView)
-    nativeInputView.onText = { text ->
-      if (nativeInputEnabled) nativeSink?.onInput(text.toByteArray(Charsets.UTF_8))
-    }
-    nativeInputView.onDelete = { count ->
-      if (nativeInputEnabled && count > 0) {
-        nativeSink?.onInput(ByteArray(count) { 0x7f })
-      }
-    }
-    nativeInputView.onForwardDelete = { count ->
-      if (nativeInputEnabled && count > 0) {
-        nativeSink?.onInput("\u001b[3~".repeat(count).toByteArray(Charsets.UTF_8))
-      }
-    }
-    container.addView(nativeInputView, FrameLayout.LayoutParams(1, 1))
-    // One labeled action for the grid; the invisible editor is not a second stop.
-    terminalCanvas.contentDescription = "Terminal keyboard"
-    nativeInputView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    applyGrid()
-  }
-
-  fun exitNativeMode() {
-    if (!nativeMode) return
-    nativeMode = false
-    nativeInputEnabled = false
-    nativeSink = null
-    nativeInputView.onText = null
-    nativeInputView.onDelete = null
-    nativeInputView.onForwardDelete = null
-    nativeInputView.enabledForInput = false
-    nativeInputView.clearComposition()
-    container.removeView(nativeInputView)
-    terminalCanvas.contentDescription = null
-    terminalCanvas.copyEnabled = true
-    if (inputView.parent == null) container.addView(inputView, FrameLayout.LayoutParams(1, 1))
-  }
-
-  fun setNativeInputEnabled(enabled: Boolean, showKeyboard: Boolean = true) {
-    if (!nativeMode || nativeInputEnabled == enabled) return
-    nativeInputEnabled = enabled
-    nativeInputView.enabledForInput = enabled
-    if (enabled) {
-      // First ready focus is T3's own behavior; never before approval. A
-      // viewer return passes showKeyboard=false so the IME a mask hid cannot
-      // reopen on the same mask clearing.
-      if (showKeyboard) requestKeyboardFocus()
-    } else {
-      nativeInputView.clearComposition()
-      nativeInputView.clearFocus()
-      hideKeyboard()
-    }
-    val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    manager?.restartInput(nativeInputView)
-  }
-
-  /** The one atomic style; the renderer is never restarted for it. */
-  fun applyNativeStyle(style: TerminalNativeStyle) {
-    if (!nativeMode) return
-    appearanceScheme = style.appearanceScheme
-    fontSize = style.fontSize.coerceIn(6f, 14f)
-    fontFamily = style.fontFamily
-    backgroundColorHex = style.backgroundColor
-    foregroundColorHex = style.foregroundColor
-    mutedForegroundColorHex = style.mutedForegroundColor
-    themeConfig = style.themeConfig
-  }
-
-  /** Ensures the renderer exists for this layout and returns its real grid. */
-  fun nativePrepare(): Pair<Int, Int>? {
-    if (!nativeMode) return null
-    if (terminalHandle == 0L) applyGrid()
-    return nativeGrid()
-  }
-
-  /** A creation attempt already failed and there is no renderer to wait for. */
-  val nativeRendererUnavailable: Boolean
-    get() = nativeMode && nativeCreateFailed && terminalHandle == 0L
-
-  fun nativeGrid(): Pair<Int, Int>? =
-    if (nativeMode && terminalHandle != 0L && cols > 0 && rows > 0) cols to rows else null
-
-  /** The renderer's real cell height in dp, or null outside native mode. */
-  fun nativeCellHeightDp(): Float? =
-    if (nativeMode) terminalCanvas.cellSizeDp().second else null
-
-  fun nativeFeed(bytes: ByteArray) {
-    if (!nativeMode || bytes.isEmpty()) return
-    // The bytes are applied now; the frame they produce is drawn once.
-    feedOutput(bytes)
-    snapshotFrames.schedule()
-  }
-
-  fun nativeSendText(text: String): Boolean {
-    if (!nativeMode || !nativeInputEnabled || text.isEmpty()) return false
-    val sink = nativeSink ?: return false
-    sink.onInput(text.toByteArray(Charsets.UTF_8))
-    return true
-  }
-
-  fun nativeToggleKeyboard(): Boolean {
-    if (!nativeMode || !nativeInputEnabled) {
-      hideKeyboard()
-      return false
-    }
-    // A served editor is not a visible keyboard: the window's IME inset decides.
-    if (imeVisible()) {
-      hideKeyboard()
-      nativeInputView.clearFocus()
-    } else {
-      requestKeyboardFocus()
-    }
-    return true
-  }
-
-  /** Renderer-local clear only: no host write and no synthesized shell command. */
-  fun nativeClear(): Boolean {
-    if (!nativeMode || terminalHandle == 0L) return false
-    // Local erase of the visible buffer and scrollback (ED 2/3, cursor home):
-    // terminal modes, the emulator and its handle all stay as they are.
-    feedOutput("\u001b[H\u001b[2J\u001b[3J".toByteArray(Charsets.US_ASCII))
-    renderSnapshot()
-    return true
-  }
-
-  /** Ends this owner: input off, Ghostty state gone, no frame kept. */
-  fun nativeWipe() {
-    if (!nativeMode) return
-    // The last chunk still draws once: teardown flushes before the frame is dropped.
-    snapshotFrames.flush()
-    setNativeInputEnabled(false)
-    destroyTerminal()
-    terminalCanvas.clearFrame()
-    nativeReported = null
-    nativeReportedCell = null
-    nativeCreateFailed = false
-  }
-
-  private fun imeVisible(): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      return rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
-    }
-    val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    return nativeInputView.hasFocus() && manager?.isAcceptingText() == true
-  }
-
   fun cleanup() {
     if (isCleanedUp) return
     isCleanedUp = true
-    snapshotFrames.flush()
-    if (nativeMode) exitNativeMode()
     inputView.setOnEditorActionListener(null)
     terminalCanvas.onScrollRows = null
     terminalCanvas.onRequestKeyboard = null
@@ -547,30 +350,18 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     ) {
       return
     }
-    // The Terminal attachment uses the Mac's own grid bounds.
     val nextCols = (terminalCanvas.usableWidth() / terminalCanvas.cellWidthPx)
       .toInt()
-      .coerceIn(2, if (nativeMode) 360 else 400)
+      .coerceIn(2, 400)
     val nextRows = (terminalCanvas.usableHeight() / terminalCanvas.cellHeightPx)
       .toInt()
-      .coerceIn(2, if (nativeMode) 120 else 200)
+      .coerceIn(2, 200)
     if (nextCols != measuredCols || nextRows != measuredRows) {
       measuredCols = nextCols
       measuredRows = nextRows
-      if (!nativeMode) onResize(mapOf("cols" to measuredCols, "rows" to measuredRows))
+      onResize(mapOf("cols" to measuredCols, "rows" to measuredRows))
     }
     applyGrid()
-    // Report only a grid the renderer really created, and only when it changed.
-    if (nativeMode && terminalHandle != 0L) {
-      val reported = cols to rows
-      // A font change moves the real cell even when the clamped grid does not
-      // move; the owner budgets rows from that cell, so it hears the change too.
-      if (reported != nativeReported || cellSize != nativeReportedCell) {
-        nativeReported = reported
-        nativeReportedCell = cellSize
-        nativeSink?.onResize(reported.first, reported.second)
-      }
-    }
   }
 
   @Suppress("ComplexCondition")
@@ -600,7 +391,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   @Suppress("ComplexCondition")
   private fun createTerminal() {
     if (terminalHandle != 0L || cols <= 0 || rows <= 0 || isCleanedUp) return
-    val handle = GhosttyBridge.nativeCreate(
+    terminalHandle = GhosttyBridge.nativeCreate(
       cols,
       rows,
       cellSize.first,
@@ -610,12 +401,6 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
       cursorColorValue,
       paletteColors,
     )
-    if (handle == 0L) {
-      if (nativeMode) failNativeRenderer()
-      return
-    }
-    nativeCreateFailed = false
-    terminalHandle = handle
     fedBuffer = ""
     streamedOutput?.let { output -> feedOutput(output.data) }
   }
@@ -629,9 +414,6 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   private fun destroyTerminal() {
-    // A pending visual frame belongs to the renderer being destroyed; a later
-    // terminal renders its own state.
-    snapshotFrames.cancel()
     if (terminalHandle == 0L) return
     GhosttyBridge.nativeDestroy(terminalHandle)
     terminalHandle = 0L
@@ -666,7 +448,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   fun writeOutput(data: String, reset: Boolean) {
-    if (isCleanedUp || nativeMode) return
+    if (isCleanedUp) return
     val output = streamedOutput ?: TerminalOutputBuffer()
     val bytes = data.toByteArray(Charsets.UTF_8)
     output.write(bytes, reset)
@@ -689,48 +471,25 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   private fun renderSnapshot() {
-    // This render already shows the newest state: a queued frame is redundant.
-    snapshotFrames.cancel()
     if (terminalHandle == 0L) return
-    val frame = TerminalFrame.decode(GhosttyBridge.nativeSnapshot(terminalHandle))
-    if (frame != null) terminalCanvas.setFrame(frame)
-    else if (nativeMode) failNativeRenderer()
-  }
-
-  private fun failNativeRenderer() {
-    setNativeInputEnabled(false)
-    destroyTerminal()
-    nativeReported = null
-    nativeReportedCell = null
-    nativeCreateFailed = true
-    terminalCanvas.clearFrame()
-    nativeSink?.onUnavailable()
+    TerminalFrame.decode(
+      GhosttyBridge.nativeSnapshot(terminalHandle)
+    )?.let(terminalCanvas::setFrame)
   }
 
   private fun emitResponse(response: ByteArray) {
-    if (response.isEmpty()) return
-    if (nativeMode) {
-      // A VT reply is protocol traffic, not keyboard input: it stays live while
-      // suspension has disabled the keyboard, and the session authorizes the write.
-      nativeSink?.onReply(response)
-    } else if (!readOnly) {
+    if (!readOnly && response.isNotEmpty()) {
       onInput(mapOf("data" to String(response, Charsets.UTF_8)))
     }
   }
 
   private fun requestKeyboardFocus() {
-    val target = if (nativeMode) {
-      if (!nativeInputEnabled || !isAttachedToWindow || !hasWindowFocus()) return
-      nativeInputView
-    } else {
-      if (readOnly) return
-      inputView
-    }
-    if (!target.requestFocus()) return
+    if (readOnly) return
+    inputView.requestFocus()
     val inputMethodManager = context.getSystemService(
       Context.INPUT_METHOD_SERVICE
     ) as? InputMethodManager
-    inputMethodManager?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+    inputMethodManager?.showSoftInput(inputView, InputMethodManager.SHOW_IMPLICIT)
   }
 
   private fun hideKeyboard() {

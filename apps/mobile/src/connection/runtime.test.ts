@@ -24,7 +24,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { scanPairing } from "./pairing-command";
+import { scanPairing } from "./onboarding";
 import { connectionAtomRuntime, layerConnection } from "./runtime";
 
 type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
@@ -92,7 +92,6 @@ vi.mock("expo", () => ({
           return JSON.stringify({ ok: true });
         },
         isPairingAvailable: () => shared.pairingAvailable,
-        cancelPairing: () => {},
         getMacs: () => {
           shared.macReads += 1;
           return shared.macsJson;
@@ -561,7 +560,7 @@ describe("mobile connection runtime", () => {
       const first = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 11, mountToken: "mount-a", requestId: "press-a" },
+        { anchorTag: 11, mountToken: "mount-a" },
         {
           reportFailure: false,
         },
@@ -569,7 +568,7 @@ describe("mobile connection runtime", () => {
       const second = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 22, mountToken: "mount-b", requestId: "press-b" },
+        { anchorTag: 22, mountToken: "mount-b" },
         {
           reportFailure: false,
         },
@@ -638,7 +637,7 @@ describe("mobile connection runtime", () => {
       const first = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 33, mountToken: "mount-a", requestId: "press-a" },
+        { anchorTag: 33, mountToken: "mount-a" },
         { reportFailure: false },
       );
       yield* awaitCondition("first mount presented", () => gates.length === 1);
@@ -646,7 +645,7 @@ describe("mobile connection runtime", () => {
       const second = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 33, mountToken: "mount-b", requestId: "press-b" },
+        { anchorTag: 33, mountToken: "mount-b" },
         { reportFailure: false },
       );
       yield* awaitCondition("replacement presented", () => gates.length === 2);
@@ -706,7 +705,7 @@ describe("mobile connection runtime", () => {
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 
-  it.effect("saves the Mac natively without registering an environment", () =>
+  it.effect("fences a real scan admitted before its environment was removed", () =>
     Effect.gen(function* () {
       resetRecorded();
       const atomRegistry = yield* Effect.acquireRelease(
@@ -721,17 +720,50 @@ describe("mobile connection runtime", () => {
         Effect.gen(function* () {
           const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
 
+          // The first scan saves the Mac normally.
           expect(
             yield* scanPairing.run(atomRegistry, {
               anchorTag: 51,
-              mountToken: "mount-save-only",
-              requestId: "save-only",
+              mountToken: "mount-fence-first",
             }),
-          ).toEqual({ status: "saved", macId: APP_ID });
-          // Native committed the Mac. This app adds no environment, so a
-          // removal during the scan has nothing to race and nothing can be
-          // recreated from the scan's envelope.
-          expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
+          ).toEqual({ _tag: "registered", environmentId: ENVIRONMENT_ID });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(true);
+
+          // The second scan is admitted, then the saved environment is removed
+          // while its native screen is still open.
+          let releaseScan: ((reply: string) => void) | undefined;
+          shared.scanReplyFor = () =>
+            new Promise<string>((resolve) => {
+              releaseScan = resolve;
+            });
+          const scanning = yield* Effect.forkChild(
+            scanPairing.run(atomRegistry, {
+              anchorTag: 52,
+              mountToken: "mount-fence-second",
+            }),
+          );
+          yield* awaitCondition("second scan presented", () => releaseScan !== undefined);
+          yield* registry.remove(ENVIRONMENT_ID);
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(false);
+          releaseScan!(shared.scanReply);
+
+          // The scan was admitted before the removal, so its result is refused
+          // and reported as the existing not-added outcome.
+          expect(yield* Fiber.join(scanning)).toEqual({
+            _tag: "not-added",
+            environmentId: ENVIRONMENT_ID,
+          });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(false);
+
+          // A scan admitted after the removal is a deliberate re-add.
+          shared.scanReplyFor = undefined;
+          expect(
+            yield* scanPairing.run(atomRegistry, {
+              anchorTag: 53,
+              mountToken: "mount-fence-third",
+            }),
+          ).toEqual({ _tag: "registered", environmentId: ENVIRONMENT_ID });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(true);
         }),
       );
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),

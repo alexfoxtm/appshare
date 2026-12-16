@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import type { ConnectionState, Sources } from "../../../modules/appshare-mirror/src/index.ts";
+import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
 import { describeCloseReason } from "./mirrorCopy.ts";
 import {
   mirrorStatusModel,
@@ -23,12 +23,6 @@ const connected: ConnectionState = {
   route: "network",
 };
 
-const emptyCatalog: Sources = {
-  screen: { offered: false, displays: [], canControl: false },
-  window: { offered: false },
-  siblings: [],
-};
-
 const base: MirrorStatusInput = {
   loading: false,
   connection: connected,
@@ -37,13 +31,11 @@ const base: MirrorStatusInput = {
   foreignMac: false,
   closedReason: null,
   shareEndedReason: null,
-  sources: null,
 };
 
 const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = [
   ["checking", { ...base, loading: true }],
   ["connecting", { ...base, connection: { phase: "connecting", macId: MAC } }],
-  ["reconnecting", { ...base, connection: { phase: "reconnecting", macId: MAC, attempt: 2 } }],
   ["waitingForShare", base],
   ["startingShare", { ...base, share: { phase: "starting", target: "screen" } }],
   [
@@ -76,92 +68,6 @@ describe("mirrorStatusModel", () => {
     expect(mirrorStatusModel(fixture("connecting")).title).not.toBe(
       mirrorStatusModel(fixture("waitingForShare")).title,
     );
-  });
-
-  test("a waiting route names the reason from the publication it holds", () => {
-    const causes: ReadonlyArray<readonly [Sources, string]> = [
-      [{ ...emptyCatalog, unavailable: "macLocked" }, "The Mac is locked."],
-      [{ ...emptyCatalog, unavailable: "otherUserOnScreen" }, "Another user is on screen"],
-      [emptyCatalog, "The Mac is not offering a mirror right now."],
-    ];
-    for (const [sources, title] of causes) {
-      expect(mirrorStatusModel({ ...base, sources }).title).toBe(title);
-      expect(
-        mirrorStatusModel({
-          ...base,
-          connection: { phase: "connecting", macId: MAC },
-          sources,
-        }).title,
-      ).toBe(title);
-    }
-    // No publication — pre-offer getters, or a reconnect that cleared it —
-    // never names a reason: a held empty catalog says "not offering", but
-    // the substituted empty one says nothing.
-    for (const connection of [
-      { phase: "connecting", macId: MAC },
-      { phase: "reconnecting", macId: MAC, attempt: 2 },
-    ] as const) {
-      const model = mirrorStatusModel({ ...base, connection, sources: null });
-      expect(model.title).not.toBe("The Mac is not offering a mirror right now.");
-    }
-    expect(
-      mirrorStatusModel({
-        ...base,
-        connection: { phase: "connecting", macId: MAC },
-        sources: null,
-      }).title,
-    ).toBe("Connecting to the Mac…");
-    // A native retry owns the line: neither a missing publication nor a held
-    // one (empty or locked) may turn it into a Mac-side waiting cause.
-    for (const sources of [
-      null,
-      emptyCatalog,
-      { ...emptyCatalog, unavailable: "macLocked" as const },
-    ]) {
-      expect(
-        mirrorStatusModel({
-          ...base,
-          connection: { phase: "reconnecting", macId: MAC, attempt: 2 },
-          sources,
-        }).title,
-      ).toBe("Reconnecting… (attempt 2)");
-      expect(
-        mirrorStatusModel({
-          ...base,
-          connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
-          closedReason: "Lost the connection to the Mac.",
-          sources,
-        }).title,
-      ).toBe("Reconnecting…");
-    }
-    expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
-    // An admitted start is in flight, not a wait, so it never takes the cause.
-    expect(
-      mirrorStatusModel({
-        ...base,
-        share: { phase: "starting", target: "screen" },
-        sources: { ...emptyCatalog, unavailable: "macLocked" },
-      }).title,
-    ).toBe("Starting the share…");
-  });
-
-  test("a native retry reads as reconnecting with its attempt, never as a close", () => {
-    const reconnecting = mirrorStatusModel(fixture("reconnecting"));
-    expect(reconnecting.kind).toBe("reconnecting");
-    expect(reconnecting.title).toContain("Reconnecting");
-    expect(reconnecting.title).toContain("2");
-    expect(reconnecting.title).not.toContain("Waiting");
-
-    // A close that carries willRetry is the retry owner speaking, not a
-    // terminal reason: no reason line and no manual-Retry framing.
-    const willRetry = mirrorStatusModel({
-      ...base,
-      connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
-      closedReason: describeCloseReason("networkLost"),
-    });
-    expect(willRetry.kind).toBe("reconnecting");
-    expect(willRetry.title).toContain("Reconnecting");
-    expect(willRetry.title).not.toContain("Lost the connection");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {

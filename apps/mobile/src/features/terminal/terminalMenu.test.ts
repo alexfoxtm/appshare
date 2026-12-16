@@ -9,7 +9,6 @@ import {
   buildThreadTerminalMenu,
   nextOpenTerminalId,
   previousLiveTerminalId,
-  terminalCloseMenuItem,
   type TerminalMenuSession,
 } from "./terminalMenu";
 
@@ -51,39 +50,6 @@ describe("previousLiveTerminalId", () => {
         exitedTerminalId: "term-3",
       }),
     ).toBe("term-2");
-  });
-});
-
-describe("terminalCloseMenuItem", () => {
-  it("is offered only where the toolbar has no trash action", () => {
-    const onPress = () => {};
-    expect(terminalCloseMenuItem({ offered: false, canOperate: true, onPress })).toBeNull();
-    const item = terminalCloseMenuItem({ offered: true, canOperate: true, onPress });
-    expect(item).toMatchObject({ id: "terminal-close", title: "Close terminal", icon: "trash" });
-  });
-
-  it("is destructive and follows the operate permission", () => {
-    const denied = terminalCloseMenuItem({ offered: true, canOperate: false, onPress: () => {} });
-    if (!denied || "items" in denied) throw new Error("expected an action item");
-    expect(denied.destructive).toBe(true);
-    expect(denied.disabled).toBe(true);
-    const allowed = terminalCloseMenuItem({ offered: true, canOperate: true, onPress: () => {} });
-    if (!allowed || "items" in allowed) throw new Error("expected an action item");
-    expect(allowed.disabled).toBe(false);
-  });
-
-  it("runs the same close handler the toolbar uses", () => {
-    let closes = 0;
-    const item = terminalCloseMenuItem({
-      offered: true,
-      canOperate: true,
-      onPress: () => {
-        closes += 1;
-      },
-    });
-    if (!item || "items" in item) throw new Error("expected an action item");
-    item.onPress();
-    expect(closes).toBe(1);
   });
 });
 

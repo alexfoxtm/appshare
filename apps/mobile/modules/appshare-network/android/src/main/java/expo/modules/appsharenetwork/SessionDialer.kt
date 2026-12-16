@@ -7,7 +7,6 @@ import sill.protocol.NetBridge
 import sill.protocol.NetError
 import sill.protocol.Tls
 import java.net.Socket
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -51,87 +50,35 @@ class SessionDialer(
     val mac = store.find(peer) ?: throw NetError("not-paired")
     val node = mac.nodeID?.takeIf { EmbeddedIds.isStable(it) } ?: throw NetError("no-path")
     val device = identity() ?: throw NetError("identity-unavailable")
-    return open(
-      key = peer,
-      node = node,
-      pin = mac.fingerprint,
-      device = device,
-      deadlineAt = now() + deadlineMs,
-      handshakeMs = Tls.EMBEDDED_HANDSHAKE_MS.toLong(),
-    )
-  }
 
-  /**
-   * One paired dial using the exact captured Home owner's [pin] and the
-   * current saved [device] key. It shares [pending] with [dial], so Stop and
-   * Sign Out cancel it and a newer attempt for the same peer replaces it.
-   * [onAttempt] receives an idempotent cancel handle before any blocking
-   * work; once established it is inert because the session owns release.
-   */
-  internal fun dialPaired(
-    peer: String,
-    pin: ByteArray,
-    device: DeviceIdentity,
-    remainingMs: Long,
-    isCurrent: () -> Boolean,
-    onAttempt: (AutoCloseable) -> Unit,
-  ): DialedSession {
-    if (!EmbeddedIds.isStable(peer)) throw NetError("no-path")
-    val left = minOf(remainingMs, deadlineMs).coerceAtLeast(1)
-    return open(
-      key = peer,
-      node = peer,
-      pin = pin,
-      device = device,
-      deadlineAt = now() + left,
-      handshakeMs = minOf(Tls.EMBEDDED_HANDSHAKE_MS.toLong(), left),
-      isCurrent = isCurrent,
-      onAttempt = onAttempt,
-      settleOnRelease = true,
-    )
-  }
-
-  private fun open(
-    key: String,
-    node: String,
-    pin: ByteArray,
-    device: DeviceIdentity,
-    deadlineAt: Long,
-    handshakeMs: Long,
-    isCurrent: () -> Boolean = { true },
-    onAttempt: (AutoCloseable) -> Unit = { _ -> },
-    settleOnRelease: Boolean = false,
-  ): DialedSession {
-    val attempt = DialAttempt(deadlineAt)
-    pending.put(key, attempt)?.cancel()
-    attempt.deadline = schedule.schedule((deadlineAt - now()).coerceAtLeast(1)) {
-      attempt.deadlineReached()
-    }
+    val attempt = DialAttempt()
+    pending.put(peer, attempt)?.cancel()
+    attempt.deadline = schedule.schedule(deadlineMs) { attempt.deadlineReached() }
     try {
-      onAttempt(AutoCloseable { if (pending.remove(key, attempt)) attempt.cancel() })
-      if (attempt.cancelled.get()) throw NetError("cancelled")
-      attempt.checkCurrent(isCurrent)
       val remaining = (attempt.deadlineAt - now()).coerceAtLeast(1)
-      val dialed = if (settleOnRelease) engine.dial(node, remaining, attempt.settlement)
-        else engine.dial(node, remaining)
-      val bridge = dialed ?: throw NetError(if (attempt.timedOut.get()) "timeout" else "no-path")
+      val bridge = engine.dial(node, remaining)
+        ?: throw NetError(if (attempt.timedOut.get()) "timeout" else "no-path")
       attempt.attachBridge(bridge)
-      attempt.checkCurrent(isCurrent)
-      val raw = LoopbackDial.open(bridge.port, bridge.proof, handshakeMs.toInt())
+      val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
       attempt.attachSocket(raw)
-      val connection = Tls.handshake(raw, device, Tls.SESSION_ALPN, pin, handshakeMs.toInt())
+      val connection = Tls.handshake(
+        raw,
+        device,
+        Tls.SESSION_ALPN,
+        mac.fingerprint,
+        Tls.EMBEDDED_HANDSHAKE_MS,
+      )
       attempt.replaceSocket(connection.socket)
-      attempt.checkCurrent(isCurrent)
       // Claim the slot before going live: a newer dial that already replaced
       // this attempt must not receive a socket that attempt will close.
-      if (!pending.remove(key, attempt)) {
+      if (!pending.remove(peer, attempt)) {
         attempt.release()
         throw NetError("cancelled")
       }
       attempt.established()
       return DialedSession(connection.socket) { attempt.release() }
     } catch (error: Exception) {
-      pending.remove(key, attempt)
+      pending.remove(peer, attempt)
       attempt.release()
       throw when {
         attempt.timedOut.get() -> NetError("timeout")
@@ -152,24 +99,17 @@ class SessionDialer(
    * lock, so a deadline that fired during a blocking step cannot leak the
    * bridge or the socket that arrived afterwards.
    */
-  private inner class DialAttempt(val deadlineAt: Long) {
+  private inner class DialAttempt {
     private val lock = Any()
     val cancelled = AtomicBoolean(false)
     val timedOut = AtomicBoolean(false)
-    val settlement = CompletableFuture<Unit>()
     private val released = AtomicBoolean(false)
+    val deadlineAt: Long = now() + deadlineMs
     private var socket: Socket? = null
     private var bridge: NetBridge? = null
 
     @Volatile
     var deadline: AutoCloseable? = null
-
-    fun checkCurrent(isCurrent: () -> Boolean) {
-      if (!isCurrent()) {
-        cancel()
-        throw NetError("cancelled")
-      }
-    }
 
     fun attachBridge(next: NetBridge) {
       synchronized(lock) {
@@ -224,7 +164,6 @@ class SessionDialer(
 
     fun release() {
       if (!released.compareAndSet(false, true)) return
-      settlement.complete(Unit)
       synchronized(lock) {
         deadline?.close()
         deadline = null

@@ -22,13 +22,16 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
  * seam reports a configuration error instead of opening any upstream socket.
  */
 const nativeAppShareNetwork =
-  Platform.OS === "ios"
-    ? requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ?? undefined
-    : undefined;
+  requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ??
+  undefined;
 // Expo module functions may rely on their module receiver, so keep it bound.
 const nativeGetMacs = nativeAppShareNetwork?.getMacs?.bind(nativeAppShareNetwork);
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
+
+/** The native pairing screen is offered only when the module exposes it and its switch is on. */
+export const isAppSharePairingAvailable = (): boolean =>
+  AppShareConnection.pairingAvailable(nativeAppShareNetwork);
 
 const layerAppShare = AppShareConnection.layerFromNative({
   engine: nativeAppShareNetwork,

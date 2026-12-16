@@ -1,105 +1,61 @@
+import { useAtomValue } from "@effect/atom-react";
+import { saveMobilePreferences, usageLimitsShowUsedAtom } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useGT } from "gt-react-native";
-import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
-import { Platform, View } from "react-native";
+import { Platform } from "react-native";
+import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
-import { useCSSVariable } from "uniwind";
 
-import { AppText } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
-import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
-import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
-import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
-import { MirrorAppearanceSection } from "./appearance/sections/MirrorAppearanceSection";
+import { CodeAppearanceSection } from "./appearance/sections/CodeAppearanceSection";
 import { TerminalAppearanceSection } from "./appearance/sections/TerminalAppearanceSection";
 import { TextAppearanceSection } from "./appearance/sections/TextAppearanceSection";
 import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSection";
+import { ToolCallsAppearanceSection } from "./appearance/sections/ToolCallsAppearanceSection";
 
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
-  const {
-    isReady,
-    preferencesLoadState,
-    retryPreferencesLoad,
-    preferencesSaveState,
-    retryPreferencesSave,
-  } = useAppearancePreferences();
-  const failure =
-    preferencesSaveState.status === "failed"
-      ? {
-          message: gt`Couldn't save settings.`,
-          label: gt`Try again`,
-          retry: preferencesSaveState.canRetry ? retryPreferencesSave : null,
-        }
-      : !isReady && preferencesLoadState.status === "failed"
-        ? {
-            message: gt`Couldn't load settings.`,
-            label: gt`Reload settings`,
-            retry: preferencesLoadState.canRetry ? retryPreferencesLoad : null,
-          }
-        : null;
   const insets = useSafeAreaInsets();
-  const navigationClearance = useNavigationContentClearance();
-  const [rowHover, groupedCard] = useCSSVariable(["--color-row-hover", "--color-grouped-card"]);
-  const destinationHover =
-    rowHover !== undefined && rowHover === groupedCard ? "bg-card" : undefined;
+  const showUsed = useAtomValue(usageLimitsShowUsedAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
 
   return (
     <SettingsScreen title={gt`Appearance`}>
-      <AppearanceScrollView
+      <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
-        stickyHeaderIndices={failure ? [0] : undefined}
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{
-          // The floating chrome owns the bottom edge on Android; elsewhere the
-          // screen keeps its safe-area padding.
-          paddingBottom:
-            navigationClearance > 0 ? navigationClearance + 18 : Math.max(insets.bottom, 18) + 18,
+          paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
-        {failure ? (
-          <SettingsSection>
-            <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <AppText
-                accessibilityRole="alert"
-                accessibilityLiveRegion="polite"
-                textRole="body"
-                className="shrink text-danger-foreground"
-              >
-                {failure.message}
-              </AppText>
-              {failure.retry ? (
-                <Button
-                  label={failure.label}
-                  icon="arrow.clockwise"
-                  tone="secondary"
-                  onPress={failure.retry}
-                />
-              ) : null}
-            </View>
-          </SettingsSection>
-        ) : !isReady ? (
-          <SettingsSection>
-            <ListRowLayout label={gt`Loading settings…`} labelAccessibilityLiveRegion="polite" />
-          </SettingsSection>
-        ) : null}
         <ThemeAppearanceSection />
         {Platform.OS === "android" ? <AndroidNavigationAppearanceSection /> : null}
         <TextAppearanceSection />
         <TerminalAppearanceSection />
-        <MirrorAppearanceSection />
+        <CodeAppearanceSection />
+        <ToolCallsAppearanceSection />
+        <SettingsSection>
+          <SettingsSwitchRow
+            label={gt`Show usage consumed`}
+            subtitle={gt`Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.`}
+            disabled={showUsed === null}
+            value={showUsed === true}
+            onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
+          />
+        </SettingsSection>
         <SettingsSection>
           <SettingsRow
             icon="point.3.connected.trianglepath.dotted"
             label={gt`AppShare Network`}
             target="SettingsAppShareNetwork"
-            interactionClassName={destinationHover}
           />
         </SettingsSection>
         <SettingsSection title={gt`About`}>
@@ -115,10 +71,9 @@ export function SettingsAppearanceRouteScreen() {
             icon="info.circle"
             label={gt`Open source licenses`}
             target="SettingsOpenSourceLicenses"
-            interactionClassName={destinationHover}
           />
         </SettingsSection>
-      </AppearanceScrollView>
+      </ScrollView>
     </SettingsScreen>
   );
 }

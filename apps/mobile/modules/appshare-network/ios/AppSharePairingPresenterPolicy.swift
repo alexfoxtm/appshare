@@ -21,32 +21,18 @@ enum AppSharePairingPresenterGate {
 
 /// The JS options for `scanAndPair`. `selectedPeer` is the optional expected
 /// Mac node (a `wrong-mac` refusal before any byte is sent on mismatch);
-/// `requestId` is the caller's non-secret handle for this one presentation
-/// (required by the production entry, kept so a cancel names exactly it);
 /// `copy` is plain localized strings for the known screen keys.
 struct AppSharePairingOptions {
     var anchorTag: Int?
     var selectedPeer: String?
-    var requestId: String?
     var copy: [String: String] = [:]
-
-    /// A non-secret UI handle: 1...96 bytes of `[A-Za-z0-9_-]`, the same
-    /// shape as the anchor mount token and the Home request ID. It never
-    /// carries QR content, digits, a route or a secret.
-    static func isToken(_ value: String) -> Bool {
-        (1...96).contains(value.utf8.count) && value.utf8.allSatisfy {
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
-                || $0 == 45 || $0 == 95
-        }
-    }
 
     /// Strict: nil input (zero-argument invocation) is valid and means
     /// defaults. A present `selectedPeer` must be a well-formed node string;
     /// a present-but-malformed value rejects the whole call instead of
-    /// silently dropping the caller's peer constraint. The same holds for
-    /// `requestId`, which the production admission also requires. A present
-    /// `copy` must be a dictionary; per-key values coerce (strings kept, the
-    /// rest ignored) and unknown keys ride along for the presenter to ignore.
+    /// silently dropping the caller's peer constraint. A present `copy` must
+    /// be a dictionary; per-key values coerce (strings kept, the rest
+    /// ignored) and unknown keys ride along for the presenter to ignore.
     static func parse(_ raw: [String: Any]?) -> AppSharePairingOptions? {
         var out = AppSharePairingOptions()
         if let value = raw?["anchorTag"] {
@@ -62,10 +48,6 @@ struct AppSharePairingOptions {
                   peer.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                       || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
             out.selectedPeer = peer
-        }
-        if let keyed = raw, keyed.keys.contains("requestId") {
-            guard let id = keyed["requestId"] as? String, isToken(id) else { return nil }
-            out.requestId = id
         }
         if let keyed = raw, keyed.keys.contains("copy") {
             guard let copy = keyed["copy"] as? [String: Any] else { return nil }

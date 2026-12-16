@@ -23,7 +23,6 @@ internal class TerminalNavigationKeyListener(
     keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D"
     keyCode == KeyEvent.KEYCODE_TAB -> "\t"
     keyCode == KeyEvent.KEYCODE_ESCAPE -> "\u001b"
-    keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> "\u001b[3~"
     else -> null
   }
 }

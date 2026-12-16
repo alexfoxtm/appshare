@@ -36,11 +36,6 @@ import java.util.concurrent.atomic.AtomicReference
  * Mac, key or device.
  */
 class NetworkPairingTest {
-  @Test
-  fun theEnvironmentIdRuleMatchesA1() {
-    assertEquals("appshare-node-1", EnvironmentIdentity.environmentId("node-1"))
-  }
-
   private val node = "Mac-_" + "7".repeat(120)
   private val bridgeProofHex = "12".repeat(32)
   private val recognition = B64u.encode(ByteArray(32) { 7 })
@@ -120,7 +115,7 @@ class NetworkPairingTest {
   }
 
   @Test
-  fun anImmediateGrantWithoutComparisonCannotSave() {
+  fun anOlderMacsImmediateGrantStillSaves() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
     val secretHex = "cd".repeat(32)
@@ -130,13 +125,14 @@ class NetworkPairingTest {
         firstRequest(socket, secretHex, phone, mac)
         socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = false)))
       }
-      val refused = assertThrows(Pairing.Failed::class.java) {
-        exchange(fixture.port)
-          .redeem(invitation(mac, secretHex), compare = {}, persist = { saved.set(it) }, io = FixtureIo(phone))
-      }
+      val result = exchange(fixture.port)
+        .redeem(invitation(mac, secretHex), compare = {}, persist = { saved.set(it) }, io = FixtureIo(phone))
       door.get(20, TimeUnit.SECONDS)
-      assertEquals(Pairing.UNCOMPARED, refused.message)
-      assertEquals(null, saved.get())
+      assertTrue(result.ok)
+      val macRecord = saved.get()
+      assertNotNull(macRecord)
+      assertEquals(node, macRecord!!.nodeID)
+      assertEquals(32, macRecord.recognitionKey?.size)
     }
   }
 
@@ -167,10 +163,7 @@ class NetworkPairingTest {
         )
       door.get(20, TimeUnit.SECONDS)
       assertTrue(result.ok)
-      val macRecord = saved.get()
-      assertNotNull(macRecord)
-      assertEquals(node, macRecord!!.nodeID)
-      assertEquals(32, macRecord.recognitionKey?.size)
+      assertNotNull(saved.get())
       val key = requireNotNull(TokenProof.decode(secretHex))
       assertEquals(
         PairingCompareCode.code(PairingProof.macProof(key, mac.fingerprint, phone.fingerprint)),
@@ -226,15 +219,13 @@ class NetworkPairingTest {
     TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
       val door = fixture.serve { socket ->
         firstRequest(socket, secretHex, phone, mac)
-        val vote = requireNotNull(MessageReader(socket.getInputStream()).next())
-        assertEquals(true, requireNotNull(Json.parseObject(vote.payload))["accepted"])
-        val answer = grant(mac, phone, secretHex, compared = true).toMutableMap()
+        val answer = grant(mac, phone, secretHex, compared = false).toMutableMap()
         answer.remove("recognitionKey")
         socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, answer))
       }
       assertThrows(Pairing.Failed::class.java) {
         exchange(fixture.port)
-          .redeem(invitation(mac, secretHex), compare = { it.accept() }, persist = { error("saved") }, io = FixtureIo(phone))
+          .redeem(invitation(mac, secretHex), compare = {}, persist = { error("saved") }, io = FixtureIo(phone))
       }
       door.get(20, TimeUnit.SECONDS)
     }
@@ -249,11 +240,9 @@ class NetworkPairingTest {
       val pairing = exchange(fixture.port)
       val door = fixture.serve { socket ->
         firstRequest(socket, secretHex, phone, mac)
-        val vote = requireNotNull(MessageReader(socket.getInputStream()).next())
-        assertEquals(true, requireNotNull(Json.parseObject(vote.payload))["accepted"])
-        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = true)))
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = false)))
       }
-      pairing.redeem(invitation(mac, secretHex), compare = { it.accept() }, persist = {}, io = FixtureIo(phone))
+      pairing.redeem(invitation(mac, secretHex), compare = {}, persist = {}, io = FixtureIo(phone))
       door.get(20, TimeUnit.SECONDS)
 
       val refused = assertThrows(Pairing.Failed::class.java) {

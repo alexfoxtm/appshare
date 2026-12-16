@@ -37,8 +37,7 @@ class PairingVectorsTest {
 
   @Test
   fun saveRulesFollowTheMethodAndTheComparison() {
-    assertFalse(PairingCompareCode.deviceMaySave("qr", compared = false))
-    assertTrue(PairingCompareCode.deviceMaySave("qr", compared = true))
+    assertTrue(PairingCompareCode.deviceMaySave("qr", compared = false))
     assertFalse(PairingCompareCode.deviceMaySave("code", compared = false))
     assertTrue(PairingCompareCode.deviceMaySave("code", compared = true))
     assertEquals(listOf("396", "987"), PairingCompareCode.tileGroups("396987"))

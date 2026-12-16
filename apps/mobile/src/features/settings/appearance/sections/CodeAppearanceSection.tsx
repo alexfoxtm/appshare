@@ -16,9 +16,6 @@ import { FontSizeSliderRow } from "../components/FontSizeSliderRow";
 export function CodeAppearanceSection() {
   const gt = useGT();
   const { isReady, appearance, setCodeFontSize, setCodeWordBreak } = useAppearancePreferences();
-  const title = gt`Code & Diffs`;
-  const customLabel = gt`Custom font size`;
-  const sizeLabel = gt`Font size`;
   const custom = appearance.isCodeFontSizeCustom;
 
   const handleToggleCustom = (enabled: boolean) => {
@@ -26,7 +23,7 @@ export function CodeAppearanceSection() {
   };
 
   return (
-    <SettingsSection title={title}>
+    <SettingsSection title={gt`Code & Diffs`}>
       <CodeAppearancePreview
         fontSize={appearance.codeFontSize}
         wordBreak={appearance.codeWordBreak}
@@ -35,8 +32,7 @@ export function CodeAppearanceSection() {
       <SettingsSwitchRow
         disabled={!isReady}
         icon="chevron.left.forwardslash.chevron.right"
-        label={customLabel}
-        accessibilityLabel={[customLabel, title].join(", ")}
+        label={gt`Custom font size`}
         onValueChange={handleToggleCustom}
         value={custom}
       />
@@ -44,14 +40,13 @@ export function CodeAppearanceSection() {
         <FontSizeSliderRow
           disabled={!isReady}
           icon="textformat.size"
-          label={sizeLabel}
-          accessibilityLabel={[sizeLabel, title].join(", ")}
+          label={gt`Font size`}
           max={MAX_CODE_FONT_SIZE}
           min={MIN_CODE_FONT_SIZE}
           onChange={setCodeFontSize}
           step={CODE_FONT_SIZE_STEP}
           value={appearance.codeFontSize}
-          formatValue={(size) => gt`${{ size }} pt`}
+          valueLabel={gt`${{ size: appearance.codeFontSize }} pt`}
         />
       ) : null}
       <SettingsSwitchRow

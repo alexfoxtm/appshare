@@ -1,5 +1,0 @@
-12-15 21:17:30.000  1234  5678 I AppShareHevc: decoder opened for 1440x3120
-12-15 21:17:40.000  1234  5678 I AppShareMirror: control withdrawal USER_ACTION
-12-15 21:18:10.000  1234  5678 I AppShareHevc: sync loss FEEDER_BACKLOG
-12-15 21:18:12.000  1234  5678 I AppShareMirror: control withdrawal PARAMETER_SWITCH
-12-15 21:18:20.000  1234  5678 I AppShareMirror: control withdrawal USER_ACTION

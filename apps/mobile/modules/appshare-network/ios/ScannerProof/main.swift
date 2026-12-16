@@ -26,7 +26,6 @@ import Foundation
 //     apps/mobile/modules/appshare-network/ios/RemoteIdentity.swift \
 //     apps/mobile/modules/appshare-network/ios/AppShareNetworkPolicy.swift \
 //     apps/mobile/modules/appshare-network/ios/NetworkEngine.swift \
-//     apps/mobile/modules/appshare-network/ios/HomePathStatus.swift \
 //     apps/mobile/modules/appshare-network/ios/DeviceIdentity.swift \
 //     apps/mobile/modules/appshare-network/ios/SessionDialer.swift \
 //     apps/mobile/modules/appshare-network/ios/NetworkPairing.swift \

@@ -46,14 +46,7 @@ final class AppSharePairingAnchorView: ExpoView {
         }
     }
 
-    var homeDetached: (() -> Void)?
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil { homeDetached?() }
-    }
-
-    var owningViewController: UIViewController? {
+    private var owningViewController: UIViewController? {
         var responder = next
         while let current = responder {
             if let controller = current as? UIViewController { return controller }

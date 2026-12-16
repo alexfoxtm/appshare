@@ -21,12 +21,14 @@ import {
   isLowercaseUUID,
   isSpaceId,
   isSpaceOwnership,
+  isSpaceSwitched,
   requestSpace,
   showsStaleNote,
   spaceNumber,
   spacesRowLayout,
   spacesShortcutFits,
   validSpaces,
+  type MirrorSpaceAdmission,
 } from "./mirrorSpaces.ts";
 
 const REVISION = "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f";
@@ -178,6 +180,14 @@ describe("requestSpace and admission", () => {
     expect(Object.isFrozen(request)).toBe(true);
   });
 
+  test("a sent admission is not a switch: only a later offer moves current", () => {
+    const request = requestSpace(captureSpace(offer(), "3", OWNERSHIP)!);
+    const admission: MirrorSpaceAdmission = { outcome: "sent" };
+    expect(admission.outcome).toBe("sent");
+    expect(isSpaceSwitched(offer(), request.space)).toBe(false);
+    expect(isSpaceSwitched(offer({ current: "3" }), request.space)).toBe(true);
+  });
+
   test("only a stale admission produces a note", () => {
     expect(showsStaleNote({ outcome: "stale" })).toBe(true);
     expect(showsStaleNote({ outcome: "sent" })).toBe(false);
@@ -237,7 +247,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: true,
-        zoomSwitch: true,
+        fitAvailable: true,
         spaceCount: 4,
       }),
     ).toBe(true);
@@ -245,7 +255,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: false,
-        zoomSwitch: false,
+        fitAvailable: false,
         spaceCount: 4,
       }),
     ).toBe(true);
@@ -257,7 +267,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 300,
         labels: true,
-        zoomSwitch: true,
+        fitAvailable: true,
         spaceCount: 4,
       }),
     ).toBe(false);
@@ -266,7 +276,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 343,
         labels: false,
-        zoomSwitch: true,
+        fitAvailable: true,
         spaceCount: 4,
       }),
     ).toBe(false);
@@ -275,30 +285,8 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: true,
-        zoomSwitch: false,
+        fitAvailable: false,
         spaceCount: 1,
-      }),
-    ).toBe(false);
-  });
-
-  test("the input-mode switch shares the row's budget", () => {
-    const base = {
-      availableWidth: 560,
-      labels: true,
-      zoomSwitch: true,
-      spaceCount: 4,
-    };
-    expect(spacesShortcutFits(base)).toBe(true);
-    // The switch takes the room the shortcut was proven against.
-    expect(spacesShortcutFits({ ...base, inputMode: true })).toBe(false);
-    // A phone width never fits it beside the switch.
-    expect(
-      spacesShortcutFits({
-        availableWidth: 361,
-        labels: false,
-        zoomSwitch: false,
-        spaceCount: 2,
-        inputMode: true,
       }),
     ).toBe(false);
   });
@@ -313,13 +301,13 @@ describe("capsuleSpacesModel (stage eligibility)", () => {
     availableWidth: 560,
     labels: true,
     fontScale: 1,
-    zoomSwitch: true,
+    fitAvailable: true,
   };
 
   test("admits the shortcut where the pane fits under the conservative policy", () => {
     expect(capsuleSpacesModel(base)).toEqual({ current: 2, count: 3 });
     // Same pane without Fit has even more room.
-    expect(capsuleSpacesModel({ ...base, zoomSwitch: false })).toEqual({
+    expect(capsuleSpacesModel({ ...base, fitAvailable: false })).toEqual({
       current: 2,
       count: 3,
     });
@@ -331,10 +319,5 @@ describe("capsuleSpacesModel (stage eligibility)", () => {
     // Book: the pane, not the window, is what decides.
     expect(capsuleSpacesModel({ ...base, availableWidth: 313 })).toBeNull();
     expect(capsuleSpacesModel({ ...base, spaces: offer({ ids: ["2"] }) })).toBeNull();
-  });
-
-  test("the input-mode switch retires the shortcut instead of crowding Disconnect", () => {
-    expect(capsuleSpacesModel(base)).toEqual({ current: 2, count: 3 });
-    expect(capsuleSpacesModel({ ...base, inputMode: true })).toBeNull();
   });
 });

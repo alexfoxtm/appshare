@@ -20,12 +20,12 @@ import {
 const floating: ChromeEnv = { active: true, floating: true, laptop: false, idleMs: 4000 };
 
 const holdKeys: ChromeHoldKey[] = [
+  "focus",
   "confirm",
   "routeConfirm",
   "popover",
   "disconnecting",
   "screenReader",
-  "keyboard",
 ];
 
 function at(deadline: number | null): ChromeState {
@@ -49,10 +49,10 @@ test("a hold never tucks, an old release cannot clear its successor, and the las
   }
 
   let twoHolds = reduceChrome(at(4000), { type: "hold", key: "popover", on: true }, floating, 1000);
-  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "screenReader", on: true }, floating, 1100);
+  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "focus", on: true }, floating, 1100);
   twoHolds = reduceChrome(twoHolds, { type: "hold", key: "popover", on: false }, floating, 2000);
   expect(twoHolds).toMatchObject({ visible: true, deadline: null });
-  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "screenReader", on: false }, floating, 3000);
+  twoHolds = reduceChrome(twoHolds, { type: "hold", key: "focus", on: false }, floating, 3000);
   expect(twoHolds).toMatchObject({ visible: true, deadline: 7000 });
 
   // The replacement capsule mounts while an old confirmation is still held.

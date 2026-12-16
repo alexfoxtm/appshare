@@ -3,7 +3,6 @@ import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
 import { manufacturer } from "expo-device";
 import {
-  resolveAndroidFloatingTabs,
   resolveAndroidNavigationStyle,
   type AndroidNavigationStyle,
 } from "../../../lib/androidNavigationStyle";
@@ -27,23 +26,8 @@ import {
   type MobileFontId,
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
-import {
-  normalizeMirrorFrameRate,
-  normalizeMirrorMaxStreamLongEdge,
-  type MirrorFrameRate,
-  type MirrorMaxStreamLongEdge,
-} from "../../../lib/mirrorFrameRate";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import {
-  mobilePreferencesAtom,
-  mobilePreferencesLoadStateAtom,
-  mobilePreferencesSaveStateAtom,
-  retryMobilePreferences,
-  retryMobilePreferencesLoad,
-  saveMobilePreferences,
-  type MobilePreferencesLoadState,
-  type MobilePreferencesSaveState,
-} from "../../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import {
@@ -77,12 +61,6 @@ interface AppearancePreferencesContextValue {
   readonly themeMode: MobileThemeMode;
   readonly androidNavigationStyle: AndroidNavigationStyle;
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
-  readonly mirrorGatherOnMatch: boolean;
-  readonly setMirrorGatherOnMatch: (value: boolean) => void;
-  readonly mirrorFrameRate: MirrorFrameRate;
-  readonly setMirrorFrameRate: (value: MirrorFrameRate) => void;
-  readonly mirrorMaxStreamLongEdge: MirrorMaxStreamLongEdge;
-  readonly setMirrorMaxStreamLongEdge: (value: MirrorMaxStreamLongEdge) => void;
   readonly themeAppearance: MobileThemeAppearance;
   readonly systemColorsAvailable: boolean;
   readonly systemColorsActive: boolean;
@@ -92,12 +70,6 @@ interface AppearancePreferencesContextValue {
   >;
   readonly systemColorPalettes: ReturnType<typeof readSystemColorPalettes>;
   readonly isReady: boolean;
-  /** The initial preference read's outcome, so a failed read can be offered again. */
-  readonly preferencesLoadState: MobilePreferencesLoadState;
-  readonly retryPreferencesLoad: () => void;
-  /** The last preference write's outcome, so a failed save can be offered again. */
-  readonly preferencesSaveState: MobilePreferencesSaveState;
-  readonly retryPreferencesSave: () => void;
   readonly setThemeIdForAppearance: (
     appearance: MobileThemeAppearance,
     value: MobileThemeId,
@@ -235,11 +207,7 @@ export function installAppearanceRuntime(): () => void {
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const preferencesLoadState = useAtomValue(mobilePreferencesLoadStateAtom);
-  const preferencesSaveState = useAtomValue(mobilePreferencesSaveStateAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const retryPreferences = useAtomCommand(retryMobilePreferences);
-  const retryPreferencesLoadCommand = useAtomCommand(retryMobilePreferencesLoad);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
@@ -285,14 +253,6 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     void savePreferences(patch);
   };
 
-  const retryPreferencesSave = () => {
-    void retryPreferences(undefined);
-  };
-
-  const retryPreferencesLoad = () => {
-    void retryPreferencesLoadCommand(undefined);
-  };
-
   const setThemeIdForAppearance = (appearance: MobileThemeAppearance, value: MobileThemeId) => {
     // Read at call time: a second pick before the next render must build on
     // the first one's optimistic write.
@@ -333,18 +293,6 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
 
   const setAndroidNavigationStyle = (value: AndroidNavigationStyle) =>
     updatePreferences({ androidNavigationStyle: value });
-
-  const mirrorGatherOnMatch = storedPreferences?.mirrorGatherOnMatch ?? true;
-  const setMirrorGatherOnMatch = (value: boolean) =>
-    updatePreferences({ mirrorGatherOnMatch: value });
-  const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);
-  const setMirrorFrameRate = (value: MirrorFrameRate) =>
-    updatePreferences({ mirrorFrameRate: value });
-  const mirrorMaxStreamLongEdge = normalizeMirrorMaxStreamLongEdge(
-    storedPreferences?.mirrorMaxStreamLongEdge,
-  );
-  const setMirrorMaxStreamLongEdge = (value: MirrorMaxStreamLongEdge) =>
-    updatePreferences({ mirrorMaxStreamLongEdge: value });
 
   const setBaseFontSize = (value: number) => {
     applyThemeRuntime({ ...currentRuntimeState(), baseFontSize: value });
@@ -387,12 +335,6 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
-      mirrorGatherOnMatch,
-      setMirrorGatherOnMatch,
-      mirrorFrameRate,
-      setMirrorFrameRate,
-      mirrorMaxStreamLongEdge,
-      setMirrorMaxStreamLongEdge,
       themeAppearance,
       systemColorsAvailable: isSystemColorsAvailable,
       systemColorsActive,
@@ -400,10 +342,6 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
-      preferencesLoadState,
-      retryPreferencesLoad,
-      preferencesSaveState,
-      retryPreferencesSave,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,
@@ -427,22 +365,12 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
-      mirrorGatherOnMatch,
-      setMirrorGatherOnMatch,
-      mirrorFrameRate,
-      setMirrorFrameRate,
-      mirrorMaxStreamLongEdge,
-      setMirrorMaxStreamLongEdge,
       themeAppearance,
       systemColorsActive,
       themeVariables,
       themeVariablesByAppearance,
       systemColorPalettes,
       isReady,
-      preferencesLoadState,
-      retryPreferencesLoad,
-      preferencesSaveState,
-      retryPreferencesSave,
       setThemeIdForAppearance,
       setThemeIdForBothAppearances,
       setThemeMode,
@@ -478,5 +406,5 @@ export function useAppearancePreferences(): AppearancePreferencesContextValue {
 
 export function useAndroidFloatingTabs() {
   const { androidNavigationStyle } = useAppearancePreferences();
-  return resolveAndroidFloatingTabs(Platform.OS, androidNavigationStyle);
+  return Platform.OS === "android" && androidNavigationStyle === "one-ui";
 }

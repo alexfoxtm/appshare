@@ -9,8 +9,8 @@ import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/cont
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { useLayoutEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
+import { useState } from "react";
+import { Platform, Pressable, View } from "react-native";
 import { m as resolveMessage } from "../../i18n/messages";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -52,13 +52,11 @@ export function ConnectionEnvironmentRow(props: {
   readonly environment: ConnectedEnvironmentSummary;
   readonly expanded: boolean;
   readonly opensDetails?: boolean;
-  readonly getEditorRevision: () => number;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
   readonly onRemove: (environmentId: EnvironmentId) => void;
   readonly onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   readonly onSetPinned?: (environmentId: EnvironmentId, pinned: boolean) => void;
-  readonly pinFailed: boolean;
   readonly draftUrl?: string | undefined;
   readonly onDraftUrlChange?: (environmentId: EnvironmentId, url: string | undefined) => void;
   readonly onUpdate: (
@@ -69,26 +67,9 @@ export function ConnectionEnvironmentRow(props: {
   const gt = useGT();
   const m = useMessages();
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
-  const latestSave = useRef(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire pending completions when the editable row goes away
-  useLayoutEffect(
-    () => () => {
-      latestSave.current++;
-    },
-    [props.environment.isRelayManaged],
-  );
-  const pinError = props.pinFailed
-    ? props.environment.isPinned
-      ? gt`Couldn't unpin this environment. Try again.`
-      : gt`Couldn't pin this environment. Try again.`
-    : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS does not announce live regions
-  useLayoutEffect(() => {
-    if (Platform.OS === "ios" && pinError) AccessibilityInfo.announceForAccessibility(pinError);
-  }, [pinError]);
   const url = props.draftUrl ?? localUrl;
   const setUrl = (nextUrl: string) => {
-    if (!props.onDraftUrlChange) setLocalUrl(nextUrl);
+    setLocalUrl(nextUrl);
     props.onDraftUrlChange?.(props.environment.environmentId, nextUrl);
   };
   const serverConfig = useAtomValue(
@@ -115,15 +96,11 @@ export function ConnectionEnvironmentRow(props: {
     (props.environment.connectionState === "connecting" ||
       props.environment.connectionState === "reconnecting");
   const handleSave = async () => {
-    const save = ++latestSave.current;
-    const revision = props.getEditorRevision();
     const trimmedUrl = url.trim();
     const result = await props.onUpdate(props.environment.environmentId, {
       displayUrl: trimmedUrl,
     });
-    if (save !== latestSave.current) return;
     if (AsyncResult.isSuccess(result)) {
-      if (revision !== props.getEditorRevision()) return;
       setLocalUrl(trimmedUrl);
       props.onDraftUrlChange?.(props.environment.environmentId, undefined);
       props.onToggle();
@@ -151,10 +128,6 @@ export function ConnectionEnvironmentRow(props: {
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
           accessibilityRole="button"
           accessibilityLabel={toggleLabel}
-          // Android would advertise separate expand/collapse actions that this button doesn't handle.
-          accessibilityState={
-            Platform.OS === "ios" && !props.opensDetails ? { expanded: props.expanded } : undefined
-          }
           onPress={props.onToggle}
         >
           <View className="flex-row items-center gap-1.5">
@@ -183,7 +156,7 @@ export function ConnectionEnvironmentRow(props: {
           {diagnosis ? (
             <>
               <Text className="text-xs text-danger-foreground">{diagnosis.headline}</Text>
-              {connectionState.phase !== "offline" && connectionState.attempt > 0 ? (
+              {connectionState.attempt > 0 ? (
                 <Text className="text-xs text-foreground-muted">
                   {gt`Retrying · attempt ${{ attempt: connectionState.attempt }}`}
                 </Text>
@@ -230,7 +203,7 @@ export function ConnectionEnvironmentRow(props: {
             onPress={() =>
               props.onSetPinned?.(props.environment.environmentId, !props.environment.isPinned)
             }
-            className="min-h-11 min-w-11 items-center justify-center rounded-xl active:opacity-65 android:min-h-12 android:min-w-12"
+            className="min-h-10 min-w-10 items-center justify-center rounded-xl active:opacity-65"
           >
             <SymbolView
               name="pin"
@@ -239,6 +212,7 @@ export function ConnectionEnvironmentRow(props: {
                 props.environment.isPinned ? "accent-foreground" : "accent-icon-subtle"
               }
               type="monochrome"
+              style={{ opacity: props.environment.isPinned ? 1 : 0.45 }}
             />
           </Pressable>
         ) : null}
@@ -271,12 +245,6 @@ export function ConnectionEnvironmentRow(props: {
           />
         </Pressable>
       </View>
-
-      {pinError ? (
-        <Text accessibilityLiveRegion="polite" className="px-4 pb-3 text-sm text-danger-foreground">
-          {pinError}
-        </Text>
-      ) : null}
 
       {/* Opens in place without a resize or fade: those animations held the details back for
           about half a second on slower Android phones. */}
@@ -336,8 +304,7 @@ export function ConnectionEnvironmentRow(props: {
             <View className="flex-row justify-end gap-2">
               {props.environment.isRelayManaged ? null : (
                 <Pressable
-                  accessibilityRole="button"
-                  className="min-h-11 flex-1 android:min-h-12 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
+                  className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}
                 >
                   <SymbolView
@@ -356,7 +323,7 @@ export function ConnectionEnvironmentRow(props: {
                 accessibilityRole="button"
                 accessibilityLabel={gt`Reconnect environment`}
                 accessibilityState={{ disabled: !enabled }}
-                className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
+                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               >
@@ -371,7 +338,7 @@ export function ConnectionEnvironmentRow(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt`Remove environment`}
-                className="h-11 w-11 android:h-12 android:w-12 items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
+                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
                 onPress={() => props.onRemove(props.environment.environmentId)}
               >
                 <SymbolView

@@ -163,14 +163,12 @@ The supplied P0 files and static source directories are read-only inputs.
 
 ## Android Expo registration
 
-The product `expo-module.config.json` registers Apple and Android
-(`platforms: ["apple", "android"]`; the Android module is
-`expo.modules.appsharenetwork.AppShareNetworkModule`). Android autolinking,
+The product `expo-module.config.json` lists Apple only. Android autolinking,
 pairing activation, consent policy, artifact provisioning and the production
 ABI decision are separate release gates.
 
-With the module registered, the Network package's application startup
-listener prepares the Galaxy Home route only on API 34 or newer with
+When registered, the Network package's application startup listener prepares
+the Galaxy Home route only on API 34 or newer with
 `AppShareMirrorLiveEnabled` set.
 
 ## Tests

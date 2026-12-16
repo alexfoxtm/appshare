@@ -173,7 +173,7 @@ struct MirrorHEVCDecodedPixel {
 /// - `onNeedsKeyframe` is the kind-44 sender hook (writer binds it to
 ///   `transport.send(kind: .keyframeRequest, …)`; throttled per owner here,
 ///   retired asks discarded before delivery).
-final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
+final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// Ported caps (StreamMessage.maxFramePayload / maxOtherHostPayload).
   static let maxFramePayload = 32 << 20
   static let maxParameterSetsPayload = 4 << 20
@@ -233,8 +233,6 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
   /// Test/read-only state. Backed by `work`; safe to read off-queue.
   var isWaitingForKeyframe: Bool { work.sync { waitingForKeyframe } }
   var hasFormat: Bool { work.sync { format != nil } }
-  /// Monotonic admission counter (control-writer fence, 331 control).
-  var admissionSequence: UInt64 { work.sync { nextSequence } }
   var currentGeneration: UInt64 { work.sync { generation } }
   var inflightCount: Int { work.sync { inflight.count } }
   var outstandingDecodeCount: Int { work.sync { outstandingDecodes } }
@@ -329,7 +327,6 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
   private var signalScheduled = false
   private var lastAskAt = DispatchTime(uptimeNanoseconds: 0)
   private var lastAskGeneration: UInt64?
-  private var deferredAskChain: UInt64?
   /// Coalesced keyframe ask: one slot, latest chain wins. Each recovery
   /// event refreshes it instead of queueing a block per decline, so a
   /// blocked consumer can never retain old asks and their closures.
@@ -966,24 +963,11 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
   /// replacement.
   private func askForKeyframeOnQueue() {
     let now = DispatchTime.now()
-    let deadline = lastAskAt + Self.keyframeRequestInterval
-    if lastAskGeneration == generation, now < deadline {
-      // A failed recovery IDR can be the last frame on a static desktop.
-      // Keep one wakeup for the throttle window, targeting the latest failed chain.
-      guard waitingForKeyframe else { return }
-      let scheduled = deferredAskChain != nil
-      deferredAskChain = chainEpoch
-      guard !scheduled else { return }
-      work.asyncAfter(deadline: deadline) { [weak self, generation, lastAskAt] in
-        guard let self, self.generation == generation, self.lastAskAt == lastAskAt else { return }
-        let chain = self.deferredAskChain
-        self.deferredAskChain = nil
-        guard self.waitingForKeyframe, self.chainEpoch == chain else { return }
-        self.askForKeyframeOnQueue()
-      }
-      return
+    if let lastGen = lastAskGeneration, lastGen == generation {
+      // Monotonic clock: now never precedes the last ask on this queue.
+      let elapsed = now.uptimeNanoseconds - lastAskAt.uptimeNanoseconds
+      guard elapsed >= UInt64(Self.keyframeRequestInterval * 1_000_000_000) else { return }
     }
-    deferredAskChain = nil
     lastAskGeneration = generation
     lastAskAt = now
     _keyframeRequests += 1

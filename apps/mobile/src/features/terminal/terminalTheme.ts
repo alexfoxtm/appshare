@@ -102,8 +102,7 @@ export function getMobileTerminalTheme(
   const paletteId = themeId === "material-you" ? "t3-code" : themeId;
   const palette = getMobileThemeColors(paletteId, scheme);
   const colors = getMobileThemeVariables(paletteId, scheme);
-  const background =
-    scheme === "dark" ? "#000000" : themeColorToNativeColor(palette.terminalBackground);
+  const background = themeColorToNativeColor(palette.terminalBackground);
   return {
     ...base,
     background,

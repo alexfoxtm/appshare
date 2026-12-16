@@ -4,7 +4,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.roundToInt
 
 /**
  * Wire kinds the module speaks (from `StreamMessage.Kind` on the host).
@@ -18,8 +17,6 @@ enum class MirrorWireKind(val value: Int) {
   SELECT_SOURCE(6), // out: what to stream
   INPUT(8), // out: pointer, scroll, text or key aimed at the stream
   VIEWPORT(9), // out: the pane size and wanted rate — §6 rules it
-  PING(10), // out: link probe on the ordinary Mirror route; the host echoes it
-  PONG(11), // in: the host's echo of one ping payload
   CURSOR_SHAPE(14), // in: the Mac's current cursor image
   WINDOW_COMMAND(15), // never sent by this contract
   HOST_SETTINGS(16), // in: settings state
@@ -32,21 +29,15 @@ enum class MirrorWireKind(val value: Int) {
   MAC_POINTER(26), // in: where the Mac's pointer is
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
-  SCOPED_FIELD_FOCUS(207), // in: Mac reply to a tagged desktop tap
-  AUDIO(43), // in: scoped desktop AAC-ELD
-  MICROPHONE(48), // out: scoped mic claim, PCM and end
-  AUDIO_LISTEN(204),
-  MIRROR_AUDIO(223),
   WINDOW_PICKER(202), // out: ask for / choose from the window list
-  VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
-  TERMINAL(210), // in/out: Mac Terminal attachment on the dedicated channel
+  VIEWER_MODE_REQUEST(216), // out: mode "mirror" with display and control
 }
 
 /**
  * A kind 9 `Viewport` as this module sends it (§6). `scale`,
  * `fitSharedWindow` and `virtualDesktopCustom` are never carried: nothing in
  * this contract resizes a Mac window. The pane goes out when it changes
- * size, when the stream caps change, and when the local pointer flag
+ * size, when the wanted frame rate changes, and when the local pointer flag
  * changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or a pan, and
  * never a kind 15 alongside it.
  */
@@ -55,9 +46,6 @@ data class MirrorViewportMessage(
   val height: Double,
   val localCursor: Boolean?,
   val fps: Int?,
-  val maxStreamLongEdge: Int?,
-  /** A manual rate equal to the display ceiling still differs from Auto. */
-  val autoFPS: Boolean = false,
 )
 
 /** Composes the kind 9 the module sends. Null while the pane has no size. */
@@ -65,8 +53,6 @@ fun mirrorViewportMessage(
   pane: MirrorGeometry.Size,
   localCursor: Boolean,
   fps: Int,
-  maxStreamLongEdge: Int = 0,
-  autoFPS: Boolean = false,
 ): MirrorViewportMessage? {
   if (!pane.width.isFinite() || !pane.height.isFinite() || pane.width <= 0 || pane.height <= 0) {
     return null
@@ -76,11 +62,6 @@ fun mirrorViewportMessage(
     height = pane.height.coerceIn(1.0, 16384.0),
     localCursor = localCursor,
     fps = fps.coerceIn(24, 120),
-    maxStreamLongEdge = when (maxStreamLongEdge) {
-      1280, 1920, 2560, 3840 -> maxStreamLongEdge
-      else -> null
-    },
-    autoFPS = autoFPS,
   )
 }
 
@@ -93,13 +74,6 @@ data class MirrorWindow(
   val width: Int,
   val height: Int,
 )
-
-/** The host's top-level `active` selection, in the part this module reads. */
-sealed interface MirrorActiveSource {
-  data object None : MirrorActiveSource
-  data object Desktop : MirrorActiveSource
-  data class Window(val id: Long) : MirrorActiveSource
-}
 
 /**
  * A kind 2 `WindowList`, in the part Mirror reads: the viewer-mode offer,
@@ -124,41 +98,7 @@ data class MirrorWindowList(
    * not a legacy host: kind 6 needs the recipient's current grant.
    */
   val scopedWindow: Boolean?,
-  val isPreOfferWaitingList: Boolean = false,
-  val singleWindow: MirrorSingleWindow? = null,
-  val launchID: String? = null,
-  /** Null when absent or not one exact known shape: control then never admits it. */
-  val active: MirrorActiveSource? = null,
-  /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
-  val hostVersion: String? = null,
-  val mirrorAudio: MirrorAudioOffer? = null,
 )
-
-sealed interface MirrorSingleWindow {
-  /** The Mac offers its one-window path; [version] is the negotiated shape (1 or 2). */
-  data class Offered(val version: Int = 1) : MirrorSingleWindow
-  data class Pending(
-    val request: String,
-    val version: Int = 1,
-    /**
-     * Version 2 only: the Mac's frozen exact choices. Null while loading,
-     * empty when no window is available, never replaced once published.
-     */
-    val choices: List<MirrorWindowChoice>? = null,
-  ) : MirrorSingleWindow
-  data class Granted(
-    val request: String, val windowId: Long, val pictureScope: String, val bundleID: String,
-    val version: Int = 1,
-    /** Version 2 only: scoped input is actually available for this window. */
-    val control: Boolean = false,
-  ) : MirrorSingleWindow
-}
-
-/** One exact version 2 window choice, valid only inside its offer. */
-data class MirrorWindowChoice(val id: String, val app: String, val title: String)
-
-/** The Mac's frozen version 2 window choices, published while they are available. */
-data class MirrorWindowOffer(val offerId: String, val choices: List<MirrorWindowChoice>)
 
 /** The host's `ViewerModes.State`: one offer generation and what it offers. */
 data class MirrorViewerModeState(
@@ -169,11 +109,6 @@ data class MirrorViewerModeState(
   val mirror: MirrorMirrorGrant?,
 ) {
   val offersMirror: Boolean get() = "mirror" in offered
-  val deniedPermission: String? get() = when (note) {
-    "permission:screenRecording" -> "screenRecording"
-    "permission:accessibility" -> "accessibility"
-    else -> null
-  }
 }
 
 /** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */
@@ -185,30 +120,22 @@ data class MirrorMirrorGrant(
   val inputPaused: Boolean?,
   val pictureScope: String?,
   val automaticControl: Boolean?,
-  /** mirrorControlConsent 1: the Mac's control offer or decision, never a grant by itself. */
-  val controlConsent: MirrorControlConsent? = null,
-  val fieldTap: Boolean = false,
-  val onlyDisplay: Boolean? = null,
 ) {
   data class Display(val id: String, val name: String, val role: String?)
 
   /**
    * The host's own validity rule (`ViewerMirrorState.valid`). The host also
    * checks `workspaces`, which this subtree does not decode (review L3): a
-   * drift risk only, since the host never emits an invalid one. Identifiers
-   * are nonzero and distinct: the input scope is never the display, the
-   * picture or an offered display.
+   * drift risk only, since the host never emits an invalid one.
    */
   val valid: Boolean
     get() {
       val ids = displays.map { it.id }
-      val scope = controlScope
       return ids.size <= MAX_DISPLAYS && ids.toSet().size == ids.size && display in ids &&
         ids.all { isDisplayID(it) } &&
-        (scope == null ||
-          (canControl && isDisplayID(scope) && scope != display && scope != pictureScope && scope !in ids)) &&
+        (controlScope == null || (canControl && isLowercaseUUID(controlScope))) &&
         (pictureScope == null ||
-          (isDisplayID(pictureScope) && pictureScope != display && pictureScope != scope && pictureScope !in ids))
+          (isDisplayID(pictureScope) && pictureScope != controlScope && pictureScope !in ids))
     }
 
   companion object {
@@ -238,249 +165,17 @@ data class MirrorMirrorGrant(
  * the value is type-checked first.
  */
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
-  val text = payload.decodeToString(throwOnInvalidSequence = true)
-  val root = JSONObject(text)
-  // Android's JSONObject collapses duplicate members, so the raw text is
-  // matched back to the parsed shape for every list, not only singleWindow.
-  requireWindowJson(text, root, maxDepth = MAX_WINDOW_JSON_DEPTH)
-  val modes = root.strictObjectOrNull("viewerModes")
-  val state = modes?.let(::parseMirrorViewerModeState)
-  val single = if (modes != null && modes.has("singleWindow")) {
-    parseSingleWindow(root, modes, requireNotNull(state))
-  } else null
-  val active = parseActiveSource(root)
+  val root = JSONObject(String(payload, Charsets.UTF_8))
   MirrorWindowList(
     macName = root.strictString("macName"),
-    mirrorAudio = MirrorAudioOffer.parse(root),
     windows = parseMirrorWindows(root.getJSONArray("windows")),
-    viewerModes = state,
-    singleWindow = single,
-    launchID = if (single != null && root.has("launchID")) root.uuid("launchID") else null,
+    viewerModes = root.strictObjectOrNull("viewerModes")?.let(::parseMirrorViewerModeState),
     locked = root.strictBooleanOrNull("locked"),
     offConsole = root.strictBooleanOrNull("offConsole"),
     scopedWindow = root.strictBooleanOrNull("scopedWindow"),
-    isPreOfferWaitingList = root.opt("scopedWindow") == true &&
-      root.getJSONArray("windows").length() == 0 && !root.has("viewerModes") &&
-      (!root.has("locked") || root.opt("locked") == false) &&
-      (!root.has("offConsole") || root.opt("offConsole") == false) &&
-      active == MirrorActiveSource.None,
-    active = active,
-    hostVersion = if (root.has("hostVersion")) root.strictString("hostVersion") else null,
   )
 } catch (_: Exception) {
   null
-}
-
-/**
- * The top-level `active` object in its one exact known shape. Anything else
- * is null, which no control path admits: a malformed selection is not a
- * desktop.
- */
-private fun parseActiveSource(root: JSONObject): MirrorActiveSource? {
-  if (!root.has("active") || root.isNull("active")) return null
-  val active = root.get("active") as? JSONObject ?: return null
-  if (active.length() != 1) return null
-  if (active.has("none")) {
-    return if ((active.get("none") as? JSONObject)?.length() == 0) MirrorActiveSource.None else null
-  }
-  if (active.has("desktop")) {
-    return if ((active.get("desktop") as? JSONObject)?.length() == 0) MirrorActiveSource.Desktop else null
-  }
-  if (active.has("window")) {
-    val window = active.get("window") as? JSONObject ?: return null
-    if (window.length() != 1) return null
-    val id = window.opt("_0")
-    return if (id is Int || id is Long) MirrorActiveSource.Window((id as Number).toLong()) else null
-  }
-  return null
-}
-
-// Android's JSONObject accepts duplicate names, comments, unquoted strings and trailing data.
-// Match the negotiated shape back to its wire tokens, including each object's exact member count.
-private val windowString = Regex(""""(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"""")
-
-private val windowNumber = Regex("""-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?""")
-
-/** Root plus five nested values: viewerModes → mirror → displays → one display entry. */
-private const val MAX_WINDOW_JSON_DEPTH = 6
-
-/** The host's own bounds for one version 2 pending choice. */
-private const val MAX_WINDOW_CHOICES = 64
-private const val MAX_WINDOW_APP_BYTES = 128
-private const val MAX_WINDOW_TITLE_BYTES = 256
-
-internal fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
-  var offset = 0
-  fun whitespace() {
-    while (offset < text.length && text[offset] in " \t\r\n") offset++
-  }
-  fun consume(token: String) {
-    whitespace()
-    require(text.startsWith(token, offset))
-    offset += token.length
-  }
-  fun stringToken(): String {
-    whitespace()
-    val token = requireNotNull(windowString.matchAt(text, offset))
-    offset = token.range.last + 1
-    return token.value
-  }
-  fun numberToken() {
-    whitespace()
-    val token = requireNotNull(windowNumber.matchAt(text, offset))
-    offset = token.range.last + 1
-  }
-  fun checkValue(value: Any, depth: Int) {
-    require(depth <= maxDepth)
-    when (value) {
-      is JSONObject -> {
-        consume("{")
-        repeat(value.length()) {
-          if (it > 0) consume(",")
-          val key = org.json.JSONTokener(stringToken()).nextValue() as String
-          consume(":")
-          checkValue(value.get(key), depth + 1)
-        }
-        consume("}")
-      }
-      is JSONArray -> {
-        consume("[")
-        repeat(value.length()) {
-          if (it > 0) consume(",")
-          checkValue(value.get(it), depth + 1)
-        }
-        consume("]")
-      }
-      is String -> stringToken()
-      is Boolean, JSONObject.NULL -> consume(value.toString())
-      is Number -> numberToken()
-      else -> throw IllegalArgumentException("window value")
-    }
-  }
-  checkValue(root, 0)
-  whitespace()
-  require(offset == text.length)
-}
-
-private val singleWindowFields = setOf(
-  "macName", "windows", "active", "scopedWindow", "viewerModes", "locked", "offConsole",
-  "launchID", "hostVersion", "protocol",
-)
-
-private fun JSONObject.uuid(key: String) = strictString(key).also { require(MirrorMirrorGrant.isDisplayID(it)) }
-
-// Android's JSONObject.getLong also accepts strings and truncates floating point numbers.
-private fun JSONObject.positiveInteger(key: String, maximum: Long): Long {
-  val value = get(key)
-  require(value is Int || value is Long)
-  return (value as Number).toLong().also { require(it in 1L..maximum) }
-}
-
-internal data class MirrorFieldFocus(val scope: String, val seq: Long, val state: String, val tap: String?) {
-  companion object {
-    const val MAX_BYTES = 512
-
-    fun parse(payload: ByteArray): MirrorFieldFocus? = try {
-      require(payload.size <= MAX_BYTES)
-      val text = payload.decodeToString(throwOnInvalidSequence = true)
-      val json = JSONObject(text)
-      requireWindowJson(text, json, maxDepth = 2)
-      val state = json.strictString("state")
-      require(state == "text" || state == "secure" || state == "none")
-      val tap = if (json.has("fieldTap")) json.uuid("fieldTap") else null
-      require(tap == null || state == "text")
-      if (json.has("frame")) {
-        require(state == "text")
-        val frame = json.getJSONObject("frame")
-        fun number(key: String) = requireNotNull(frame.get(key) as? Number).toDouble()
-        val x = number("x")
-        val y = number("y")
-        val width = number("width")
-        val height = number("height")
-        require(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1 && y + height <= 1)
-      }
-      MirrorFieldFocus(json.uuid("scope"), json.positiveInteger("seq", Long.MAX_VALUE), state, tap)
-    } catch (_: Exception) {
-      null
-    }
-  }
-}
-
-private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: MirrorViewerModeState): MirrorSingleWindow {
-  require(root.keys().asSequence().all { it in singleWindowFields })
-  require(root.opt("scopedWindow") == true)
-  for (flag in listOf("locked", "offConsole")) require(!root.has(flag) || root.get(flag) == false)
-  if (root.has("protocol")) root.positiveInteger("protocol", Int.MAX_VALUE.toLong())
-  if (root.has("hostVersion")) root.strictString("hostVersion")
-  require(MirrorMirrorGrant.isDisplayID(state.generation))
-  require("windows" in state.offered && state.offered.distinct() == state.offered)
-  require(state.offered.all { it == "mirror" || it == "windows" })
-  val single = modes.getJSONObject("singleWindow")
-  val version = single.opt("version") as? Int ?: throw IllegalArgumentException("version")
-  require(version == 1 || version == 2)
-  val active = root.getJSONObject("active")
-  val windows = root.getJSONArray("windows")
-  require(active.length() == 1)
-  val phase = single.strictString("phase")
-  if (phase != "granted") {
-    val refused = phase == "pending" && version == 2 && single.optJSONArray("choices")?.length() == 0 &&
-      state.offered == listOf("windows") && state.deniedPermission == "screenRecording"
-    require(modes.length() == (if (refused) 4 else 3) && windows.length() == 0 && active.getJSONObject("none").length() == 0)
-    if (phase == "offered") {
-      require(single.length() == 2)
-      return MirrorSingleWindow.Offered(version)
-    }
-    val hasChoices = version == 2 && single.has("choices")
-    require(phase == "pending" && single.length() == (if (hasChoices) 4 else 3))
-    val request = single.uuid("request")
-    require(request != state.generation)
-    val choices = if (hasChoices) {
-      parseWindowChoices(single.getJSONArray("choices"), request, state.generation)
-    } else null
-    return MirrorSingleWindow.Pending(request, version, choices)
-  }
-  // Choices belong to a pending offer only.
-  require(!single.has("choices"))
-  require(modes.length() == 4 && state.active == "windows")
-  val hasControl = version == 2 && single.has("control")
-  require(single.length() == (if (hasControl) 6 else 5))
-  val request = single.uuid("request")
-  val scope = single.uuid("pictureScope")
-  require(request != state.generation && scope != request && scope != state.generation)
-  val id = single.positiveInteger("windowId", 0xffff_ffffL)
-  val source = active.getJSONObject("window")
-  require(source.length() == 1 && source.positiveInteger("_0", 0xffff_ffffL) == id)
-  require(windows.length() == 1)
-  val info = windows.getJSONObject(0)
-  require(info.length() == 6 && info.positiveInteger("id", 0xffff_ffffL) == id)
-  info.positiveInteger("width", Int.MAX_VALUE.toLong())
-  info.positiveInteger("height", Int.MAX_VALUE.toLong())
-  // Present only when scoped input is actually available; a false is malformed.
-  if (hasControl) require(single.get("control") == true)
-  return MirrorSingleWindow.Granted(request, id, scope, info.strictString("bundleID"), version, hasControl)
-}
-
-/**
- * The Mac's version 2 choices: at most [MAX_WINDOW_CHOICES] exact objects,
- * fresh unique lowercase nonzero UUIDs distinct from the request and the
- * pending generation, a nonempty app, and a title within the wire bounds.
- */
-private fun parseWindowChoices(
-  array: JSONArray, request: String, generation: String,
-): List<MirrorWindowChoice> {
-  require(array.length() <= MAX_WINDOW_CHOICES)
-  val ids = mutableSetOf<String>()
-  return List(array.length()) { index ->
-    val choice = array.get(index) as? JSONObject ?: throw IllegalArgumentException("choice")
-    require(choice.length() == 3)
-    val id = choice.uuid("id")
-    require(id != request && id != generation && ids.add(id))
-    val app = choice.strictString("app")
-    require(app.toByteArray(Charsets.UTF_8).size in 1..MAX_WINDOW_APP_BYTES)
-    val title = choice.strictString("title")
-    require(title.toByteArray(Charsets.UTF_8).size <= MAX_WINDOW_TITLE_BYTES)
-    MirrorWindowChoice(id, app, title)
-  }
 }
 
 private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =
@@ -544,16 +239,8 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
     inputPaused = obj.strictBooleanOrNull("inputPaused"),
     pictureScope = obj.strictStringOrNull("pictureScope"),
     automaticControl = obj.strictBooleanOrNull("automaticControl"),
-    fieldTap = obj.opt("fieldTap") == 1,
-    onlyDisplay = obj.strictBooleanOrNull("onlyDisplay"),
-    // A malformed decision cannot confirm a pending withdrawal.
-    controlConsent = if (obj.has(MirrorControlConsent.KEY)) {
-      requireNotNull(MirrorControlConsent.parse(obj.opt(MirrorControlConsent.KEY)))
-    } else null,
   )
 }
-
-internal const val VIRTUAL_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
 
 /** Kind 216 `ViewerModeRequest` as the host parses it. */
 data class MirrorViewerModeRequest(
@@ -561,54 +248,13 @@ data class MirrorViewerModeRequest(
   val mode: String,
   val display: String?,
   val control: Boolean?,
-  /** The singleWindow marker: the negotiated version for a windows request. */
-  val singleWindow: Int? = null,
 ) {
-  internal fun payload(
-    stream: MirrorStreamPreferences? = null,
-    pane: MirrorGeometry.Size? = null,
-    matchSize: MirrorGeometry.Size? = null,
-  ): ByteArray {
+  fun payload(): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
-    if (stream != null && mode == "mirror" && control != true) {
-      json.put("fps", stream.fps)
-      if (stream.autoFPS) json.put("autoFPS", true)
-      if (stream.maxStreamLongEdge > 0) json.put("maxStreamLongEdge", stream.maxStreamLongEdge)
-      matchRequestSize(matchSize, pane, display)?.let { size ->
-        json.put("w", size.width.roundToInt().coerceIn(1, 16384))
-        json.put("h", size.height.roundToInt().coerceIn(1, 16384))
-      }
-    }
-    if (mode == "windows") {
-      require(display == null && control == null)
-      json.put("singleWindow", singleWindow ?: 1)
-    }
     if (display != null) json.put("display", display)
     if (control != null) json.put("control", control)
     return json.toString().toByteArray(Charsets.UTF_8)
   }
-}
-
-/**
- * The `w`/`h` one initial screen request carries: only "Match this device"
- * takes a size, the resting slot when JS laid one out and the live pane
- * otherwise. Null when there is nothing usable to send: the Mac refuses a
- * fresh Match without a size.
- */
-internal fun matchRequestSize(
-  match: MirrorGeometry.Size?,
-  pane: MirrorGeometry.Size?,
-  display: String?,
-): MirrorGeometry.Size? {
-  if (display != VIRTUAL_DISPLAY_ID) return null
-  val size = match ?: pane ?: return null
-  if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0) {
-    return null
-  }
-  return MirrorGeometry.Size(
-    width = size.width.coerceIn(1.0, 16384.0),
-    height = size.height.coerceIn(1.0, 16384.0),
-  )
 }
 
 /**
@@ -621,7 +267,7 @@ fun mirrorViewerModeRequest(
   control: Boolean?,
 ): MirrorViewerModeRequest? {
   val modes = windowList.viewerModes ?: return null
-  if (!modes.offersMirror || !MirrorMirrorGrant.isDisplayID(modes.generation)) return null
+  if (!modes.offersMirror || !MirrorMirrorGrant.isLowercaseUUID(modes.generation)) return null
   val mirror = modes.mirror
   if (mirror == null) {
     // A mode switch before any Mirror grant: no display to name, and the
@@ -670,7 +316,7 @@ fun mirrorEligibility(list: MirrorWindowList): MirrorEligibility {
       MirrorEligibility(share = MirrorEligibility.Share.LEGACY_DESKTOP)
     }
   }
-  if (!modes.offersMirror || !MirrorMirrorGrant.isDisplayID(modes.generation)) {
+  if (!modes.offersMirror || !MirrorMirrorGrant.isLowercaseUUID(modes.generation)) {
     return MirrorEligibility()
   }
   val mirror = modes.mirror
@@ -683,41 +329,6 @@ fun mirrorEligibility(list: MirrorWindowList): MirrorEligibility {
     inputPaused = mirror?.inputPaused == true,
     windowOffered = "windows" in modes.offered,
   )
-}
-
-/**
- * The one catalog shape that can carry Mac-approved control: an active full
- * Desktop Mirror selection, unlocked and on-console, with no window list and
- * no singleWindow grant, whose identifiers are all nonzero and distinct.
- * Null for anything else, including a top-level `none`, a missing `active`,
- * an automatic-control offer, or a request/scope that reuses another id.
- * Legacy viewing and singleWindow parsing never go through this.
- */
-fun mirrorControlDesktop(list: MirrorWindowList): MirrorMirrorGrant? {
-  if (list.scopedWindow != true) return null
-  if (list.locked == true || list.offConsole == true) return null
-  if (list.active != MirrorActiveSource.Desktop) return null
-  if (list.windows.isNotEmpty() || list.singleWindow != null) return null
-  val modes = list.viewerModes ?: return null
-  if (modes.active != "mirror" || !modes.offersMirror) return null
-  if (!MirrorMirrorGrant.isDisplayID(modes.generation)) return null
-  val mirror = modes.mirror ?: return null
-  if (!mirror.valid || mirror.inputPaused == true || mirror.automaticControl == true) return null
-  if (mirror.display == modes.generation) return null
-  // The offer generation is never the picture it offers.
-  if (mirror.pictureScope == modes.generation) return null
-  val scope = mirror.controlScope
-  if (scope != null && (scope == modes.generation || scope == mirror.pictureScope)) return null
-  val request = when (val consent = mirror.controlConsent) {
-    is MirrorControlConsent.Pending -> consent.request
-    is MirrorControlConsent.Granted -> consent.request
-    is MirrorControlConsent.Offered, null -> null
-  }
-  if (request != null && (request == modes.generation || request == mirror.display ||
-      request == mirror.pictureScope || request == scope)) return null
-  // A granted decision needs its own distinct sibling scope.
-  if (mirror.controlConsent is MirrorControlConsent.Granted && (scope == null || scope == request)) return null
-  return mirror
 }
 
 /** The host's `Source` (kind 6), in the JSON the Kotlin protocol writes. */
@@ -773,22 +384,6 @@ sealed interface MirrorInput {
  */
 interface MirrorLink {
   suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean)
-  suspend fun sendMic(payload: ByteArray, sampleTime: Double, authorize: suspend () -> Boolean) =
-    send(MirrorWireKind.MICROPHONE, payload, authorize)
-  /**
-   * Send with an absolute deadline instead of the link's ordinary write
-   * timeout. A caller that already holds a shorter handshake deadline bounds
-   * the write itself with it; links that do not carry deadlines fall back to
-   * [send].
-   */
-  suspend fun sendBefore(
-    kind: MirrorWireKind,
-    payload: ByteArray?,
-    deadline: Long,
-    authorize: suspend () -> Boolean,
-  ) {
-    send(kind, payload, authorize)
-  }
   /**
    * Revoke this link and cancel its queued writes before returning within
    * the adapter's bounded close deadline. Safe to call more than once.
@@ -811,15 +406,6 @@ interface MirrorTransport {
   ): MirrorLink
 }
 
-/**
- * Optional link capability: each matched ping round trip, in monotonic
- * milliseconds, reported from the reader as it is measured. A link that never
- * probes (the dedicated Terminal) does not implement it.
- */
-internal interface MirrorRoundTripLink {
-  var onRoundTrip: ((at: Long, rttMillis: Long) -> Unit)?
-}
-
 /** Read by the adapter from the wire header of this link. */
 data class MirrorInbound(
   val owner: Int,
@@ -836,13 +422,6 @@ data class MirrorGoodbye(
    * change) or the close is final until the caller connects again.
    */
   val mayReconnect: Boolean,
-  val removed: Boolean = false,
-  /**
-   * True when this link died before the host said anything (read failure,
-   * EOF, protocol error). A host goodbye is always false.
-   */
-  val transportLost: Boolean = false,
-  val windowClosed: Boolean = false,
 )
 
 /**

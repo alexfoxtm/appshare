@@ -11,22 +11,14 @@ export function alert(...args: Parameters<typeof Alert.alert>): void {
 }
 
 export function confirm(request: ConfirmDialogRequest): void {
-  Alert.alert(
-    request.title,
-    request.message,
-    [
-      { text: request.cancelText ?? m(msg("Cancel")), style: "cancel", onPress: request.onCancel },
-      {
-        text: request.confirmText,
-        style: request.destructive ? "destructive" : "default",
-        onPress: request.onConfirm,
-      },
-    ],
-    // Android reports a dialog dismissed without a button (another alert
-    // replaced it) only through onDismiss: a hold taken for this opening must
-    // not outlive its answer.
-    { onDismiss: request.onCancel },
-  );
+  Alert.alert(request.title, request.message, [
+    { text: request.cancelText ?? m(msg("Cancel")), style: "cancel", onPress: request.onCancel },
+    {
+      text: request.confirmText,
+      style: request.destructive ? "destructive" : "default",
+      onPress: request.onConfirm,
+    },
+  ]);
 }
 
 export function prompt(request: TextInputDialogRequest): void {

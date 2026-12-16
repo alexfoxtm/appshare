@@ -127,21 +127,6 @@ private struct MirrorLiveTransportProbe {
 
   static func main() async throws {
     try await helloAndIngress()
-    for (reason, closed) in [("windowClosed", true), ("futureReason", false)] {
-      let peer = try Peer()
-      let events = AsyncStream<MirrorGoodbye>.makeStream()
-      var next = events.stream.makeAsyncIterator()
-      let link = try await transport(peer).open(macId: "paired", owner: 7,
-        onMessage: { _ in preconditionFailure("goodbye delivered as content") },
-        onClose: { events.continuation.yield($0) })
-      try checkHello(peer)
-      let payload = Array(#"{"reason":"\#(reason)","message":"fixture","reconnect":true}"#.utf8)
-      try peer.send(header(22, 0, UInt32(payload.count)) + payload)
-      guard let notice = await next.next() else { preconditionFailure("missing goodbye") }
-      precondition(notice.windowClosed == closed && notice.mayReconnect == !closed)
-      precondition(notice.message == "fixture" && !notice.transportLost)
-      await link.close()
-    }
     print("PASS hello-first, partial header/payload, ordered immutable owner/grant, keyframe flag")
     try await failures()
     print("PASS EOF and caps, real write backpressure, revocation, exact close, late dial cleanup")
@@ -150,7 +135,7 @@ private struct MirrorLiveTransportProbe {
   private static func transport(
     _ peer: Peer, writeTimeout: Duration = .seconds(2), pictureSink: MirrorLivePictureSink? = nil
   ) -> MirrorLiveTransport {
-    MirrorLiveTransport(dial: { id, _, deadline, isCurrent in
+    MirrorLiveTransport(dial: { id, deadline, isCurrent in
       precondition(id == "paired" && ContinuousClock.now < deadline && isCurrent())
       let connection = try await peer.dial()
       return MirrorAuthenticatedConnection(connection: connection, close: { connection.forceCancel() })
@@ -317,7 +302,7 @@ private struct MirrorLiveTransportProbe {
       var wait = waiting.stream.makeAsyncIterator()
       let gate = LateGate()
       let closes = OSAllocatedUnfairLock(initialState: 0)
-      let late = MirrorLiveTransport(dial: { _, _, _, _ in
+      let late = MirrorLiveTransport(dial: { _, _, _ in
         let connection = try await peer.dial()
         waiting.continuation.yield(())
         await gate.wait()

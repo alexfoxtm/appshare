@@ -32,25 +32,6 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
-import {
-  forgetMirrorMacDisplay as forgetMirrorMacFromMap,
-  rememberMirrorDisplay as rememberMirrorDisplayInMap,
-  sanitizeMirrorDisplayMap,
-  type MirrorDisplayMap,
-} from "../lib/mirrorDisplayMemory";
-import {
-  isMirrorFrameRate,
-  isMirrorMaxStreamLongEdge,
-  type MirrorFrameRate,
-  type MirrorMaxStreamLongEdge,
-} from "../lib/mirrorFrameRate";
-import {
-  forgetMirrorMacQuality as forgetMirrorMacQualityInMap,
-  rememberMirrorQuality as rememberMirrorQualityInMap,
-  sanitizeMirrorQualityMap,
-  type MirrorQualityMap,
-  type MirrorQualityRow,
-} from "../lib/mirrorQualityMemory";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -162,10 +143,6 @@ export interface Preferences {
   readonly darkThemeId?: MobileThemeId;
   readonly themeMode?: MobileThemeMode;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
-  readonly mirrorGatherOnMatch?: boolean;
-  /** Mirror stream cap; unset means Auto, which follows the display. */
-  readonly mirrorFrameRate?: MirrorFrameRate;
-  readonly mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
   readonly monoFontId?: MobileMonoFontId;
@@ -190,18 +167,6 @@ export interface Preferences {
   readonly followUpBehavior?: FollowUpBehavior;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
-  /**
-   * The last chosen display id per paired Mac. Preselection only: opening
-   * the Display card never re-shares it automatically. Forgotten with the
-   * Mac pairing.
-   */
-  readonly mirrorLastDisplayByMac?: MirrorDisplayMap;
-  /**
-   * This device's last confirmed frame rate limit or capture scale per Mac.
-   * Preselection only: the Quality rows mark it, nothing sends it on its own.
-   * Auto removes the row's entry.
-   */
-  readonly mirrorQualityByMac?: MirrorQualityMap;
   /** The client `language` setting: a locale code or "system". Unset means English. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -291,9 +256,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
-    mirrorGatherOnMatch?: boolean;
-    mirrorFrameRate?: MirrorFrameRate;
-    mirrorMaxStreamLongEdge?: MirrorMaxStreamLongEdge;
     baseFontSize?: number;
     fontId?: MobileFontId;
     monoFontId?: MobileMonoFontId;
@@ -313,8 +275,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     streamingHapticsEnabled?: boolean;
-    mirrorLastDisplayByMac?: MirrorDisplayMap;
-    mirrorQualityByMac?: MirrorQualityMap;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     projectGroupingEnabled?: boolean;
@@ -404,15 +364,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
   }
-  if (typeof parsed.mirrorGatherOnMatch === "boolean") {
-    preferences.mirrorGatherOnMatch = parsed.mirrorGatherOnMatch;
-  }
-  if (isMirrorFrameRate(parsed.mirrorFrameRate)) {
-    preferences.mirrorFrameRate = parsed.mirrorFrameRate;
-  }
-  if (isMirrorMaxStreamLongEdge(parsed.mirrorMaxStreamLongEdge)) {
-    preferences.mirrorMaxStreamLongEdge = parsed.mirrorMaxStreamLongEdge;
-  }
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
   if (parsed.fontId === "system" || parsed.fontId === "dm-sans") preferences.fontId = parsed.fontId;
   if (parsed.monoFontId === "system" || parsed.monoFontId === "meslo") {
@@ -475,14 +426,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.streamingHapticsEnabled === "boolean") {
     preferences.streamingHapticsEnabled = parsed.streamingHapticsEnabled;
-  }
-  const sanitizedDisplayMap = sanitizeMirrorDisplayMap(parsed.mirrorLastDisplayByMac);
-  if (sanitizedDisplayMap !== undefined) {
-    preferences.mirrorLastDisplayByMac = sanitizedDisplayMap;
-  }
-  const sanitizedQualityMap = sanitizeMirrorQualityMap(parsed.mirrorQualityByMac);
-  if (sanitizedQualityMap !== undefined) {
-    preferences.mirrorQualityByMac = sanitizedQualityMap;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (Array.isArray(parsed.microphones)) {
@@ -670,14 +613,13 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       );
   });
 
-  const loadUnlocked = Effect.fnUntraced(function* (purpose: "load" | "update") {
+  const loadUnlocked = Effect.gen(function* () {
     const databaseResult = yield* Effect.result(database.loadPreferencesJson);
     const databaseAvailable = databaseResult._tag === "Success";
     const storedJson = databaseAvailable
       ? databaseResult.success
       : Option.none<MobileDatabase.StoredPreferencesJson>();
     if (databaseResult._tag === "Failure") {
-      if (purpose === "update") return yield* databaseResult.failure;
       yield* Effect.logWarning("Database unavailable; loading fallback preferences.").pipe(
         Effect.annotateLogs({ cause: databaseResult.failure }),
       );
@@ -687,7 +629,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     let fallbackJson: string | null = null;
     if (fallbackResult._tag === "Success") {
       fallbackJson = fallbackResult.success;
-    } else if (purpose === "update" || Option.isNone(storedJson)) {
+    } else if (Option.isNone(storedJson)) {
       return yield* fallbackResult.failure;
     } else {
       yield* Effect.logWarning("Could not inspect the mobile preferences fallback.").pipe(
@@ -729,12 +671,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       const legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
       const legacyPreferences = parsePayload(legacyJson);
       parsed = legacyPreferences;
-      if (
-        legacyJson !== null &&
-        legacyPreferences !== null &&
-        databaseAvailable &&
-        fallbackResult._tag === "Success"
-      ) {
+      if (legacyJson !== null && legacyPreferences !== null && databaseAvailable) {
         yield* saveJson(legacyJson);
         yield* secureStorage
           .removeItem(PREFERENCES_KEY)
@@ -752,7 +689,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   });
 
   const load = lock
-    .withPermits(1)(loadUnlocked("load"))
+    .withPermits(1)(loadUnlocked)
     .pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
 
   const update = Effect.fn("MobilePreferencesStore.update")(
@@ -760,7 +697,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       lock
         .withPermits(1)(
           Effect.gen(function* () {
-            const current = yield* loadUnlocked("update");
+            const current = yield* loadUnlocked;
             const patch = yield* Effect.try({
               try: () => transform(current),
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
@@ -784,74 +721,5 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     savePatch: Effect.fn("MobilePreferencesStore.savePatch")((patch) => update(() => patch)),
   });
 });
-
-/**
- * Remember one paired Mac's last chosen display. Returns a store patch:
- * empty when there is nothing new to save. Selection only — callers must
- * never share the remembered display automatically.
- */
-export function rememberMirrorDisplay(
-  preferences: Preferences,
-  macId: string,
-  displayId: string,
-): Partial<Preferences> {
-  const next = rememberMirrorDisplayInMap(preferences.mirrorLastDisplayByMac, macId, displayId);
-  return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
-}
-
-/**
- * Forget one Mac's remembered display when its pairing is removed. Returns
- * a store patch: empty when nothing was remembered.
- */
-export function forgetMirrorMacDisplay(
-  preferences: Preferences,
-  macId: string,
-): Partial<Preferences> {
-  const next = forgetMirrorMacFromMap(preferences.mirrorLastDisplayByMac, macId);
-  return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
-}
-
-/**
- * Forget one Mac's remembered quality picks when its pairing is removed.
- * Returns a store patch: empty when nothing was remembered.
- */
-export function forgetMirrorMacQuality(
-  preferences: Preferences,
-  macId: string,
-): Partial<Preferences> {
-  const next = forgetMirrorMacQualityInMap(preferences.mirrorQualityByMac, macId);
-  return next === preferences.mirrorQualityByMac ? {} : { mirrorQualityByMac: next };
-}
-
-/**
- * Forget one removed Mac's remembered display and quality picks in a single
- * patch, so one preferences save clears both. Returns empty when neither was
- * remembered.
- */
-export function forgetMirrorMacMemory(
-  preferences: Preferences,
-  macId: string,
-): Partial<Preferences> {
-  return {
-    ...forgetMirrorMacDisplay(preferences, macId),
-    ...forgetMirrorMacQuality(preferences, macId),
-  };
-}
-
-/**
- * Remember this device's confirmed pick for one Mac quality row, or forget it
- * with null (Auto). Returns a store patch: empty when there is nothing new to
- * save. Selection only - callers must never send the remembered pick on their
- * own; the Mac's kind 16 stays the only quality state.
- */
-export function rememberMirrorQuality(
-  preferences: Preferences,
-  macId: string,
-  row: MirrorQualityRow,
-  value: number | null,
-): Partial<Preferences> {
-  const next = rememberMirrorQualityInMap(preferences.mirrorQualityByMac, macId, row, value);
-  return next === preferences.mirrorQualityByMac ? {} : { mirrorQualityByMac: next };
-}
 
 export const layer = Layer.effect(MobilePreferencesStore, make());

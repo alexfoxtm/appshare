@@ -1,7 +1,5 @@
-const PROJECT_ID = process.env.EXPO_PROJECT_ID ?? "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
-// The preview variant's scheme (apps/mobile/app.config.ts:86): a QR built for
-// another scheme opens nothing on the client this workflow built.
-const APP_SCHEME = process.env.EXPO_APP_SCHEME ?? "appshare-preview";
+const PROJECT_ID = "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
+const APP_SCHEME = "t3-code";
 
 function readState(body) {
   const match = /^<!-- mobile-preview(?:-(android|ios))? (\{.*\}) -->/.exec(body ?? "");

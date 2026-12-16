@@ -439,10 +439,6 @@ class T3WorkspaceNavigationView(
       "issues" -> R.drawable.t3_issues
       "workflows" -> R.drawable.t3_workflows
       "usage" -> R.drawable.t3_usage
-      // AppShare's Home tabs.
-      "favorites" -> R.drawable.appshare_favorites
-      "devices" -> R.drawable.appshare_devices
-      "windows" -> R.drawable.appshare_windows
       else -> R.drawable.t3_settings
     }
   )

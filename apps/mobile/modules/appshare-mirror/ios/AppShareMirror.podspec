@@ -13,7 +13,6 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'AppShareNetwork'
-  s.dependency 'T3TerminalNative'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
   }

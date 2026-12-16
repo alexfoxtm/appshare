@@ -15,7 +15,6 @@ export interface ButtonProps {
   readonly disabled?: boolean;
   readonly accessibilityHint?: string;
   readonly loading?: boolean;
-  readonly scaleOnPress?: boolean;
   readonly tone?: "primary" | "secondary" | "danger" | "text" | "contrast";
   readonly fullWidth?: boolean;
   readonly size?: "default" | "compact";
@@ -41,8 +40,7 @@ export function Button(props: ButtonProps) {
       disabled={disabled}
       onPress={props.onPress}
       className={cn(
-        "flex-row items-center justify-center gap-2 rounded-full",
-        props.scaleOnPress && !disabled ? "active:scale-[0.97]" : "active:opacity-70",
+        "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
         props.size === "compact" ? "min-h-10 px-5" : "min-h-[44px] px-6 android:min-h-[48px]",
         props.fullWidth ? "w-full" : "self-start",
         disabled ? "bg-subtle-strong" : containerClassName,

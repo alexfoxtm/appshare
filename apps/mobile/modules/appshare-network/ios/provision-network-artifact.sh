@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provision the hash-verified Go engine framework for the Apple network bridge.
 # The binary is never committed (see ios/.gitignore): this script copies the
-# pinned framework from the pinned build output and checks every byte with shasum.
+# P0 slice from the pinned build output and checks every byte with shasum.
 # Idempotent: a previous copy is removed first, so re-runs never nest.
 #
 # Usage: ./provision-network-artifact.sh [network-libs/apple-dir]

@@ -1,6 +1,7 @@
 import * as SplashScreen from "expo-splash-screen";
 
 import { environmentCatalog } from "./connection/catalog";
+import { prewarmDpopProofKeyPair } from "./features/cloud/dpop";
 import {
   disposeOnFoundationReplace,
   type FoundationHotModule,
@@ -19,6 +20,7 @@ const EARLY_STARTUP_CAP_MS = 25;
 const CONNECTION_KICKOFF_YIELD_MS = 4;
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
+prewarmDpopProofKeyPair();
 
 const startupDisposers = [
   // Mounts the connection catalog and fans out to each enabled environment's cached shell
@@ -32,11 +34,6 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 });
 
 let earlyStartupReady: Promise<void> | null = null;
-
-/** Drops the retained promise so the next wait runs startup again, after a failed app load. */
-export function resetEarlyStartup(): void {
-  earlyStartupReady = null;
-}
 
 /**
  * Resolves once the connection catalog is hydrated and enabled environments have had a brief

@@ -46,7 +46,9 @@ const OFFLINE_DETAIL = {
     "Cached data remains available. The preview will load when your connection returns.",
   ),
   review: msg("Cached data remains available. The review will load when your connection returns."),
-  terminal: msg("Check your internet connection, then try again."),
+  terminal: msg(
+    "Cached data remains available. The terminal will load when your connection returns.",
+  ),
 } satisfies Record<ConnectionNoticeResource, string>;
 
 const CONNECTING_DETAIL = {
@@ -69,9 +71,11 @@ function noticeDetail(
   resolve: MessageResolver,
 ): string {
   if (error && awaitingApproval) return error;
-  // The title already names the phase. Never add a promise that the app will
-  // recover on its own: the retry belongs to the native owner.
-  if (error) return error;
+  if (error) {
+    return phase === "reconnecting"
+      ? resolve(msg`The app will keep retrying automatically. ${{ error }}`)
+      : error;
+  }
 
   switch (phase) {
     case "offline":
@@ -114,11 +118,7 @@ export function EnvironmentConnectionNotice(props: {
           />
         )}
 
-        <Text
-          accessibilityLiveRegion="polite"
-          accessibilityRole="header"
-          className="text-center text-lg font-t3-bold text-foreground"
-        >
+        <Text className="text-center text-lg font-t3-bold text-foreground">
           {noticeTitle(
             props.connection.phase,
             props.environmentLabel,
@@ -139,9 +139,7 @@ export function EnvironmentConnectionNotice(props: {
           ) : null}
         </Text>
 
-        {!isRetrying &&
-        props.connection.phase !== "offline" &&
-        props.connection.phase !== "unsupported" ? (
+        {props.connection.phase !== "offline" && props.connection.phase !== "unsupported" ? (
           <View className="mt-1">
             <Button label={gt`Retry now`} tone="secondary" onPress={props.onRetry} />
           </View>

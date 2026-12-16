@@ -2,9 +2,7 @@ package expo.modules.appsharenetwork
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,42 +37,6 @@ class PairedMacsTest {
     assertEquals(loaded, store.find("node-1"))
     assertEquals(loaded, store.findByMacID(macID))
     assertNull(store.find("not-a-mac"))
-  }
-
-  @Test
-  fun onlyAnUnchangedFullRecordRetainsItsLanOwner() {
-    val prefs = MapStore()
-    val store = PairedMacs(prefs)
-    val owners = store.lanOwners
-    val row = mac().copy(lastHost = "192.168.1.2", lastPort = 7455)
-    store.save(row)
-    val original = owners.currentOwners().single()
-    owners.refreshOwners()
-    assertSame(original, owners.currentOwners().single())
-    var revoked = 0
-    original.observeRevocation { revoked++ }
-    store.save(row.copy(lastPort = 7456))
-    assertEquals(1, revoked)
-    assertFalse(original.isCurrent)
-    val changed = owners.currentOwners().single()
-    assertTrue(changed.isCurrent)
-    prefs.unreadable = true
-    owners.refreshOwners()
-    assertFalse(changed.isCurrent)
-    assertTrue(owners.currentOwners().isEmpty())
-    prefs.unreadable = false
-    owners.refreshOwners()
-    val restored = owners.currentOwners().single()
-    assertTrue(restored !== changed && restored.isCurrent)
-    assertTrue(store.forgetAll())
-    assertFalse(restored.isCurrent)
-    store.save(row)
-    val replacement = owners.currentOwners().single()
-    assertTrue(replacement !== original && replacement.isCurrent)
-    prefs.values.remove(PairedMacs.KEY)
-    owners.refreshOwners()
-    assertFalse(replacement.isCurrent)
-    assertTrue(owners.currentOwners().isEmpty())
   }
 
   @Test

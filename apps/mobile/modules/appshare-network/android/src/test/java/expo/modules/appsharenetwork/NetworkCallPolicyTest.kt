@@ -7,15 +7,16 @@ import org.junit.Test
 class NetworkCallPolicyTest {
   @Test
   fun onlyEngineManagementIsAllowed() {
-    listOf("status", "stop", "logout").forEach { op ->
+    listOf("start", "status", "login", "stop", "logout").forEach { op ->
       assertNull(op, NetworkCallPolicy.refusal(op, setOf("op")))
     }
+    assertNull(NetworkCallPolicy.refusal("start", setOf("op", "dir", "role", "displayName")))
     assertNull(NetworkCallPolicy.refusal("logout", setOf("op", "dir", "role")))
   }
 
   @Test
   fun dialAndCloseAreNotInTheAllowlist() {
-    listOf("start", "login", "dial", "close", "serve", "claimIngress", "unserve", "", "START").forEach { op ->
+    listOf("dial", "close", "serve", "claimIngress", "unserve", "", "START").forEach { op ->
       assertEquals(op, NetworkCallPolicy.NOT_ALLOWED, NetworkCallPolicy.refusal(op, setOf("op")))
     }
     assertEquals(NetworkCallPolicy.NOT_ALLOWED, NetworkCallPolicy.refusal(null, emptySet()))

@@ -11,7 +11,7 @@ import {
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "@t3tools/shared/thirdPartyLicenses";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -19,7 +19,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
-import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { SettingsScreen } from "./components/SettingsScreen";
 
 import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
@@ -54,7 +53,6 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   const messages = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const search = {
     value: query,
@@ -97,9 +95,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
         className="flex-1"
         contentContainerStyle={{
           paddingBottom:
-            searchInset +
-            (Platform.OS === "ios" ? 18 : Math.max(insets.bottom, 18) + 18) +
-            navigationClearance,
+            searchInset + (Platform.OS === "ios" ? 18 : Math.max(insets.bottom, 18) + 18),
         }}
         contentInsetAdjustmentBehavior="automatic"
         data={filteredEntries}
@@ -121,57 +117,12 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   );
 }
 
-function ProjectSourceLink({ sourceUrl }: { readonly sourceUrl: string }) {
-  const gt = useGT();
-  const [failed, setFailed] = useState(false);
-  const latestAttempt = useRef(0);
-
-  async function openSource() {
-    const attempt = ++latestAttempt.current;
-    setFailed(false);
-    const opened = await tryOpenExternalUrl(sourceUrl);
-    if (attempt === latestAttempt.current) setFailed(!opened);
-  }
-
-  return (
-    <>
-      <Pressable
-        accessibilityHint={gt`Opens the project website`}
-        accessibilityRole="link"
-        onPress={() => void openSource()}
-        className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
-      >
-        <Text className="font-t3-medium text-primary-text">
-          <T>Project source</T>
-        </Text>
-        <SymbolView
-          name="arrow.up.right"
-          size={16}
-          tintColorClassName={"accent-primary-text"}
-          type="monochrome"
-          weight="semibold"
-        />
-      </Pressable>
-      {failed ? (
-        <Text
-          accessibilityRole="alert"
-          accessibilityLiveRegion="polite"
-          className="text-sm text-danger-foreground"
-        >
-          <T>Could not open the project website.</T>
-        </Text>
-      ) : null}
-    </>
-  );
-}
-
 type LicenseDetailProps = StaticScreenProps<{ readonly entryKey: string }>;
 
 export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailProps) {
   const gt = useGT();
   const messages = useMessages();
   const insets = useSafeAreaInsets();
-  const navigationClearance = useNavigationContentClearance();
   const manifest = useMobileThirdPartyLicenses();
   const entry = manifest
     ? findThirdPartyLicenseEntry(manifest.entries, route.params.entryKey)
@@ -196,9 +147,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-5 px-5 pt-4"
-        contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom, 18) + 18 + navigationClearance,
-        }}
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         showsVerticalScrollIndicator={false}
       >
         <View className="gap-2 px-1">
@@ -209,7 +158,23 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
               .join(" · ")}
           </Text>
           {sourceUrl ? (
-            <ProjectSourceLink key={route.params.entryKey} sourceUrl={sourceUrl} />
+            <Pressable
+              accessibilityHint={gt`Opens the project website`}
+              accessibilityRole="link"
+              onPress={() => void tryOpenExternalUrl(sourceUrl)}
+              className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
+            >
+              <Text className="font-t3-medium text-primary-text">
+                <T>Project source</T>
+              </Text>
+              <SymbolView
+                name="arrow.up.right"
+                size={16}
+                tintColorClassName={"accent-primary-text"}
+                type="monochrome"
+                weight="semibold"
+              />
+            </Pressable>
           ) : null}
         </View>
 

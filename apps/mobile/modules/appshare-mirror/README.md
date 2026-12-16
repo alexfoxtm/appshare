@@ -33,52 +33,12 @@ src/
   geometry.test.ts §8 vectors + the behaviour checks that are pure geometry
 ios/
   MirrorGeometry.swift   §5 formulas
-  MirrorPinch.swift      pinch arithmetic + two-finger classification + JS emission cadence (pure)
   MirrorTransport.swift  wire kinds (§7.1), kind-9 composer (§6), transport + decoder seams
   MirrorSession.swift    connection/share state machines, kind-9 sender, last-frame cache
   AppShareMirrorModule.swift  module definition: calls, events, view wiring, getters
   AppShareMirrorView.swift    pinch, Fit/setZoom/zoomBy/getViewport, mount delivery
 android/                 the same contract in Kotlin (mirrors ios/ file for file)
 ```
-
-## Tests
-
-`tests/run-android.sh` runs the pure Kotlin sample-path suite offline
-(`tests/android`, JDK + Gradle only, no Android SDK or device): geometry
-vectors, pinch schedules, per-sample allocation bounds, transform change
-gating and ownership, and the frame-time histogram. It also audits the view
-source for the properties a JVM cannot run: the sample path never requests
-layout, reaches
-`setTransform` only through the change gate, and the panel-refresh request
-stays local while kind 9 keeps the stream rate. Device evidence is captured
-with [the pinch protocol](../../../../docs/operations/appshare-pinch-capture.md).
-
-`tests/run-probes.sh` compiles and runs the Swift probe mains offline (macOS
-with the Xcode command line tools, no simulator or device): each probe is
-built with the production sources it exercises in a disposable directory,
-runs with a fresh `TMPDIR`, and passes only on exit 0 with a PASS line. It
-prints `PASS <name>`, or `SKIP <name> (<reason>)` only when this Mac has no
-Mac Catalyst SDK. The three session probes (`MirrorLiveTransport`,
-`MirrorOwnedLink`, `MirrorRouteOwner`) build as Mac Catalyst binaries against
-the real session sources plus two minimal stubs in `tests/stubs/` for
-`AppShareMirrorView` (ExpoModulesCore) and `HomeRouteGate` (AppShareNetwork);
-the runner fails loudly when a stub declaration no longer matches the real
-type.
-
-```sh
-tests/run-probes.sh                    # every probe
-tests/run-probes.sh --list
-tests/run-probes.sh --probe MirrorGeometry -v
-tests/run-probes.sh --sources
-```
-
-`tests/bitrate-readback/` is the pure JS harness for the Low-vs-High quality
-readback: native-shaped kind 16 payloads into a model of the session, the Mac's
-answers back, and the target, running line, pin and pending value asserted after
-each change at 60 and 120 fps and both capture scales. It proves the readback
-model only; the visible sharpness proof needs the Galaxy. Run it with
-`vp test run --project unit modules/appshare-mirror/tests/bitrate-readback` from
-`apps/mobile`; its README has the vectors and what it models.
 
 ## Seams (round 3 state)
 

@@ -1,9 +1,15 @@
 package expo.modules.appsharenetwork
 
+import android.app.Application
 import android.content.Context
+import expo.modules.core.interfaces.ApplicationLifecycleListener
+import expo.modules.core.interfaces.Package
 
-/** Home owns app startup and the pairing store. Network supplies an optional transport only. */
-object AppShareHomeTransport {
-  fun pairedFallback(context: Context): HomePairedFallback =
-    NetworkRuntime.get(context).pairedFallback()
+class AppShareNetworkPackage : Package {
+  override fun createApplicationLifecycleListeners(context: Context): List<ApplicationLifecycleListener> =
+    listOf(object : ApplicationLifecycleListener {
+      override fun onCreate(application: Application) {
+        HomeMirrorComposer.start(application)
+      }
+    })
 }

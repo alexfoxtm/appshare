@@ -166,48 +166,12 @@ check("pick-rejects-nul", LANBrowseSeam.pickNumericHost(["fd00::5\0", "192.168.1
 
 // Eligible pick skips VPN/public literals instead of masking a usable ULA.
 let base = endpoint(host: "", port: 7455)
-if let (winner, ehit) = LANBrowseSeam.normalizeFirst(["100.64.0.5", "fd00::5"], base: base, isOnLink: { $0.hostHint == "fd00::5" }) {
+if let (winner, ehit) = LANBrowseSeam.normalizeFirst(["100.64.0.5", "fd00::5"], base: base) {
     check("eligible-pick-skips-vpn", ehit.hostHint == "fd00::5" && winner.hostLiteral == "fd00::5")
 } else {
     check("eligible-pick-skips-vpn", false)
 }
-check("eligible-pick-all-vpn-nil", LANBrowseSeam.normalizeFirst(["100.64.0.5", "8.8.8.8"], base: base, isOnLink: { $0.hostHint == "fd00::5" }) == nil)
-
-let good = "10.8.1.8", off = "10.8.2.8", local6 = "fd12:34::8"
-let v4source = LANLinkSource(address: Data([10,8,1,2]), mask: Data([255,255,255,0]))
-let v6source = LANLinkSource(address: Data([0xfd,0x12,0,0x34] + Array(repeating: 0, count: 11) + [2]),
-                             mask: Data(repeating: 255, count: 8) + Data(repeating: 0, count: 8))
-let linkSource = LANLinkSource(address: Data([0xfe,0x80] + Array(repeating: 0, count: 13) + [2]), mask: v6source.mask)
-func syntheticReach(_ hit: LANBrowseHit) -> Bool {
-    let bare = String(hit.hostHint.prefix { $0 != "%" })
-    guard let (_, destination) = LANLinkSource.destination(bare, index: 7) else { return false }
-    return [v4source, v6source, linkSource].contains { $0.reaches(destination) }
-}
-let picks: [([String], String?, Int)] = [
-    ([off, local6], local6, 2), ([local6, off], local6, 2),
-    ([local6, good], good, 2), ([good, local6], good, 2),
-    ([good, off], good, 2), ([off, good], good, 2),
-    ([good, "10.8.1.9", local6], good, 3), (["10.8.1.9",good], "10.8.1.9", 2),
-    (["fe80::8", local6], local6, 2), ([off, "fe80::8"], "fe80::8%en0", 2),
-    ([off, "fd12:35::8"], nil, 2), (["10.8.1.2", "fd12:34::2"], nil, 2),
-    (["8.8.8.8", "100.64.0.1", "fd7a:115c:a1e0::1", "fe80::1%en9", "localhost"],nil,0),
-    (["fd12:34::8%en0", "10.8.1.8%en0", "10.8.1.8\0"],nil,0), ([],nil,0)
-]
-for (i, row) in picks.enumerated() {
-    var calls = 0
-    let chosen = LANBrowseSeam.normalizeFirst(row.0, base: base) { hit in
-        calls += 1
-        return syntheticReach(hit)
-    }
-    check("onlink-selection-\(i)", calls == row.2 && chosen?.1.hostHint == row.1 &&
-          chosen.map { LANBrowseSeam.normalizeEndpoint($0.0) == $0.1 } ?? (row.1 == nil))
-}
-let dst4 = Data([10,8,1,8])
-check("source-width-self-zero-mask", !v6source.reaches(dst4) && !v4source.reaches(v4source.address)
-      && !LANLinkSource(address: v4source.address, mask: Data(repeating: 0, count: 4)).reaches(dst4)
-      && !LANLinkSource(address: v4source.address, mask: Data([255])).reaches(dst4))
-let narrow = LANLinkSource(address: v4source.address, mask: Data([255,255,255,248]))
-check("source-mask-not-fixed", !narrow.reaches(dst4) && narrow.reaches(Data([10,8,1,6])))
+check("eligible-pick-all-vpn-nil", LANBrowseSeam.normalizeFirst(["100.64.0.5", "8.8.8.8"], base: base) == nil)
 
 // Service-name unescape is display-only; matching keys on the raw name.
 check("unescape-display", LANBrowseSeam.unescapeServiceName("Mac\\032Mini") == "Mac Mini" &&

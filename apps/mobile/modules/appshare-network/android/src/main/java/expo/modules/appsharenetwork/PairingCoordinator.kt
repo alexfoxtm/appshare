@@ -9,7 +9,9 @@ import java.net.Socket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /** The UI-safe pairing state. No secret, token, URL or key material. */
 data class PairingState(
@@ -34,6 +36,22 @@ data class PairingState(
     const val COMPARING = "comparing"
     const val FAILED = "failed"
     const val SUCCEEDED = "succeeded"
+  }
+}
+
+/** One deadline source for an attempt; a test can fire it by hand. */
+fun interface DeadlineScheduler {
+  fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable
+
+  companion object {
+    private val timer = Executors.newSingleThreadScheduledExecutor { runnable ->
+      Thread(runnable, "appshare-pairing-timer").apply { isDaemon = true }
+    }
+
+    val default = DeadlineScheduler { delayMs, task ->
+      val future = timer.schedule(task, delayMs, TimeUnit.MILLISECONDS)
+      AutoCloseable { future.cancel(false) }
+    }
   }
 }
 

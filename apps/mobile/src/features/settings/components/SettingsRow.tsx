@@ -13,7 +13,6 @@ import { openSettings } from "../settings-navigation";
 export function SettingsRow(props: {
   readonly disabled?: boolean;
   readonly icon: ComponentProps<typeof ListRow>["icon"];
-  readonly interactionClassName?: string;
   readonly label: string;
   readonly value?: string;
   readonly valuePosition?: "below" | "trailing";
@@ -23,8 +22,7 @@ export function SettingsRow(props: {
   const navigation = useNavigation();
   const sidebar = use(SettingsSidebarContext);
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
-  const routeName = useRoute().name;
-  const inList = ["Home", "Settings"].includes(routeName);
+  const inList = ["Home", "Settings"].includes(useRoute().name);
   const valueBelow =
     props.valuePosition === "below" ||
     (props.valuePosition === undefined && Platform.OS === "android");
@@ -37,7 +35,6 @@ export function SettingsRow(props: {
   };
   const onPress = () => {
     if (props.target) {
-      if (routeName === "SettingsAppearance" && !navigation.isFocused()) return;
       if (inList) openSettings(navigation, props.target);
       else navigation.navigate(props.target);
     } else {
@@ -59,7 +56,5 @@ export function SettingsRow(props: {
       </RowPressable>
     );
   }
-  return (
-    <ListRow {...content} onPress={onPress} interactionClassName={props.interactionClassName} />
-  );
+  return <ListRow {...content} onPress={onPress} />;
 }

@@ -1,0 +1,1 @@
+module ApprovalXPC { header "/Users/AleksandrSlobodanyuk/.t3/worktrees/appshare-t3-fork-1210/t3-699d8d7b-74b29c64d9eaa52b/.mac363/work/vendor/sill/Sources/ApprovalXPC/include/ApprovalXPC.h" export * }

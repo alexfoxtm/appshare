@@ -1,34 +1,28 @@
 /**
- * The Mirror stage's status line as one pure model. `reconnecting` follows
- * the native retry owner: shown only for a `reconnecting` bridge state or a
- * close with `willRetry`, never inferred from a reason. Old hosts without a
- * retry simply close. The stage keeps Retry/Back ownership.
+ * The Mirror stage's status line as one pure model.
+ *
+ * Round 2/3 (Lane D): only states the native session emits today get a kind:
+ * loading, connecting, waiting, an initial start, closed, foreign and error.
+ * `ended` is the panel's existing defensive branch, preserved unchanged. The
+ * model carries no actions: the stage keeps Retry/Back ownership, and no
+ * native message is ever part of a title.
  */
 
 import type {
   ConnectionState,
   ShareState,
-  Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { mirrorStatusCopy } from "./mirrorCopy";
 
 export type MirrorStatusKind =
   | "checking"
   | "connecting"
-  | "reconnecting"
   | "waitingForShare"
   | "startingShare"
   | "closed"
   | "ended"
   | "foreign"
   | "error";
-
-/**
- * The reason a live route still waits, from facts the session already holds:
- * the sources publication (locked / another user / nothing offered). Unknown
- * stays null and the line stays generic — a reason is never guessed.
- */
-export type MirrorWaitingCause = "macLocked" | "otherUser" | "notOffered";
 
 export type MirrorStatusModel = {
   readonly kind: MirrorStatusKind;
@@ -46,55 +40,13 @@ export type MirrorStatusInput = {
   readonly closedReason: string | null;
   /** Localized share-end reason; null when no share ended. */
   readonly shareEndedReason: string | null;
-  /**
-   * The sources publication the session holds, or null when it holds none.
-   * After the first getters, or when a connected link leaves connected, the
-   * session clears its publication and the hook substitutes an empty one for
-   * rendering — but no publication means no reason, so only a non-null value
-   * here may qualify a waiting line.
-   */
-  readonly sources: Sources | null;
 };
 
 /**
- * Names the qualified waiting line from a publication the session holds.
- * Null — no publication held — never names a reason: a connect or a
- * reconnect that still waits on its sources stays on the generic line.
- * A held but empty catalog does name it: the Mac published nothing to
- * watch, which is a fact, not a guess.
- */
-function waitingCauseForSources(sources: Sources | null): MirrorWaitingCause | null {
-  if (sources === null) return null;
-  if (sources.unavailable === "macLocked") return "macLocked";
-  if (sources.unavailable === "otherUserOnScreen") return "otherUser";
-  if (!sources.screen.offered && !sources.window.offered && sources.window.devicePicker !== true) {
-    return "notOffered";
-  }
-  return null;
-}
-
-/**
- * Names the qualified waiting line. A start already admitted keeps its
- * generic line: the start, not the wait, is in flight.
- */
-function waitingTitle(sources: Sources | null, fallback: () => string): string {
-  switch (waitingCauseForSources(sources)) {
-    case "macLocked":
-      return mirrorStatusCopy.waitingLocked();
-    case "otherUser":
-      return mirrorStatusCopy.waitingOtherUser();
-    case "notOffered":
-      return mirrorStatusCopy.waitingNotOffered();
-    default:
-      return fallback();
-  }
-}
-
-/**
- * Priority: loading, getter error, foreign Mac, a native retry in flight,
- * closed connection, ended share, then live connection and share phases.
- * Connecting outranks a retained starting share so a new connection never
- * reads as the old share's start.
+ * Priority preserves the panel it replaces: loading, getter error, foreign
+ * Mac, closed connection, ended share, then the live connection and share
+ * phases. A connecting connection outranks a retained starting share so a
+ * new connection never reads as the old share's start.
  */
 export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   if (input.loading) {
@@ -106,22 +58,6 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   if (input.foreignMac) {
     return { kind: "foreign", title: mirrorStatusCopy.foreignMac() };
   }
-  const connection = input.connection;
-  if (
-    connection?.phase === "reconnecting" ||
-    (connection?.phase === "closed" && connection.willRetry === true)
-  ) {
-    // Native owns the retry, so this is not a terminal close: no reason and no
-    // manual Retry belong here. Attempt context is shown only when the bridge
-    // exposes it.
-    const attempt =
-      connection.phase === "reconnecting" &&
-      Number.isInteger(connection.attempt) &&
-      connection.attempt > 0
-        ? connection.attempt
-        : undefined;
-    return { kind: "reconnecting", title: mirrorStatusCopy.reconnecting(attempt) };
-  }
   if (input.closedReason !== null) {
     return { kind: "closed", title: input.closedReason };
   }
@@ -132,15 +68,12 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
     };
   }
   if (input.connection?.phase === "connecting") {
-    return { kind: "connecting", title: waitingTitle(input.sources, mirrorStatusCopy.connecting) };
+    return { kind: "connecting", title: mirrorStatusCopy.connecting() };
   }
   if (input.share?.phase === "starting") {
     return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
   }
-  return {
-    kind: "waitingForShare",
-    title: waitingTitle(input.sources, mirrorStatusCopy.waitingForShare),
-  };
+  return { kind: "waitingForShare", title: mirrorStatusCopy.waitingForShare() };
 }
 
 /**

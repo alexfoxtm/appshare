@@ -279,7 +279,6 @@ final class ScriptedBoundary: PairingBoundaryPort {
     var dismissed: [Int] = []
     var removed: [Int] = []
     var selectedPeers: [String?] = []
-    var startedRequests: [String] = []
     var liveCard: PairingCoordinator.DisplayedCard?
     var cardUpdate: (() -> Void)?
     var synchronousStartReply: String?
@@ -287,12 +286,11 @@ final class ScriptedBoundary: PairingBoundaryPort {
     var cancelWins = true
     var answers: [UInt64] = []
 
-    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, requestId: String,
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?,
                             onResult: @escaping (String) -> Void) -> Int? {
         guard acceptsStart else { return nil }
         callbacks.append(onResult)
         selectedPeers.append(selectedPeer)
-        startedRequests.append(requestId)
         if let synchronousStartReply { onResult(synchronousStartReply) }
         return callbacks.count
     }
@@ -328,73 +326,22 @@ final class PresentationFixture {
     var replies: [String] = []
     var acceptsPresent = true
     var onReply: ((String) -> Void)?
-    let requests = NetworkPairingRequests()
-    /// One admitted request waiting for the main-queue hop, exactly as the
-    /// module holds it between the JS admission and presentation.
-    private var pending: (AppSharePairingOptions, String)?
-    private var calls = 0
 
     init(slot: PairingPresentationSlot? = nil) {
         self.slot = slot ?? PairingPresentationSlot()
     }
 
-    private func settle(_ reply: String) {
-        replies.append(reply)
-        onReply?(reply)
+    func open(_ tag: Int) {
+        call(["anchorTag": Double(tag), "selectedPeer": "mac-mini-7"])
     }
 
-    /// Admits and (unless `deferred`) presents. `deferred` models the
-    /// production hop: the request is admitted on the JS side and only
-    /// `deliver` presents it on main.
-    @discardableResult
-    func open(_ tag: Int, requestId: String? = nil, deferred: Bool = false) -> String {
-        calls += 1
-        let id = requestId ?? "request-\(calls)"
-        call(["anchorTag": Double(tag), "selectedPeer": "mac-mini-7", "requestId": id], deferred: deferred)
-        return id
-    }
-
-    /// The main-queue half of `scanAndPair`: present only while the admission
-    /// is still valid, exactly like the module.
-    func deliver() {
-        guard let (admitted, requestId) = pending else { return }
-        pending = nil
-        guard requests.admitsWork(requestId) else {
-            requests.release(requestId)
-            settle(NetworkPairing.safeError("cancelled"))
-            return
+    func call(_ options: [String: Any]?, in bundle: Bundle = onBundle) {
+        let resolve: (String) -> Void = { [unowned self] reply in
+            replies.append(reply)
+            onReply?(reply)
         }
-        present(admitted, requestId: requestId)
-    }
-
-    /// The synchronous JS cancel: it reaches only the presentation admitted for
-    /// this exact ID, through the same driver check the module uses.
-    func cancel(_ requestId: String) {
-        guard requests.cancel(requestId) else { return }
-        slot.activePairing?.cancelIfOwned(by: boundary, requestId: requestId)
-    }
-
-    func call(_ options: [String: Any]?, in bundle: Bundle = onBundle, deferred: Bool = false) {
-        let resolve: (String) -> Void = { [unowned self] reply in settle(reply) }
         guard let admitted = PairingPresentationSlot.admit(options, in: bundle, resolve: resolve) else { return }
-        guard let requestId = admitted.requestId else {
-            resolve(NetworkPairing.safeError("invalid-request"))
-            return
-        }
-        switch requests.admit(requestId) {
-        case .admitted: break
-        case .busy: resolve(NetworkPairing.safeError("busy")); return
-        case .cancelled: resolve(NetworkPairing.safeError("cancelled")); return
-        }
-        if deferred {
-            pending = (admitted, requestId)
-        } else {
-            present(admitted, requestId: requestId)
-        }
-    }
-
-    private func present(_ admitted: AppSharePairingOptions, requestId: String) {
-        slot.present(admitted, requestId: requestId, boundary: boundary, in: onBundle, route: { tag in
+        slot.present(admitted, boundary: boundary, in: bundle, route: { tag in
             lookups.append(tag)
             guard let (window, initial) = anchors[tag] else { return .unavailable }
             guard let presenter = PairingAnchorResolver.presenter(from: initial, in: window) else {
@@ -408,10 +355,7 @@ final class PresentationFixture {
                 modals.append(modal)
                 return modal
             }
-        }, resolve: { [unowned self] reply in
-            requests.release(requestId)
-            settle(reply)
-        })
+        }, resolve: resolve)
     }
 }
 
@@ -710,107 +654,6 @@ func provePresenter() async {
     check("shown-scene-disconnect-settles-saved-result-once",
           f.slot.activePairing == nil && f.replies == [saved] && !reopened.isDetached && reopened.dismissals == 0
           && f.boundary.dismissed == priorDismissals + [savedAttempt] && f.boundary.removed.last == savedAttempt)
-
-    // Request-scoped cancel: one non-secret ID names exactly one admitted
-    // presentation, and a stale ID never reaches its replacement.
-    f.replies = []
-    let firstRequest = f.open(22)
-    let firstPresentation = f.modals.last!
-    f.cancel(firstRequest)
-    firstPresentation.detach()
-    check("request-cancel-settles-its-own-once",
-          f.replies == [cancelled] && f.slot.activePairing == nil)
-
-    f.replies = []
-    f.open(22)
-    let replacement = f.modals.last!
-    let replacementDriver = f.slot.activePairing
-    f.cancel(firstRequest) // Already settled: no admitted request carries it.
-    f.slot.activePairing?.cancelIfOwned(by: f.boundary, requestId: firstRequest)
-    let earlyRequest = "request-before-admit"
-    f.cancel(earlyRequest) // Not admitted yet: remembered, nothing to end.
-    // A cancel is kept for the owner's lifetime: 40 later distinct cancels
-    // must not evict it (the old 32-entry history did).
-    for i in 0..<40 { f.cancel("noise-\(i)") }
-    f.open(22, requestId: earlyRequest)
-    check("stale-and-early-cancels-spare-the-live-request",
-          f.replies == [cancelled] && f.slot.activePairing === replacementDriver
-          && replacement.dismissals == 0)
-    replacement.detach()
-
-    // The production queue delay: an admission waiting for main is refused by
-    // a cancel even after many other cancels, and presents nothing.
-    f.replies = []
-    let queuedModals = f.modals.count
-    let queued = f.open(22, requestId: "queued-request", deferred: true)
-    f.cancel(queued)
-    for i in 0..<40 { f.cancel("queued-noise-\(i)") }
-    f.deliver()
-    check("cancel-before-presentation-survives-history",
-          f.replies == [cancelled] && f.modals.count == queuedModals && f.slot.activePairing == nil)
-
-    // The same hop without a cancel still presents, and the started attempt
-    // carries that exact request.
-    f.replies = []
-    let liveQueued = f.open(22, requestId: "queued-live", deferred: true)
-    f.deliver()
-    let queuedPresentation = f.modals.last!
-    check("uncancelled-admission-presents-after-hop",
-          f.modals.count == queuedModals + 1 && f.slot.activePairing != nil)
-    queuedPresentation.appear()
-    _ = queuedPresentation.model.ingest(link.url)
-    await drainPresenterCallbacks()
-    let committedAttempt = f.boundary.callbacks.count
-    check("queued-live-start-carries-its-request", f.boundary.startedRequests.last == liveQueued)
-
-    // A late cancel after the verified result reached the driver preserves
-    // the committed reply: the lease never clears a saved result.
-    f.boundary.callbacks[committedAttempt - 1](saved)
-    await drainPresenterCallbacks()
-    let dismissedBeforeLateCancel = f.boundary.dismissed
-    f.cancel(liveQueued)
-    await drainPresenterCallbacks()
-    check("late-cancel-preserves-committed-result",
-          f.replies.isEmpty && f.boundary.dismissed == dismissedBeforeLateCancel
-          && f.slot.activePairing != nil)
-    queuedPresentation.detach()
-    check("committed-result-settles-after-detach", f.replies == [saved])
-
-    // A removal revision captured at admission refuses the queued start, while
-    // a fresh press admitted after the removal remains valid.
-    f.replies = []
-    f.open(22, requestId: "queued-removed", deferred: true)
-    f.requests.noteRemoval()
-    f.deliver()
-    check("removal-before-presentation-refuses",
-          f.replies == [cancelled] && f.slot.activePairing == nil)
-    f.replies = []
-    f.open(22, requestId: "fresh-after-removal", deferred: true)
-    f.deliver()
-    check("fresh-after-removal-presents", f.slot.activePairing != nil && f.modals.last?.isDetached == false)
-    f.modals.last!.detach()
-
-    // The request table itself: cancels are kept for the owner's lifetime and
-    // a removal revision refuses an admission from before it.
-    do {
-        let requests = NetworkPairingRequests()
-        check("requests-admit", requests.admit("a") == .admitted && requests.admitsWork("a"))
-        check("requests-busy", requests.admit("b") == .busy)
-        check("requests-cancel-names-admitted", requests.cancel("a"))
-        check("requests-cancel-refuses-work", !requests.admitsWork("a"))
-        requests.release("a")
-        check("requests-cancelled-never-readmitted", requests.admit("a") == .cancelled)
-        for i in 0..<64 { _ = requests.cancel("history-\(i)") }
-        check("requests-cancel-outlives-history", requests.admit("a") == .cancelled)
-        check("requests-fresh-admits", requests.admit("b") == .admitted)
-        requests.noteRemoval()
-        check("requests-removal-refuses-old-admission", !requests.admitsWork("b"))
-        requests.release("b")
-        check("requests-fresh-after-removal", requests.admit("c") == .admitted && requests.admitsWork("c"))
-        check("requests-malformed-cancel-ignored", !requests.cancel("not a token"))
-        requests.end()
-        check("requests-ended-refuses", requests.admit("d") == .cancelled && !requests.cancel("d"))
-    }
 }
 
 await provePresenter()

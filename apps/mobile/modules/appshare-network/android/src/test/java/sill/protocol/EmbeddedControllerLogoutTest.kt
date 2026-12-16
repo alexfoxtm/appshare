@@ -65,31 +65,6 @@ class EmbeddedControllerLogoutTest {
   }
 
   @Test
-  fun aRejectedStopNeedsAnotherEngineAcknowledgement() {
-    val running = CountDownLatch(1)
-    var stops = 0
-    val controller = controller(reply = { request ->
-      when {
-        request.contains("\"op\":\"status\"") -> """{"ok":true,"state":"running"}"""
-        request.contains("\"op\":\"stop\"") && ++stops == 1 -> """{"ok":false,"error":"engine-error"}"""
-        else -> """{"ok":true}"""
-      }
-    })
-    controller.onStatus = { if (it.state == "running") running.countDown() }
-    try {
-      controller.foreground("/lane/account", authorized = true)
-      assertTrue(running.await(5, TimeUnit.SECONDS))
-      assertFalse(runBlocking { controller.stopAndWait() })
-      assertEquals("running", controller.snapshot.state)
-      assertTrue(runBlocking { controller.stopAndWait() })
-      assertEquals(2, stops)
-      assertEquals("stopped", controller.snapshot.state)
-    } finally {
-      controller.shutdown()
-    }
-  }
-
-  @Test
   fun freshProcessLogoutUsesDurableStateWithoutForeground() {
     val durable = Durable()
     // Process A signs in; only its durable files survive.
@@ -165,7 +140,7 @@ class EmbeddedControllerLogoutTest {
       for (marker in listOf(null, ACCOUNT_SAVED, ACCOUNT_REMOVED)) {
         durable.marker = marker
         val facts = controller.managementStatus()
-        assertEquals(marker == ACCOUNT_SAVED, facts.accountSaved)
+        assertEquals(false, facts.accountSaved)
         assertFalse(facts.autoStartConsent)
       }
     } finally {
@@ -252,15 +227,6 @@ class EmbeddedControllerLogoutTest {
       assertTrue(facts.autoStartConsent)
       assertEquals(listOf(false, true), durable.saved)
       assertEquals(listOf(false, true), durable.evidenceSaved)
-      assertTrue(runBlocking { controller.stopAndWait() })
-      controller.foreground("/lane/account")
-      assertNull(controller.dial("fixture-peer", 5_000L))
-      val stopped = controller.managementStatus()
-      assertEquals("stopped", stopped.snapshot.state)
-      assertTrue(stopped.canSignOut)
-      assertTrue(stopped.accountSaved == true)
-      assertFalse(stopped.autoStartConsent)
-      assertEquals(listOf("logout", "start"), commands)
     } finally {
       gate.countDown()
       controller.shutdown()
@@ -309,13 +275,9 @@ class EmbeddedControllerLogoutTest {
     try {
       val failed = runBlocking { controller.logout("/lane/account", 5_000L) } as? LogoutOutcome.Failed
         ?: error("expected Failed")
-      assertFalse(durable.consent)
+      assertTrue(durable.consent)
       assertTrue(durable.evidence)
-      controller.foreground("/lane/account")
-      assertNull(controller.dial("fixture-peer", 5_000L))
       val facts = controller.managementStatus()
-      assertFalse(facts.autoStartConsent)
-      assertEquals(true, facts.accountSaved)
       assertEquals(failed.generation, facts.generation)
       assertEquals("logout-state", facts.failure)
       assertEquals(failed, facts.lastLogout)

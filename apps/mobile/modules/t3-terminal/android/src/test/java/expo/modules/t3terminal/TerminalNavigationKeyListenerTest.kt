@@ -50,7 +50,6 @@ class TerminalNavigationKeyListenerTest {
       Triple(KeyEvent.KEYCODE_TAB, 0, "\t"),
       Triple(KeyEvent.KEYCODE_TAB, shift, "\u001b[Z"),
       Triple(KeyEvent.KEYCODE_ESCAPE, 0, "\u001b"),
-      Triple(KeyEvent.KEYCODE_FORWARD_DEL, 0, "\u001b[3~"),
     )
     for ((keyCode, meta, expected) in keys) {
       sent.clear()
@@ -64,11 +63,5 @@ class TerminalNavigationKeyListenerTest {
     val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
     input.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP, 0, ctrl))
     assertEquals("modified arrows are left to the app, as on iOS", "", sent.toString())
-
-    sent.clear()
-    input.dispatchKeyEvent(
-      KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL, 0, ctrl),
-    )
-    assertEquals("a modified forward delete keeps its ordinary meaning", "", sent.toString())
   }
 }

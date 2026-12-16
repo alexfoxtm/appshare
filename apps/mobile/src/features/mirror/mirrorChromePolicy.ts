@@ -9,9 +9,8 @@ export type ChromeHoldKey =
   | "confirm"
   | "routeConfirm"
   | "disconnecting"
-  | "screenReader"
-  // The software keyboard is up: the Hide action must stay reachable.
-  | "keyboard";
+  | "focus"
+  | "screenReader";
 
 /** The opening or component that owns one hold; a stale owner cannot release another. */
 export type ChromeHoldOwner = string | number;

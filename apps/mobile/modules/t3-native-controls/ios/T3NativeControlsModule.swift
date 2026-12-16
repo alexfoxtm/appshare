@@ -50,11 +50,6 @@ public final class T3NativeControlsModule: Module {
       Prop("appearance") { (view: T3SidebarTabBarView, value: String) in view.appearance = value }
     }
 
-    View(T3MirrorOrientationView.self) {
-      ViewName("MirrorOrientation")
-      Prop("snapshot") { (view: T3MirrorOrientationView, value: String) in view.update(value) }
-    }
-
     View(T3LayoutMetricsView.self) {
       ViewName("LayoutMetrics")
       Events("onMetricsChange")

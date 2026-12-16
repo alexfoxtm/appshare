@@ -13,10 +13,7 @@ internal class MirrorModuleLifetime(
     @Volatile var isCurrent = true
       private set
 
-    @Volatile private var routeFocus: RouteFocus? = null
-
-    // Decoder callbacks read this while holding the codec lock. Never acquire the submission lock here.
-    fun ownsFocus(focus: RouteFocus): Boolean = isCurrent && routeFocus === focus
+    private var routeFocus: RouteFocus? = null
 
     @Synchronized
     fun revoke() {
@@ -31,8 +28,6 @@ internal class MirrorModuleLifetime(
       routeFocus = next
       return previous
     }
-
-    fun currentFocus(): RouteFocus? = routeFocus?.takeIf { isCurrent }
 
     @Synchronized
     fun focus(id: String): RouteFocus? = routeFocus?.takeIf { it.id == id }

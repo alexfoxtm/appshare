@@ -15,15 +15,12 @@
 import { createElement, useImperativeHandle, useMemo, useRef } from "react";
 import type { ComponentType, Ref, RefObject } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
-import { Platform, requireNativeView, requireOptionalNativeModule } from "expo";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 
 import type {
   ConnectionState,
-  HostSettings,
   Mac,
   MirrorError,
-  QualityChange,
-  QualityField,
   ShareState,
   Size,
   Sources,
@@ -35,16 +32,11 @@ import type {
 export type {
   CloseReason,
   ConnectionState,
-  ControlState,
   Display,
-  HostSettings,
   Mac,
   MacId,
-  MirrorAudio,
   MirrorError,
   Point,
-  QualityChange,
-  QualityField,
   Rect,
   ShareState,
   Size,
@@ -57,33 +49,9 @@ export type {
 } from "./types.ts";
 
 export type ShareTarget = "screen" | "window";
-export type MirrorAudioFeature = "sound" | "mic";
-
-/**
- * How touches become Mac input. Direct Touch maps the finger itself and is
- * the default; Touchpad moves a cursor with relative finger travel.
- */
-export type MirrorInputMode = "directTouch" | "touchpad";
-
-/**
- * The effective mode after native gating: `mode` is what the view will do,
- * `requested` echoes the ask, and Touchpad is in `available` only with an
- * armed full-display control grant.
- */
-export type MirrorInputModeSnapshot = {
-  mode: MirrorInputMode;
-  requested: MirrorInputMode;
-  available: MirrorInputMode[];
-};
-
-export type MirrorStreamPreferences = {
-  maxFrameRate: number;
-  maxStreamLongEdge: number;
-};
 
 export type RouteShareSelection =
-  | { target: "macWindow" }
-  | ({ target: "screen"; displayId?: string } & MirrorStreamPreferences)
+  | { target: "screen"; displayId?: string }
   | { target: "windowId"; windowId: number }
   | { target: "windowChoice"; offerId: string; choiceId: string };
 
@@ -92,25 +60,7 @@ export type MirrorNativeEvents = {
   onConnectionStateChanged: (event: NativeSyntheticEvent<ConnectionState>) => void;
   onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
   onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
-  onHostSettingsChanged: (event: NativeSyntheticEvent<HostSettings>) => void;
-  /**
-   * The native slow-link verdict changed. An older native build never emits
-   * it, so its listener stays silent and nothing is shown.
-   */
-  onSlowLinkChanged: (event: NativeSyntheticEvent<{ slow: boolean }>) => void;
 };
-
-export type MirrorStartOutcome =
-  | "emptyOffer"
-  | "offerTimeout"
-  | "screenLocked"
-  | "homeRouteUnavailable"
-  | "homeProtocolMismatch";
-
-type HomeFailureReader = (
-  macId: string,
-  attempt: string,
-) => "homeIdentityUnavailable" | "homePinMismatch" | "homeRouteAmbiguous" | null;
 
 export type AppShareMirrorModule = {
   startDiscovery: () => Promise<void>;
@@ -125,92 +75,16 @@ export type AppShareMirrorModule = {
   connect: (macId: string) => Promise<{ macId: string; macName: string }>;
   disconnect: () => Promise<void>;
   prepareRoute: (macId: string) => Promise<string>;
-  prepareHomeRoute: (macId: string, revision: string) => Promise<string>;
   connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
-  currentHomeRouteFailure?: HomeFailureReader | undefined;
-  currentMirrorStartOutcome?:
-    | ((macId: string, attempt: string) => MirrorStartOutcome | null)
-    | undefined;
   releaseRoute: (attempt: string) => Promise<void>;
   beginRouteFocus: (macId: string) => string | undefined;
   endRouteFocus: (focus: string) => void;
   shareRoute: (owner: string, focus: string, selection: RouteShareSelection) => Promise<void>;
   stopSharingRoute: (owner: string) => Promise<void>;
   disconnectRoute: (owner: string) => Promise<void>;
-  /**
-   * Ask the Mac for mouse and keyboard control of the connected route. The
-   * Mac decides with its own prompt; a resolved promise only means the ask
-   * was delivered. `Sources.screen.controlState` is authoritative. The
-   * trailing revision is the local presentation identity native validates
-   * against its serial context before admitting the ask.
-   */
-  requestRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
-  /**
-   * Withdraw a pending ask or stop an active grant for this exact owner,
-   * focus and ask revision. Blocks further input on the native side before it
-   * returns; a stale revision is rejected instead of stopping a successor.
-   */
-  stopRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
-  setOnlyDisplay: (
-    owner: string,
-    focusID: string,
-    revision: string,
-    enabled: boolean,
-  ) => Promise<void>;
-  setMirrorAudio: (
-    owner: string,
-    focusId: string,
-    revision: string,
-    feature: MirrorAudioFeature,
-    enabled: boolean,
-  ) => Promise<void>;
-  /** Show or hide the native keyboard while the exact grant is active. */
-  setRouteKeyboard: (
-    owner: string,
-    focus: string,
-    visible: boolean,
-    revision: string,
-  ) => Promise<void>;
-  /**
-   * Hide the phone's own keyboard. Local: it needs no Mac control and sends
-   * no input to the Mac. Absent from native builds without the local path.
-   */
-  dismissKeyboard?: (owner: string | null) => Promise<void>;
-  /**
-   * Send one HID key tap (down then up) on the exact active grant, with the
-   * sticky modifier bits the key event carries. The usage is one of the
-   * command strip's fixed set; the Mac translates it. Never asks for control.
-   * Absent from native builds without the key row.
-   */
-  sendRouteKey?: (
-    owner: string,
-    focus: string,
-    hidUsage: number,
-    modifiers: number,
-    revision: string,
-    repeat?: AbortSignal,
-  ) => Promise<void>;
-  /**
-   * Select the input mode for this exact owner, focus and revision. Never
-   * grants control: the resolved snapshot says what is effective. Absent
-   * from native builds without the capability.
-   */
-  setRouteInputMode?: (
-    owner: string,
-    focus: string,
-    mode: MirrorInputMode,
-    revision: string,
-  ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
-  /**
-   * The native slow-link verdict for the live share. Absent on a native build
-   * before it; the facade resolves false then.
-   */
-  getSlowLink?: () => Promise<boolean>;
-  shareScreen: (
-    opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
-  ) => Promise<void>;
+  shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
   requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
     query?: string;
@@ -220,43 +94,22 @@ export type AppShareMirrorModule = {
   shareWindowId: (opts: { windowId: number }) => Promise<void>;
   stopSharing: () => Promise<void>;
   getShareState: () => Promise<ShareState>;
-  /**
-   * The Mac's settings for this connection (quality, frame rate ceiling and
-   * the running stream), or `{ supported: false }` before it sends one.
-   * Absent on a native build without host settings.
-   */
-  getHostSettings?: () => Promise<HostSettings>;
-  /**
-   * Set this connection's quality to one preset, or return to Auto with
-   * null. Resolves with the Mac's readback; `applied` is false when it kept
-   * another value. Absent on a native build without host settings.
-   */
-  changeQuality?: (bitrate: number | null) => Promise<QualityChange>;
-  /**
-   * Set one stream field (frame rate limit, bitrate or capture scale) to one
-   * of the Mac's choices, or return that field to Auto with null. Resolves
-   * with the Mac's readback. Absent on a native build before it.
-   */
-  changeQualityField?: (field: QualityField, value: number | null) => Promise<QualityChange>;
   addListener: <E extends keyof MirrorNativeEvents>(
     eventName: E,
     listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
   ) => { remove: () => void };
 };
 
-type NativeMirror = AppShareMirrorModule & {
-  beginKeyRepeat?: () => string;
-  endKeyRepeat?: (id: string) => void;
-};
-let cachedNativeModule: NativeMirror | null | undefined;
+let cachedNativeModule: AppShareMirrorModule | null | undefined;
 
 /**
  * The Expo module, resolved at most once. Null when this build did not link
  * it, so importing this file never throws and every call stays inert.
  */
-function optionalNativeModule(): NativeMirror | null {
+function optionalNativeModule(): AppShareMirrorModule | null {
   if (cachedNativeModule === undefined) {
-    cachedNativeModule = requireOptionalNativeModule<NativeMirror>("AppShareMirror") ?? null;
+    cachedNativeModule =
+      requireOptionalNativeModule<AppShareMirrorModule>("AppShareMirror") ?? null;
   }
   return cachedNativeModule;
 }
@@ -280,51 +133,6 @@ function invoke<T>(name: keyof AppShareMirrorModule, args: unknown[] = []): Prom
   return call(() => (method as (...values: unknown[]) => Promise<T>).apply(native, args));
 }
 
-// Keep both facade exports lazy. Only a missing native method permits legacy behavior.
-function getHomeFailureReader(): HomeFailureReader | undefined {
-  try {
-    const native = optionalNativeModule();
-    if (native?.currentHomeRouteFailure === undefined) return undefined;
-    return (macId, attempt) => {
-      try {
-        const code = native.currentHomeRouteFailure?.(macId, attempt);
-        return code === "homeIdentityUnavailable" ||
-          code === "homePinMismatch" ||
-          code === "homeRouteAmbiguous"
-          ? code
-          : null;
-      } catch {
-        return null;
-      }
-    };
-  } catch {
-    return () => null;
-  }
-}
-
-function getStartReader(): AppShareMirrorModule["currentMirrorStartOutcome"] {
-  try {
-    const native = optionalNativeModule();
-    if (typeof native?.currentMirrorStartOutcome !== "function") return undefined;
-    return (macId, attempt) => {
-      try {
-        const code = native.currentMirrorStartOutcome?.(macId, attempt);
-        return code === "emptyOffer" ||
-          code === "offerTimeout" ||
-          code === "screenLocked" ||
-          code === "homeRouteUnavailable" ||
-          code === "homeProtocolMismatch"
-          ? code
-          : null;
-      } catch {
-        return null;
-      }
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 let cachedModuleFacade: AppShareMirrorModule | undefined;
 
 /**
@@ -333,8 +141,7 @@ let cachedModuleFacade: AppShareMirrorModule | undefined;
  * reject the same way; `addListener` is a no-op subscription when absent.
  */
 export function getAppShareMirror(): AppShareMirrorModule {
-  if (cachedModuleFacade) return cachedModuleFacade;
-  cachedModuleFacade = {
+  cachedModuleFacade ??= {
     startDiscovery: () => invoke("startDiscovery"),
     stopDiscovery: () => invoke("stopDiscovery"),
     getMacs: () => invoke("getMacs"),
@@ -346,7 +153,6 @@ export function getAppShareMirror(): AppShareMirrorModule {
     connect: (macId) => invoke("connect", [macId]),
     disconnect: () => invoke("disconnect"),
     prepareRoute: (macId) => invoke("prepareRoute", [macId]),
-    prepareHomeRoute: (macId, revision) => invoke("prepareHomeRoute", [macId, revision]),
     connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
     releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
     beginRouteFocus: (macId) => optionalNativeModule()?.beginRouteFocus?.(macId) ?? undefined,
@@ -354,63 +160,14 @@ export function getAppShareMirror(): AppShareMirrorModule {
     shareRoute: (owner, focus, selection) => invoke("shareRoute", [owner, focus, selection]),
     stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),
     disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
-    requestRouteControl: (owner, focus, revision) =>
-      invoke("requestRouteControl", [owner, focus, revision]),
-    stopRouteControl: (owner, focus, revision) =>
-      invoke("stopRouteControl", [owner, focus, revision]),
-    setOnlyDisplay: (owner, focusID, revision, enabled) =>
-      invoke("setOnlyDisplay", [owner, focusID, revision, enabled]),
-    setMirrorAudio: (owner, focusId, revision, feature, enabled) =>
-      invoke("setMirrorAudio", [owner, focusId, revision, feature, enabled]),
-    setRouteKeyboard: (owner, focus, visible, revision) =>
-      invoke("setRouteKeyboard", [owner, focus, visible, revision]),
-    dismissKeyboard: (owner) =>
-      typeof optionalNativeModule()?.dismissKeyboard === "function"
-        ? invoke("dismissKeyboard", [owner])
-        : Promise.resolve(),
-    sendRouteKey: async (owner, focus, hidUsage, modifiers, revision, repeat) => {
-      const native = optionalNativeModule();
-      const args = [owner, focus, hidUsage, modifiers, revision];
-      if (!native?.beginKeyRepeat || !native.endKeyRepeat) {
-        if (!repeat) await invoke("sendRouteKey", args);
-        return;
-      }
-      if (!repeat) return invoke<void>("sendRouteKey", [...args, ""]);
-      if (repeat.aborted) return;
-      const id = native.beginKeyRepeat();
-      const cancel = () => native.endKeyRepeat?.(id);
-      repeat.addEventListener("abort", cancel);
-      try {
-        await invoke("sendRouteKey", [...args, id]);
-      } finally {
-        repeat.removeEventListener("abort", cancel);
-        cancel();
-      }
-    },
-    setRouteInputMode: (owner, focus, mode, revision) =>
-      invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
-    getSlowLink: () => {
-      const native = optionalNativeModule();
-      if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);
-      return call(() => native.getSlowLink!());
-    },
     shareScreen: (opts) => invoke("shareScreen", [opts]),
     requestWindowChoices: (opts) => invoke("requestWindowChoices", [opts]),
     shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),
     shareWindowId: (opts) => invoke("shareWindowId", [opts]),
     stopSharing: () => invoke("stopSharing"),
     getShareState: () => invoke("getShareState"),
-    getHostSettings: () => {
-      const native = optionalNativeModule();
-      if (typeof native?.getHostSettings !== "function") {
-        return Promise.resolve({ supported: false } as const);
-      }
-      return call(() => native.getHostSettings!());
-    },
-    changeQuality: (bitrate) => invoke("changeQuality", [bitrate]),
-    changeQualityField: (field, value) => invoke("changeQualityField", [field, value]),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
       listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
@@ -422,24 +179,20 @@ export function getAppShareMirror(): AppShareMirrorModule {
       return native.addListener(eventName, listener);
     },
   };
-  Object.defineProperty(cachedModuleFacade, "currentHomeRouteFailure", {
-    get: getHomeFailureReader,
-  });
-  Object.defineProperty(cachedModuleFacade, "currentMirrorStartOutcome", { get: getStartReader });
   return cachedModuleFacade;
 }
 
 /**
  * Whether this build has the native Home Mirror installed. False when the
  * module or the function is absent, so the JS entry stays disabled by
- * default. Saved Macs have an independent read capability.
+ * default and never queries status or saved Macs first.
  */
 export async function isHomeMirrorAvailable(): Promise<boolean> {
   try {
     const native = optionalNativeModule();
     const hasRoute = (
       [
-        "prepareHomeRoute",
+        "prepareRoute",
         "connectRoute",
         "releaseRoute",
         "beginRouteFocus",
@@ -455,82 +208,6 @@ export async function isHomeMirrorAvailable(): Promise<boolean> {
   }
 }
 
-/**
- * Whether this native build implements the control consent calls. False on an
- * older build: the UI then stays view-only rather than falling back to the
- * legacy automatic-control share. The Mac's own `controlState` offer is a
- * separate, independent gate.
- */
-export function isRouteControlAvailable(): boolean {
-  try {
-    const native = optionalNativeModule();
-    return (
-      typeof native?.requestRouteControl === "function" &&
-      typeof native?.stopRouteControl === "function" &&
-      typeof native?.setRouteKeyboard === "function"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether this native build implements input-mode selection; false keeps the
- * UI on Direct Touch. The live grant is a separate gate in the snapshot.
- */
-export function isMirrorInputModeAvailable(): boolean {
-  try {
-    return typeof optionalNativeModule()?.setRouteInputMode === "function";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether this native build implements the host-settings (quality) calls.
- * False on an older build, so the UI hides the section instead of imitating
- * it; the Mac's own kind 16 is a separate gate.
- */
-export function isHostQualityAvailable(): boolean {
-  try {
-    const native = optionalNativeModule();
-    return (
-      typeof native?.getHostSettings === "function" && typeof native?.changeQuality === "function"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether this native build implements one-row host settings changes
- * (frame rate limit and capture scale). False on an older build, so the
- * Quality section keeps the bitrate rows alone.
- */
-export function isHostQualityFieldAvailable(): boolean {
-  try {
-    const native = optionalNativeModule();
-    return (
-      typeof native?.getHostSettings === "function" &&
-      typeof native?.changeQualityField === "function"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether this native build implements the compact key row's HID taps; false
- * hides the row entirely. The live control grant is a separate gate.
- */
-export function isMirrorKeyRowAvailable(): boolean {
-  try {
-    return typeof optionalNativeModule()?.sendRouteKey === "function";
-  } catch {
-    return false;
-  }
-}
-
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -540,15 +217,6 @@ export type AppShareMirrorViewProps = ViewProps & {
    */
   startAt?: StartAt;
   pinchEnabled?: boolean;
-  /** Screen shares only. Zero means Auto, absence means preferences are still unknown. */
-  maxFrameRate?: number;
-  maxStreamLongEdge?: number;
-  /**
-   * The picture slot at rest, for a "Match this device" request: the virtual
-   * display is created in this shape, while the live pane still bounds input.
-   * Absent means the native side sizes it from the current pane.
-   */
-  matchRequestSize?: Size;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
@@ -556,9 +224,9 @@ export type AppShareMirrorViewProps = ViewProps & {
 
 /**
  * Commands on the view's ref, each returning a Promise (§4.4). `fit()`
- * changes this device's drawing only and sends nothing to the Mac. `setZoom`,
- * `zoomBy` and `fill` reject with `noPicture` when no picture is drawn; `fit`
- * and `getViewport` never reject while the view is mounted.
+ * changes this device's drawing only and sends nothing to the Mac. `setZoom`
+ * and `zoomBy` reject with `noPicture` when no picture is drawn; `fit` and
+ * `getViewport` never reject while the view is mounted.
  */
 export type AppShareMirrorViewHandle = {
   getViewport: () => Promise<Viewport>;
@@ -571,12 +239,6 @@ export type AppShareMirrorViewHandle = {
     factor: number,
     opts?: { anchor?: { x: number; y: number }; animated?: boolean },
   ) => Promise<Viewport>;
-  /**
-   * Fill the pane with the picture at its current cover ratio. The native
-   * view resolves that ratio from the committed pane and picture when the
-   * command runs, so it can never apply a value a resize has outdated.
-   */
-  fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
 };
 
 let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
@@ -596,17 +258,6 @@ function optionalNativeView(): ComponentType<AppShareMirrorViewProps> | null {
     }
   }
   return nativeMirrorView;
-}
-
-function fitView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
-  return Platform.OS === "android" ? view.fit() : view.fit(opts);
-}
-
-// The Android view functions declare no options parameter, so an options
-// object sent after the view is an extra argument the bridge rejects. iOS
-// keeps its options.
-function fillView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
-  return Platform.OS === "android" ? view.fill() : view.fill(opts);
 }
 
 /** Run a mounted view's promise, normalizing its rejection (see above). */
@@ -636,10 +287,9 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
     ref,
     () => ({
       getViewport: () => invokeView(innerRef, (view) => view.getViewport()),
-      fit: (opts) => invokeView(innerRef, (view) => fitView(view, opts)),
+      fit: (opts) => invokeView(innerRef, (view) => view.fit(opts)),
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
-      fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
     }),
     [ref],
   );
@@ -663,17 +313,11 @@ export type ShareWindowOptions = { offerId: string; choiceId: string } | { windo
 
 /**
  * The documented module value: every call in §4.1–§4.3, the matching
- * getters, and `shareWindow` dispatching both window option shapes. The
- * input-mode call is always present: an older native build rejects it.
+ * getters, and `shareWindow` dispatching both window option shapes to the
+ * corresponding native method (§4.3).
  */
 export type AppShareMirrorApi = AppShareMirrorModule & {
   shareWindow: (opts: ShareWindowOptions) => Promise<void>;
-  setRouteInputMode: (
-    owner: string,
-    focus: string,
-    mode: MirrorInputMode,
-    revision: string,
-  ) => Promise<MirrorInputModeSnapshot>;
 };
 
 function bindAppShareMirror(): AppShareMirrorApi {
@@ -682,20 +326,10 @@ function bindAppShareMirror(): AppShareMirrorApi {
   const api = getAppShareMirror();
   return {
     ...api,
-    get currentMirrorStartOutcome() {
-      return getStartReader();
-    },
-    get currentHomeRouteFailure() {
-      return getHomeFailureReader();
-    },
     shareWindow: (opts) =>
       "windowId" in opts
         ? api.shareWindowId({ windowId: opts.windowId })
         : api.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
-    // Always callable on the facade: a native build without the method
-    // rejects with the normalized error instead of a TypeError.
-    setRouteInputMode: (owner, focus, mode, revision) =>
-      invoke("setRouteInputMode", [owner, focus, mode, revision]),
   };
 }
 
@@ -716,10 +350,9 @@ export function getAppShareMirrorViewCommands(
 ): AppShareMirrorViewHandle {
   return {
     getViewport: () => call(() => view.getViewport()),
-    fit: (opts) => call(() => fitView(view, opts)),
+    fit: (opts) => call(() => view.fit(opts)),
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
-    fill: (opts) => call(() => fillView(view, opts)),
   };
 }
 

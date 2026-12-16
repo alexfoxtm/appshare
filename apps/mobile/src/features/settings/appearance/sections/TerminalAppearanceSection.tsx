@@ -22,9 +22,6 @@ export function TerminalAppearanceSection() {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
-  const title = gt({ context: "settings section for the terminal" })`Terminal`;
-  const customLabel = gt`Custom font size`;
-  const sizeLabel = gt`Font size`;
   const custom = appearance.isTerminalFontSizeCustom;
 
   const handleToggleCustom = (enabled: boolean) => {
@@ -32,14 +29,13 @@ export function TerminalAppearanceSection() {
   };
 
   return (
-    <SettingsSection title={title}>
+    <SettingsSection title={gt({ context: "settings section for the terminal" })`Terminal`}>
       <TerminalAppearancePreview fontSize={appearance.terminalFontSize} />
       <AppearancePreviewSeparator />
       <SettingsSwitchRow
         disabled={!isReady}
         icon="terminal"
-        label={customLabel}
-        accessibilityLabel={[customLabel, title].join(", ")}
+        label={gt`Custom font size`}
         onValueChange={handleToggleCustom}
         value={custom}
       />
@@ -47,14 +43,13 @@ export function TerminalAppearanceSection() {
         <FontSizeSliderRow
           disabled={!isReady}
           icon="textformat.size"
-          label={sizeLabel}
-          accessibilityLabel={[sizeLabel, title].join(", ")}
+          label={gt`Font size`}
           max={MAX_TERMINAL_FONT_SIZE}
           min={MIN_TERMINAL_FONT_SIZE}
           onChange={setTerminalFontSize}
           step={TERMINAL_FONT_SIZE_STEP}
           value={appearance.terminalFontSize}
-          formatValue={(size) => gt`${{ size: fontSizeFormat.format(size) }} pt`}
+          valueLabel={gt`${{ size: fontSizeFormat.format(appearance.terminalFontSize) }} pt`}
         />
       ) : null}
     </SettingsSection>

@@ -33,11 +33,6 @@ export type MirrorViewState = {
   picture: Size | null;
   target: ShareTarget | null;
   startAt: StartAt;
-  /**
-   * The chosen base scale: Fill draws at the cover, Fit at the whole frame.
-   * A pinch magnifies on top of it and never changes it.
-   */
-  base: "fit" | "fill";
   zoom: number;
   pan: Point;
   gesture: "idle" | "pinching";
@@ -58,7 +53,6 @@ export function initialMirrorViewState(
     picture: null,
     target: null,
     startAt: opts?.startAt ?? "fit",
-    base: "fit",
     zoom: MIRROR_MIN_ZOOM,
     pan: { x: 0, y: 0 },
     gesture: "idle",
@@ -72,46 +66,6 @@ function zoomRange(pane: Size, picture: Size): { coverZoom: number; maxZoom: num
 }
 
 /**
- * The base scale: the floor of the drawing. Fill is based on the cover, Fit on
- * the whole frame. A gesture magnifies on top of it, so the absolute zoom never
- * goes below it even while the gesture factor is below 1.
- */
-function baseScaleOf(base: "fit" | "fill", pane: Size, picture: Size | null): number {
-  if (picture === null) return MIRROR_MIN_ZOOM;
-  return base === "fill" ? coverZoomFor(pane, picture) : MIRROR_MIN_ZOOM;
-}
-
-/**
- * The gesture factor a Fill base accepts: the scroll view's `zoomScale` floor
- * is 1, so a pinch cannot take the drawing under the cover. Clamping the
- * factor first keeps the anchor math at the accepted scale; clamping the
- * resulting zoom afterwards would commit the pan of the rejected one.
- */
-function acceptedFactor(state: MirrorViewState, factor: number): number {
-  if (state.picture === null || state.base === "fit") return factor;
-  const floor = coverZoomFor(state.pane, state.picture);
-  return Math.max(factor, floor / state.zoom);
-}
-
-/**
- * Holds a geometry-scaled zoom, and its pan, at the base floor. A pinch does
- * not use this: it clamps its factor first, so its pan is never the rejected
- * zoom's.
- */
-function floorAtBase(
-  base: "fit" | "fill",
-  pane: Size,
-  picture: Size | null,
-  zoom: number,
-  pan: Point,
-): { zoom: number; pan: Point } {
-  const floor = baseScaleOf(base, pane, picture);
-  if (picture === null || zoom >= floor) return { zoom, pan };
-  const fitted = fittedSize(pane, picture);
-  return { zoom: floor, pan: clampPan(pan, panLimits(pane, fitted, floor)) };
-}
-
-/**
  * The first frame of a share (§4.4). A window share always starts at fit and
  * ignores `startAt`; a screen share starts at `startAt`. Read once here — a
  * rotation or a resize never applies it again (§5.5).
@@ -121,13 +75,14 @@ export function applyFirstFrame(
   picture: Size,
   target: ShareTarget,
 ): MirrorViewState {
-  const startFilled = target === "screen" && state.startAt !== "fit";
-  const startZoom = startFilled ? coverZoomFor(state.pane, picture) : MIRROR_MIN_ZOOM;
+  const startZoom =
+    target === "window" || state.startAt === "fit"
+      ? MIRROR_MIN_ZOOM
+      : coverZoomFor(state.pane, picture);
   return {
     ...state,
     picture: { ...picture },
     target,
-    base: startFilled ? "fill" : "fit",
     zoom: startZoom,
     pan: { x: 0, y: 0 },
     gesture: "idle",
@@ -143,7 +98,6 @@ export function viewportOf(state: MirrorViewState): Viewport {
       pictureReady: false,
       pane: state.pane,
       picture: { width: 0, height: 0 },
-      base: state.base,
       zoom: MIRROR_MIN_ZOOM,
       pan: { x: 0, y: 0 },
       gesture: state.gesture,
@@ -154,7 +108,6 @@ export function viewportOf(state: MirrorViewState): Viewport {
     pictureReady: true,
     pane: state.pane,
     picture: state.picture,
-    base: state.base,
     zoom: state.zoom,
     pan: state.pan,
     gesture: state.gesture,
@@ -171,33 +124,10 @@ export function mountEvents(state: MirrorViewState): Array<"viewportChange" | "p
   return state.picture === null ? ["viewportChange"] : ["viewportChange", "pictureReady"];
 }
 
-/** `fit()`: base Fit, zoom 1, pan zero. Changes this device's drawing only (§1.5). */
+/** `fit()`: zoom 1, pan zero. Changes this device's drawing only (§1.5). */
 export function applyFit(state: MirrorViewState): MirrorViewState {
   if (state.picture === null) return state;
-  return { ...state, base: "fit", zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, gesture: "idle" };
-}
-
-/**
- * `fill()`: base Fill, zoom at the cover. Changes this device's drawing only.
- * The pan stays anchored at the pane centre, as the scroll-view port's Fill
- * does: a base change establishes a new reference, it does not recentre.
- */
-export function applyFill(state: MirrorViewState): MirrorViewState {
-  if (state.picture === null) return state;
-  const { coverZoom, maxZoom } = zoomRange(state.pane, state.picture);
-  const fitted = fittedSize(state.pane, state.picture);
-  const at = { x: state.pane.width / 2, y: state.pane.height / 2 };
-  const { pan } = pinchStep({
-    zoom: state.zoom,
-    pan: state.pan,
-    pane: state.pane,
-    fitted,
-    maxZoom,
-    from: at,
-    to: at,
-    factor: coverZoom / state.zoom,
-  });
-  return { ...state, base: "fill", zoom: coverZoom, pan, gesture: "idle" };
+  return { ...state, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, gesture: "idle" };
 }
 
 function setZoomIn(
@@ -207,8 +137,7 @@ function setZoomIn(
 ): MirrorViewState {
   if (state.picture === null) throw mirrorNoPicture();
   const { maxZoom } = zoomRange(state.pane, state.picture);
-  // The base is the floor: from Fill a command cannot go under the cover.
-  const next = Math.max(clampZoom(zoom, maxZoom), baseScaleOf(state.base, state.pane, state.picture));
+  const next = clampZoom(zoom, maxZoom);
   if (next === MIRROR_MIN_ZOOM) return { ...state, zoom: next, pan: { x: 0, y: 0 } };
   const fitted = fittedSize(state.pane, state.picture);
   const cx = state.pane.width / 2;
@@ -262,7 +191,7 @@ export function applyPinchStep(
   if (state.picture === null) return state;
   const { maxZoom } = zoomRange(state.pane, state.picture);
   const fitted = fittedSize(state.pane, state.picture);
-  const step = pinchStep({
+  const { zoom, pan } = pinchStep({
     zoom: state.zoom,
     pan: state.pan,
     pane: state.pane,
@@ -270,23 +199,22 @@ export function applyPinchStep(
     maxZoom,
     from,
     to,
-    factor: acceptedFactor(state, factor),
+    factor,
   });
-  return { ...state, zoom: step.zoom, pan: step.pan, gesture: "pinching" };
+  return { ...state, zoom, pan, gesture: "pinching" };
 }
 
 export type PinchStroke = { zoom: number; pan: Point };
 
 /**
- * The last finger lifts (§5.4): settle the gesture factor to 1, or stay. The
- * absolute zoom is base × factor, so the settle never compares it with the
- * cover: a Fill base stays on its cover. Kept separate from
- * `applyPinchCancel`: three fingers put the zoom back where the stroke found it.
+ * The last finger lifts (§5.4): settle to fit or to cover, or stay. Kept
+ * separate from `applyPinchCancel`: three fingers put the zoom back where the
+ * stroke found it.
  */
 export function applyPinchEnd(state: MirrorViewState): MirrorViewState {
   if (state.picture === null) return { ...state, gesture: "idle" };
-  const base = baseScaleOf(state.base, state.pane, state.picture);
-  const zoom = base * settleZoom(state.zoom / base, 1);
+  const { coverZoom } = zoomRange(state.pane, state.picture);
+  const zoom = settleZoom(state.zoom, coverZoom);
   if (zoom === MIRROR_MIN_ZOOM) {
     return { ...state, zoom, pan: { x: 0, y: 0 }, gesture: "idle" };
   }
@@ -306,12 +234,10 @@ export function applyPinchCancel(state: MirrorViewState, stroke: PinchStroke): M
 
 /**
  * The pane or the picture changes: rotation, Split View, Stage Manager, a
- * fold, the keyboard, or a Mac-side window resize (§5.5). The scroll-view
- * port's order is kept: a view at zoom 1 stays fitted, a zoom sitting on the
- * old cover retargets to the new one whatever the base, and anything else
- * keeps its value, held to the new range. A Fill base is the floor, so the
- * result never drops under the new cover. The pan scales with the pane and is
- * held to the new limits.
+ * fold, the keyboard, or a Mac-side window resize (§5.5). Fit first: a view
+ * at zoom 1 stays fitted. Cover only from above fit. Anything else keeps its
+ * value, held to the new range. The pan scales with the pane and is held to
+ * the new limits.
  */
 export function applyGeometryChange(
   state: MirrorViewState,
@@ -343,17 +269,31 @@ export function applyGeometryChange(
   const scaleY = scalePane && scalePane.height > 0 ? pane.height / scalePane.height : 1;
   const scaledPan = { x: state.pan.x * scaleX, y: state.pan.y * scaleY };
   const fitted = fittedSize(pane, picture);
-  let zoom = clampZoom(state.zoom, maxZoom);
-  let pan = clampPan(scaledPan, panLimits(pane, fitted, zoom));
   if (state.zoom === MIRROR_MIN_ZOOM) {
-    zoom = MIRROR_MIN_ZOOM;
-    pan = { x: 0, y: 0 };
-  } else if (oldCover !== null && state.zoom === oldCover) {
-    zoom = coverZoom;
-    pan = clampPan(scaledPan, panLimits(pane, fitted, coverZoom));
+    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, lastDrawable };
   }
-  const drawing = floorAtBase(state.base, pane, picture, zoom, pan);
-  return { ...state, pane, picture, zoom: drawing.zoom, pan: drawing.pan, lastDrawable };
+  if (oldCover !== null && state.zoom === oldCover) {
+    return {
+      ...state,
+      pane,
+      picture,
+      zoom: coverZoom,
+      pan: clampPan(scaledPan, panLimits(pane, fitted, coverZoom)),
+      lastDrawable,
+    };
+  }
+  const zoom = clampZoom(state.zoom, maxZoom);
+  if (zoom === MIRROR_MIN_ZOOM) {
+    return { ...state, pane, picture, zoom, pan: { x: 0, y: 0 }, lastDrawable };
+  }
+  return {
+    ...state,
+    pane,
+    picture,
+    zoom,
+    pan: clampPan(scaledPan, panLimits(pane, fitted, zoom)),
+    lastDrawable,
+  };
 }
 
 /**

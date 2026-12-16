@@ -102,12 +102,6 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   var onCellMetricsChanged: (() -> Unit)? = null
   var selectionDelegate: TerminalSelectionDelegate? = null
 
-  /**
-   * Selection and scrolling stay local either way; when false (the paired Home
-   * Terminal) Copy is not offered and the clipboard is never written.
-   */
-  var copyEnabled: Boolean = true
-
   private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private var selectionActive = false
   private var dragSelecting = false
@@ -181,26 +175,11 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     actionMode?.finish()
   }
 
-  /** Drops the decoded frame so no terminal cell survives termination or detach. */
-  fun clearFrame() {
-    frame = null
-    cursorOn = true
-    scrollRemainder = 0f
-    scroller.forceFinished(true)
-    removeCallbacks(cursorBlink)
-    removeCallbacks(flingRunnable)
-    resetSelectionState()
-    invalidate()
-  }
-
   fun hasActiveSelection(): Boolean = selectionActive
 
   fun usableWidth(): Float = max(width - contentPadding * 2f, 1f)
 
   fun usableHeight(): Float = max(height - contentPadding * 2f, 1f)
-
-  /** The cell the renderer really draws, in dp: font scale and density included. */
-  fun cellSizeDp(): Pair<Float, Float> = (cellWidthPx / density) to (cellHeightPx / density)
 
   @Suppress("NestedBlockDepth", "ComplexCondition")
   override fun onDraw(canvas: Canvas) {
@@ -290,24 +269,6 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     removeCallbacks(flingRunnable)
     actionMode?.finish()
     super.onDetachedFromWindow()
-  }
-
-  /**
-   * Accessibility entry point for keyboard activation, and the only keyboard
-   * request on the touch path: a completed tap reaches it through
-   * onSingleTapUp, which accessibility services never dispatch themselves.
-   * Scrolling, flinging and long-press selection never call it, so they leave
-   * the IME exactly as it was.
-   *
-   * Returns true when the canvas handled activation, so accessibility services
-   * see ACTION_CLICK succeed instead of falling back to
-   * View.performClick's false (there is no OnClickListener to report it).
-   */
-  override fun performClick(): Boolean {
-    if (selectionActive) clearSelection()
-    val keyboardRequested = onRequestKeyboard != null
-    onRequestKeyboard?.invoke()
-    return super.performClick() || keyboardRequested
   }
 
   private fun updateCellMetrics() {
@@ -447,7 +408,6 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   }
 
   private fun copySelection() {
-    if (!copyEnabled) return
     val text = selectionDelegate?.selectionText() ?: return
     if (text.isEmpty()) return
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -537,7 +497,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     actionMode = startActionMode(
       object : ActionMode.Callback2() {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-          if (copyEnabled) menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
+          menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
           menu.add(Menu.NONE, MENU_SELECT_ALL, 1, android.R.string.selectAll)
           return true
         }
@@ -609,15 +569,16 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     override fun onDown(event: MotionEvent): Boolean {
       scroller.forceFinished(true)
       removeCallbacks(flingRunnable)
+      onRequestKeyboard?.invoke()
       return true
     }
 
     override fun onSingleTapUp(event: MotionEvent): Boolean {
-      // The completed tap is the one gesture that asks for the keyboard.
-      // performClick also clears an active selection, so touch and
-      // accessibility activation share one path; scrolling, flinging and
-      // long-press selection never reach here.
-      performClick()
+      if (selectionActive) {
+        clearSelection()
+      } else {
+        performClick()
+      }
       return true
     }
 

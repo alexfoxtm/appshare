@@ -6,7 +6,6 @@ import IconAlignLeft from "@tabler/icons-react-native/IconAlignLeft";
 import IconAlertCircle from "@tabler/icons-react-native/IconAlertCircle";
 import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import IconApps from "@tabler/icons-react-native/IconApps";
-import IconAppWindow from "@tabler/icons-react-native/IconAppWindow";
 import IconArchive from "@tabler/icons-react-native/IconArchive";
 import IconCalendarClock from "@tabler/icons-react-native/IconCalendarClock";
 import IconArrowBackUp from "@tabler/icons-react-native/IconArrowBackUp";
@@ -83,8 +82,6 @@ import IconHome from "@tabler/icons-react-native/IconHome";
 import IconInfoCircle from "@tabler/icons-react-native/IconInfoCircle";
 import IconKeyboard from "@tabler/icons-react-native/IconKeyboard";
 import IconKeyboardHide from "@tabler/icons-react-native/IconKeyboardHide";
-import IconHandFinger from "@tabler/icons-react-native/IconHandFinger";
-import IconMouse from "@tabler/icons-react-native/IconMouse";
 import IconLock from "@tabler/icons-react-native/IconLock";
 import IconLayoutColumns from "@tabler/icons-react-native/IconLayoutColumns";
 import IconLayoutSidebar from "@tabler/icons-react-native/IconLayoutSidebar";
@@ -92,7 +89,6 @@ import IconLayoutSidebarRight from "@tabler/icons-react-native/IconLayoutSidebar
 import IconLetterSpacing from "@tabler/icons-react-native/IconLetterSpacing";
 import IconMicrophone from "@tabler/icons-react-native/IconMicrophone";
 import IconLink from "@tabler/icons-react-native/IconLink";
-import IconList from "@tabler/icons-react-native/IconList";
 import IconListNumbers from "@tabler/icons-react-native/IconListNumbers";
 import IconMenu2 from "@tabler/icons-react-native/IconMenu2";
 import IconMessageCircleQuestion from "@tabler/icons-react-native/IconMessageCircleQuestion";
@@ -242,7 +238,6 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   keyboard: IconKeyboard,
   laptopcomputer: IconDeviceLaptop,
   link: IconLink,
-  "list.bullet": IconList,
   "list.number": IconListNumbers,
   "line.3.horizontal": IconMenu2,
   "line.3.horizontal.decrease": IconFilter,
@@ -250,7 +245,6 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "line.3.horizontal.decrease.circle.fill": IconFilterFilled,
   macmini: IconServer,
   macstudio: IconDeviceDesktop,
-  macwindow: IconAppWindow,
   magnifyingglass: IconSearch,
   mic: IconMicrophone,
   paintbrush: IconPalette,
@@ -291,9 +285,6 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "star.fill": IconStarFilled,
   "sun.max": IconSun,
   "stop.fill": IconPlayerStopFilled,
-  // The enclosed Stop mark: same Tabler glyph, one shared typed entry so the
-  // Stop row never falls back to an empty slot on Android.
-  "stop.circle.fill": IconPlayerStopFilled,
   "speaker.wave.2": IconVolume,
   target: IconTarget,
   terminal: IconTerminal2,
@@ -367,13 +358,11 @@ const ANDROID_ICON_BY_MATERIAL_NAME = {
   lock: IconLock,
   more_vert: IconDotsVertical,
   merge: IconGitMerge,
-  mouse: IconMouse,
   psychology: IconBrain,
   public: IconWorld,
   remove: IconMinus,
   smartphone: IconDeviceMobile,
   terminal: IconTerminal2,
-  touch_app: IconHandFinger,
   visibility: IconEye,
 } satisfies Partial<Record<AndroidSymbol, Icon>>;
 

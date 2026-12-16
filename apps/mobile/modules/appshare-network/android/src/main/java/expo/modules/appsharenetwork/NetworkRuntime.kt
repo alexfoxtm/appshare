@@ -1,25 +1,22 @@
 package expo.modules.appsharenetwork
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import com.facebook.react.bridge.LifecycleEventListener
-import com.facebook.react.bridge.ReactContext
-import com.facebook.react.common.LifecycleState
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import sill.android.embedded.NativeInterfaces
 import sill.android.embedded.NativeNode
 import sill.protocol.ACCOUNT_REMOVED
 import sill.protocol.ACCOUNT_SAVED
+import sill.protocol.AccountSnapshot
 import sill.protocol.EmbeddedController
 import sill.protocol.Json
 import sill.protocol.NetBridge
@@ -54,6 +51,9 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private val answerExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "appshare-pairing-answer").apply { isDaemon = true }
   }
+
+  @Volatile
+  private var authURL: String? = null
 
   private val controller = EmbeddedController(
     prepare = {
@@ -107,47 +107,13 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     lock = scanner.lock,
   )
 
-  /**
-   * The one native interactive sign-in driver. It shares this runtime's
-   * embedded controller, so start/login/stop are the same serialized engine
-   * operations as every other caller, and it is the only path that opens the
-   * verified login URL in the Android browser.
-   */
-  private val signInDriver = NetworkSignIn(object : SignInEngine {
-    override fun signInStatus(): SignInStatus {
-      val facts = controller.managementStatus()
-      return SignInStatus(
-        state = facts.snapshot.state,
-        account = facts.snapshot.account,
-        accountSaved = facts.accountSaved,
-      )
-    }
-
-    override fun signInStart(onChecked: () -> Unit): Boolean = try {
-      controller.foreground(stateDir.absolutePath, authorized = true, onChecked = onChecked)
-      true
-    } catch (_: Exception) {
-      false
-    }
-
-    override fun signInStop(): Boolean = try {
-      controller.background()
-      true
-    } catch (_: Exception) {
-      false
-    }
-
-    override fun loginCurrent(ticket: Long) = controller.isCurrentLogin(ticket)
-
-    override fun signInLogin(): Long? = try {
-      controller.requestLogin()
-    } catch (_: Exception) {
-      null
-    }
-  })
-
   init {
-    controller.onLoginUrl = { url, ticket -> signInDriver.onLoginUrl(url, ticket) }
+    controller.onLoginUrl = { url, _ ->
+      if (OfficialLogin.allows(url)) authURL = url
+    }
+    controller.onStatus = { snapshot: AccountSnapshot ->
+      if (snapshot.state != "needsLogin") authURL = null
+    }
   }
 
   private val deviceName: String
@@ -160,9 +126,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   private val model: String
     get() = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
-
-  internal fun pairedFallback(): HomePairedFallback =
-    HomePairedRoute(this, dialer, { controller.routeGeneration })
 
   // MARK: - PairingEngine (native only)
 
@@ -231,61 +194,33 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     throw NetError(PairingCodes.failure(error))
   }
 
-  /**
-   * The Expo sign-in entry: JS names one opaque request id, never a URL.
-   * [owner] is the module instance; [active] is its liveness, and [react] is
-   * the only foreground source (React's own lifecycle).
-   */
-  fun signIn(
-    requestId: String,
-    owner: Any,
-    active: () -> Boolean,
-    react: ReactContext?,
-    reply: (String) -> Unit,
-  ) {
-    signInDriver.begin(requestId, owner, AndroidSignInHost(react), active) { payload ->
-      reply(Json.write(payload))
+  private suspend fun call(op: String): Map<String, Any?> = when (op) {
+    "start" -> {
+      prepareStateDir()
+      // Explicit start authorizes this bring-up; durable consent and account
+      // evidence are written only when the engine reports a real account.
+      controller.foreground(stateDir.absolutePath, authorized = true)
+      acknowledged()
     }
-  }
-
-  /** Synchronous cancel for exactly that request, even before its begin is dispatched. */
-  fun cancelSignIn(requestId: String) = signInDriver.cancel(requestId)
-
-  /** Module loss: ends only this owner's attempt. */
-  fun cancelSignInForOwner(owner: Any) = signInDriver.cancelAll(owner)
-
-  fun restoreIfEnabled() {
-    // The controller reads its persisted opt-in on the engine executor.
-    controller.foreground(stateDir.absolutePath)
-  }
-
-  private suspend fun call(op: String): Map<String, Any?> {
-    return when (op) {
-      "status" -> statusPayload()
-      "stop" -> {
-        val reset = signInDriver.beginReset()
-          ?: return PairingCodes.failureMap(NetworkCallPolicy.BUSY)
-        try {
-          scanner.cancelAll(coordinator, "stopped")
-          dialer.cancelPending()
-          if (controller.stopAndWait()) acknowledged() else PairingCodes.failureMap("stop-failed")
-        } finally {
-          reset.close()
-        }
-      }
-      "logout" -> {
-        val reset = signInDriver.beginReset()
-          ?: return PairingCodes.failureMap(NetworkCallPolicy.BUSY)
-        try {
-          scanner.cancelAll(coordinator, "logged-out")
-          dialer.cancelPending()
-          controller.logout(stateDir.absolutePath).toPayload()
-        } finally {
-          reset.close()
-        }
-      }
-      else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
+    "status" -> statusPayload()
+    "login" -> {
+      controller.requestLogin()
+      acknowledged()
     }
+    "stop" -> {
+      authURL = null
+      scanner.cancelAll(coordinator, "stopped")
+      dialer.cancelPending()
+      controller.background()
+      acknowledged()
+    }
+    "logout" -> {
+      authURL = null
+      scanner.cancelAll(coordinator, "logged-out")
+      dialer.cancelPending()
+      controller.logout(stateDir.absolutePath).toPayload()
+    }
+    else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
   }
 
   private fun acknowledged(): Map<String, Any?> =
@@ -319,6 +254,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       },
       "name" to snapshot.name,
       "account" to snapshot.account,
+      "authURL" to authURL,
       "remoteRevoked" to snapshot.remoteRevoked,
       // A stopped node is not a signed-out node. Account evidence and the
       // auto-start consent are reported separately, never inferred from
@@ -329,9 +265,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       "failure" to facts.failure,
       "generation" to facts.generation,
       "lastLogout" to facts.lastLogout?.toPayload(),
-      // The Home Mirror path in use, exactly as the route decision observed
-      // it. Stale records carry no address; the overlay path carries none.
-      "path" to HomePathStatus.payload(controller.routeGeneration),
     ).filter { (key, value) -> value != null || key == "accountSaved" }
   }
 
@@ -343,7 +276,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       account = snapshot.account,
       tailnet = snapshot.tailnet,
       peers = snapshot.peers,
-      authURL = null,
+      authURL = authURL,
       remoteRevoked = snapshot.remoteRevoked,
     )
   }
@@ -391,10 +324,17 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       }
     }
 
-    /** Module loss from a lifecycle hook that may no longer have a React context. */
-    internal fun cancelPendingSignIn(owner: Any) {
-      instance?.cancelSignInForOwner(owner)
-    }
+    /** Prepare the native Home source before installing it in Mirror's session store. */
+    suspend fun prepareHomeMirrorRoute(context: Context): HomeMirrorRoute? =
+      HomeMirrorRoute.prepare(Build.VERSION.SDK_INT) {
+        val runtime = get(context)
+        val connectivity = runtime.app.getSystemService(ConnectivityManager::class.java)
+          ?: return@prepare null
+        val nsd = runtime.app.getSystemService(NsdManager::class.java) ?: return@prepare null
+        HomeMirrorRoute(
+          connectivity, nsd, Handler(Looper.getMainLooper()), runtime.store, runtime.keys::identityIfPresent,
+        )
+      }
 
     /**
      * Takes ownership of the scanned invite after native consent. Returns false
@@ -413,74 +353,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
         throw error
       }
       return runtime.coordinator.start(invite, selectedPeer, label)
-    }
-  }
-}
-
-/**
- * The Android seam for [NetworkSignIn]. React's own lifecycle is the only
- * foreground source (no second application lifecycle composition): leaving it
- * retires a pre-handoff attempt, while the browser handoff is exempt because
- * it deliberately backgrounds the app. One daemon serial queue runs the
- * driver's engine steps, and the verified URL leaves only through the system
- * browser intent.
- */
-internal class AndroidSignInHost(private val react: ReactContext?) : SignInHost {
-  private val main = Handler(Looper.getMainLooper())
-
-  override fun now(): Long = System.nanoTime() / 1_000_000L
-
-  override fun isForeground(): Boolean = try {
-    react?.lifecycleState == LifecycleState.RESUMED
-  } catch (_: Exception) {
-    false
-  }
-
-  override fun watchForeground(onLeave: () -> Unit): AutoCloseable {
-    val context = react ?: return AutoCloseable {}
-    val listener = object : LifecycleEventListener {
-      override fun onHostResume() = Unit
-      override fun onHostPause() = onLeave()
-      override fun onHostDestroy() = onLeave()
-    }
-    if (!main.post { context.addLifecycleEventListener(listener) }) return AutoCloseable {}
-    return AutoCloseable { main.post { context.removeLifecycleEventListener(listener) } }
-  }
-
-  override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable =
-    DeadlineScheduler.default.schedule(delayMs, task)
-
-  override fun serial(task: () -> Unit) {
-    try {
-      executor.execute(task)
-    } catch (_: RejectedExecutionException) {
-    }
-  }
-
-  override fun openBrowser(url: String, commit: () -> Boolean, result: (Boolean) -> Unit) {
-    val posted = main.post {
-      val context = react?.currentActivity
-      if (context == null || context.isFinishing || context.isDestroyed || !isForeground()) return@post result(false)
-      val opened = try {
-        val uri = Uri.parse(url)
-        if (uri.scheme != "https" || !OfficialLogin.allows(url)) false
-        else {
-          val intent = Intent(Intent.ACTION_VIEW, uri)
-          if (!commit()) return@post result(false)
-          context.startActivity(intent)
-          true
-        }
-      } catch (_: Exception) {
-        false
-      }
-      result(opened)
-    }
-    if (!posted) result(false)
-  }
-
-  private companion object {
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-      Thread(runnable, "appshare-sign-in").apply { isDaemon = true }
     }
   }
 }

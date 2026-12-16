@@ -92,6 +92,7 @@ export function LinkedEnvironmentsSection(props: {
                     ? "text-xs text-foreground-muted"
                     : "text-xs text-danger-foreground"
                 }
+                numberOfLines={2}
               >
                 {status}
               </Text>

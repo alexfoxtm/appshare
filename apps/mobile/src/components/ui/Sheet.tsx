@@ -1,16 +1,12 @@
 import { useGT } from "gt-react-native";
-import { useId, useRef, useState } from "react";
-import { Platform, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { useId, useState } from "react";
+import { Platform, View } from "react-native";
 import { FormSheet, ScreenStack } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
 
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
-import { AppText } from "./AppText";
-import { Button } from "./Button";
-import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
 import { SheetOpenContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
@@ -18,144 +14,63 @@ const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Pl
 export type { SheetProps } from "./Sheet.types";
 import type { SheetProps } from "./Sheet.types";
 
-interface SheetBounds {
-  readonly width: number;
-  readonly height: number;
-}
-
 /** Native presentation. Scrollable children use automatic insets beneath the iOS header. */
 export function Sheet(props: SheetProps) {
   const gt = useGT();
   const containerStyle = useResolveClassNames("bg-sheet");
-  const { fontScale } = useWindowDimensions();
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
-  // The sheet is its own presentation: the rail and the content reservation resolve
-  // against the presented bounds at the current detent, never the window behind it.
-  const [sheetBounds, setSheetBounds] = useState<SheetBounds | null>(null);
-  const measureSheet = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (width <= 0 || height <= 0) return;
-    setSheetBounds((current) =>
-      current?.width === width && current.height === height ? current : { width, height },
-    );
-  };
-  // Android accessibility text can outgrow the half-height sheet; keep the cap below 0.9.
-  const initialDetent =
-    Platform.OS === "android" && props.onAndroidCloseRequest
-      ? Math.min(0.75, 0.5 * Math.max(1, fontScale))
-      : 0.5;
-  const open = isOpen && !props.closing;
-  // The caller hears about a dismissal once per mount, after the native
-  // presentation is actually gone.
-  const reported = useRef(false);
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
   };
-  // Every native dismissal retires the JS open state first. Android keeps
-  // presenting while `isOpen` stays true, so a re-render before the parent
-  // unmounts would otherwise bring the sheet back.
-  const dismissed = () => {
-    setIsOpen(false);
-    if (reported.current) return;
-    reported.current = true;
-    props.onClose();
-  };
-
-  // On the Duo, Close moves to the sheet's edge rail unless the caller opts into the header action.
-  const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
-  const railInset = useDuoEdgeRailInset(sheetBounds ?? undefined);
-  const showSheetRail = duoRail && !props.onDuoHeaderCloseRequest;
-  const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
   return (
     <FormSheet
-      isOpen={open}
-      detents={formSheetDetents(initialDetent, 0.9)}
+      isOpen={isOpen}
+      detents={formSheetDetents(0.5, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
-      // The header keeps the title on top; on the Duo, Close is on the sheet's edge rail
-      // unless the caller opts into the header action.
+      // The header holds the close button, so the Duo needs no rail inside this sheet.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
-      onDismiss={dismissed}
-      onNativeDismiss={dismissed}
+      onDismiss={props.onClose}
+      onNativeDismiss={props.onClose}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
-      <View collapsable={false} className="absolute inset-0 bg-sheet" onLayout={measureSheet}>
-        {/* Android's sheet dialog has no ReactRootView for a nested ScreenStack. */}
-        {Platform.OS === "android" && props.onAndroidCloseRequest ? (
-          <SafeAreaProvider>
-            <SafeAreaView edges={["left", "right"]}>
-              <View className="flex-row items-center gap-2 bg-sheet-solid px-5">
-                <AppText accessibilityRole="header" className="min-w-0 flex-1 font-t3-bold text-lg">
-                  {props.title}
-                </AppText>
-                <Button
-                  label={gt`Close`}
-                  disabled={props.dismissDisabled || !open}
-                  onPress={props.onAndroidCloseRequest}
-                />
-              </View>
-            </SafeAreaView>
-            {content}
-          </SafeAreaProvider>
-        ) : (
-          <ScreenStack style={{ flex: 1 }}>
-            <NativeScreen
-              activityState={2}
-              enabled
-              isNativeStack
-              screenId={`app-sheet-${screenId}`}
-              scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
-              className="flex-1 bg-sheet"
-            >
-              {showSheetRail ? (
-                <View collapsable={false} style={{ flex: 1, marginRight: railInset }}>
-                  {content}
-                </View>
-              ) : (
-                content
-              )}
-              <NativeHeader
-                backgroundColor="rgba(0,0,0,0)"
-                tintColorClassName="accent-foreground"
-                hideBackButton
-                hideShadow={false}
-                title={props.title}
-                titleColorClassName="accent-foreground"
-                titleFontSize={18}
-                titleFontWeight="800"
-                translucent
-                headerRightBarButtonItems={
-                  showSheetRail
-                    ? []
-                    : [
-                        {
-                          type: "button",
-                          icon: { name: "xmark", type: "sfSymbol" },
-                          accessibilityLabel: gt`Close ${{ title: props.title }}`,
-                          identifier: `app-sheet-close-${screenId}`,
-                          disabled: props.dismissDisabled || (duoRail && !open),
-                          onPress: duoRail ? (props.onDuoHeaderCloseRequest ?? close) : close,
-                        },
-                      ]
-                }
-              />
-            </NativeScreen>
-          </ScreenStack>
-        )}
-        {/* Outside the ScreenStack, which holds screens only. */}
-        {showSheetRail ? (
-          <DuoEdgeRail testID="sheet-duo-rail" bounds={sheetBounds ?? undefined}>
-            <DuoEdgeRailButton
-              label={gt`Close ${{ title: props.title }}`}
-              icon="xmark"
-              disabled={props.dismissDisabled}
-              onPress={close}
+      <View collapsable={false} className="absolute inset-0 bg-sheet">
+        <ScreenStack style={{ flex: 1 }}>
+          <NativeScreen
+            activityState={2}
+            enabled
+            isNativeStack
+            screenId={`app-sheet-${screenId}`}
+            scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
+            className="flex-1 bg-sheet"
+          >
+            <SheetOpenContext value={isOpen}>{props.children}</SheetOpenContext>
+            <NativeHeader
+              backgroundColor="rgba(0,0,0,0)"
+              tintColorClassName="accent-foreground"
+              hideBackButton
+              hideShadow={false}
+              title={props.title}
+              titleColorClassName="accent-foreground"
+              titleFontSize={18}
+              titleFontWeight="800"
+              translucent
+              headerRightBarButtonItems={[
+                {
+                  type: "button",
+                  icon: { name: "xmark", type: "sfSymbol" },
+                  accessibilityLabel: gt`Close ${{ title: props.title }}`,
+                  identifier: `app-sheet-close-${screenId}`,
+                  disabled: props.dismissDisabled,
+                  onPress: close,
+                },
+              ]}
             />
-          </DuoEdgeRail>
-        ) : null}
+          </NativeScreen>
+        </ScreenStack>
       </View>
     </FormSheet>
   );

@@ -9,18 +9,14 @@ import { ConnectionEnvironmentRow } from "./ConnectionEnvironmentRow";
 
 type EnvironmentRowProps = ComponentProps<typeof ConnectionEnvironmentRow>;
 
-export type DraftUrls = Readonly<Partial<Record<EnvironmentId, { readonly url: string }>>>;
-
 export function LocalEnvironmentList({
   environments,
   expandedId,
   onToggle,
-  pinFailureId,
   draftUrls,
   ...rowActions
 }: Pick<
   EnvironmentRowProps,
-  | "getEditorRevision"
   | "onDraftUrlChange"
   | "onReconnect"
   | "onRemove"
@@ -31,9 +27,8 @@ export function LocalEnvironmentList({
 > & {
   readonly environments: ReadonlyArray<EnvironmentRowProps["environment"]>;
   readonly expandedId: EnvironmentId | null;
-  readonly pinFailureId: EnvironmentId | null;
   readonly onToggle: (environmentId: EnvironmentId) => void;
-  readonly draftUrls?: DraftUrls;
+  readonly draftUrls?: Readonly<Partial<Record<EnvironmentId, string>>>;
 }) {
   if (environments.length === 0) {
     return (
@@ -67,8 +62,7 @@ export function LocalEnvironmentList({
           <ConnectionEnvironmentRow
             environment={environment}
             expanded={expandedId === environment.environmentId}
-            pinFailed={pinFailureId === environment.environmentId}
-            draftUrl={draftUrls?.[environment.environmentId]?.url}
+            draftUrl={draftUrls?.[environment.environmentId]}
             onToggle={() => onToggle(environment.environmentId)}
             {...rowActions}
           />

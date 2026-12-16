@@ -16,6 +16,7 @@ import {
   TextAppearancePreview,
 } from "../components/AppearancePreviews";
 import { FontSizeSliderRow } from "../components/FontSizeSliderRow";
+import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
 
 interface FontChoice<Id extends string> {
   readonly id: Id;
@@ -59,17 +60,6 @@ function FontMenuRow<Id extends string>(props: {
 }) {
   const m = useMessages();
   const selected = props.choices.find((choice) => choice.id === props.selected);
-  const row = (
-    <SettingsRow
-      disabled={props.disabled}
-      icon={props.icon}
-      label={props.label}
-      valuePosition="trailing"
-      value={selected === undefined ? undefined : m(selected.label)}
-    />
-  );
-  if (props.disabled) return row;
-
   return (
     <Menu
       title={props.label}
@@ -84,15 +74,30 @@ function FontMenuRow<Id extends string>(props: {
         if (choice) props.onSelect(choice.id);
       }}
     >
-      {row}
+      <SettingsRow
+        disabled={props.disabled}
+        icon={props.icon}
+        label={props.label}
+        valuePosition="trailing"
+        value={selected === undefined ? undefined : m(selected.label)}
+      />
     </Menu>
   );
 }
 
 export function TextAppearanceSection() {
   const gt = useGT();
-  const { isReady, appearance, setBaseFontSize, fontId, setFontId, monoFontId, setMonoFontId } =
-    useAppearancePreferences();
+  const {
+    isReady,
+    appearance,
+    setBaseFontSize,
+    fontId,
+    setFontId,
+    monoFontId,
+    setMonoFontId,
+    mathRenderingEnabled,
+    setMathRenderingEnabled,
+  } = useAppearancePreferences();
 
   return (
     <SettingsSection title={gt({ context: "settings section for text size" })`Text`}>
@@ -107,7 +112,7 @@ export function TextAppearanceSection() {
         onChange={setBaseFontSize}
         step={BASE_FONT_SIZE_STEP}
         value={appearance.baseFontSize}
-        formatValue={(size) => gt`${{ size }} pt`}
+        valueLabel={gt`${{ size: appearance.baseFontSize }} pt`}
       />
       <FontMenuRow
         disabled={!isReady}
@@ -126,6 +131,13 @@ export function TextAppearanceSection() {
         choices={MONO_FONT_CHOICES}
         selected={monoFontId}
         onSelect={setMonoFontId}
+      />
+      <SettingsSwitchRow
+        disabled={!isReady}
+        icon="plusminus"
+        label={gt`Render math`}
+        value={mathRenderingEnabled}
+        onValueChange={setMathRenderingEnabled}
       />
     </SettingsSection>
   );

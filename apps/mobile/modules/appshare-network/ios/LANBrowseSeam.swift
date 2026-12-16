@@ -273,24 +273,30 @@ enum LANBrowseSeam {
         return nil
     }
 
-    /// Only normalized on-link answers participate. Keep the first of each
-    /// family in DNS order, even when a preferred answer arrived early.
-    static func normalizeFirst(_ hosts: [String], base: LANResolvedEndpoint,
-                               isOnLink: (LANBrowseHit) -> Bool) -> (LANResolvedEndpoint, LANBrowseHit)? {
-        var ipv4, ula, linkLocal: (LANResolvedEndpoint, LANBrowseHit)?
+    /// Eligible pick: same preference order as pickNumericHost, but only a
+    /// candidate that fully normalizes on the observed interface wins, so a
+    /// leading VPN/public literal cannot mask a usable ULA behind it.
+    /// Returns the winning endpoint (hostLiteral set) with its normalized
+    /// hit, or nil when nothing is eligible.
+    static func normalizeFirst(_ hosts: [String], base: LANResolvedEndpoint) -> (LANResolvedEndpoint, LANBrowseHit)? {
+        var v4: [String] = []
+        var v6: [String] = []
+        var ll: [String] = []
         for raw in hosts {
+            guard !LANDiscoverySeam.hasNUL(raw) else { continue }
+            let bare = String(raw.split(separator: "%", maxSplits: 1).first ?? Substring(raw))
+            if LANDiscoverySeam.parseIPv4(bare) != nil { v4.append(raw); continue }
+            guard bare.contains(":") else { continue }
+            var addr = in6_addr()
+            guard bare.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { continue }
+            if LANDiscoverySeam.isLinkLocalIPv6(addr) { ll.append(raw) } else { v6.append(raw) }
+        }
+        for raw in v4 + v6 + ll {
             var candidate = base
             candidate.hostLiteral = raw
-            guard let hit = normalizeEndpoint(candidate), isOnLink(hit) else { continue }
-            if hit.hostHint.contains("%") {
-                if linkLocal == nil { linkLocal = (candidate, hit) }
-            } else if hit.hostHint.contains(":") {
-                if ula == nil { ula = (candidate, hit) }
-            } else if ipv4 == nil {
-                ipv4 = (candidate, hit)
-            }
+            if let hit = normalizeEndpoint(candidate) { return (candidate, hit) }
         }
-        return ipv4 ?? ula ?? linkLocal
+        return nil
     }
 
     /// DNS-SD decimal escapes ("\032" for a space), which some stacks pass

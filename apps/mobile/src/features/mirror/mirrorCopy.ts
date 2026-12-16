@@ -6,19 +6,6 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
-import type { DisconnectName } from "./useMirrorDisconnectName";
-
-export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
-  return {
-    title: identity?.isCurrent(owner)
-      ? m(msg`Disconnect from ${{ name: identity.name }}?`)
-      : m(msg("Disconnect from this Mac?")),
-    message: m(msg("Mirroring stops on this device. The Mac keeps running.")),
-    confirmText: m(msg("Disconnect")),
-  };
-}
-
-const windowClosed = () => m(msg("The shared window closed."));
 
 const closeReasonCopy: Record<CloseReason, () => string> = {
   userDisconnected: () => m(msg("You disconnected.")),
@@ -30,11 +17,8 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
   busy: () => m(msg("The Mac is busy.")),
   networkLost: () => m(msg("Lost the connection to the Mac.")),
-  windowClosed,
   refused: () => m(msg("The mirror connection closed.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
-  macLocked: () => m(msg("Unlock your Mac to continue")),
-  macSessionUnavailable: () => m(msg("Your Mac session is unavailable")),
   appBackgrounded: () => m(msg("Mirroring stopped when the app went to the background.")),
   moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),
   moduleReplaced: () => m(msg("Mirror restarted in the app.")),
@@ -46,30 +30,6 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
 export function describeCloseReason(reason: string | null): string | null {
   if (reason === null) return null;
   return closeReasonCopy[reason as CloseReason]?.() ?? m(msg("The connection closed."));
-}
-
-/**
- * One next step for a closed connection, keyed by the native close reason.
- * Only states the step the route already offers (Retry/Back): nothing new is
- * probed, requested or retried on its own. Null means the title stands alone
- * (paired again, updated, removed, foreign, cancelled, or generic).
- */
-const closeGuidanceCopy: Partial<Record<CloseReason, () => string>> = {
-  macSleeping: () => m(msg("Wake the Mac, then Retry.")),
-  networkLost: () => m(msg("Check Wi-Fi or AppShare Network on both devices, then Retry.")),
-  timeout: () => m(msg("Try again.")),
-  busy: () => m(msg("Try again in a little while.")),
-  appBackgrounded: () => m(msg("Connect again to start sharing.")),
-};
-
-/** One next step for a close reason; null when the title stands alone. */
-export function describeCloseGuidance(reason: string | null): string | null {
-  if (reason === null) return null;
-  return closeGuidanceCopy[reason as CloseReason]?.() ?? null;
-}
-
-export function macRecoveryReason(reason: string | null) {
-  return reason === "macLocked" || reason === "macSessionUnavailable" ? reason : null;
 }
 
 const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
@@ -87,10 +47,10 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   macLocked: () => m(msg("The Mac is locked.")),
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
-  homeRouteUnavailable: () =>
-    m(msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices.")),
+  homeRouteUnavailable: () => m(msg("AppShare couldn’t reach this saved Mac on your local network.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
-  homeRouteAuthenticationUnavailable: () => m(msg("Couldn’t verify this Mac’s identity.")),
+  homeRouteAuthenticationUnavailable: () =>
+    m(msg("This Mac’s local connection could not be authenticated.")),
   homeIdentityUnavailable: () => m(msg("This device’s pairing identity is unavailable.")),
   homePinMismatch: () => m(msg("The Mac’s identity does not match the saved pairing.")),
   homeProtocolMismatch: () => m(msg("The Mac did not negotiate the expected AppShare protocol.")),
@@ -114,32 +74,17 @@ export function describeMirrorError(code: string): string {
 export const mirrorStatusCopy = {
   checking: () => m(msg("Connecting to the mirror…")),
   connecting: () => m(msg("Connecting to the Mac…")),
-  /**
-   * Native owns the retry (A7): this line states its fact, never a promise of
-   * our own. The attempt is shown only when the bridge exposes it.
-   */
-  reconnecting: (attempt?: number) =>
-    attempt === undefined
-      ? m(msg("Reconnecting…"))
-      : m(msg`Reconnecting… (attempt ${{ attempt }})`),
   waitingForShare: () => m(msg("Waiting for the Mac to share…")),
-  // Qualified waiting lines restate the fixed error copy the session already
-  // holds (same source strings, so no new translation keys): a waiting
-  // connection names the reason instead of waiting generically.
-  waitingLocked: () => m(msg("The Mac is locked.")),
-  waitingOtherUser: () => m(msg("Another user is on screen")),
-  waitingNotOffered: () => m(msg("The Mac is not offering a mirror right now.")),
   startingShare: () => m(msg("Starting the share…")),
-  slowLink: () => m(msg("Slow connection. The picture may lag.")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
-  foreignMac: () => m(msg("This route opened a different Mac.")),
-  foreignMacGuidance: () => m(msg("Go back and open the right one.")),
+  foreignMac: () =>
+    m(msg("This route opened a different Mac. Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
 
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),
-  windowClosed,
+  windowClosed: () => m(msg("The shared window closed.")),
   macLocked: () => m(msg("The Mac locked.")),
   revoked: () => m(msg("The Mac stopped sharing.")),
   connectionClosed: () => m(msg("The connection closed.")),

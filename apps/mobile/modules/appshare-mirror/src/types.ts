@@ -37,14 +37,7 @@ export type ConnectionState =
       route: "nearby" | "network" | "address";
     }
   | { phase: "reconnecting"; macId: MacId; owner?: string; attempt: number }
-  | {
-      phase: "closed";
-      macId: MacId;
-      reason: CloseReason;
-      message?: string;
-      willRetry: boolean;
-      endedOwner?: string;
-    };
+  | { phase: "closed"; macId: MacId; reason: CloseReason; message?: string; willRetry: boolean };
 
 export type CloseReason =
   | "userDisconnected"
@@ -56,11 +49,8 @@ export type CloseReason =
   | "updateRequired"
   | "busy"
   | "networkLost"
-  | "windowClosed"
   | "refused"
   | "timeout"
-  | "macLocked"
-  | "macSessionUnavailable"
   // The Apple Home lifecycle reasons (`MirrorModuleError.connectionReason`).
   | "appBackgrounded"
   | "moduleInactive"
@@ -69,14 +59,6 @@ export type CloseReason =
   | "cancelled";
 
 export type Display = { id: string; name: string };
-
-/**
- * The Mac's remote-control consent for the shown display. `available` means
- * a current picture can start input; `pending` means a request awaits the host
- * (or the post-grant frame); `active` means the Mac granted control and the
- * native surface acknowledged it. JS never sees the grant itself.
- */
-export type ControlState = "available" | "pending" | "active";
 
 /**
  * The shown display's desktops as the host publishes them (Mirror Spaces).
@@ -115,49 +97,12 @@ export type WindowOffer = {
   note?: string;
 };
 
-type MirrorAudioState = "off" | "pending" | "on" | "denied";
-
-export type MirrorAudio = {
-  revision: string;
-  /** "unavailable" retires only this feature; the other direction stays usable. */
-  sound: MirrorAudioState | "unavailable";
-  mic: MirrorAudioState | "unavailable";
-};
-
 export type Sources = {
-  deniedPermission?: "screenRecording" | "accessibility";
   screen: {
     offered: boolean;
     displays: Display[];
     currentDisplayId?: string;
-    /** The Mac's confirmed setting for the virtual display. Absent when unavailable. */
-    onlyDisplay?: boolean;
-    /** The Mac's audio readback for this picture. A resolved call never enables audio locally. */
-    mirrorAudio?: MirrorAudio;
     canControl: boolean;
-    /**
-     * The Mac's control consent for the shown display. Absent when the host
-     * does not offer control; never synthesized by the client. The Sources
-     * event is authoritative: a successful request call is not a grant.
-     */
-    controlState?: ControlState;
-    /**
-     * Local presentation revision, the sibling of `controlState`. A canonical
-     * lowercase UUID minted by the client for one visible offer and exactly
-     * one ask/decision cycle; it is stable across duplicates and the offer's
-     * own available → pending → active transitions (including Cancel/Stop)
-     * and is replaced after denial, withdrawal, timeout or a new offer. It is
-     * not a credential, permission or wire identity. Native validates it
-     * against the serial context before admitting an action.
-     */
-    controlRevision?: string;
-    /**
-     * Whether the live keyboard responder belongs to this control grant.
-     * Published by the native side with the same Sources event; absent when
-     * the host does not report it. JS never infers it from the IME height, so
-     * a hardware keyboard still reports true.
-     */
-    controlKeyboard?: boolean;
     /**
      * The host's Spaces offer for the shown display. Absent from a host that
      * does not publish them; never synthesized by the client.
@@ -177,14 +122,8 @@ export type Sources = {
      */
     spacesOwnership?: string;
   };
-  window: { offered: boolean; offer?: WindowOffer; devicePicker?: true };
+  window: { offered: boolean; offer?: WindowOffer };
   siblings: Array<{ windowId: number; app: string; title: string }>;
-  /**
-   * The Mac's CFBundleShortVersionString, as its window list advertises it.
-   * Absent from a host that sends none (a bare host without a bundle), so
-   * absence is never a version.
-   */
-  hostVersion?: string;
   unavailable?: "macLocked" | "otherUserOnScreen";
 };
 
@@ -196,7 +135,6 @@ export type ShareState =
   | { phase: "switching" }
   | {
       phase: "ended";
-      endedOwner?: string;
       reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed";
     };
 
@@ -224,12 +162,7 @@ export type Viewport = {
   visible: Rect;
   /** pictureReady and zoom === 1; the pan is always zero at zoom 1. */
   isFit: boolean;
-  /**
-   * The native's Fill reading. The scroll-view port reports the base mode
-   * (`base == .fill`), not an equality with the cover: a pinch from Fit can
-   * pass the cover and still read Fit. True together with isFit when a Fill
-   * base has nothing to draw differently (coverZoom is 1).
-   */
+  /** pictureReady and zoom === coverZoom; true together with isFit when coverZoom is 1. */
   isCover: boolean;
   /** pictureReady and zoom > 1: show the Fit button (§4.4). */
   fitAvailable: boolean;
@@ -269,66 +202,3 @@ export type MirrorError = {
 };
 
 export type StartAt = "fit" | "cover";
-
-/**
- * Kind 16's host settings, in the part a quality control reads and confirms
- * (`HostSettingsState`, sill's StreamProtocol/HostSettings.swift). The Mac's
- * own settings are the only quality state; the UI never keeps a copy.
- *
- * `supported: false` before the Mac sends one: an older Mac, or no
- * connection. `bitrate` is the target this connection's control sets (the
- * away quality for a connection the Mac counts as away). `stream` is the
- * pipeline as it last started, so a pick is confirmed by the target first
- * and by the running encoder when the Mac restarts it.
- */
-export type HostSettings =
-  | { readonly supported: false }
-  | {
-      readonly supported: true;
-      readonly bitrate: number;
-      readonly maxFPS: number;
-      /** 2 = Retina, 1 = Standard. */
-      readonly captureScale: number;
-      readonly stream: {
-        readonly width: number;
-        readonly height: number;
-        readonly fps: number;
-        readonly mbps: number;
-      } | null;
-      readonly away: {
-        readonly homeBitrate: number;
-        readonly awayBitrate: number;
-        readonly thisConnectionAway: boolean;
-        readonly awayRunning: boolean;
-      } | null;
-      /** The preset this device pinned and the Mac confirmed; null while Auto. */
-      readonly pinnedBitrate: number | null;
-      /** The frame rate limit this device pinned and the Mac confirmed; null while Auto. */
-      readonly pinnedMaxFPS: number | null;
-      /** The capture scale this device pinned and the Mac confirmed; null while Auto. */
-      readonly pinnedCaptureScale: number | null;
-      /** The preset of the change waiting for its readback; null when none waits. */
-      readonly pendingBitrate: number | null;
-      /** The frame rate limit of the change waiting for its readback; null when none waits. */
-      readonly pendingMaxFPS: number | null;
-      /** The capture scale of the change waiting for its readback; null when none waits. */
-      readonly pendingCaptureScale: number | null;
-      /** The bitrate presets this build supports, ascending. */
-      readonly presets: readonly number[];
-      /** The frame rate limits the Mac offers. */
-      readonly maxFPSChoices: readonly number[];
-      /** The capture scales the Mac offers (2 = Retina, 1 = Standard). */
-      readonly captureScaleChoices: readonly number[];
-    };
-
-/** One stream field a quality row changes (kind 17's keys). */
-export type QualityField = "maxFPS" | "bitrate" | "captureScale";
-
-/** One quality change's outcome: what was asked, whether the Mac took it, and its answer. */
-export type QualityChange = {
-  readonly field: QualityField;
-  /** The exact value asked; null for Auto. */
-  readonly requested: number | null;
-  readonly applied: boolean;
-  readonly settings: HostSettings;
-};

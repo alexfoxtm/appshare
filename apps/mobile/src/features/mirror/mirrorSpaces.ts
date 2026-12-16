@@ -154,6 +154,16 @@ export function showsStaleNote(admission: MirrorSpaceAdmission | null | undefine
   return admission?.outcome === "stale";
 }
 
+/**
+ * A display check only: true when a valid offer now shows the requested
+ * desktop. It establishes neither owner nor temporal order, so admission
+ * must never be read as a switch from it.
+ */
+export function isSpaceSwitched(spaces: Spaces | null | undefined, space: string): boolean {
+  const offer = validSpaces(spaces);
+  return offer !== null && offer.current === space && offer.ids.includes(space);
+}
+
 /** 1-based desktop number for a label, from Mission Control's order only. */
 export function spaceNumber(spaces: Spaces | null | undefined, space: string): number | null {
   const offer = validSpaces(spaces);
@@ -183,19 +193,17 @@ export function spacesRowLayout(input: {
 
 /**
  * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. Used by `spacesShortcutFits` (may Spaces join
- * the row?): one width model, so the shortcut proof and the rendered row
- * cannot disagree. Disconnect is counted at its full word; the Display name
- * is budgeted at its cap.
+ * scale, in layout units. Shared by `spacesShortcutFits` (may Spaces join
+ * the row?) and `capsuleIdentity` (how much Display name fits?): one width
+ * model, so the shortcut proof and the rendered row cannot disagree.
+ * Disconnect is counted at its full word; the Display name is budgeted at
+ * its cap.
  */
 export const CAPSULE_SIDE_PADDING = 24;
 export const CAPSULE_GAP = 8;
 export const CAPSULE_DISPLAY_CHIP = 72;
 export const CAPSULE_DISPLAY_NAME = 128;
-/** The compact Fit/Fill switch: two short segments, their padding and the track. */
-export const CAPSULE_ZOOM_SWITCH = 112;
-/** Input-mode switch (icon, gap, mode word, px-3), present only with a live full-display grant. */
-export const CAPSULE_INPUT_MODE_CHIP = 148;
+export const CAPSULE_FIT_CHIP = 56;
 export const CAPSULE_DIVIDER = 1;
 export const CAPSULE_DISCONNECT_CHIP = 124;
 export const CAPSULE_DISCONNECT_LEAD = 8;
@@ -204,26 +212,23 @@ export const MIRROR_SPACES_SHORTCUT_WIDTH = 48;
 
 /**
  * Whether the shortcut provably fits the capsule's own pane width beside
- * Display, the zoom switch and Disconnect; a one-desktop offer never qualifies.
+ * Display, Fit and Disconnect; a one-desktop offer never qualifies.
  */
 export function spacesShortcutFits(input: {
   /** The capsule's own pane width: book side, tabletop deck or floating cap. */
   readonly availableWidth: number;
   readonly labels: boolean;
-  readonly zoomSwitch: boolean;
+  readonly fitAvailable: boolean;
   readonly spaceCount: number;
-  /** The input-mode switch shares the row. */
-  readonly inputMode?: boolean;
 }): boolean {
   if (input.spaceCount < 2) return false;
-  const controls = 4 + (input.zoomSwitch ? 1 : 0) + (input.inputMode === true ? 1 : 0); // display, spaces, [input], [zoom], divider, disconnect
+  const controls = input.fitAvailable ? 5 : 4; // display, spaces, [fit], divider, disconnect
   const required =
     CAPSULE_SIDE_PADDING +
     CAPSULE_DISPLAY_CHIP +
     (input.labels ? CAPSULE_DISPLAY_NAME : 0) +
     MIRROR_SPACES_SHORTCUT_WIDTH +
-    (input.inputMode === true ? CAPSULE_INPUT_MODE_CHIP : 0) +
-    (input.zoomSwitch ? CAPSULE_ZOOM_SWITCH : 0) +
+    (input.fitAvailable ? CAPSULE_FIT_CHIP : 0) +
     CAPSULE_DIVIDER +
     CAPSULE_DISCONNECT_CHIP +
     CAPSULE_DISCONNECT_LEAD +
@@ -246,9 +251,7 @@ export function capsuleSpacesModel(input: {
   readonly availableWidth: number;
   readonly labels: boolean;
   readonly fontScale: number;
-  readonly zoomSwitch: boolean;
-  /** The input-mode switch shares the row. */
-  readonly inputMode?: boolean;
+  readonly fitAvailable: boolean;
 }): { readonly current: number; readonly count: number } | null {
   if (!input.receiver) return null;
   if (!input.labels || input.fontScale >= 1.5) return null;
@@ -259,9 +262,8 @@ export function capsuleSpacesModel(input: {
     !spacesShortcutFits({
       availableWidth: input.availableWidth,
       labels: input.labels,
-      zoomSwitch: input.zoomSwitch,
+      fitAvailable: input.fitAvailable,
       spaceCount: offer.ids.length,
-      inputMode: input.inputMode,
     })
   ) {
     return null;

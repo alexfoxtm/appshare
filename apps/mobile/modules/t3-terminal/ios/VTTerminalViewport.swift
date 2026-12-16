@@ -41,10 +41,6 @@ final class VTTerminalViewport: UIView {
 
   var hasTerminal: Bool { terminal != nil }
 
-  /// The renderer's measured cell in points, once a real resize has run: the
-  /// host's row budget uses it instead of a font-size estimate.
-  var cellSizeInPoints: CGSize? { gridScale > 0 ? cellSize : nil }
-
   deinit {
     reset()
   }
@@ -235,14 +231,9 @@ final class VTTerminalViewport: UIView {
       height: ceil(font.lineHeight * scale) / scale)
     let cols = max(1, min(400, Int(bounds.width / cellSize.width)))
     let rows = max(1, min(200, Int(bounds.height / cellSize.height)))
-    let sharedCols = sharedGrid.count == 2 && sharedGrid[0] > 0 ? sharedGrid[0] : nil
-    let sharedRows = sharedGrid.count == 2 && sharedGrid[1] > 0 ? sharedGrid[1] : nil
-    // The PTY grid is authoritative for its channel, but the surface can only
-    // draw cells the viewport has room for: a one-cell fit never gets promoted
-    // to the two cells the host advertises, which would clip the second one.
     let visibleGrid = CGSize(
-      width: sharedCols.map { min($0, cols) } ?? cols,
-      height: sharedRows.map { min($0, rows) } ?? rows)
+      width: sharedGrid.count == 2 && sharedGrid[0] > 0 ? min(sharedGrid[0], cols) : cols,
+      height: sharedGrid.count == 2 && sharedGrid[1] > 0 ? min(sharedGrid[1], rows) : rows)
     if let terminal, visibleGrid != grid || previousCellSize != cellSize || gridScale != scale {
       // A held frame was laid out for the old grid; the new one draws immediately, as in Ghostty.
       syncTimeout?.cancel()

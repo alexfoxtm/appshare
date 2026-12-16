@@ -42,26 +42,12 @@ function withVisibleSelection(variables: MobileThemeVariables): MobileThemeVaria
   };
 }
 
-/** The dark appearance is true black on every base surface. */
-function withTrueBlackDarkSurfaces(variables: MobileThemeVariables): MobileThemeVariables {
-  return {
-    ...variables,
-    "--color-screen": "#000000",
-    "--color-thread-canvas": "#000000",
-    "--color-status-bar": "#000000",
-    "--color-sheet": "#000000",
-    "--color-sheet-solid": "#000000",
-    "--color-header": "#000000",
-  };
-}
-
 export function getMobileThemeRuntimeVariables(
   themeId: MobileThemeId,
   appearance: MobileThemeAppearance,
   platform: string,
 ): MobileThemeVariables {
-  const variables = withVisibleSelection(platformThemeVariables(themeId, appearance, platform));
-  return appearance === "dark" ? withTrueBlackDarkSurfaces(variables) : variables;
+  return withVisibleSelection(platformThemeVariables(themeId, appearance, platform));
 }
 
 function platformThemeVariables(

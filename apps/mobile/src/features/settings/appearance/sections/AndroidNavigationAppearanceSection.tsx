@@ -13,14 +13,14 @@ export function AndroidNavigationAppearanceSection() {
       <View accessibilityRole="radiogroup">
         <SettingsChoiceRow
           label="One UI"
-          description={gt`A floating navigation bar, as on Galaxy phones.`}
+          description={gt`Floating navigation with a separate compose button.`}
           disabled={!isReady}
           selected={androidNavigationStyle === "one-ui"}
           onPress={() => setAndroidNavigationStyle("one-ui")}
         />
         <SettingsChoiceRow
           label="Material"
-          description={gt`The standard Android navigation bar.`}
+          description={gt`Standard Android navigation bar and side rail.`}
           disabled={!isReady}
           selected={androidNavigationStyle === "material"}
           onPress={() => setAndroidNavigationStyle("material")}

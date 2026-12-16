@@ -2,19 +2,15 @@ package expo.modules.appsharemirror
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,25 +19,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.coroutines.CoroutineContext
 
-@OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 class MirrorPictureBindingSessionTest {
-  private val stream = requireNotNull(MirrorStreamPreferences.resolve(60, 0))
   @Test
   fun heldRenderCannotSettleReplacementAndEqualSizeRemountWaitsForLayout() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
       var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder()) { now })
       val link = rig.connect()
-      for ((note, expected) in listOf("permission:accessibility" to "accessibility",
-        "permission:screenRecording" to "screenRecording", "permission:accessibility " to null, "Rejected" to null)) {
-        link.list(offer(1, granted = false, rejected = true).replace("Rejected", note))
-        assertEquals(expected, rig.session.sources.deniedPermission)
-      }
       val old = rig.mount("A")
-      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(60, 1920), localCursor = true)
+      rig.session.paneDidChange(size, fps = 60, localCursor = true)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = MirrorStreamPreferences.resolve(60, 1920)) }
+      val starting = async { rig.session.shareScreen(null) }
       runCurrent()
       link.list(offer(2))
       val ingress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
@@ -78,27 +68,6 @@ class MirrorPictureBindingSessionTest {
       rig.binding.pictureSink.accept(packet)
       assertEquals("a pending header stays valid after the same grant settles", 2, rig.sink.submissions)
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT), link.writes)
-      val selection = link.selections.single()
-      assertEquals(1920, selection.getInt("maxStreamLongEdge"))
-      assertEquals(60, selection.getInt("fps"))
-      val initial = link.viewports.single()
-      assertEquals(ingress.grant.scope, initial.getString("mirrorPictureScope"))
-      assertEquals(1920, initial.getInt("maxStreamLongEdge"))
-      assertEquals(60, initial.getInt("fps"))
-      assertEquals(size.width, initial.getDouble("width"), 0.0)
-      assertEquals(size.height, initial.getDouble("height"), 0.0)
-
-      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(60, 1280), localCursor = true)
-      runCurrent()
-      assertEquals(1280, link.viewports.last().getInt("maxStreamLongEdge"))
-      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(30, 1280), localCursor = true)
-      runCurrent()
-      assertEquals(30, link.viewports.last().getInt("fps"))
-      rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(30, 0), localCursor = true)
-      runCurrent()
-      assertEquals(4, link.viewports.size)
-      assertFalse(link.viewports.last().has("maxStreamLongEdge"))
-      assertEquals(1, link.writes.count { it == MirrorWireKind.VIEWER_MODE_REQUEST })
       rig.sink.render(resized)
       runCurrent()
       assertTrue(replacement.notices.isEmpty())
@@ -108,7 +77,7 @@ class MirrorPictureBindingSessionTest {
       assertEquals(resized, replacement.notices.single().size)
       val frame = rig.session.lastFrame
 
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
       assertNull(rig.binding.pictureSink.capture(link.owner))
       assertTrue(replacement.shown)
@@ -165,7 +134,7 @@ class MirrorPictureBindingSessionTest {
 
       val first = rig.connect()
       first.list(offer(1, granted = false))
-      val opening = async { rig.session.shareScreen(null, preferences = stream) }
+      val opening = async { rig.session.shareScreen(null) }
       runCurrent()
       first.list(offer(2))
       val oldIngress = requireNotNull(rig.binding.pictureSink.capture(first.owner))
@@ -184,7 +153,7 @@ class MirrorPictureBindingSessionTest {
 
       val second = rig.connect()
       second.list(offer(1, granted = false))
-      val reopening = async { rig.session.shareScreen(null, preferences = stream) }
+      val reopening = async { rig.session.shareScreen(null) }
       runCurrent()
       second.list(offer(2))
       rig.binding.pictureSink.accept(
@@ -193,9 +162,6 @@ class MirrorPictureBindingSessionTest {
       assertEquals(0, rig.sink.submissions)
       rig.sink.render(size)
       reopening.await()
-      first.onClose(MirrorGoodbye(null, false, windowClosed = true))
-      runCurrent()
-      assertTrue(rig.session.share is MirrorSession.Share.SharingScreen)
       rig.sink.onKeyframeRequest!!.invoke()
       runCurrent()
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.KEYFRAME_REQUEST), second.writes)
@@ -229,7 +195,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val mounted = rig.mount("A", MirrorGeometry.Size.ZERO)
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
+      val starting = async { rig.session.shareScreen(null) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -242,7 +208,7 @@ class MirrorPictureBindingSessionTest {
 
       val resized = MirrorGeometry.Size(800.0, 600.0)
       rig.session.onShare = {
-        if (it == MirrorSession.Share.SharingScreen(builtInDisplay, resized)) main.hold = true
+        if (it == MirrorSession.Share.SharingScreen(resized)) main.hold = true
       }
       rig.sink.render(resized)
       runCurrent()
@@ -252,7 +218,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue("the resize was accepted and its delivery is queued", main.hasHeld)
       assertEquals(listOf(staged), mounted.delivered)
 
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
       assertTrue(rig.binding.isCurrent(staged))
       val beforeRevoke = mounted.hides
@@ -299,7 +265,7 @@ class MirrorPictureBindingSessionTest {
       val link = rig.connect()
       val original = rig.mount("A")
       link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
+      val starting = async { rig.session.shareScreen(null) }
       runCurrent()
       link.list(offer(2))
       rig.sink.render(size)
@@ -308,7 +274,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue(original.shown)
 
       val heldIngress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
-      val refused = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
       assertNull(rig.session.pictureAccess.ingress)
       assertTrue("the host still authorizes the original picture", original.shown)
@@ -337,7 +303,7 @@ class MirrorPictureBindingSessionTest {
       assertTrue(rig.sink.render(size))
       main.hold = false
       assertTrue(main.hasHeld)
-      val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
+      val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
       link.list(offer(4, rejected = true))
       assertEquals("notOffered", (secondRefusal.await().exceptionOrNull() as MirrorModuleError).code)
@@ -360,229 +326,14 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  @Test
-  fun keyframeAsksShareOneFloorPerPictureAndAThrottledOneStillArrives() = runTest {
-    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
-    try {
-      var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
-      val link = rig.connect()
-      rig.mount("A", MirrorGeometry.Size.ZERO)
-      link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
-      runCurrent()
-      link.list(offer(2))
-      rig.sink.render(size)
-      starting.await()
-      runCurrent()
-
-      // The decoder's recovery ask goes out at once.
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-
-      // A second ask in the same second is kept, not dropped.
-      now = 250_000_000L
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-
-      // It arrives when the shared floor expires.
-      now = 1_000_000_000L
-      advanceTimeBy(800_000_000L)
-      runCurrent()
-      assertEquals(2, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-      rig.session.disconnect()
-    } finally {
-      Dispatchers.resetMain()
-    }
-  }
-
-  @Test
-  fun aPendingKeyframeAskRetiresWithItsPicture() = runTest {
-    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
-    try {
-      var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
-      val link = rig.connect()
-      val first = rig.mount("A", MirrorGeometry.Size.ZERO)
-      link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
-      runCurrent()
-      link.list(offer(2))
-      rig.sink.render(size)
-      starting.await()
-      runCurrent()
-
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      now = 250_000_000L
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-
-      // A rehost retires the old picture's pending ask and its floor.
-      rig.mount("B", MirrorGeometry.Size.ZERO)
-      rig.binding.unmount(first.mount)
-      runCurrent()
-      now = 2_000_000_000L
-      advanceTimeBy(2_000_000_000L)
-      runCurrent()
-      assertEquals(1, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      assertEquals(2, link.writes.count { it == MirrorWireKind.KEYFRAME_REQUEST })
-      rig.session.disconnect()
-    } finally {
-      Dispatchers.resetMain()
-    }
-  }
-
-  /**
-   * The floor decides when a kind 44 is *queued*; the socket decides when it
-   * *leaves*. A write held behind an earlier one must not let the next kind 44
-   * out inside the same second: the second ask waits for the wire opening.
-   */
-  @Test
-  fun twoKind44sNeverLeaveTheSocketInsideOneSecond() = runTest {
-    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
-    try {
-      var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }), { now })
-      val link = rig.connect()
-      rig.mount("A", MirrorGeometry.Size.ZERO)
-      link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
-      runCurrent()
-      link.list(offer(2))
-      rig.sink.render(size)
-      starting.await()
-      runCurrent()
-
-      // An earlier write owns the socket, so the first kind 44 is queued behind it.
-      val held = CompletableDeferred<Unit>()
-      link.hold = held
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-
-      // The second recovery is kept for the next opening of the floor.
-      now = 250_000_000L
-      advanceTimeBy(250)
-      runCurrent()
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-
-      // 1 s: the kept recovery is admitted and queued behind the first.
-      now = 1_000_000_000L
-      advanceTimeBy(750)
-      runCurrent()
-
-      // 1.5 s: the socket opens and both queued kind 44s reach the wire.
-      now = 1_500_000_000L
-      advanceTimeBy(500)
-      held.complete(Unit)
-      runCurrent()
-      // 2.5 s: the refused recovery is offered the next wire opening.
-      now = 2_500_000_000L
-      advanceTimeBy(1_000)
-      runCurrent()
-
-      val kind44 = link.sent.filter { it.first == MirrorWireKind.KEYFRAME_REQUEST }.map { it.second }
-      assertEquals("both recoveries must still be written", 2, kind44.size)
-      val gap = kind44[1] - kind44[0]
-      assertTrue(
-        "two kind-44 writes went out ${gap / 1_000_000} ms apart: ${kind44.map { it / 1_000_000 }} ms",
-        gap >= 1_000_000_000L,
-      )
-    } finally {
-      Dispatchers.resetMain()
-    }
-  }
-
-  /**
-   * A recovery kept for a wire opening belongs to its exact grant and
-   * presentation. A rehost retires it, so no stale opening throttles the next
-   * picture's lift, and the old picture's flush never writes after the move.
-   */
-  @Test
-  fun aReArmedRecoveryRetiresWithItsPictureAndNeverThrottlesTheNextOne() = runTest {
-    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
-    try {
-      var now = 0L
-      val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }), { now })
-      val link = rig.connect()
-      val first = rig.mount("A", MirrorGeometry.Size.ZERO)
-      link.list(offer(1, granted = false))
-      val starting = async { rig.session.shareScreen(null, preferences = stream) }
-      runCurrent()
-      link.list(offer(2))
-      rig.sink.render(size)
-      starting.await()
-      runCurrent()
-
-      // The first recovery is held at the socket; the second is kept for 1 s.
-      val held = CompletableDeferred<Unit>()
-      link.hold = held
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      now = 250_000_000L
-      advanceTimeBy(250)
-      runCurrent()
-      rig.sink.onKeyframeRequest!!.invoke()
-      runCurrent()
-      now = 1_000_000_000L
-      advanceTimeBy(750)
-      runCurrent()
-
-      // 1.5 s: the held write leaves; the kept one is refused at the wire and
-      // re-armed for 2.5 s.
-      now = 1_500_000_000L
-      advanceTimeBy(500)
-      held.complete(Unit)
-      runCurrent()
-      val wrote = link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST }
-      assertTrue("the held recovery must leave", wrote >= 1)
-
-      // 2 s: a rehost retires the old picture's re-armed recovery.
-      now = 2_000_000_000L
-      advanceTimeBy(500)
-      runCurrent()
-      rig.mount("B", MirrorGeometry.Size.ZERO)
-      rig.binding.unmount(first.mount)
-      runCurrent()
-
-      // 2.5 s: the stale opening must not swallow the new picture's lift.
-      now = 2_500_000_000L
-      advanceTimeBy(500)
-      runCurrent()
-      assertEquals("the old picture's flush never writes after the rehost",
-        wrote, link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST })
-      val grant = requireNotNull(rig.session.pictureAccess.display)
-      val presentation = requireNotNull(rig.binding.presentation)
-      rig.session.requestPictureKeyframe(grant, presentation, MirrorKeyframeReason.LIFT)
-      runCurrent()
-      assertEquals(wrote + 1, link.sent.count { it.first == MirrorWireKind.KEYFRAME_REQUEST })
-      rig.session.disconnect()
-    } finally {
-      Dispatchers.resetMain()
-    }
-  }
-
-  /**
-   * Main.immediate runs inline on the fixture thread, while Main queues normal
-   * delivery. Both keep the queued dispatcher's [Delay] so a delayed coroutine
-   * waits on the test clock, as it does on the real main looper.
-   */
-  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher(),
-    Delay by (queued as Delay) {
+  /** Main.immediate runs inline on the fixture thread, while Main queues normal delivery. */
+  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher() {
     private val mainThread = Thread.currentThread()
     private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
     var hold = false
     val hasHeld get() = held.isNotEmpty()
 
-    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher(),
-      Delay by (queued as Delay) {
+    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher() {
       override val immediate get() = this
       override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== mainThread
       override fun dispatch(context: CoroutineContext, block: Runnable) =
@@ -601,10 +352,7 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  private class Rig(
-    val session: MirrorSession = MirrorSession(),
-    private val clock: () -> Long = { 0L },
-  ) {
+  private class Rig(val session: MirrorSession = MirrorSession()) {
     val sink = FakeCodec()
     val binding = MirrorPictureBinding(session, sink)
     val releasedSurfaces = mutableListOf<String>()
@@ -618,7 +366,7 @@ class MirrorPictureBindingSessionTest {
           owner: Int,
           onMessage: suspend (MirrorInbound) -> Unit,
           onClose: suspend (MirrorGoodbye) -> Unit,
-        ): MirrorLink = FakeLink(owner, onMessage, clock, onClose).also { link = it }
+        ): MirrorLink = FakeLink(owner, onMessage).also { link = it }
       }
     }
 
@@ -672,29 +420,15 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  private class FakeLink(
-    val owner: Int,
-    private val receive: suspend (MirrorInbound) -> Unit,
-    private val clock: () -> Long,
-    val onClose: suspend (MirrorGoodbye) -> Unit,
-  ) : MirrorLink {
+  private class FakeLink(val owner: Int, private val receive: suspend (MirrorInbound) -> Unit) : MirrorLink {
     var hold: CompletableDeferred<Unit>? = null
     val attempts = mutableListOf<MirrorWireKind>()
     val writes = mutableListOf<MirrorWireKind>()
-    val viewports = mutableListOf<JSONObject>()
-    val selections = mutableListOf<JSONObject>()
-    /** What actually left the socket, with the writer's clock at that moment. */
-    val sent = mutableListOf<Pair<MirrorWireKind, Long>>()
 
     override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
       attempts += kind
       hold?.await()
-      if (authorize()) {
-        if (kind == MirrorWireKind.VIEWPORT) viewports += JSONObject(String(requireNotNull(payload)))
-        if (kind == MirrorWireKind.VIEWER_MODE_REQUEST) selections += JSONObject(String(requireNotNull(payload)))
-        writes += kind
-        sent += kind to clock()
-      }
+      if (authorize()) writes += kind
     }
 
     override suspend fun close() = Unit

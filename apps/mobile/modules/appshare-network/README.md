@@ -31,7 +31,8 @@ authors. Ported from the pinned sources at
 - `vendor/sill/Sources/StreamProtocol/RemoteIdentity.swift` (Base64URL, SPKI,
   MacID, self-signed certificate, `RemoteIdentity` TLS identity, DER)
   -> `ios/RemoteIdentity.swift`
-- `vendor/sill/iOSClient/SavedMacs.swift` (pin rules) -> `ios/PairedMacs.swift`
+- `vendor/sill/iOSClient/SavedMacs.swift` (pin rules; the legacy list itself
+  is *not* read here) -> `ios/PairedMacs.swift` (minimal store)
 - `vendor/sill/Sources/StreamProtocol/EmbeddedPairLink.swift` ->
   `ios/EmbeddedPairLink.swift`
 - `vendor/sill/Sources/StreamProtocol/Pairing.swift` (`PairingProof` QR path,
@@ -61,27 +62,20 @@ authors. Ported from the pinned sources at
 - `vendor/sill/Sources/SillHost/Door.swift` (kind-19 intake: 4 s / 4 KiB
   bound, one kind 20 back, then close) documents the host half.
 
-The standard iOS production config (`dev.appshare.ipad`) sets both
-`AppShareMirrorLiveEnabled` and `AppSharePairingEnabled` to true.
-Development, preview and Personal Team configurations omit both flags.
-
-The bridge reads the legacy 318 list (`Sill.savedMacs`) only when
-`AppShareMirrorLiveEnabled` is true. With a usable existing device identity,
-`getMacs` can include validated legacy rows in a read-only Home Mirror overlay.
-It skips duplicate Mac IDs, retired rows and conflicts with Network pairings.
-Each overlay row has an empty `peer` and stays out of the persistent Network
-store. Bonjour names in Nearby Macs are unverified. Discovery neither
-establishes trust nor authorizes a Network connection.
+The fork's production bundle IDs are the native apps' own
+(`dev.appshare.ipad`), so after an upgrade the same Keychain entry resolves
+to the device key a Mac already trusts. No saved-Mac migration is performed
+in 0.7.0.
 
 ## Native interface (consumer seam)
 
 Expo surface (all safe; no raw secrets, tokens or URLs cross):
 
-- `isPairingAvailable() -> Bool`: checks synchronously for an enabled
-  `AppSharePairingEnabled` flag and a nonblank `NSCameraUsageDescription`.
-  It does not request camera access or present UI.
-- `scanAndPair({requestId, anchorTag, mountToken?, selectedPeer?, copy?}) -> Promise<string>`:
-  re-checks the gate before constructing UI or touching the camera, presents one
+- `isPairingAvailable() -> Bool`: synchronous, configuration-only (the
+  `AppSharePairingEnabled` switch plus `NSCameraUsageDescription`). No
+  camera, no UI. False in every committed config (the flag stays absent).
+- `scanAndPair({selectedPeer?, copy?}) -> Promise<string>`: re-checks the
+  same gate before constructing any UI or touching the camera, presents one
   fresh native screen + model per call, and resolves once with the safe
   envelope JSON (`{ok, peer, appId, macKey, environmentId}` after the
   durable save) or safe-error JSON (`{ok:false, error:<safe-code>}`). Never
@@ -93,13 +87,6 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   canonically built native request with the fixed app-private dir and
   `role: "ipad"`; replies are projected per operation. `dial`/`close`/`serve`/
   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
-- `signIn(requestId: String) -> Promise<String>`,
-  `cancelSignIn(requestId: String)`: native-owned interactive sign-in. JS
-  names one opaque request ID, never a URL; the login URL stays native and
-  only a safe phase (`connected`, `opened`, `waiting`, `cancelled`,
-  `backgrounded`) or safe error returns. Cancel is synchronous and ends
-  exactly that request; the browser opens only for the exact live request
-  while the app is active.
 - `getMacs() -> String`: JSON array of `{peer, macId, name}`. Labels and
   stable IDs only.
 - `pairingState() -> String`: `{phase, error?}` for the native compare
@@ -110,14 +97,9 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   live attempt's peer cancels it and settles its observer `cancelled`:
   a forget beats an in-flight pair.
 
-Each Apple Network scan requires a fresh, non-secret `requestId`. The
-caller can retire that request by calling `cancelPairing(requestId)` when
-its screen closes. Cancellation that wins before the save prevents it.
-A completed save remains valid. A stale cancellation cannot dismiss a
-replacement scan or a Wi-Fi pairing.
-
-Both devices must approve the comparison. Only the native scanner can
-submit the phone or tablet's answer. The scanner reads
+There is deliberately no JS answer or cancel path (both platforms use
+native-owned confirmation): the person's answer and dismissal are
+native-only, through the single-use prompt ID. The T2 scanner screen reads
 the live card and its answer ID atomically (`currentCard()`), answers once
 (`answerCard(prompt:accepted:)`), dismisses bound to the originating
 attempt (`dismissCard(attempt:)`), and observes card and terminal pushes
@@ -129,22 +111,28 @@ forgotten or reset attempt). No raw QR, secret, token or key material
 crosses; prompt authority stays native. Handlers run on the module
 boundary and must hop to the UI thread — never call back synchronously.
 
-QR intake is native-only: no Expo function takes a pairing URL. The
+QR intake is native-only: no Expo function takes a pairing URL. The future
 native scanner passes a parsed `EmbeddedPairLink` straight into
 `startNativePairing(link:selectedPeer:)` (in-process; the secret is wiped in
-`defer` at every scope it crosses). With `AppSharePairingEnabled` absent or false,
-`scanAndPair` resolves with `pairing-unavailable` before camera or UI access.
-With the flag enabled but no usable camera description, it resolves with
-`camera-unconfigured`. Typed-code (PAKE) redemption is not offered.
+`defer` at every scope it crosses). The Route A entry is `scanAndPair`
+(one fresh screen + model per call, gated before any UI/camera, resolve-once
+with the safe envelope; the flag stays absent in every committed config, so
+a disabled build rejects `pairing-unavailable` with no camera). The UI and
+TS layers must treat pairing as unavailable until then; nothing here claims
+a live host. Typed-code (PAKE)
+redemption is not offered: the UI must not offer it until a later round
+lands it.
 
 One serialized ownership boundary: every store read-modify-write (verified
 save, forget, reset, load) and every UI-success publication runs on one
 serial queue, fenced by the coordinator generation. A cancel/reset/forget
 that lands first drops the stale outcome: no save, no success card. Lock
 order is always boundary → coordinator, never the reverse; task cancellation
-never runs under a lock (a diagnostic build once deadlocked there).
+never runs under a lock (a diagnostic build once deadlocked there — see the
+round-3 receipt).
 
-Swift-only cross-pod API (not part of the Expo surface):
+Swift-only cross-pod API (verified from a distinct importing module — see
+`network-apple/proof/consumer.swift`):
 
 - `SessionDialer.dial(peer:in:queue:)` — pinned TLS `appshare/1` to the
   saved fingerprint with the existing device identity (never mints a key).
@@ -159,11 +147,10 @@ Swift-only cross-pod API (not part of the Expo surface):
 - `SessionDialer.openPairingChannel(link:queue:)` + `PairingChannel` stay
   internal to this pod: the pairing exchange only.
 
-The Add Mac sheet offers scanning only when the native module exposes
-`scanAndPair`, `isPairingAvailable()` returns true and the sheet has a
-mounted presentation anchor. A successful save adds the Mac to Devices
-without opening a coding workspace or granting control or Terminal access.
-Availability says nothing about host reachability.
+The current TypeScript seam reads `NativeModules.AppShareNetwork.call`;
+the later TS binding round adapts the flat native functions to
+`{call, pairing: {pair}}`-shaped layers. Until then pairing stays
+unavailable in JS rather than succeeding falsely.
 
 ## Secrets
 
@@ -187,32 +174,27 @@ Availability says nothing about host reachability.
   Key creation is gated on the attempt still being current, and a same-peer
   forget cancels the live attempt.
 
-## Keychain continuity (exact inputs)
+## Keychain continuity (exact inputs; no root config change in this lane)
 
 The device key resolves to the Mac-trusted key only when all of these match
 the native app; a mismatch fails closed (`unavailable` group, no key found):
 
 - iOS bundle ID: `dev.appshare.ipad` (production variant;
-  `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`), or the
-  Personal Team bundle ID when `T3CODE_IOS_PERSONAL_TEAM=1`.
+  `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`).
 - Team ID: `5H4D7574Z4` (`appleTeamId` in `app.config.ts`).
-- Keychain access group entitlement: `$(AppIdentifierPrefix)<bundle ID>`
-  (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`).
-- Info.plist `AppShareDefaultKeychainGroup`: the same
-  `$(AppIdentifierPrefix)<bundle ID>` value, read by `DeviceIdentity.keyGroup`
-  (`ios.infoPlist` in `app.config.ts`). The native AppShare app uses
-  `$(AppIdentifierPrefix)dev.appshare.ipad`
-  (`vendor/sill/iOSClient/Info.plist:6`).
+- Keychain access group entitlement: `$(AppIdentifierPrefix)dev.appshare.ipad`
+  (already in `app.config.ts` `ios.entitlements["keychain-access-groups"]`).
+- Info.plist `AppShareDefaultKeychainGroup` =
+  `$(AppIdentifierPrefix)dev.appshare.ipad` (native
+  `vendor/sill/iOSClient/Info.plist:6`). The fork's `app.config.ts` does not
+  set this key yet, so `DeviceIdentity.keyGroup` currently resolves
+  `unavailable` and fails closed by design.
 
-Applied in `apps/mobile/app.config.ts` (one group shared by the entitlement
-and Info.plist):
+Minimal integration handoff (for the integration owner; not applied here):
 
 ```ts
-const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
-// ios.entitlements:
-"keychain-access-groups": [iosKeychainGroup],
-// ios.infoPlist:
-AppShareDefaultKeychainGroup: iosKeychainGroup,
+// apps/mobile/app.config.ts, ios.infoPlist:
+AppShareDefaultKeychainGroup: "$(AppIdentifierPrefix)dev.appshare.ipad",
 ```
 
 Dev/preview variants (`dev.appshare.ipad.dev`, `.preview`) keep their own
@@ -232,11 +214,12 @@ cd apps/mobile/modules/appshare-network/ios
 ./provision-network-artifact.sh   # rm -rf + copy + `shasum -c` (idempotent)
 ```
 
-The Apple framework is built from the network engine at `914c5ea4` with
-Go 1.27.5. Pass the Apple output directory to the provisioner. The
-`artifact-shasum-manifest.txt` file pins every framework file, including
-the slices that report interface and peer status. The provisioner also
-verifies the bundled license notices independently.
+`artifact-shasum-manifest.txt` carries the exact P0 SHA-256 values
+(byte-for-byte from `network-libs/receipt.md`; the round-1 README strings
+were corrupt and are superseded by this manifest). Aggregate framework
+manifest: `578a312dd06ee068ad9c8d65ab84706bfd99657531764daf17356438647ff019`;
+`NetworkNotices.txt` (`cedad0855c10781656ce5bc24ffb3487512da9aee429c5963a21dc18584a3642`)
+is verified inline by the script and stays with the P0 record.
 
 The Swift sources compile without the binary via `canImport(CAppShareNetwork)`
 and report `bridge-unavailable` until it is present.
@@ -247,9 +230,9 @@ Bounded and offline: no real peers, no Keychain, no host contact, no device,
 no signing. Eleven logic files compile with the real iPhone Simulator SDK
 (including the Expo adapter via Astra's Pods-overlay command and the
 provisioned-simulator-slice import check), the public API compiles from a
-distinct importing module, and the harness executes production code:
-strict-ABI verdicts (duplicates, case-variants, injected fields,
-never-reaches-engine counters), canonical-request construction
+distinct importing module (`proof/consumer.swift`), and the harness executes
+production code: strict-ABI verdicts (duplicates, case-variants, injected
+fields, never-reaches-engine counters), canonical-request construction
 against a fake engine, reply projection/redaction, framing round-trips and
 the 4097 B bound, HMAC proofs and comparison digits, the full exchange
 (host-first refusals/legacy grants/declines, send-failure fallback, busy
@@ -260,6 +243,8 @@ single-use prompt ID with stale-answer rejection, atomic start, atomic
 card+ID read with attempt-bound dismissal, peer retirement on terminal
 outcome, generation fence). Expo/Security/Network-backed live paths (live bridge
 dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
-The checked-in offline fixtures live under `ios/ScannerProof/`,
-`ios/PresenterProof/`, `ios/LANProof/`, `ios/LANBrowseProof/` and
-`ios/LANKeepaliveProof/`; each header carries its `swiftc` build+run command.
+See `~/orca/tmp/appshare-mobile-070/network-apple/proof/` (`harness.swift`,
+`consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`. The
+T1 lifecycle proof (consumptive non-cooperative loopback, stale
+attempt/reset fencing) lives under
+`~/orca/tmp/appshare-mobile-070/apple-pairing-activation/lifecycle/proof/`.

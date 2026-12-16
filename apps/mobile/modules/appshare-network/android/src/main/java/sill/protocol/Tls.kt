@@ -21,10 +21,10 @@ import javax.net.ssl.X509ExtendedTrustManager
  * session, `appshare-pair/1` for one pairing exchange.
  */
 object Tls {
-    const val SESSION_ALPN = LanTlsConstants.SESSION_ALPN
-    const val PAIRING_ALPN = LanTlsConstants.PAIRING_ALPN
-    const val SERVER_NAME = LanTlsConstants.SERVER_NAME
-    const val DIAL_TIMEOUT_MS = LanTlsConstants.DIAL_TIMEOUT_MS
+    const val SESSION_ALPN = "appshare/1"
+    const val PAIRING_ALPN = "appshare-pair/1"
+    const val SERVER_NAME = "appshare"
+    const val DIAL_TIMEOUT_MS = 10_000
     /** Cold DERP setup. LAN dials keep [DIAL_TIMEOUT_MS]. */
     const val EMBEDDED_HANDSHAKE_MS = 20_000
 

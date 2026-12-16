@@ -1,3 +1,0 @@
-12-15 21:35:10.000  1234  5678 I AppShareHevc: sync loss FEEDER_BACKLOG
-12-15 21:35:10.400  1234  5678 I AppShareMirror: control withdrawal DECODER_LOSS
-12-15 21:35:30.000  1234  5678 I AppShareMirror: control withdrawal PARAMETER_SWITCH

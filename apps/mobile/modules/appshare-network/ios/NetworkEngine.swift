@@ -54,89 +54,6 @@ enum NetworkEngine {
     /// Swapped only by the offline proof (single-threaded, before any call).
     static var transport: EngineTransport = CABIEngineTransport()
 
-    // MARK: - Engine generation
-
-    /// Stop and Sign Out fence the whole route, including its LAN search.
-    /// Restoring the same saved account during that search must not cancel it.
-    private static let generationLock = NSLock()
-    private static var engineGeneration: UInt64 = 0
-    private static var resets = 0
-
-    static var currentGeneration: UInt64 { generationLock.withLock { engineGeneration } }
-
-    static func generationIsCurrent(_ generation: UInt64) -> Bool {
-        generationLock.withLock { resets == 0 && engineGeneration == generation }
-    }
-
-    static func beginReset() {
-        generationLock.withLock {
-            resets += 1
-            engineGeneration &+= 1
-        }
-    }
-
-    static func endReset() {
-        generationLock.withLock {
-            resets -= 1
-            engineGeneration &+= 1
-        }
-    }
-
-    private static func retireGeneration() {
-        generationLock.withLock { engineGeneration &+= 1 }
-    }
-
-    // This bit of local intent never identifies a peer. A stopped account is
-    // still signed in, while a failed sign-out must never start on its own.
-    private enum Preference: String { case enabled, stopped, signedOut, signOutFailed }
-    private static var awaitingAccount = false
-    private static var logoutSequence = 0
-    private static var lastLogout: [String: Any]?
-
-    private static func preference(at directory: URL) -> Preference? {
-        let marker = directory.appendingPathComponent("connection-preference")
-        guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return nil }
-        return Preference(rawValue: text)
-    }
-
-    private static func remember(_ value: Preference, at directory: URL) throws {
-        if preference(at: directory) == value { return }
-        try Data(value.rawValue.utf8).write(to: directory.appendingPathComponent("connection-preference"),
-                                            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    }
-
-    /// Only an earlier, successful sign-in can start this path. Interactive
-    /// login and opening the browser remain exclusive to a fresh button press.
-    static func restoreIfEnabled(displayName: String) {
-        guard let dir = try? stateDirectory(), awaitingAccount || preference(at: dir) == .enabled else { return }
-        guard manage(op: "status")["state"] as? String == "stopped" else { return }
-        guard preference(at: dir) == .enabled else { return }
-        _ = manage(op: "start", displayName: isValidDisplayName(displayName) ? displayName : nil)
-    }
-
-    private static func withAccountState(_ reply: [String: Any], directory: URL) -> [String: Any] {
-        guard reply["ok"] as? Bool == true, let state = reply["state"] as? String else { return reply }
-        let connected = state == "running" || state == "needsApproval"
-        if connected && awaitingAccount {
-            do {
-                try remember(.enabled, at: directory)
-                awaitingAccount = false
-            } catch { /* An active connection can still continue until exit. */ }
-        }
-        var status = reply
-        let stored = preference(at: directory)
-        let saved = stored == .enabled || stored == .stopped
-        if let lastLogout { status["lastLogout"] = lastLogout }
-        status["autoStartConsent"] = stored == .enabled
-        status["canSignOut"] = connected || saved || stored == .signOutFailed
-        if stored == .signOutFailed && !connected {
-            status["failure"] = "logout-state"
-        } else {
-            status["accountSaved"] = connected || (saved && state != "needsLogin")
-        }
-        return status
-    }
-
     // MARK: - Canonical management calls
 
     /// Runs one allowlisted management op. The request is built fresh here:
@@ -144,31 +61,10 @@ enum NetworkEngine {
     /// is always `ipad`; any caller-supplied dir/role/port/peer/handle is
     /// impossible by construction. Returns the projected safe reply.
     static func manage(op: String, displayName: String? = nil) -> [String: Any] {
-        guard let directory = try? stateDirectory() else {
+        guard let dir = try? stateDirectory().path else {
             return ["ok": false, "error": "invalid-installation"]
         }
-        var markerFailed = false
-        if (op == "stop" || op == "logout") && displayName == nil {
-            awaitingAccount = false
-            let old = preference(at: directory)
-            do {
-                if op == "logout" { try remember(.signOutFailed, at: directory) }
-                else if old == .enabled { try remember(.stopped, at: directory) }
-            } catch { markerFailed = true }
-        }
-        let reply = manage(op: op, displayName: displayName, dir: directory.path)
-        guard reply["ok"] as? Bool == true else { return reply }
-        switch op {
-        case "status": return withAccountState(reply, directory: directory)
-        case "start": awaitingAccount = true
-        case "logout":
-            do { try remember(.signedOut, at: directory) }
-            catch { return ["ok": false, "error": "logout-state"] }
-            lastLogout = reply
-        case "stop" where markerFailed: return ["ok": false, "error": "stop-failed"]
-        default: break
-        }
-        return reply
+        return manage(op: op, displayName: displayName, dir: dir)
     }
 
     /// The canonical request builder, with the native `dir` injected by the
@@ -186,42 +82,14 @@ enum NetworkEngine {
             }
             return projectManagement(call(request), op: op)
         case "logout":
-            retireGeneration()
             return projectManagement(call(["op": "logout", "dir": dir, "role": "ipad"]), op: op)
         case "status", "login", "stop":
             if displayName != nil { return ["ok": false, "error": "invalid-request"] }
-            if op == "stop" { retireGeneration() }
-            if op == "status" {
-                let (reply, engine) = statusForActivePath()
-                return projectStatus(reply, engine: engine)
-            }
-            return projectManagement(call(["op": op]), op: op)
+            let reply = call(["op": op])
+            return op == "status" ? projectStatus(reply) : projectManagement(reply, op: op)
         default:
             return ["ok": false, "error": "not-allowed"]
         }
-    }
-
-    /// One status read scoped to the active overlay path. The peer is the exact
-    /// ID a saved-Mac dial succeeded on (`HomeMirrorRoute` records it); no name
-    /// is ever matched. The reply is released to the path projection only when
-    /// its `peerStatus` names that same peer; the projection then re-checks the
-    /// captured record under its own lock, so a peer switch or a move to LAN
-    /// after this read retires every measured fact of the earlier Mac. A LAN
-    /// record names no peer and receives no engine facts.
-    private static func statusForActivePath() -> ([String: Any], EnginePathReport?) {
-        let generation = currentGeneration
-        let wanted = HomePathStatus.enginePeer().flatMap {
-            $0.generation == generation ? $0 : nil
-        }
-        var request: [String: String] = ["op": "status"]
-        if let wanted { request["peer"] = wanted.peer }
-        let reply = call(request)
-        guard let wanted,
-              reply["ok"] as? Bool == true,
-              let peerStatus = reply["peerStatus"] as? [String: Any],
-              peerStatus["id"] as? String == wanted.peer
-        else { return (reply, nil) }
-        return (reply, EnginePathReport(status: reply, owner: wanted))
     }
 
     /// Caller display names ride along only: 1...128 chars, no controls.
@@ -237,32 +105,19 @@ enum NetworkEngine {
     /// still dropped here so a future engine field cannot leak to JS.
     private static func projectManagement(_ reply: [String: Any], op: String) -> [String: Any] {
         var out: [String: Any] = ["ok": reply["ok"] as? Bool ?? false]
-        if let error = reply["error"] as? String { out["error"] = errorCode(error) }
-        if op == "logout", reply["ok"] as? Bool == true {
-            logoutSequence += 1
-            let revoked = reply["remoteRevoked"] as? Bool == true
-            out["generation"] = logoutSequence
-            out["completed"] = true
-            out["state"] = "stopped"
-            out["remoteRevoked"] = revoked
-            out["failure"] = revoked ? "signed-out" : "remote-revocation-unconfirmed"
-        }
+        if let error = reply["error"] as? String { out["error"] = error }
+        _ = op
         return out
     }
 
     /// Status replies carry only the chooser-safe fields. Port/handle/token,
-    /// ingress generation and revocation internals are dropped. The engine's
-    /// one-shot `authURL` is never projected: interactive sign-in is
-    /// native-only (`NetworkSignIn`), so a login URL cannot reach JavaScript,
-    /// state, props, an error, diagnostics or the clipboard.
-    ///
-    /// `engine` is the verified reply whose measured path may accompany the
-    /// active record; nil when the record is LAN, stale or no longer the one
-    /// the read was for.
-    static func projectStatus(_ reply: [String: Any], engine: EnginePathReport? = nil) -> [String: Any] {
+    /// ingress generation and revocation internals are dropped; `authURL` is
+    /// kept only when it has the exact login shape (upstream `isLoginURL`),
+    /// and only ever opened as part of a user-requested sign-in.
+    static func projectStatus(_ reply: [String: Any]) -> [String: Any] {
         var out: [String: Any] = ["ok": reply["ok"] as? Bool ?? false]
         if let error = reply["error"] as? String, out["ok"] as? Bool != true {
-            out["error"] = errorCode(error)
+            out["error"] = error
             return out
         }
         guard out["ok"] as? Bool == true else { return out }
@@ -273,77 +128,38 @@ enum NetworkEngine {
             out["peers"] = peers.compactMap { row -> [String: Any]? in
                 guard let id = row["id"] as? String, !id.isEmpty,
                       let name = row["name"] as? String,
-                      let online = row["online"] as? Bool,
-                      isPublicText(id), isPublicText(name) else { return nil }
+                      let online = row["online"] as? Bool else { return nil }
                 var peer: [String: Any] = ["id": id, "name": name, "online": online]
-                if let display = row["displayName"] as? String, isPublicText(display) { peer["displayName"] = display }
+                if let display = row["displayName"] as? String { peer["displayName"] = display }
                 return peer
             }
         } else {
             out["peers"] = [[String: Any]]()
         }
-        // The Home Mirror path in use, exactly as the route decision observed
-        // it. Addresses stay numeric LAN literals and never enter logs.
-        if let path = HomePathStatus.payload(currentGeneration: currentGeneration,
-                                             engine: engine) {
-            out["path"] = path
-        }
         for key in ["name", "displayName", "selfID", "account", "tailnet"] {
-            if let value = reply[key] as? String, isPublicText(value) { out[key] = value }
+            if let value = reply[key] as? String, !value.isEmpty { out[key] = value }
         }
-        if let warning = reply["warning"] as? String, isPublicText(warning) { out["warning"] = warning }
+        if let url = reply["authURL"] as? String, isLoginURL(url) { out["authURL"] = url }
+        if let warning = reply["warning"] as? String, !warning.isEmpty { out["warning"] = warning }
         return out
-    }
-
-    /// Native-only status for the sign-in driver: the same safe projection and
-    /// the validated login URL held separately, so the URL can never be
-    /// serialized into a reply meant for JavaScript.
-    static func statusForSignIn() -> (status: [String: Any], authURL: String?) {
-        let reply = call(["op": "status"])
-        let url = (reply["authURL"] as? String).flatMap { isLoginURL($0) ? $0 : nil }
-        let projected = projectStatus(reply)
-        var status = (try? stateDirectory()).map { withAccountState(projected, directory: $0) } ?? projected
-        guard let rawState = reply["state"] as? String, status["state"] as? String == rawState else {
-            return (["ok": false, "error": "engine-error"], nil)
-        }
-        if reply["accountSaved"] as? Bool == true || (reply["account"] as? String)?.isEmpty == false {
-            status["accountSaved"] = true
-        }
-        return (status, url)
-    }
-
-    /// Diagnostic text may not carry a URL (in particular the login URL) into
-    /// JavaScript. The engine contract already promises safe text; this keeps
-    /// a future engine field from leaking one anyway.
-    static func isPublicText(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        return !text.isEmpty && !lower.contains("http://") && !lower.contains("https://")
-            && !lower.contains("/a/")
     }
 
     /// `https://login.tailscale.com/a/…` or `controlplane.tailscale.com`,
     /// no user/password/port/query/fragment. Anything else is dropped.
     static func isLoginURL(_ text: String) -> Bool {
-        let prefixes = ["https://login.tailscale.com/a/", "https://controlplane.tailscale.com/a/"]
-        guard let prefix = prefixes.first(where: { text.hasPrefix($0) }) else { return false }
-        let token = text.utf8.dropFirst(prefix.utf8.count)
-        return (1...256).contains(token.count) && token.allSatisfy {
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
-                || $0 == 45 || $0 == 95
-        }
-    }
-
-    private static func errorCode(_ value: String) -> String {
-        guard (1...41).contains(value.utf8.count), let first = value.utf8.first, (97...122).contains(first),
-              value.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
-        else { return "engine-error" }
-        return value
+        guard let url = URL(string: text), url.scheme == "https",
+              ["login.tailscale.com", "controlplane.tailscale.com"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil else { return false }
+        let path = url.path
+        guard path.hasPrefix("/a/"), path.count > 3, path.count <= 260 else { return false }
+        let key = path.dropFirst(3)
+        return !key.isEmpty && key.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
     }
 
     // MARK: - Raw call (canonical requests only)
 
-    static func call(_ request: [String: String]) -> [String: Any] {
-        guard let bytes = try? JSONSerialization.data(withJSONObject: request),
+    static func call(_ request: [String: String]) -> [String: Any] {        guard let bytes = try? JSONSerialization.data(withJSONObject: request),
               let text = String(data: bytes, encoding: .utf8) else {
             return ["ok": false, "error": "invalid-request"]
         }
