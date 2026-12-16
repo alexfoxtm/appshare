@@ -7,7 +7,10 @@ struct ScopedCaptureRecovery {
     private var attempt = 0
     private var recoveredAt: TimeInterval?
     static let stableDuration: TimeInterval = 30
-    private static let delays: [TimeInterval] = [0.25, 0.5, 1, 2, 4, 8]
+    /// Three tries: each can spend the start's 8 s bound waiting for a first frame, so the whole
+    /// recovery stays near the old 28 s (3 × 8 s + 1.75 s of pauses). Six tries would be about a
+    /// minute.
+    private static let delays: [TimeInterval] = [0.25, 0.5, 1]
 
     static func permits(errorDomain: String, code: Int) -> Bool {
         errorDomain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" &&

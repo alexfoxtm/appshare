@@ -1776,7 +1776,11 @@ package final class StreamCoordinator {
                 if var lines = self.recordingLines.removeValue(forKey: id), let line = lines.closed() {
                     print(RecordingNotice.text(line, device: self.deviceName(connection)))
                 }
-                self.status.update { $0.devices.removeAll { $0.id == id } }
+                self.status.update {
+                    $0.devices.removeAll { $0.id == id }
+                    // The last device left: a failed start it never saw is not the menu's to keep.
+                    if $0.devices.isEmpty { $0.captureStartFailure = nil }
+                }
                 // The last device at home left devices away behind: the away quality, at once.
                 let flipped = self.routesChanged(joined: nil, endpoint: nil)
                 // The last session that darkens leaving starts its wait. A disconnect does not lift at once.
@@ -4439,8 +4443,6 @@ package final class StreamCoordinator {
         } catch {
             guard !shuttingDown else { active = .none; broadcastList(); return }
             if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
-                // The menu says why, in the same words as the log; the device's own paths say them too.
-                status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
                 print("Capture: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
             }
             if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
@@ -4940,14 +4942,24 @@ package final class StreamCoordinator {
                 }
                 // Reserve before the suspension, preserving the coordinator's capture order.
                 let slot = capture.reserveStart()
-                started = try await capture.start(filter: filter, width: width, height: height, fps: mirror ? askedFPS : rate, showsCursor: mirror,
-                                                  sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
-                                                  mode: mirror ? .mirror : (source == .desktop ? .desktop : .window),
-                                                  scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
-                                                  waitForFirstFrame: waitsForFirstFrame,
-                                                  scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
-                                                  frameHandler: frameHandler, attachedHandler: attachedHandler,
-                                                  reserved: slot, mirrorBounds: mirrorBounds)
+                do {
+                    started = try await capture.start(filter: filter, width: width, height: height, fps: mirror ? askedFPS : rate, showsCursor: mirror,
+                                                      sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
+                                                      mode: mirror ? .mirror : (source == .desktop ? .desktop : .window),
+                                                      scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
+                                                      waitForFirstFrame: waitsForFirstFrame,
+                                                      scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
+                                                      frameHandler: frameHandler, attachedHandler: attachedHandler,
+                                                      reserved: slot, mirrorBounds: mirrorBounds)
+                } catch {
+                    // One place for the menu's line, for every caller of a capture start: a bounded
+                    // start that never answered. A start that answered and gave no frame is about
+                    // its window or display, and each caller says that in its own words.
+                    if error is ScopedCaptureWait.TimedOut {
+                        status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
+                    }
+                    throw error
+                }
             }
             let streamReady = ProcessInfo.processInfo.systemUptime
             if mirror {
@@ -9146,12 +9158,6 @@ extension StreamCoordinator {
                 }
                 if CaptureAccessProbe.isRefusal(error) { captureRefused() }
                 let aborted = abort()
-                if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
-                    // The Mac's menu names the failure; the device's words differ: a start that
-                    // never answered may need the Mac restarted, one that answered without a
-                    // picture points at the window first.
-                    status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
-                }
                 if error is ScopedCaptureWait.TimedOut {
                     note(CaptureStartWatch.failureNote)
                 } else if captureGate.verdict == .denied {
@@ -13328,8 +13334,14 @@ extension StreamCoordinator {
             do {
                 try await pipeline.start(filter: picture.filter, bounds: picture.bounds)
                 guard live(), pipeline.activate() else { pipeline.stop(); lost(); return }
+                // A picture is up: the last failed start is no longer what the menu should say.
+                self?.status.update { $0.captureStartFailure = nil }
                 self?.watchIndependentMirror(picture, live: live, lost: lost)
             } catch {
+                // Its own capture, outside startPipeline: record a never-answered start here.
+                if error is ScopedCaptureWait.TimedOut {
+                    self?.status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
+                }
                 print("The watching Mirror's own capture did not start: \(error.localizedDescription)")
                 lost()
             }
@@ -14767,18 +14779,19 @@ extension StreamCoordinator {
                                       includedApplications: includedApplications)
         if independent {
             let lost = independentMirrorLost(picture)
+            // Read by the start and by its catch: the restart words need the display still there.
+            func live() -> Bool {
+                current() && independentMirrors[id]?.picture.epoch == epoch && scopedCaptureStillAllowed()
+                    && CGDisplayIsOnline(displayID) > 0 && CGDisplayIsActive(displayID) > 0
+                    && displayIsCurrent()
+                    && CGDisplayBounds(displayID) == bounds
+            }
             do {
                 let pipeline = try independentPipeline(picture, width: evenPixels(CGFloat(display.width) * pixels),
                                                        height: evenPixels(CGFloat(display.height) * pixels),
                                                        connection: connection, lost: lost)
                 independentMirrors[id] = IndependentMirror(picture: picture, pipeline: pipeline,
                                                            askedAt: ProcessInfo.processInfo.systemUptime)
-                func live() -> Bool {
-                    current() && independentMirrors[id]?.picture.epoch == epoch && scopedCaptureStillAllowed()
-                        && CGDisplayIsOnline(displayID) > 0 && CGDisplayIsActive(displayID) > 0
-                        && displayIsCurrent()
-                        && CGDisplayBounds(displayID) == bounds
-                }
                 try await pipeline.start(filter: filter, bounds: bounds)
                 guard live(), session.activate(selection),
                       publication.addIndependentMirror(id, display: displayID, generation: generation, epoch: epoch) else {
@@ -14788,12 +14801,19 @@ extension StreamCoordinator {
                 }
                 publishPicker(id)
                 guard pipeline.activate() else { lost(); return }
+                // A picture is up: the last failed start is no longer what the menu should say.
+                status.update { $0.captureStartFailure = nil }
                 watchIndependentMirror(picture, live: live, lost: lost)
             } catch {
-                let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut
-                if stalled {
-                    // The Mac's menu and the log say it too; the device reads the session's note.
+                // This path starts its own capture, outside startPipeline, so it records the
+                // never-answered start itself; the restart words still need a display that is
+                // there and awake.
+                if error is ScopedCaptureWait.TimedOut {
                     status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
+                }
+                let stalled = (error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut)
+                    && live() && CGDisplayIsAsleep(displayID) == 0
+                if stalled {
                     print("Mirror start: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
                 }
                 fail("independent capture", stalled ? CaptureStartWatch.failureNote
@@ -14896,10 +14916,12 @@ extension StreamCoordinator {
                                       connection: connection, current: current)
             }
         } catch {
-            let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut
+            // The restart words are for a start that never answered while the display was still
+            // there and awake: a sleeping display, or one that changed under the start, is not
+            // the Mac being broken, and says the old sentence instead.
+            let stalled = (error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut)
+                && stillOnDisplay() && CGDisplayIsAsleep(displayID) == 0
             if stalled {
-                // The Mac's menu and the log say it too; the device reads the session's note.
-                status.update { $0.captureStartFailure = CaptureStartWatch.failureNote }
                 print("Mirror start: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
             }
             fail("capture pipeline", stalled ? CaptureStartWatch.failureNote

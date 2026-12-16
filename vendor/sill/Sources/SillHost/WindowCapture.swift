@@ -309,27 +309,25 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let deadline = ContinuousClock.now + .seconds(CaptureStartWatch.limit)
         let began = ProcessInfo.processInfo.systemUptime
         // ScreenCaptureKit's own calls can block on a wedged capture service (or on the audio side
-        // hanging under it). They run on the capture queue inside that bound: a setup that never
-        // returns is retired by the wait, so the start still answers, and one that finishes after
-        // the bound is stopped, never installed.
+        // hanging under it). They run inside that bound, on the global queue `ScopedCaptureWait`
+        // begins on (never the caller, and never the capture queue the frames arrive on): a setup
+        // that never returns is retired by the wait, so the start still answers, and one that
+        // finishes after the bound is stopped, never installed.
         let setup = StartSetup()
-        let captureQueue = queue
         do {
-            try await ScopedCaptureWait.run(until: deadline) { done in
-                captureQueue.async { [weak self] in
-                    guard let self else { done(CancellationError()); return }
-                    do {
-                        let stream = SCStream(filter: filter, configuration: config, delegate: self)
-                        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
-                        guard setup.offer(stream) else {
-                            // The wait is over: a stream this start will never use is not left running.
-                            stream.stopCapture { _ in }
-                            return
-                        }
-                        done(nil)
-                    } catch {
-                        done(error)
+            try await ScopedCaptureWait.run(until: deadline) { [weak self] done in
+                guard let self else { done(CancellationError()); return }
+                do {
+                    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+                    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+                    guard setup.offer(stream) else {
+                        // The wait is over: a stream this start will never use is not left running.
+                        stream.stopCapture { _ in }
+                        return
                     }
+                    done(nil)
+                } catch {
+                    done(error)
                 }
             }
         } catch {
