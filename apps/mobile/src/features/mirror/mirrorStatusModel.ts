@@ -35,6 +35,26 @@ export type MirrorStatusModel = {
   readonly title: string;
 };
 
+/**
+ * A first-picture wait has no progress of its own, so its age is what the
+ * line can honestly say: just started, connected and silent, or silent long
+ * enough that the Mac is the thing to look at. The native start owns the
+ * deadline; these stages never close anything.
+ */
+export type MirrorStartWait = "starting" | "connected" | "noPicture";
+
+/** Past this age the line names the live link instead of the start. */
+export const START_CONNECTED_MS = 5_000;
+/** Past this age the line stops sounding like the start is still under way. */
+export const START_NO_PICTURE_MS = 15_000;
+
+/** The staged wait for an age in milliseconds; pure so copy and stage agree. */
+export function startingWaitFor(startingForMs: number): MirrorStartWait {
+  if (startingForMs >= START_NO_PICTURE_MS) return "noPicture";
+  if (startingForMs >= START_CONNECTED_MS) return "connected";
+  return "starting";
+}
+
 export type MirrorStatusInput = {
   readonly loading: boolean;
   readonly connection: ConnectionState | null;
@@ -54,6 +74,12 @@ export type MirrorStatusInput = {
    * here may qualify a waiting line.
    */
   readonly sources: Sources | null;
+  /**
+   * How long the current start has waited for its first picture, 0 when no
+   * start is pending. This is the wait's own age, never a guess about the
+   * Mac; a picture that stopped changing is a sharing state, not this wait.
+   */
+  readonly startingForMs?: number;
 };
 
 /**
@@ -130,7 +156,20 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
     return { kind: "connecting", title: waitingTitle(input.sources, mirrorStatusCopy.connecting) };
   }
   if (input.share?.phase === "starting") {
-    return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
+    // Only a live link can say it is connected; a retained start on a closed
+    // or idle connection keeps the plain line.
+    const wait =
+      input.connection?.phase === "connected"
+        ? startingWaitFor(input.startingForMs ?? 0)
+        : "starting";
+    switch (wait) {
+      case "connected":
+        return { kind: "startingShare", title: mirrorStatusCopy.startingConnected() };
+      case "noPicture":
+        return { kind: "startingShare", title: mirrorStatusCopy.startingNoPicture() };
+      default:
+        return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
+    }
   }
   return {
     kind: "waitingForShare",
