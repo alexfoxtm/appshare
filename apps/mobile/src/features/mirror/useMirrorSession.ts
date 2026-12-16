@@ -15,6 +15,7 @@ import {
   getOptionalAppShareMirrorView,
   isHostQualityAvailable,
   isHostQualityFieldAvailable,
+  isMacClipboardAvailable,
   isMirrorError,
   isMirrorInputModeAvailable,
   isMirrorKeyRowAvailable,
@@ -76,6 +77,13 @@ const CONTROL_HOLD_MS = 1_000;
 
 /** Automatic control asks spent on one offer before waiting for a new publication. */
 const AUTO_CONTROL_ASKS = 4;
+
+/**
+ * How long one "Copy from Mac" tap waits for the Mac's next pushed copy.
+ * The Mac only pushes copies made while subscribed, so the person taps,
+ * then copies on the Mac; a minute covers the app switch both ways.
+ */
+const MAC_CLIPBOARD_WAIT_MS = 60_000;
 
 const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 
@@ -576,6 +584,22 @@ export function useMirrorSession(
   const [openingTo, setOpeningTo] = useState<string | null>(null);
   const [qualityBusy, setQualityBusy] = useState(false);
   const [qualityNote, setQualityNote] = useState<string | null>(null);
+  /**
+   * One-shot "Copy from Mac": whether a tap's subscription is waiting for
+   * the Mac's next pushed copy, and the latest terminal line for the notice
+   * surface (the stage shows it once, then clears it).
+   */
+  const [macClipboard, setMacClipboard] = useState<{
+    waiting: boolean;
+    outcome: string | null;
+  }>({ waiting: false, outcome: null });
+  const macClipboardOp = useRef(0);
+  const macClipboardWait = useRef<{
+    op: number;
+    owner: string;
+    focus: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
   const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
   const macWindowRef = useRef<MirrorActionToken | null>(null);
   const resultRef = useRef<MirrorActionResult | null>(null);
@@ -1212,6 +1236,15 @@ export function useMirrorSession(
         }
         return { ...prev, sources: admitted, windowEpoch, unavailableNotice: notice };
       });
+      // The clipboard offer went away mid-wait (sharing off, lock): the wait
+      // ends with the refusal line, and the subscription ends with it.
+      if (macClipboardWait.current !== null && (admitted.clipboard ?? 0) < 1) {
+        finishMacClipboard(
+          macClipboardWait.current.op,
+          m(msg("The Mac stopped sharing its clipboard.")),
+          true,
+        );
+      }
     };
     // Native can publish audio or keyboard state before the picture event.
     const reconcilePicture = () => {
@@ -1285,6 +1318,12 @@ export function useMirrorSession(
           setQualityNote(null);
           if (leftConnected) {
             retireShare();
+            // A new link needs a new subscription: a waiting one-shot ends
+            // silently (no stop can cross a dead link), with no line — the
+            // connection surface speaks for the reconnect.
+            if (macClipboardWait.current !== null) {
+              finishMacClipboard(macClipboardWait.current.op, null, false);
+            }
             sourcesRef.current = null;
             setSnapshot((prev) => ({
               ...prev,
@@ -1478,6 +1517,29 @@ export function useMirrorSession(
         setSnapshot((prev) => (prev.slowLink === slow ? prev : { ...prev, slowLink: slow }));
       }),
     );
+    // One Mac copy landed: native wrote it to the system clipboard and
+    // stopped the subscription itself. Only a live wait's own op may take
+    // it; the length only confirms the line, never the text.
+    if (isMacClipboardAvailable()) {
+      listeners.push(
+        api.addListener("onMacClipboard", (copy) => {
+          if (!alive || !mayAct()) return;
+          const wait = macClipboardWait.current;
+          if (
+            wait === null ||
+            macClipboardOp.current !== wait.op ||
+            copy.status !== "copied" ||
+            copy.chars <= 0
+          )
+            return;
+          finishMacClipboard(
+            wait.op,
+            m(msg("The Mac's copy is on this phone's clipboard.")),
+            false,
+          );
+        }),
+      );
+    }
     const tryConnect = () => {
       if (!alive || !snapshotReady || connectAttemptedRef.current || !mayAct()) return;
       const current = connectionRef.current;
@@ -1611,6 +1673,15 @@ export function useMirrorSession(
       reconcilePictureRef.current = null;
       diagnosis.retire();
       retireShare();
+      // A waiting one-shot copy dies with the route: clear the timer and
+      // the native subscription without a line (the route is going away).
+      const wait = macClipboardWait.current;
+      macClipboardWait.current = null;
+      macClipboardOp.current += 1;
+      if (wait !== null) {
+        clearTimeout(wait.timer);
+        void getAppShareMirror().cancelMacClipboard(wait.owner, wait.focus).catch(() => {});
+      }
       feedbackRef.current = null;
       // Invalidate pending work synchronously at unmount: a check captured
       // before this cleanup must not act after the route is gone.
@@ -2627,6 +2698,98 @@ export function useMirrorSession(
   );
 
   /**
+   * End a waiting one-shot copy, optionally naming its outcome for the
+   * notice surface. Only the wait's own op may end it; the stage clears a
+   * shown outcome through clearMacClipboardOutcome.
+   */
+  const finishMacClipboard = useCallback(
+    (op: number, outcome: string | null, cancelNative: boolean) => {
+      const wait = macClipboardWait.current;
+      if (wait === null || wait.op !== op || macClipboardOp.current !== op) return;
+      macClipboardOp.current += 1;
+      macClipboardWait.current = null;
+      clearTimeout(wait.timer);
+      setMacClipboard({ waiting: false, outcome });
+      if (cancelNative) {
+        void getAppShareMirror().cancelMacClipboard(wait.owner, wait.focus).catch(() => {});
+      }
+    },
+    [],
+  );
+
+  /** A tap while waiting ends the wait silently; the Mac keeps its clipboard. */
+  const cancelMacClipboard = useCallback(() => {
+    const wait = macClipboardWait.current;
+    if (wait === null) return;
+    finishMacClipboard(wait.op, null, true);
+  }, [finishMacClipboard]);
+
+  /** The stage clears a shown outcome so a later wait can surface its own. */
+  const clearMacClipboardOutcome = useCallback(() => {
+    setMacClipboard((prev) =>
+      prev.outcome === null ? prev : { ...prev, outcome: null },
+    );
+  }, []);
+
+  /**
+   * One-shot "Copy from Mac" (kind 32, text only): subscribe for the next
+   * pushed copy after the person's tap, write it to the system clipboard
+   * natively, then stop. Never subscribes on its own, in the background or
+   * behind a cover. Returns the line the notice surface shows now (the
+   * wait, or why the tap did nothing); the copy, the timeout and the
+   * refusal arrive later as `macClipboard.outcome`. Only for an approved
+   * control phone (the Mac offers this phone control) with a live Mirror;
+   * the text never crosses to JS, logs or storage.
+   */
+  const copyFromMac = useCallback((): string | null => {
+    if (controlAttemptRef.current?.kind === "stop") return null;
+    if (macClipboardWait.current !== null) {
+      cancelMacClipboard();
+      return null;
+    }
+    const owner = attemptRef.current;
+    const focus = routeFocusRef.current;
+    const live =
+      mayAct() &&
+      !teardownRef.current &&
+      owner !== null &&
+      focus !== undefined &&
+      connectionRef.current?.phase === "connected" &&
+      shareStateRef.current?.phase === "sharing" &&
+      (sourcesRef.current?.clipboard ?? 0) >= 1 &&
+      sourcesRef.current?.screen.canControl === true &&
+      isMacClipboardAvailable();
+    if (!live) {
+      return (sourcesRef.current?.clipboard ?? 0) >= 1
+        ? m(msg("The Mac stopped sharing its clipboard."))
+        : m(msg("This Mac doesn't offer its clipboard."));
+    }
+    const op = macClipboardOp.current + 1;
+    macClipboardOp.current = op;
+    const timer = setTimeout(() => {
+      // The Mac only pushes copies made while subscribed: silence so far
+      // means nothing new, a refusal, or a copy too long to send.
+      finishMacClipboard(
+        op,
+        m(msg("No new Mac copy arrived — copies over 256 KB are never sent.")),
+        true,
+      );
+    }, MAC_CLIPBOARD_WAIT_MS);
+    macClipboardWait.current = { op, owner, focus, timer };
+    setMacClipboard({ waiting: true, outcome: null });
+    void (async () => {
+      try {
+        await getAppShareMirror().requestMacClipboard(owner, focus);
+      } catch {
+        // The subscribe never reached the wire: the wait is over, and the
+        // Mac's offer going away names the refusal from the same list.
+        finishMacClipboard(op, m(msg("The Mac stopped sharing its clipboard.")), false);
+      }
+    })();
+    return m(msg("Waiting for a copy on the Mac — copy there now."));
+  }, [cancelMacClipboard, finishMacClipboard, mayAct]);
+
+  /**
    * Send one HID key tap with the sticky modifier bits for the exact active
    * grant. The drawn presentation, the command usage, the modifier mask and
    * the stop owner are all re-checked here; this never asks for control.
@@ -3297,5 +3460,25 @@ export function useMirrorSession(
       change: (bitrate) => changeQuality("bitrate", bitrate),
       changeField: changeQuality,
     } satisfies MirrorQualitySnapshot,
+    /**
+     * One-shot "Copy from Mac". Null with no live Mirror picture; the row
+     * hides then. `available` is the Mac's offer to this phone (control
+     * offered and clipboard shared) on a capable build; `toggle` starts a
+     * wait (or cancels it) and returns the line to show now, `outcome`
+     * carries the terminal line the stage shows once.
+     */
+    macClipboard:
+      snapshot.share?.phase === "sharing" && snapshot.connection?.phase === "connected"
+        ? {
+            available:
+              (snapshot.sources?.clipboard ?? 0) >= 1 &&
+              snapshot.sources?.screen.canControl === true &&
+              isMacClipboardAvailable(),
+            waiting: macClipboard.waiting,
+            outcome: macClipboard.outcome,
+            toggle: copyFromMac,
+            clearOutcome: clearMacClipboardOutcome,
+          }
+        : null,
   };
 }

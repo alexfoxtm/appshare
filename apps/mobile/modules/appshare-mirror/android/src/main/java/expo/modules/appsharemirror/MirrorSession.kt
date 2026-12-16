@@ -87,6 +87,11 @@ class MirrorSession internal constructor(
     val switchingSpace: String? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
+    /**
+     * The Mac's clipboard offer (kind 32): 1 text, 2 text and images. Null
+     * from an older Mac or while its sharing is off; never an offer then.
+     */
+    val clipboard: Int? = null,
     val deniedPermission: String? = null,
     /**
      * The Mac's own lock state from its window list: its screen is locked
@@ -129,6 +134,22 @@ class MirrorSession internal constructor(
   var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
   /** One accepted window icon crossed to JavaScript; never a file, never logged. */
   var onWindowArtwork: ((MirrorWindowArtwork) -> Unit)? = null
+  /**
+   * A one-shot copy's outcome for JS: the copied text's UTF-8 length for
+   * the confirmation line. The text itself never crosses.
+   */
+  var onMacClipboard: ((chars: Int) -> Unit)? = null
+  /**
+   * Writes one copied text to the system clipboard. Injected by the module:
+   * the session owns no Context. False when it could not write.
+   */
+  var writeSystemClipboard: ((String) -> Boolean)? = null
+  /**
+   * One-shot "Copy from Mac": the connection epoch waiting for the Mac's
+   * next pushed text copy. The text goes from the wire straight to the
+   * system clipboard, never to JS.
+   */
+  private var macClipboardWaiter: Int? = null
 
   /**
    * The slow-link verdict changed. Fed by the live link's own ping round
@@ -979,6 +1000,9 @@ class MirrorSession internal constructor(
     keyframeThrottle.retire()
     windowList = null
     artwork.clear()
+    // The link is going away: the host drops what it held, so a late copy
+    // for a dead wait is refused below instead of reaching the clipboard.
+    macClipboardWaiter = null
     reservedGeneration = null
     val hadPicture = lastFrame != null
     runningPicture = null
@@ -1277,6 +1301,10 @@ class MirrorSession internal constructor(
       receiveWindowArtwork(inbound)
       return
     }
+    if (inbound.kind == MirrorWireKind.CLIPBOARD) {
+      receiveMacClipboard(inbound)
+      return
+    }
     if (inbound.kind != MirrorWireKind.WINDOW_LIST) return
     val list = parseMirrorWindowList(inbound.payload)
     val eligibility = list?.let(::mirrorEligibility) ?: MirrorEligibility()
@@ -1387,6 +1415,9 @@ class MirrorSession internal constructor(
       }
       if (home) clearFirstOfferLocked()
       windowList = list
+      // The offer went away mid-wait (sharing off, lock): the wait ends
+      // without writing anything; JS names the refusal from the same list.
+      if ((list.clipboard ?: 0) < 1) macClipboardWaiter = null
       if (modes.generation != reservedGeneration) reservedGeneration = null
       applyHostStateLocked(modes, inbound.owner)
       if (!applyControlStateLocked(modes, inbound.owner)) return
@@ -1584,6 +1615,7 @@ class MirrorSession internal constructor(
       spacesOwnership = spaces.ownership,
       switchingSpace = spaces.switchingSpace,
       hostVersion = list.hostVersion,
+      clipboard = list.clipboard,
       deniedPermission = list.viewerModes?.deniedPermission.takeUnless { reservedGeneration == list.viewerModes?.generation },
     )
   }
@@ -2872,6 +2904,90 @@ class MirrorSession internal constructor(
     )
     if (!queued) spaces.settle(request)
     if (queued) MirrorSpaceAdmission.SENT else MirrorSpaceAdmission.UNAVAILABLE
+  }
+
+  /**
+   * One-shot "Copy from Mac" (kind 32, text only): the person's tap, never
+   * the background. Subscribes for the next pushed copy; the Mac only pushes
+   * copies made while subscribed. Not a control action: the owner and focus
+   * prove the live route, no grant needed.
+   */
+  internal suspend fun requestMacClipboardRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) {
+    val route = RouteShare(owner, focus)
+    val epoch = shareMutex.withLock {
+      coroutineContext.ensureActive()
+      requireRouteShareLocked(route)
+      val connected = connection as? Connection.Connected ?: throw error("notConnected")
+      if (connected.macId != focus.macId) throw error("superseded")
+      if (link == null) throw error("notConnected")
+      if ((windowList?.clipboard ?: 0) < 1) throw error("notOffered")
+      if (macClipboardWaiter != null) throw error("busy")
+      macClipboardWaiter = connectEpoch
+      connectEpoch
+    }
+    val admitted = shareMutex.withLock {
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.CLIPBOARD, SUBSCRIBE_PAYLOAD, route = route,
+        authorize = { macClipboardWaiter == epoch && connectEpoch == epoch && !closing },
+        onSkipped = { if (macClipboardWaiter == epoch) macClipboardWaiter = null },
+        onFailure = { if (macClipboardWaiter == epoch) macClipboardWaiter = null },
+      )
+      if (!queued && macClipboardWaiter == epoch) macClipboardWaiter = null
+      queued
+    }
+    if (!admitted) throw error("notConnected")
+  }
+
+  /**
+   * End a waiting one-shot copy without writing anything. Always clears
+   * the local wait; the stop only ends the subscription when it is sent.
+   */
+  internal suspend fun cancelMacClipboardRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) {
+    val route = RouteShare(owner, focus)
+    shareMutex.withLock {
+      coroutineContext.ensureActive()
+      requireRouteShareLocked(route)
+      macClipboardWaiter = null
+      val connected = connection as? Connection.Connected ?: return@withLock
+      if (connected.macId != focus.macId || link == null) return@withLock
+      val epoch = connectEpoch
+      enqueueWriteLocked(
+        MirrorWireKind.CLIPBOARD, UNSUBSCRIBE_PAYLOAD, route = route,
+        authorize = { connectEpoch == epoch && !closing },
+      )
+    }
+  }
+
+  /**
+   * The Mac's pushed text copy for a live one-shot wait. The text goes
+   * from the wire straight to the system clipboard, and only its length
+   * crosses to JS for the confirmation line.
+   */
+  private suspend fun receiveMacClipboard(inbound: MirrorInbound) {
+    val epoch = macClipboardWaiter
+    if (epoch == null || epoch != inbound.owner) return
+    val text = try {
+      JSONObject(inbound.payload.decodeToString()).optString("text", "").takeIf { it.isNotEmpty() }
+    } catch (_: Exception) {
+      null
+    } ?: return
+    if (text.toByteArray(Charsets.UTF_8).size > MAC_CLIPBOARD_MAX_BYTES) return
+    var written = false
+    shareMutex.withLock {
+      if (macClipboardWaiter != epoch || epoch != connectEpoch || closing) return@withLock
+      macClipboardWaiter = null
+      written = writeSystemClipboard?.invoke(text) == true
+    }
+    if (!written) return
+    onMacClipboard?.invoke(text.toByteArray(Charsets.UTF_8).size)
+    // One shot: the subscription ends with the copy. A stop after the copy
+    // only ends the subscription, never a second ask.
+    shareMutex.withLock {
+      enqueueWriteLocked(
+        MirrorWireKind.CLIPBOARD, UNSUBSCRIBE_PAYLOAD,
+        authorize = { connectEpoch == epoch && !closing },
+      )
+    }
   }
 
   internal suspend fun setControlKeyboardRoute(
@@ -4776,6 +4892,15 @@ class MirrorSession internal constructor(
     const val CONTROL_DEADLINE_NANOS = 65_000_000_000L
     const val SETTINGS_DEADLINE_NANOS = 15_000_000_000L
     const val MAX_CONTROL_WRITES = 16
+    /**
+     * The most text one Mac copy may carry (Clipboard.maxTextBytes on the
+     * host). Longer is never sent, so longer here is ignored, never cut.
+     */
+    const val MAC_CLIPBOARD_MAX_BYTES = 256 * 1024
+    /** An empty kind 32: subscribe this connection to the Mac's copies. */
+    val SUBSCRIBE_PAYLOAD = "{}".toByteArray(Charsets.UTF_8)
+    /** `{"stop":true}`: end this connection's subscription, writing nothing. */
+    val UNSUBSCRIBE_PAYLOAD = "{\"stop\":true}".toByteArray(Charsets.UTF_8)
 
     fun error(code: String, cause: Throwable? = null): MirrorModuleError = MirrorModuleError(
       code,

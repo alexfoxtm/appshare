@@ -106,6 +106,22 @@ export type MirrorNativeEvents = {
    * never emits it: nothing waits and no row changes.
    */
   onWindowArtwork: (event: NativeSyntheticEvent<WindowArtwork>) => void;
+  /**
+   * One Mac copy landed on this phone's clipboard. Native writes it
+   * straight to the system clipboard; only the outcome crosses, never text.
+   * Absent from a native build without the one-shot copy path: nothing
+   * waits and no row changes.
+   */
+  onMacClipboard?: (event: NativeSyntheticEvent<MacClipboardCopy>) => void;
+};
+
+/**
+ * A one-shot "Copy from Mac" outcome. `chars` is the copied text's UTF-8
+ * length, for the confirmation line; the text itself never crosses.
+ */
+export type MacClipboardCopy = {
+  readonly status: "copied";
+  readonly chars: number;
 };
 
 export type MirrorStartOutcome =
@@ -225,6 +241,15 @@ export type AppShareMirrorModule = {
     revision: string,
     space: string,
   ) => Promise<{ readonly outcome: MirrorSpaceSelectOutcome }>;
+  /**
+   * One-shot "Copy from Mac": subscribe (text only) for the next pushed
+   * copy, write it to the system clipboard natively, then stop. Resolves
+   * once subscribed; the copy arrives as `onMacClipboard`. Never sends
+   * without the person's tap. Absent from native builds without the path.
+   */
+  requestMacClipboard?: (owner: string, focus: string) => Promise<void>;
+  /** End a waiting one-shot copy without writing anything. */
+  cancelMacClipboard?: (owner: string, focus: string) => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
   /**
@@ -413,6 +438,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     selectSpace: (owner, focus, ownership, revision, space) =>
       invoke("selectSpace", [owner, focus, ownership, revision, space]),
+    requestMacClipboard: (owner, focus) => invoke("requestMacClipboard", [owner, focus]),
+    cancelMacClipboard: (owner, focus) => invoke("cancelMacClipboard", [owner, focus]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
     getWindowArtwork: () => {
@@ -554,6 +581,23 @@ export function isHostQualityFieldAvailable(): boolean {
 export function isMirrorKeyRowAvailable(): boolean {
   try {
     return typeof optionalNativeModule()?.sendRouteKey === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements the one-shot "Copy from Mac" path
+ * (subscribe, system-clipboard write, stop). False hides the row entirely;
+ * the Mac's own kind-32 offer is a separate gate.
+ */
+export function isMacClipboardAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      typeof native?.requestMacClipboard === "function" &&
+      typeof native?.cancelMacClipboard === "function"
+    );
   } catch {
     return false;
   }

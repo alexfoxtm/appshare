@@ -80,6 +80,16 @@ export function MirrorOverflowMenu(props: {
     readonly available: boolean;
     readonly onToggle: () => void;
   } | null;
+  /**
+   * One-shot "Copy from Mac" (kind 32, text only). The row stays tappable
+   * while unavailable so the tap can name why (an older Mac, or sharing
+   * off); a waiting tap cancels.
+   */
+  readonly clipboard?: {
+    readonly available: boolean;
+    readonly waiting: boolean;
+    readonly onPress: () => void;
+  } | null;
   readonly spaces?: { readonly value: string; readonly row: ReactNode } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
   readonly help?: (() => void) | null;
@@ -164,6 +174,23 @@ export function MirrorOverflowMenu(props: {
                 props.keys?.onToggle();
                 props.onClose();
               }}
+            />
+          ) : null}
+          {props.clipboard ? (
+            <MirrorMenuRow
+              icon={{ ios: "doc.on.clipboard", android: "content_paste" }}
+              title={gt`Copy from Mac`}
+              value={
+                props.clipboard.waiting
+                  ? gt`Waiting for a copy…`
+                  : props.clipboard.available
+                    ? undefined
+                    : gt`Unavailable`
+              }
+              checked={props.clipboard.waiting}
+              // Stays tappable while unavailable: the tap names why (an
+              // older Mac, or its sharing off). The wait ends on its own.
+              onPress={() => props.clipboard?.onPress()}
             />
           ) : null}
           {props.help ? (

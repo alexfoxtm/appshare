@@ -1615,6 +1615,18 @@ export function MirrorStage(props: {
     return () => clearTimeout(timer);
   }, [actionLine, notice, session.error, dropdownOpen, livePicture, screenReader]);
 
+  // The one-shot copy's terminal line (copied, nothing arrived, refused)
+  // surfaces once through the same notice, then clears so a later wait can
+  // surface its own. The hook fences it to the wait's own op.
+  const clipboardOutcome = session.macClipboard?.outcome ?? null;
+  const clearClipboardOutcome = session.macClipboard?.clearOutcome;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the one-shot outcome is a single event the notice must show, not derived render state
+  useEffect(() => {
+    if (clipboardOutcome === null) return;
+    clearClipboardOutcome?.();
+    setNotice(clipboardOutcome);
+  }, [clipboardOutcome, clearClipboardOutcome]);
+
   // Android Back closes the popover; beforeRemove above guards the route. A listener left from a
   // blurred or hidden opening must not swallow Back, so delivery checks the opening that
   // registered it. The window chooser is its own native dialog and never reaches this.
@@ -2183,6 +2195,22 @@ export function MirrorStage(props: {
                   setOverflowOpen(false);
                 },
               }}
+              clipboard={
+                session.macClipboard
+                  ? {
+                      available: session.macClipboard.available,
+                      waiting: session.macClipboard.waiting,
+                      onPress: () => {
+                        if (!canDispatchMenu()) return;
+                        setNotice(null);
+                        // A waiting tap cancels silently; any other tap
+                        // returns the line to show (the wait, or why not).
+                        const line = session.macClipboard?.toggle();
+                        if (line) setNotice(line);
+                      },
+                    }
+                  : undefined
+              }
               spaces={
                 spacesMenu
                   ? {

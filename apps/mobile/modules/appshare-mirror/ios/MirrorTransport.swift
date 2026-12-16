@@ -31,6 +31,7 @@ enum MirrorWireKind: Int {
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
+  case clipboard = 32 // both ways: out, subscribe/stop; in, the Mac's pushed text copy
   case windowArtwork = 215 // in: one app icon for a published window choice
   case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
@@ -85,6 +86,9 @@ struct MirrorWindowList: Decodable {
   /// The Mac's CFBundleShortVersionString, as its window list advertises it.
   /// Nil from a host without a bundle, so absence is never a version.
   let hostVersion: String?
+  /// The Mac's clipboard offer (kind 32): 1 text, 2 text and images. Nil
+  /// from an older Mac or while its sharing is off; never an offer then.
+  let clipboard: Int?
 
   private enum ModeKeys: CodingKey { case active, mirror, singleWindow }
   private struct Field: CodingKey {
@@ -97,6 +101,7 @@ struct MirrorWindowList: Decodable {
   private enum CodingKeys: String, CodingKey {
     case mirrorAudio, scopedAudio, scopedMic, microphone
     case macName, windows, viewerModes, locked, offConsole, scopedWindow, active, launchID, hostVersion
+    case clipboard
     case protocolVersion = "protocol"
   }
 
@@ -108,6 +113,7 @@ struct MirrorWindowList: Decodable {
     locked = try fields.decodeIfPresent(Bool.self, forKey: .locked)
     offConsole = try fields.decodeIfPresent(Bool.self, forKey: .offConsole)
     scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
+    clipboard = try fields.decodeIfPresent(Int.self, forKey: .clipboard)
     mirrorAudio = try? fields.decode(Audio.self, forKey: .mirrorAudio)
     scopedAudio = try? fields.decode(String.self, forKey: .scopedAudio)
     scopedMic = try? fields.decode(String.self, forKey: .scopedMic)
@@ -176,7 +182,7 @@ struct MirrorWindowList: Decodable {
     { modeKeys.insert("note") }
     guard Set(catalog.allKeys.map(\.stringValue)).isSubset(of: [
       "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
-      "viewerModes", "locked", "offConsole"
+      "viewerModes", "locked", "offConsole", "clipboard"
     ]), Set(state.allKeys.map(\.stringValue)) == modeKeys,
       single.version == 1 || single.version == 2, MirrorMirrorGrant.isNonzeroUUID(modes.generation),
       modes.offered.contains("windows"), Set(modes.offered).count == modes.offered.count,

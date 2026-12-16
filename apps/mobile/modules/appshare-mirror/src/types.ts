@@ -189,6 +189,12 @@ export type Sources = {
    * absence is never a version.
    */
   hostVersion?: string;
+  /**
+   * The Mac's clipboard offer from its window list (kind 32): 1 while it
+   * shares text, 2 while it shares text and images. Absent from an older
+   * Mac or while its sharing is off — absence is never an offer.
+   */
+  clipboard?: number;
   unavailable?: "macLocked" | "otherUserOnScreen";
 };
 

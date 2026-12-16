@@ -586,6 +586,8 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.WINDOW_ARTWORK.value ->
           MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
+        MirrorWireKind.CLIPBOARD.value ->
+          MirrorWireKind.CLIPBOARD.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.TERMINAL.value ->
           MirrorWireKind.TERMINAL.takeIf { channel == MirrorLiveChannel.TERMINAL }
         else -> null

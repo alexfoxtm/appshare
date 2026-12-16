@@ -1,6 +1,8 @@
 import Foundation
 import ImageIO
 import os
+import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 final class MirrorSession {
@@ -72,6 +74,9 @@ final class MirrorSession {
     /// The Mac's advertised CFBundleShortVersionString from its window list.
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
+    /// The Mac's clipboard offer (kind 32): 1 text, 2 text and images. Nil
+    /// from an older Mac or while its sharing is off; never an offer then.
+    var clipboard: Int? = nil
     var deniedPermission: String? = nil
     /// The Mac's own lock state from its window list: its screen is locked
     /// ("macLocked") or another user is on its console ("otherUserOnScreen").
@@ -238,6 +243,14 @@ final class MirrorSession {
   /// The app icons of the one live choices list. Cleared on choose, close,
   /// lock, background, a new list or leaving; kept in memory only.
   private var artwork = MirrorWindowArtworkStore()
+  /// One-shot "Copy from Mac": the connection epoch waiting for the Mac's
+  /// next pushed text copy. Set by requestMacClipboard; cleared by the copy,
+  /// a cancel, a list without the offer, or the connection ending. The text
+  /// goes from the wire straight to the system clipboard, never to JS.
+  private var macClipboardWaiter: Int?
+  /// A one-shot copy's outcome for JS: the copied text's UTF-8 length for
+  /// the confirmation line. The text itself never crosses.
+  var onMacClipboard: ((Int) -> Void)?
   private let offerNow: () -> ContinuousClock.Instant
   /// The session clock for the fast-retry floor; injectable for the probe.
   private let now: () -> ContinuousClock.Instant
@@ -846,6 +859,9 @@ final class MirrorSession {
     offerWait = nil
     windowList = nil
     artwork.clear()
+    // The link is going away: the host drops what it held, so a late copy
+    // for a dead wait is refused below instead of reaching the clipboard.
+    macClipboardWaiter = nil
     reservedGeneration = nil
     retireControlState()
     // The link is going away: the host releases everything it holds, so no
@@ -1131,6 +1147,10 @@ final class MirrorSession {
       receiveWindowArtwork(inbound.payload, owner: inbound.owner)
       return
     }
+    if inbound.kind == .clipboard {
+      receiveMacClipboard(inbound.payload, owner: inbound.owner)
+      return
+    }
     guard inbound.kind == .windowList else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
@@ -1218,6 +1238,9 @@ final class MirrorSession {
       return
     }
     windowList = list
+    // The offer went away mid-wait (sharing off, lock): the wait ends
+    // without writing anything; JS names the refusal from the same list.
+    if (list.clipboard ?? 0) < 1 { macClipboardWaiter = nil }
     if modes.mirror?.fieldTap != 1 { hostFocus.bridge?.forgetTap() }
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)
@@ -1417,6 +1440,7 @@ final class MirrorSession {
       spaces: spaces.offer, canSelectSpaces: spaces.canSelect, spacesOwnership: spaces.ownership,
       switchingSpace: spaces.switchingSpace,
       hostVersion: windowList.hostVersion,
+      clipboard: windowList.clipboard,
       deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
   }
 
@@ -1447,6 +1471,7 @@ final class MirrorSession {
     spaces.clear()
     var next = Sources()
     next.hostVersion = list.hostVersion
+    next.clipboard = list.clipboard
     next.deniedPermission = list.viewerModes?.deniedPermission
     if next.deniedPermission == nil, let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
@@ -2927,6 +2952,76 @@ final class MirrorSession {
     }
     return MirrorInputModeAvailability.snapshot(
       requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
+  }
+
+  // MARK: - One-shot "Copy from Mac" (kind 32, text only)
+
+  /// The most text one copy may carry (Clipboard.maxTextBytes on the host).
+  /// Longer is never sent, so longer here is ignored, never cut.
+  static let macClipboardMaxBytes = 256 * 1024
+
+  /// A one-shot kind 32 subscription for the next pushed text copy: the
+  /// person's tap, never the background. The Mac only pushes copies made
+  /// while subscribed, so the wait ends on the first copy, a cancel, the
+  /// offer going away, or the connection ending. Not a control action: the
+  /// owner and focus prove the live route, no grant needed.
+  func requestMacClipboard(owner: String, focus: MirrorRouteFocus?) throws {
+    guard ownerToken == owner else { throw MirrorModuleError.superseded }
+    guard let issuingFocus = focus, issuingFocus.isActive else { throw MirrorModuleError.cancelled }
+    guard case let .connected(macId, _) = connection, macId == issuingFocus.macId else {
+      throw MirrorModuleError.superseded
+    }
+    guard link != nil else { throw MirrorModuleError.notConnected }
+    guard (windowList?.clipboard ?? 0) >= 1 else { throw MirrorModuleError.notOffered }
+    guard macClipboardWaiter == nil else { throw MirrorModuleError.busy }
+    let epoch = connectEpoch
+    macClipboardWaiter = epoch
+    let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
+    enqueueWrite(
+      .clipboard, payload: Data("{}".utf8), focus: focus, isAppActive: isAppActive,
+      authorize: { session, _ in session.macClipboardWaiter == epoch && session.isCurrent(owner: epoch) },
+      onRejected: { session in if session.macClipboardWaiter == epoch { session.macClipboardWaiter = nil } },
+      onFailure: { session in if session.macClipboardWaiter == epoch { session.macClipboardWaiter = nil } })
+  }
+
+  /// End a waiting one-shot copy without writing anything. Always clears
+  /// the local wait; the stop only ends the subscription when it is sent.
+  func cancelMacClipboard(owner: String, focus: MirrorRouteFocus?) throws {
+    guard ownerToken == owner else { throw MirrorModuleError.superseded }
+    guard let issuingFocus = focus, issuingFocus.isActive else { throw MirrorModuleError.cancelled }
+    macClipboardWaiter = nil
+    guard link != nil, case let .connected(macId, _) = connection, macId == issuingFocus.macId else { return }
+    let epoch = connectEpoch
+    let stop = Data("{\"stop\":true}".utf8)
+    enqueueWrite(
+      .clipboard, payload: stop, focus: focus, isAppActive: { true },
+      authorize: { session, _ in session.isCurrent(owner: epoch) })
+  }
+
+  /// The Mac's pushed text copy for a live one-shot wait. The text goes
+  /// from the wire straight to the system clipboard — local only, so
+  /// Universal Clipboard never carries it to the person's other devices —
+  /// and only its length crosses to JS for the confirmation line.
+  private struct MacClipboardPush: Decodable {
+    var text: String?
+  }
+
+  private func receiveMacClipboard(_ payload: Data, owner: Int) {
+    guard let epoch = macClipboardWaiter, epoch == owner, isCurrent(owner: owner) else { return }
+    guard let push = try? JSONDecoder().decode(MacClipboardPush.self, from: payload),
+      let text = push.text, !text.isEmpty, text.utf8.count <= Self.macClipboardMaxBytes
+    else { return }
+    macClipboardWaiter = nil
+    UIPasteboard.general.setItems(
+      [[UTType.plainText.identifier: text]],
+      options: [.localOnly: true, .expirationDate: Date(timeIntervalSinceNow: 600)])
+    onMacClipboard?(text.utf8.count)
+    // One shot: the subscription ends with the copy. A stop after the copy
+    // only ends the subscription, never a second ask.
+    let stop = Data("{\"stop\":true}".utf8)
+    enqueueWrite(
+      .clipboard, payload: stop,
+      authorize: { session, _ in session.isCurrent(owner: owner) })
   }
 
   /// A mode change is a fence for the input queue: edges still queued from

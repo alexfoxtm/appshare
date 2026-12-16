@@ -32,6 +32,8 @@ enum class MirrorWireKind(val value: Int) {
   MAC_POINTER(26), // in: where the Mac's pointer is
   /** Out: one exact Space gesture, the Mac's `TrackpadGesture` (kind 28). */
   TRACKPAD_GESTURE(28),
+  /** Both ways: out, subscribe/stop; in, the Mac's pushed text copy. */
+  CLIPBOARD(32),
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
   SCOPED_FIELD_FOCUS(207), // in: Mac reply to a tagged desktop tap
@@ -134,6 +136,11 @@ data class MirrorWindowList(
   val active: MirrorActiveSource? = null,
   /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
   val hostVersion: String? = null,
+  /**
+   * The Mac's clipboard offer (kind 32): 1 text, 2 text and images. Null
+   * from an older Mac or while its sharing is off; never an offer then.
+   */
+  val clipboard: Int? = null,
   val mirrorAudio: MirrorAudioOffer? = null,
 )
 
@@ -273,6 +280,9 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
       active == MirrorActiveSource.None,
     active = active,
     hostVersion = if (root.has("hostVersion")) root.strictString("hostVersion") else null,
+  clipboard = if (root.has("clipboard") && !root.isNull("clipboard")) {
+    root.opt("clipboard") as? Int ?: throw IllegalArgumentException("clipboard")
+  } else null,
   )
 } catch (_: Exception) {
   null
@@ -371,7 +381,7 @@ internal fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
 
 private val singleWindowFields = setOf(
   "macName", "windows", "active", "scopedWindow", "viewerModes", "locked", "offConsole",
-  "launchID", "hostVersion", "protocol",
+  "launchID", "hostVersion", "clipboard", "protocol",
 )
 
 private fun JSONObject.uuid(key: String) = strictString(key).also { require(MirrorMirrorGrant.isDisplayID(it)) }

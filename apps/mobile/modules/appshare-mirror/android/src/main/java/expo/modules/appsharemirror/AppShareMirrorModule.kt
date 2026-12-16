@@ -1,6 +1,8 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -166,6 +168,7 @@ class AppShareMirrorModule : Module() {
       "onHostSettingsChanged",
       "onSlowLinkChanged",
       "onWindowArtwork",
+      "onMacClipboard",
     )
 
     // MARK: - Connect (§4.2)
@@ -307,6 +310,21 @@ class AppShareMirrorModule : Module() {
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
       mapOf("outcome" to session.selectSpace(token, focus, ownership, revision, space).outcome)
+    }.runOnQueue(Queues.MAIN)
+
+    // One-shot "Copy from Mac" (kind 32, text only): the person's tap, never
+    // the background. Resolves once subscribed; the copy arrives as
+    // onMacClipboard after the session wrote it to the system clipboard.
+    AsyncFunction("requestMacClipboard").Coroutine { token: String, focusId: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.requestMacClipboardRoute(token, focus)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("cancelMacClipboard").Coroutine { token: String, focusId: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.cancelMacClipboardRoute(token, focus)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("connect").Coroutine { macId: String ->
@@ -633,6 +651,9 @@ class AppShareMirrorModule : Module() {
       )
     }
   }
+  private val macClipboardObserver: (Int) -> Unit = { chars ->
+    if (lifetime.isModule(owner)) sendEvent("onMacClipboard", mapOf("status" to "copied", "chars" to chars))
+  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -654,6 +675,16 @@ class AppShareMirrorModule : Module() {
     current.onHostSettings = hostSettingsObserver
     current.onSlowLink = slowLinkObserver
     current.onWindowArtwork = windowArtworkObserver
+    current.onMacClipboard = macClipboardObserver
+    current.writeSystemClipboard = { text ->
+      val manager = appContext.reactContext?.getSystemService(ClipboardManager::class.java)
+      if (manager == null) {
+        false
+      } else {
+        manager.setPrimaryClip(ClipData.newPlainText("Mac clipboard", text))
+        true
+      }
+    }
   }
 
   private fun removeObservers() {
@@ -664,6 +695,8 @@ class AppShareMirrorModule : Module() {
     if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
     if (current.onSlowLink === slowLinkObserver) current.onSlowLink = null
     if (current.onWindowArtwork === windowArtworkObserver) current.onWindowArtwork = null
+    if (current.onMacClipboard === macClipboardObserver) current.onMacClipboard = null
+    current.writeSystemClipboard = null
     observed = null
   }
 
@@ -828,6 +861,9 @@ class AppShareMirrorModule : Module() {
       // Only a real advertised version crosses; absence stays absent.
       sources.deniedPermission?.let { put("deniedPermission", it) }
       sources.hostVersion?.let { put("hostVersion", it) }
+      // Only a real clipboard offer crosses; absence stays absent (an older
+      // Mac, or sharing off), so absence is never an offer.
+      sources.clipboard?.let { put("clipboard", it) }
       sources.unavailable?.let { put("unavailable", it) }
     }
   }

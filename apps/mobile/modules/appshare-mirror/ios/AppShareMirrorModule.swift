@@ -76,7 +76,8 @@ public final class AppShareMirrorModule: Module {
       "onShareStateChanged",
       "onSlowLinkChanged",
       "onHostSettingsChanged",
-      "onWindowArtwork"
+      "onWindowArtwork",
+      "onMacClipboard"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -604,6 +605,45 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // One-shot "Copy from Mac" (kind 32, text only): the person's tap, never
+    // the background. Resolves once subscribed; the copy arrives as
+    // onMacClipboard after native wrote it to the system clipboard.
+    AsyncFunction("requestMacClipboard") {
+      (owner: String, focusId: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try self.session.requestMacClipboard(owner: owner, focus: focus)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("cancelMacClipboard") {
+      (owner: String, focusId: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try self.session.cancelMacClipboard(owner: owner, focus: focus)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView.self) {
@@ -790,6 +830,9 @@ public final class AppShareMirrorModule: Module {
         store.session.onHostSettings = { [weak self] _ in self?.sendHostSettings() }
         store.session.onWindowArtwork = { [weak self] artwork in
           self?.sendWindowArtwork(artwork)
+        }
+        store.session.onMacClipboard = { [weak self] chars in
+          self?.sendEvent("onMacClipboard", ["status": "copied", "chars": chars])
         }
       }
     }
@@ -1016,6 +1059,9 @@ public final class AppShareMirrorModule: Module {
     // Only a real advertised version crosses; absence stays absent.
     if let permission = sources.deniedPermission { payload["deniedPermission"] = permission }
     if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
+    // Only a real clipboard offer crosses; absence stays absent (an older
+    // Mac, or sharing off), so absence is never an offer.
+    if let clipboard = sources.clipboard { payload["clipboard"] = clipboard }
     if let unavailable = sources.unavailable { payload["unavailable"] = unavailable }
     return payload
   }
