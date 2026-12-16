@@ -175,7 +175,7 @@ export type AppShareMirrorModule = {
    * Hide the phone's own keyboard. Local: it needs no Mac control and sends
    * no input to the Mac. Absent from native builds without the local path.
    */
-  dismissKeyboard?: () => Promise<void>;
+  dismissKeyboard?: (owner: string | null) => Promise<void>;
   /**
    * Send one HID key tap (down then up) on the exact active grant, with the
    * sticky modifier bits the key event carries. The usage is one of the
@@ -365,9 +365,9 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("setMirrorAudio", [owner, focusId, revision, feature, enabled]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
-    dismissKeyboard: () =>
+    dismissKeyboard: (owner) =>
       typeof optionalNativeModule()?.dismissKeyboard === "function"
-        ? invoke("dismissKeyboard")
+        ? invoke("dismissKeyboard", [owner])
         : Promise.resolve(),
     sendRouteKey: async (owner, focus, hidUsage, modifiers, revision, repeat) => {
       const native = optionalNativeModule();

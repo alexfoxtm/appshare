@@ -2317,17 +2317,8 @@ class MirrorSession internal constructor(
   internal suspend fun setControlKeyboardRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, visible: Boolean, revision: String,
   ) {
+    if (!visible) return dismissLocalKeyboard(owner)
     shareMutex.withLock {
-      if (!visible) {
-        // A Stop can close the link and leave no owner; only a newer one refuses.
-        if (ownerToken != null && ownerToken != owner) throw error("superseded")
-        // Hiding the phone's own IME is local: a spent grant or revision must
-        // not leave the keyboard stuck. Held keys are balanced by the view,
-        // and a stale lease fails closed there.
-        dismissControlKeyboardLocked()
-        publishControlSourcesLocked()
-        return@withLock
-      }
       requireRouteShareLocked(RouteShare(owner, focus))
       requireSelectedHomeLocked()
       requireControlRevisionLocked(revision)
@@ -2354,13 +2345,11 @@ class MirrorSession internal constructor(
    * Hide the phone's IME on request. Local: it needs no control lease, sends
    * no input to the Mac, and is safe to repeat.
    */
-  internal fun dismissLocalKeyboard() {
-    scope.launch(Dispatchers.Main) {
-      shareMutex.withLock {
-        dismissControlKeyboardLocked()
-        publishControlSourcesLocked()
-      }
-    }
+  internal suspend fun dismissLocalKeyboard(owner: String?) = shareMutex.withLock {
+    // A Stop can close the link and leave no owner; only a newer one refuses.
+    if (ownerToken != null && ownerToken != owner) throw error("superseded")
+    dismissControlKeyboardLocked()
+    publishControlSourcesLocked()
   }
 
   /**

@@ -1158,10 +1158,13 @@ it("dismisses the phone keyboard after control ends without asking the Mac", asy
   });
   expect(harness.latest().control.phase).not.toBe("active");
 
+  const oldHide = harness.latest().control.setKeyboard;
+  harness.api.takeAttempt("attempt-b");
   await act(async () => {
-    void harness.latest().control.setKeyboard(false);
+    void oldHide(false);
   });
   expect(harness.api.dismissKeyboard).toHaveBeenCalledTimes(1);
+  expect(harness.api.dismissKeyboard).toHaveBeenCalledWith("attempt-a");
   expect(harness.api.setRouteKeyboard).not.toHaveBeenCalled();
 
   // Sending input still needs the Mac's grant: a Show does nothing here.

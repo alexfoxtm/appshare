@@ -2684,11 +2684,9 @@ final class MirrorSession {
     isAppActive: @escaping @MainActor () -> Bool
   ) throws {
     guard visible else {
-      // A Stop can close the link and leave no owner; only a newer one refuses.
-      guard ownerToken == nil || ownerToken == owner else { throw MirrorModuleError.superseded }
       // Hiding the phone's own IME is local: a spent grant, focus or revision
       // must not leave the keyboard stuck.
-      dismissLocalKeyboard()
+      try dismissLocalKeyboard(owner: owner)
       return
     }
     guard ownerToken == owner, focus?.isActive != false, isAppActive()
@@ -2712,7 +2710,9 @@ final class MirrorSession {
 
   /// Hide the phone's IME on request. Local: it needs no control lease, sends
   /// no input to the Mac, and is safe to repeat.
-  func dismissLocalKeyboard() {
+  func dismissLocalKeyboard(owner: String?) throws {
+    // A Stop can close the link and leave no owner; only a newer one refuses.
+    guard ownerToken == nil || ownerToken == owner else { throw MirrorModuleError.superseded }
     // Bind the manual Hide before the view drops the keyboard lifetime, so it
     // names the editor that was focused when the person hid it.
     hostFocus.bridge?.recordManualHide()

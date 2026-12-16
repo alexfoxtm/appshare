@@ -475,10 +475,14 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("dismissKeyboard") { (promise: Promise) in
+    AsyncFunction("dismissKeyboard") { (owner: String?, promise: Promise) in
       Task { @MainActor in
-        self.session.dismissLocalKeyboard()
-        promise.resolve()
+        do {
+          try self.session.dismissLocalKeyboard(owner: owner)
+          promise.resolve()
+        } catch {
+          promise.reject("superseded", MirrorModuleError.superseded.message)
+        }
       }
     }
 

@@ -2243,12 +2243,14 @@ export function useMirrorSession(
    * Hide the phone's own keyboard. Local, so it never waits for a control
    * presentation; any show still in flight is fenced off first.
    */
-  const dismissKeyboard = useCallback(async (): Promise<string | null> => {
-    keyboardInFlightRef.current = null;
-    keyboardOpRef.current += 1;
-    setKeyboardBusy(false);
+  const dismissKeyboard = useCallback(async (owner: string | null): Promise<string | null> => {
+    if (attemptRef.current === owner || attemptRef.current === null) {
+      keyboardInFlightRef.current = null;
+      keyboardOpRef.current += 1;
+      setKeyboardBusy(false);
+    }
     try {
-      await getAppShareMirror().dismissKeyboard?.();
+      await getAppShareMirror().dismissKeyboard?.(owner);
       return null;
     } catch (value) {
       return toMessage(value);
@@ -2744,7 +2746,7 @@ export function useMirrorSession(
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
       // The stage names the intent from the same drawn visibility the label
       // shows; a host publication arriving later cannot invert the press.
-      // Showing needs the exact active grant; hiding is local and always works.
+      // A stale Hide must still name the owner drawn when it was requested.
       setKeyboard: (visible) =>
         visible
           ? controlPresentation === null
@@ -2752,7 +2754,11 @@ export function useMirrorSession(
             : setControlKeyboard(controlPresentation, true)
           : controlPresentation !== null
             ? setControlKeyboard(controlPresentation, false)
-            : dismissKeyboard(),
+            : dismissKeyboard(
+                renderedOwner ??
+                  (snapshot.connection?.phase === "closed" ? snapshot.connection.endedOwner : null) ??
+                  null,
+              ),
       inputMode:
         inputMode === null || controlPresentation === null
           ? localInputMode

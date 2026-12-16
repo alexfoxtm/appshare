@@ -216,9 +216,9 @@ class AppShareMirrorModule : Module() {
       session.setControlKeyboardRoute(token, focus, visible, revision)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("dismissKeyboard").Coroutine { ->
+    AsyncFunction("dismissKeyboard").Coroutine { token: String? ->
       ensureObservers()
-      session.dismissLocalKeyboard()
+      session.dismissLocalKeyboard(token)
     }.runOnQueue(Queues.MAIN)
 
     Function("beginKeyRepeat") {

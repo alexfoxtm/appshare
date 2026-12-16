@@ -602,6 +602,9 @@ struct MirrorOwnedLinkProbe {
     check(
       keyboardView.keyboardRequests == [true] && session.sources.controlKeyboard,
       "An armed presentation can Show the keyboard")
+    try? session.dismissLocalKeyboard(owner: owner + "-old")
+    check(keyboardView.keyboardRequests == [true] && session.sources.controlKeyboard,
+      "A delayed local Hide cannot dismiss a replacement owner's keyboard")
     try session.setKeyboard(
       owner: owner, focus: focus, visible: false, revision: showRevision, isAppActive: { true })
     check(
@@ -707,6 +710,8 @@ struct MirrorOwnedLinkProbe {
     try session.setKeyboard(
       owner: "spent-owner", focus: nil, visible: false, revision: "spent", isAppActive: { true })
     check(view.keyboardRequests == [false, false, false], "Hide after Stop reaches the view")
+    try session.dismissLocalKeyboard(owner: nil)
+    check(view.keyboardRequests == [false, false, false, false], "Ownerless fallback Hide after Stop")
     refuses("Show after Stop is refused") {
       try session.setKeyboard(
         owner: "spent-owner", focus: nil, visible: true, revision: "spent", isAppActive: { true })
