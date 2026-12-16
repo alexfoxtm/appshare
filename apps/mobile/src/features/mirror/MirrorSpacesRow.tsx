@@ -136,7 +136,7 @@ export function MirrorSpacesRow(props: {
                   },
                 );
               }}
-              style={{ minWidth: chipSize, height: chipSize }}
+              style={{ minWidth: chipSize, minHeight: chipSize }}
               className={
                 current
                   ? "flex-row items-center justify-center gap-1 rounded-full bg-primary px-3"
