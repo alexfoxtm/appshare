@@ -153,6 +153,8 @@ class AppShareMirrorModule : Module() {
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
+        fileBackgroundCheck?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+        fileBackgroundCheck = null
         lifetime.resume(owner)
         refreshTerminalWindow()
         HomeTerminalAdmission.setForeground(owner, true)
@@ -168,7 +170,16 @@ class AppShareMirrorModule : Module() {
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
         HomeTerminalRegistry.onBackground()
-        HomeFileRegistry.onBackground()
+        // The shade or split screen only pauses; a send ends on a real stop
+        // (home, app switch, screen lock). The activity's state once the stop
+        // would have run is the difference.
+        val activity = appContext.currentActivity
+        val check = Runnable {
+          val state = (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState
+          if (lifetime.isModule(owner) && isRealBackground(state)) HomeFileRegistry.onBackground()
+        }
+        fileBackgroundCheck = check
+        Handler(Looper.getMainLooper()).postDelayed(check, FILE_BACKGROUND_GRACE_MILLIS)
       }
     }
     OnDestroy {
@@ -192,15 +203,7 @@ class AppShareMirrorModule : Module() {
       }
     }
 
-    Events(
-      "onConnectionStateChanged",
-      "onSourcesChanged",
-      "onShareStateChanged",
-      "onHostSettingsChanged",
-      "onSlowLinkChanged",
-      "onWindowArtwork",
-      "onHomeFiles",
-    )
+    Events(*HOME_EVENTS.toTypedArray())
 
     // MARK: - Connect (§4.2)
 
@@ -786,8 +789,20 @@ class AppShareMirrorModule : Module() {
   private class PendingPick(val owner: Int, val promise: Promise)
   private val pendingPicks = HashMap<Int, PendingPick>()
   private var pickSequence = 6300
-  private companion object {
-    const val PICK_OPEN_TIMEOUT_MILLIS = 5_000L
+  /** The deferred check that decides whether a pause was a real background. */
+  private var fileBackgroundCheck: Runnable? = null
+  companion object {
+    private const val PICK_OPEN_TIMEOUT_MILLIS = 5_000L
+    private const val FILE_BACKGROUND_GRACE_MILLIS = 500L
+
+    /**
+     * Every event this module sends. Expo refuses a send for a name that is
+     * not declared here, before the screen can hear anything.
+     */
+    internal val HOME_EVENTS = listOf(
+      "onConnectionStateChanged", "onSourcesChanged", "onShareStateChanged",
+      "onHostSettingsChanged", "onSlowLinkChanged", "onWindowArtwork", "homeFiles",
+    )
   }
 
   private fun nextPickRequest(): Int {
@@ -1041,3 +1056,11 @@ class AppShareMirrorModule : Module() {
     }
   }
 }
+
+/**
+ * A paused activity that is still visible (the notification shade, split
+ * screen) is not a background: only a stopped one is. A missing activity
+ * counts as gone.
+ */
+internal fun isRealBackground(state: androidx.lifecycle.Lifecycle.State?): Boolean =
+  state == null || !state.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)

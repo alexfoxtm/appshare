@@ -191,6 +191,9 @@ internal class HomeFileSession(
     queuedSend = null
     sending = true
     stop = null
+    // The screen is held from the batch, not from its first offer: a long
+    // copy or hash is exactly when the screen would sleep and stop it.
+    setAwakeLocked(true)
     batchGeneration += 1
     val batch = batchGeneration
     publishLocked()
@@ -200,6 +203,8 @@ internal class HomeFileSession(
   /** Stop the batch; finished items keep their receipts. */
   fun stop() {
     synchronized(lock) {
+      // A queued Send is part of what the person stops, even when nothing is sending yet.
+      queuedSend = null
       if (!sending) return
       stop = HomeFileStop.CANCELLED
       endBatchLocked(HomeFileStop.CANCELLED)
@@ -284,7 +289,11 @@ internal class HomeFileSession(
       if (!HomeTerminalAdmission.reserveFiles(token)) {
         // The attempt is over here, before the try: without this a Try Again
         // would see an opening still in flight and never dial.
-        synchronized(lock) { if (opening == generation) opening = null }
+        synchronized(lock) {
+          if (opening == generation) opening = null
+          // A tap that could not dial is not retried by itself.
+          queuedSend = null
+        }
         setLink(generation, when (blocker) {
           "mirror" -> HomeFileLink.BLOCKED_BY_MIRROR
           "terminal" -> HomeFileLink.BLOCKED_BY_TERMINAL
@@ -619,7 +628,11 @@ internal class HomeFileSession(
         ownedLink.send(MirrorWireKind.FILE, offer) { batchLive(batch) }
         synchronized(lock) { nextOfferAt = now() + timings.offerSpacingMillis }
 
-        val first = nextEvent(transfer, timings.ackTimeoutMillis) ?: return noAnswer(id)
+        val first = nextEvent(transfer, timings.ackTimeoutMillis) ?: run {
+          // The Mac may have taken the offer even when its accept is lost.
+          cancelTransfer(transfer, "timeout", force = true)
+          return noAnswer(id)
+        }
         when (first) {
           is HomeFileWire.Inbound.Accept -> {
             transfer.accepted = true
@@ -665,8 +678,10 @@ internal class HomeFileSession(
   }
 
   /** Tells the Mac to drop a transfer that ended without a receipt. */
-  private suspend fun cancelTransfer(transfer: ActiveTransfer, reason: String) {
-    if (!transfer.accepted) return
+  private suspend fun cancelTransfer(transfer: ActiveTransfer, reason: String, force: Boolean = false) {
+    // An unaccepted offer may still be live on the Mac: a timeout cancel goes
+    // anyway, and the Mac ignores an id it does not know.
+    if (!transfer.accepted && !force) return
     val ownedLink = synchronized(lock) { owned } ?: return
     runCatching {
       ownedLink.send(MirrorWireKind.FILE, HomeFileWire.cancel(transfer.offerId, reason)) { true }
@@ -871,7 +886,15 @@ internal class HomeFileSession(
     // and handing it its transfer.
     for (item in items.values.toList()) {
       if (item.state == HomeFileState.PREPARING || item.state == HomeFileState.SENDING) {
-        updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
+        // A stream taken but never copied cannot be read again: the row is
+        // unreadable, not ready, or the next Send fails with no explanation.
+        if (picks.isDead(item.id)) {
+          updateItem(item.id) {
+            it.copy(state = HomeFileState.FAILED, reason = HomeFileReason.UNREADABLE, sentBytes = 0)
+          }
+        } else {
+          updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
+        }
       }
     }
     active?.let { transfer ->

@@ -575,10 +575,96 @@ class HomeFileSendRulesTest {
     )
   }
 
-  @Test fun aFailedOpenShowsUnreachableInsteadOfSilence() = runBlocking {
+  @Test fun theHomeFilesEventIsDeclaredToExpo() {
+    // Expo throws for an event name the module did not declare: the screen
+    // would never hear one event.
+    assertTrue("homeFiles is declared", AppShareMirrorModule.HOME_EVENTS.contains("homeFiles"))
+  }
+
+  @Test fun onlyAStoppedActivityIsABackground() {
+    assertFalse(isRealBackground(androidx.lifecycle.Lifecycle.State.RESUMED))
+    assertFalse(
+      "the shade or split screen only pauses",
+      isRealBackground(androidx.lifecycle.Lifecycle.State.STARTED),
+    )
+    assertTrue(
+      "home, an app switch or the lock stops it",
+      isRealBackground(androidx.lifecycle.Lifecycle.State.CREATED),
+    )
+    assertTrue("no activity at all is a background", isRealBackground(null))
+  }
+
+  @Test fun aCancelledCopyIsNotLeftReady() = runBlocking {
     Harness().use { h ->
-      h.session.unreachable()
-      h.events.await { it.link == HomeFileLink.UNREACHABLE }
+      ready(h)
+      val slow = BlockingStreamSource()
+      val id = h.addSource(slow)
+      h.session.send(listOf(id))
+      slow.entered.await()
+      h.session.stop()
+      slow.release.countDown()
+      h.events.await { it.stop == HomeFileStop.CANCELLED && !it.sending }
+      Thread.sleep(300)
+      val item = h.session.event().items.single()
+      assertEquals("FAILED/UNREADABLE", "${item.state}/${item.reason}")
+    }
+  }
+
+  @Test fun aMacThatNeverAcceptsIsCancelled() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val id = h.add(ByteArray(10))
+      h.session.send(listOf(id))
+      peer.readUpload()
+      // No accept: the offer may still be live on the Mac.
+      assertEquals(HomeFileWire.Op.CANCEL.value, peer.readUpload().op)
+      h.events.await { it.items.single().reason == HomeFileReason.NO_ANSWER }
+      Unit
+    }
+  }
+
+  @Test fun theScreenIsHeldWhileTheFirstFilePrepares() = runBlocking {
+    Harness().use { h ->
+      ready(h)
+      val slow = BlockingSource("slow.bin", ByteArray(1000))
+      val id = h.addSource(slow)
+      h.session.send(listOf(id))
+      slow.entered.await()
+      assertEquals("held during the copy", listOf(true), h.awake.toList())
+      h.session.stop()
+      slow.release.countDown()
+      Unit
+    }
+  }
+
+  @Test fun aQueuedSendDoesNotFireAfterARefusedReservation() = runBlocking {
+    Harness().use { h ->
+      assertTrue(HomeTerminalAdmission.noteMirror("m"))
+      val id = h.add(ByteArray(64))
+      h.session.send(listOf(id))
+      h.events.await { it.link == HomeFileLink.BLOCKED_BY_MIRROR }
+      HomeTerminalAdmission.forgetMirror("m")
+      val peer = h.open()
+      h.session.start()
+      peer.read(); peer.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      peer.expectNoUpload(400)
+      Unit
+    }
+  }
+
+  @Test fun aQueuedSendDoesNotSurviveStop() = runBlocking {
+    Harness().use { h ->
+      val gate = java.util.concurrent.CountDownLatch(1)
+      h.route.gate = gate
+      val id = h.add(ByteArray(64))
+      h.session.send(listOf(id))
+      h.session.stop()
+      gate.countDown()
+      val peer = h.open()
+      peer.read(); peer.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      peer.expectNoUpload(400)
       Unit
     }
   }
@@ -591,6 +677,56 @@ class HomeFileSendRulesTest {
       h.events.await { it.link == HomeFileLink.UNREACHABLE }
       Unit
     }
+  }
+
+  @Test
+  fun aCopiedPipeKeepsItsDescriptorOpenForTheCompletenessCheck() {
+    val pipe = android.os.ParcelFileDescriptor.createPipe()
+    val bytes = ByteArray(4096) { (it % 251).toByte() }
+    val writer = Thread {
+      runCatching {
+        java.io.FileOutputStream(pipe[1].fileDescriptor).use { it.write(bytes) }
+      }
+      runCatching { pipe[1].close() }
+    }.apply { start() }
+    val picks = HomeFilePicks(temp.newFolder())
+    val entry = picks.add(pipeSource(pipe[0])) ?: error("not added")
+    val result = picks.prepare(entry.id) { false }
+    val stillOpen = pipe[0].fileDescriptor.valid()
+    picks.close()
+    writer.join(5_000)
+    assertTrue("the pick's descriptor is still open", stillOpen)
+    assertTrue("$result", result is HomeFilePickResult.Ready)
+    assertEquals(bytes.size.toLong(), (result as HomeFilePickResult.Ready).size)
+  }
+
+  private fun pipeSource(read: android.os.ParcelFileDescriptor): HomeFileSource {
+    val c = AndroidHomeFileSource::class.java.declaredConstructors.first { it.parameterCount == 7 }
+    c.isAccessible = true
+    return c.newInstance("pipe.bin", null, null, false, read, 0L, null) as HomeFileSource
+  }
+
+  /** A cloud pick whose stream never delivers: the copy sits in a read. */
+  private class BlockingStreamSource : HomeFileSource {
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    override val name = "cloud.bin"
+    override val declaredSize: Long? = null
+    override val mimeType: String? = null
+    override val seekable = false
+    override fun identity(): HomeFileIdentity? = null
+    override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int =
+      throw UnsupportedOperationException()
+
+    override fun openStream(): InputStream = object : InputStream() {
+      override fun read(): Int {
+        entered.countDown()
+        release.await()
+        return -1
+      }
+    }
+
+    override fun close() = Unit
   }
 
   private inner class Harness(private val ackTimeoutMillis: Long = 800) : AutoCloseable {

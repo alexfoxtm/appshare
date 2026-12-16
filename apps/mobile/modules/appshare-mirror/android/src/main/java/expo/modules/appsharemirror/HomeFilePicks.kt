@@ -18,6 +18,11 @@ import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** One identity snapshot of the opened object: size, time and the provider's own key. */
 internal data class HomeFileIdentity(val size: Long, val modified: Long, val key: String)
@@ -66,6 +71,8 @@ internal class HomeFilePicks(
   private val maxFileSize: Long = HomeFileWire.MAX_FILE_SIZE,
   private val maxFiles: Int = HomeFileWire.MAX_FILES,
   private val chunkSize: Int = HomeFileWire.CHUNK_SIZE,
+  /** A provider that delivers no byte for this long is given up on as unreadable. */
+  private val idleTimeoutMillis: Long = 30_000,
 ) {
   private class Entry(val id: String, val name: String, val declaredSize: Long?, val source: HomeFileSource) {
     /** The real object at pick time: size, time and the provider's own key. */
@@ -125,17 +132,23 @@ internal class HomeFilePicks(
   private var closed = false
   private val runDir = File(copyRoot, "run-${UUID.randomUUID()}")
   private val runLock: FileLock?
+  private val runLockChannel: FileChannel?
 
   init {
     copyRoot.mkdirs()
     sweepStaleRuns()
     runDir.mkdirs()
-    runLock = try {
-      val channel = FileChannel.open(
+    val channel = try {
+      FileChannel.open(
         File(runDir, ".lock").toPath(),
         StandardOpenOption.CREATE, StandardOpenOption.WRITE,
       )
-      channel.tryLock()
+    } catch (_: Exception) {
+      null
+    }
+    runLockChannel = channel
+    runLock = try {
+      channel?.tryLock()
     } catch (_: Exception) {
       null
     }
@@ -176,6 +189,15 @@ internal class HomeFilePicks(
   }
 
   /**
+   * True when a stream was taken but no copy finished: a later prepare cannot
+   * read it again, so the row must say unreadable, not ready.
+   */
+  fun isDead(id: String): Boolean = synchronized(lock) {
+    val entry = entries[id] ?: return true
+    entry.streamConsumed && entry.copy == null
+  }
+
+  /**
    * Hashes one pick and returns what the offer needs. Runs off the main
    * thread; [isCancelled] is checked between chunks so a Stop or a background
    * event ends the read without touching the Mac.
@@ -192,7 +214,8 @@ internal class HomeFilePicks(
     } catch (_: Exception) {
       return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
     }
-    synchronized(lock) { entry.readable = readable }
+    val previous = synchronized(lock) { entry.readable.also { entry.readable = readable } }
+    runCatching { previous?.close() }
     val picked = entry.pickedIdentity
     val before = readable.identity()
     if (picked != null && before != null && before != picked) {
@@ -207,7 +230,7 @@ internal class HomeFilePicks(
       val limit = minOf(chunkSize.toLong(), maxFileSize + 1 - offset).toInt()
       if (limit <= 0) return HomeFilePickResult.Failed(HomeFileReason.TOO_LARGE)
       val read = try {
-        readable.readAt(offset, buffer, limit)
+        bounded { readable.readAt(offset, buffer, limit) }
       } catch (_: Exception) {
         return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
       }
@@ -219,7 +242,7 @@ internal class HomeFilePicks(
     if (offset > maxFileSize) return HomeFilePickResult.Failed(HomeFileReason.TOO_LARGE)
     // A source that kept going past what it promised is a change, not more file.
     val grew = try {
-      readable.readAt(offset, buffer, 1) > 0
+      bounded { readable.readAt(offset, buffer, 1) } > 0
     } catch (_: Exception) {
       false
     }
@@ -276,7 +299,12 @@ internal class HomeFilePicks(
       readable.identity()
     } catch (_: Exception) {
       null
-    } ?: return true
+    }
+    if (identity == null) {
+      // An identity that was expected but can no longer be read is not proof
+      // that nothing changed.
+      return entry.hashedIdentity == null && entry.pickedIdentity == null
+    }
     if (identity.size != expected) return false
     val picked = entry.pickedIdentity ?: return true
     val hashed = entry.hashedIdentity ?: return true
@@ -293,6 +321,7 @@ internal class HomeFilePicks(
     }
     all.forEach(::release)
     runLock?.release()
+    runLockChannel?.close()
     runDir.deleteRecursively()
   }
 
@@ -334,7 +363,7 @@ internal class HomeFilePicks(
           var total = 0L
           while (true) {
             if (isCancelled()) throw Cancelled()
-            val read = input.read(buffer)
+            val read = bounded { input.read(buffer) }
             if (read < 0) break
             total += read
             if (total > maxFileSize) throw TooLarge()
@@ -353,6 +382,22 @@ internal class HomeFilePicks(
     entry.copy = copy
     synchronized(lock) { copiedBytes += copy.length() }
     return FileReadable(copy)
+  }
+
+  /**
+   * One read that may not block for ever on a wedged provider: it runs on its
+   * own thread and is interrupted when no byte arrives within the idle time.
+   */
+  private fun bounded(read: () -> Int): Int {
+    val task = READER.submit(java.util.concurrent.Callable { read() })
+    return try {
+      task.get(idleTimeoutMillis, TimeUnit.MILLISECONDS)
+    } catch (_: TimeoutException) {
+      task.cancel(true)
+      throw Unreadable()
+    } catch (failure: ExecutionException) {
+      throw failure.cause ?: failure
+    }
   }
 
   /** Deletes only run directories whose lock no live run holds. */
@@ -381,6 +426,14 @@ internal class HomeFilePicks(
   private class Unreadable : Exception()
 
   private companion object {
+    /**
+     * Reads run here so a read that never returns can be given up on: the
+     * caller waits with a timeout and interrupts the thread on expiry.
+     */
+    val READER: ExecutorService = Executors.newCachedThreadPool { task ->
+      Thread(task, "home-file-read").apply { isDaemon = true }
+    }
+
     fun channelIdentity(channel: FileChannel, file: File): HomeFileIdentity = try {
       val size = channel.size()
       HomeFileIdentity(size, file.lastModified(), file.canonicalPath)
@@ -422,6 +475,11 @@ internal class AndroidHomeFileSource private constructor(
       -1L
     }
     val rawSize = when {
+      // The live size wins when it has one: the descriptor's is the snapshot
+      // from open, and a same-second replace would pass every other check
+      // with it. A zero from fstat beside a real descriptor size is not a
+      // size (Robolectric and some providers report none).
+      stat != null && stat.st_size > 0 -> stat.st_size
       descriptorSize >= 0 -> descriptorSize
       stat != null -> stat.st_size
       else -> declaredSize ?: return null
@@ -445,7 +503,12 @@ internal class AndroidHomeFileSource private constructor(
   }
 
   override fun openStream(): InputStream {
-    val base = FileInputStream(descriptor.fileDescriptor)
+    // The wrapper's close ends its stream, and a FileInputStream owns its
+    // descriptor: reading the pick's own fd would close it before
+    // checkComplete or a later read. The copy gets a dup that it may close.
+    val base = ParcelFileDescriptor.AutoCloseInputStream(
+      ParcelFileDescriptor.dup(descriptor.fileDescriptor),
+    )
     var skipped = 0L
     while (skipped < offset) {
       val count = base.skip(offset - skipped)

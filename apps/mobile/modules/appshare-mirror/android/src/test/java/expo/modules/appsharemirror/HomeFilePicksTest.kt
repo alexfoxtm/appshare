@@ -224,6 +224,83 @@ class HomeFilePicksTest {
     assertTrue("a run still locked is kept", live.exists())
   }
 
+  @Test
+  fun aProviderThatNeverDeliversIsGivenUp() {
+    val picks = HomeFilePicks(temp.newFolder(), idleTimeoutMillis = 200)
+    val entry = picks.add(WedgedSource()) ?: error("not added")
+    val started = System.nanoTime()
+    val result = picks.prepare(entry.id) { false }
+    val tookMillis = (System.nanoTime() - started) / 1_000_000
+    picks.close()
+    assertEquals(HomeFileReason.UNREADABLE, (result as HomeFilePickResult.Failed).reason)
+    assertTrue("gave up after $tookMillis ms", tookMillis < 5_000)
+  }
+
+  @Test
+  fun anIdentityThatDisappearsIsNotUnchanged() {
+    val picks = picks()
+    val source = MemorySource("clip.mov", bytes)
+    val entry = picks.add(source) ?: error("not added")
+    assertTrue(picks.prepare(entry.id) { false } is HomeFilePickResult.Ready)
+    source.identity = null
+    val same = picks.unchanged(entry.id)
+    picks.close()
+    assertFalse("a lost identity is not proof", same)
+  }
+
+  @Test
+  fun closingTheStoreClosesItsLockChannel() {
+    val picks = picks()
+    val field = HomeFilePicks::class.java.getDeclaredField("runLockChannel").apply { isAccessible = true }
+    val channel = field.get(picks) as java.nio.channels.FileChannel
+    picks.close()
+    assertFalse("the lock's channel is closed", channel.isOpen)
+  }
+
+  @Test
+  fun aSecondPrepareClosesTheFirstReader() {
+    val picks = picks()
+    val source = MemorySource("pipe.bin", bytes, declaredSize = null, seekable = false)
+    val entry = picks.add(source) ?: error("not added")
+    assertTrue(picks.prepare(entry.id) { false } is HomeFilePickResult.Ready)
+    val first = readableForTest(picks, entry.id) ?: error("no readable")
+    assertTrue(picks.prepare(entry.id) { false } is HomeFilePickResult.Ready)
+    val channelField = first.javaClass.getDeclaredField("channel").apply { isAccessible = true }
+    val channel = channelField.get(first) as java.nio.channels.FileChannel
+    picks.close()
+    assertFalse("the first reader's channel is closed", channel.isOpen)
+  }
+
+  private class WedgedSource : HomeFileSource {
+    override val name = "wedge.bin"
+    override val declaredSize: Long? = null
+    override val mimeType: String? = null
+    override val seekable = false
+    override fun identity(): HomeFileIdentity? = null
+    override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int =
+      throw UnsupportedOperationException()
+
+    override fun openStream(): InputStream = object : InputStream() {
+      override fun read(): Int {
+        try {
+          Thread.sleep(60_000)
+        } catch (_: InterruptedException) {
+          throw java.io.InterruptedIOException()
+        }
+        return -1
+      }
+    }
+
+    override fun close() = Unit
+  }
+
+  private fun readableForTest(picks: HomeFilePicks, id: String): Any? {
+    val entriesField = HomeFilePicks::class.java.getDeclaredField("entries").apply { isAccessible = true }
+    val entry = (entriesField.get(picks) as Map<*, *>)[id] ?: return null
+    val readableField = entry.javaClass.getDeclaredField("readable").apply { isAccessible = true }
+    return readableField.get(entry)
+  }
+
   private fun HomeFilePicks.copyForTest(id: String): File? {
     val entriesField = HomeFilePicks::class.java.getDeclaredField("entries")
     entriesField.isAccessible = true
