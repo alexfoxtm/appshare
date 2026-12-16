@@ -316,6 +316,7 @@ vi.mock("react-native", () => {
   const View = ({
     children,
     style,
+    pointerEvents,
     className,
     accessibilityRole,
     accessibilityLabel,
@@ -330,6 +331,7 @@ vi.mock("react-native", () => {
   }: {
     children?: ReactNode;
     style?: unknown;
+    pointerEvents?: string;
     className?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
@@ -344,6 +346,7 @@ vi.mock("react-native", () => {
   }) => (
     <div
       role={accessibilityRole}
+      data-pointer-events={pointerEvents}
       aria-label={accessibilityLabel}
       aria-hidden={
         accessibilityElementsHidden ||
@@ -1802,6 +1805,7 @@ it("names a slow connection without moving the picture or taking a touch", async
   const before = place();
   await act(async () => ui.slowLink(true));
   expect(label()?.textContent).toBe("Slow connection. The picture may lag.");
+  expect(label()?.dataset.pointerEvents).toBe("none");
   expect(place()).toEqual(before);
   await act(async () => ui.slowLink(false));
   expect(label()).toBeNull();
@@ -4405,7 +4409,8 @@ it("cancels a superseded chooser focus frame instead of overwriting its id", asy
   expect(frames.pending.size).toBe(0);
 });
 
-it("keeps the notice's band but yields paint, touch and accessibility to an open panel", async () => {
+it("prioritizes a refusal without moving or intercepting the picture and yields to panels", async () => {
+  vi.useFakeTimers();
   keyboard.visible = true;
   keyboard.height = 300;
   try {
@@ -4418,21 +4423,18 @@ it("keeps the notice's band but yields paint, touch and accessibility to an open
     await act(async () =>
       ui.emit({ ...activeControl, screen: { ...activeControl.screen, controlKeyboard: true } }),
     );
+    const picture = () =>
+      ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!.style.cssText;
+    const before = picture();
+    await act(async () => ui.slowLink(true));
     native.setRouteKeyboard.mockRejectedValueOnce({ code: "busy", message: "raw" });
     await ui.press("Hide keyboard");
     const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
-    expect(notice()).not.toBeNull();
-    // Android's live region speaks the notice; iOS needs the explicit
-    // announcement, exactly once.
-    if (isAndroid) {
-      expect(captured.announce).not.toHaveBeenCalledWith("The Mac is busy.");
-    } else {
-      expect(
-        captured.announce.mock.calls.filter(([text]) => text === "The Mac is busy."),
-      ).toHaveLength(1);
-    }
+    expect(picture()).toBe(before);
+    expect(notice()?.dataset.pointerEvents).toBe("none");
+    expect(ui.container.textContent).not.toContain("Slow connection.");
     expect(notice()!.style.opacity).toBe("1");
-    // More owns the screen: the notice keeps its measured band but leaves.
+    // More owns the screen.
     await ui.press("More options");
     expect(ui.menu()).not.toBeNull();
     expect(notice()!.style.opacity).toBe("0");
@@ -4446,7 +4448,15 @@ it("keeps the notice's band but yields paint, touch and accessibility to an open
     expect(notice()!.style.opacity).toBe("0");
     await ui.press("Close help");
     expect(notice()!.style.opacity).toBe("1");
+    await act(async () => vi.advanceTimersByTimeAsync(16000));
+    expect(notice()).toBeNull();
+    expect(picture()).toBe(before);
+    expect(ui.container.textContent).toContain("Slow connection.");
+    for (const line of ["The Mac is busy.", "Slow connection. The picture may lag."]) {
+      expect(captured.announce.mock.calls.filter(([text]) => text === line)).toHaveLength(1);
+    }
   } finally {
+    vi.useRealTimers();
     keyboard.visible = false;
     keyboard.height = 0;
   }

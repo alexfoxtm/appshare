@@ -52,9 +52,7 @@ import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
@@ -149,6 +147,7 @@ import {
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorZoomChip } from "./MirrorZoomChip";
+import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
 import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
@@ -321,8 +320,6 @@ export function MirrorStage(props: {
   const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
-  /** Last measured banner height, tied to the text it was measured for. */
-  const [noticeBox, setNoticeBox] = useState<{ text: string; height: number } | null>(null);
   /** The anchored help sheet and overflow menu; never centered. */
   const [helpOpen, setHelpOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -352,11 +349,6 @@ export function MirrorStage(props: {
       ? { retry: preferencesLoadState.canRetry ? retryPreferencesLoad : undefined }
       : undefined,
   );
-  /** Getter-failure lines dismiss independently of action notices. */
-  const [errorDismissed, setErrorDismissed] = useState(false);
-  useEffect(() => {
-    setErrorDismissed(false);
-  }, [session.error]);
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The `?` trigger, so dismissing the help sheet can return focus to it. */
   const helpRef = useRef<ElementRef<typeof Pressable> | null>(null);
@@ -486,22 +478,7 @@ export function MirrorStage(props: {
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
     session.share?.phase === "switching";
-  // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
-  const bannerError = showChrome && session.error !== null && !errorDismissed;
-  /** What the notice banner draws, if anything; its band is reserved. */
-  const bannerText =
-    session.sources.deniedPermission === "screenRecording"
-      ? null
-      : (notice ?? (bannerError ? session.error : null));
-  const bannerHeight =
-    bannerText === null
-      ? 0
-      : noticeBox !== null && noticeBox.text === bannerText
-        ? noticeBox.height
-        : Platform.OS === "android"
-          ? 52
-          : 48;
   const chromeInput: MirrorChromeInput = {
     window: { width, height },
     safeArea: insets,
@@ -510,7 +487,6 @@ export function MirrorStage(props: {
     duo: duoPhone,
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
-    bannerHeight,
     keysOpen,
     // The same metrics every Duo screen resolves its rail with: the stage
     // observer's when it has reported (its safe area, native right-bar limits
@@ -1095,19 +1071,19 @@ export function MirrorStage(props: {
   // only the inactive page takes the recovered slot.
   // Fit and Fill need the same viewport. Matching the displayed aspect can
   // make them identical, so resizing on zoom mode would toggle the layout.
-  const overlayGalaxyAt = (
-    chrome: MirrorChrome,
-    moment: { readonly ime: boolean; readonly keyboard: number; readonly keys: boolean },
-  ) =>
+  const overlayGalaxyAt = (moment: {
+    readonly ime: boolean;
+    readonly keyboard: number;
+    readonly keys: boolean;
+  }) =>
     Platform.OS === "android" &&
     pictureHinge === null &&
     trackpadDeck === null &&
     !moment.ime &&
     moment.keyboard === 0 &&
     !moment.keys &&
-    chrome.banner === null &&
     !screenReader;
-  const overlayGalaxy = overlayGalaxyAt(railChrome, {
+  const overlayGalaxy = overlayGalaxyAt({
     ime: keyboardVisible,
     keyboard: keyboardReservedHeight,
     keys: keysOpen,
@@ -1119,7 +1095,7 @@ export function MirrorStage(props: {
         : pictureRect
       : inactiveSlot;
   // The Match request asks for the picture slot as it will rest: the IME, the
-  // key row and a notice gone, and the full-window overrides (the floating Duo
+  // key row gone, and the full-window overrides (the floating Duo
   // toolbar, the Android overlay grammar) read at rest too. Input keeps the
   // live pageRect above; only the virtual display is sized from this.
   const matchSize = matchRequestSize(
@@ -1129,7 +1105,7 @@ export function MirrorStage(props: {
       {
         // The rail draws only with a layout; the picture goes full window exactly then.
         floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
-        overlay: overlayGalaxyAt(restChrome, { ime: false, keyboard: 0, keys: false }),
+        overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
       },
     ),
   );
@@ -1138,31 +1114,16 @@ export function MirrorStage(props: {
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
   // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
   useMirrorImmersiveStatusBar(mountPicture && props.active && props.foreground);
-  // A capped notice band still keeps its text and dismissal: the action goes
-  // compact before the picture does.
-  const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
   const controlsColumn = railChrome.vertical;
   // The chip rides the picture slot's first free corner: the slot already
   // clears the rail, bars and key row, and the planner adds the deck, fold and floating toolbar.
   const zoomChipRect =
     // Below 1.05 it would read 1.0× while offering to fit.
-    showPicture && zoom.scale >= 1.05
+    showPicture && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
       ? deriveZoomChipRect({
           picture: pictureRect,
           hinge,
           avoid: [trackpadDeck, floatingPanel].filter((rect) => rect !== null),
-        })
-      : null;
-
-  // Comes and goes by itself, so it takes a free corner like the zoom chip and
-  // no touch: a band here would move the picture and cancel a drag under way.
-  const slowLinkRect =
-    session.slowLink && showPicture && session.share?.phase === "sharing" && !dropdownOpen
-      ? deriveZoomChipRect({
-          picture: pictureRect,
-          hinge,
-          avoid: [trackpadDeck, floatingPanel, zoomChipRect].filter((rect) => rect !== null),
-          size: { width: 260, height: 44 },
         })
       : null;
 
@@ -1606,21 +1567,24 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [overflowOpen, pickerOpen, helpOpen]);
 
-  // Android's live region on the banner speaks a new notice; iOS ignores live
-  // regions, so announce it once there. session.error keeps its own session
-  // announcement and is not repeated here.
-  const lastNotice = useRef<string | null>(null);
+  const actionLine =
+    showChrome && session.sources.deniedPermission !== "screenRecording"
+      ? (notice ?? session.error)
+      : null;
+  const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
+  const update = useMirrorUpdate({
+    action: actionLine,
+    pending: livePicture ? pendingStatus : null,
+    slow: livePicture && session.slowLink && session.share?.phase === "sharing",
+    hidden: dropdownOpen || waitingForWindow || !props.active || !props.foreground,
+    isRouteActive: props.isRouteActive,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restart the expiry timer when a covering panel closes
   useEffect(() => {
-    if (notice === null) {
-      lastNotice.current = null;
-      return;
-    }
-    if (lastNotice.current === notice) return;
-    lastNotice.current = notice;
-    if (Platform.OS !== "ios" || !props.isRouteActive() || AppState.currentState !== "active")
-      return;
-    AccessibilityInfo.announceForAccessibility(notice);
-  }, [notice, props.isRouteActive]);
+    if (notice === null || dropdownOpen) return;
+    const timer = setTimeout(() => setNotice(null), screenReader ? 16000 : 8000);
+    return () => clearTimeout(timer);
+  }, [notice, dropdownOpen, screenReader]);
 
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
@@ -2042,29 +2006,6 @@ export function MirrorStage(props: {
               onFit={() => selectZoomMode("fit")}
             />
           ) : null}
-          {slowLinkRect !== null ? (
-            <View
-              testID="mirror-slow-link"
-              pointerEvents="none"
-              style={{
-                position: "absolute",
-                left: slowLinkRect.x,
-                top: slowLinkRect.y,
-                width: slowLinkRect.width,
-                height: slowLinkRect.height,
-              }}
-              className="items-center justify-center rounded-full border border-white/15 bg-black/60 px-3"
-            >
-              <AppText
-                accessibilityLiveRegion="polite"
-                numberOfLines={2}
-                adjustsFontSizeToFit
-                className="text-center text-xs font-t3-medium text-[#F5F5F5]"
-              >
-                {mirrorStatusCopy.slowLink()}
-              </AppText>
-            </View>
-          ) : null}
 
           {railChrome.device === "galaxy" &&
           showPicture &&
@@ -2268,84 +2209,26 @@ export function MirrorStage(props: {
           </>
         ) : null}
 
-        {bannerText !== null && railChrome.banner !== null ? (
-          <View
-            testID="mirror-notice"
-            collapsable={false}
-            // A panel owns the screen while it is open: the notice keeps its
-            // measured band and text, but its paint, touches and accessibility
-            // leave together so it can neither cover Close nor take its tap.
-            pointerEvents={dropdownOpen ? "none" : "box-none"}
-            accessibilityElementsHidden={dropdownOpen}
-            importantForAccessibility={dropdownOpen ? "no-hide-descendants" : "auto"}
-            style={{
-              position: "absolute",
-              left: railChrome.banner.x,
-              top: railChrome.banner.y,
-              width: railChrome.banner.width,
-              maxHeight: railChrome.banner.height,
-              opacity: dropdownOpen ? 0 : 1,
-            }}
-          >
-            <View
-              pointerEvents="box-none"
-              onLayout={(event) => {
-                // Keep the full measurement so the Duo can expand the notice when the IME leaves.
-                if (bannerText === null || (railChrome.vertical && noticeCompact)) return;
-                const measured = event.nativeEvent.layout.height;
-                if (!(measured > 0)) return;
-                setNoticeBox((current) =>
-                  current !== null &&
-                  current.text === bannerText &&
-                  Math.abs(current.height - measured) < 0.5
-                    ? current
-                    : { text: bannerText, height: measured },
-                );
-              }}
-              className={`flex-row items-center gap-2 rounded-2xl bg-danger px-3 ${noticeCompact ? "py-0" : "py-2"}`}
-            >
-              {noticeCompact ? (
-                <ScrollView
-                  horizontal
-                  bounces={false}
-                  showsHorizontalScrollIndicator={false}
-                  style={{ flexShrink: 1 }}
-                >
-                  <AppText
-                    pointerEvents="none"
-                    accessibilityLiveRegion="polite"
-                    className="text-xs font-t3-medium text-danger-foreground"
-                  >
-                    {bannerText}
-                  </AppText>
-                </ScrollView>
-              ) : (
-                <AppText
-                  pointerEvents="none"
-                  accessibilityLiveRegion="polite"
-                  className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
-                >
-                  {bannerText}
-                </AppText>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss notice"
-                hitSlop={noticeCompact ? 12 : undefined}
-                onPress={() => {
-                  setNotice(null);
-                  setErrorDismissed(true);
-                }}
-                className={`${noticeCompact ? "size-6" : "size-11"} items-center justify-center rounded-full`}
-              >
-                <SymbolView
-                  name="xmark"
-                  size={noticeCompact ? 14 : 18}
-                  tintColorClassName="accent-danger-foreground"
-                />
-              </Pressable>
-            </View>
-          </View>
+        {livePicture && update !== null ? (
+          <MirrorUpdate
+            update={update}
+            hidden={dropdownOpen}
+            fontScale={fontScale}
+            picture={pictureRect}
+            padding={deriveInactivePanelPadding({
+              window: { width, height },
+              safeArea: insets,
+              slot: pictureRect,
+              hinge,
+              inputDeck: trackpadDeck,
+              rail: floatingSide ? floatingPanel : null,
+            })}
+            zoom={zoomChipRect}
+            bottom={Math.min(
+              floatingPanel && !floatingSide ? floatingPanel.y : height,
+              session.canRequestMirrorControl ? requestBottom - roundChromeSize : height,
+            )}
+          />
         ) : null}
 
         {pickerOpen && showChrome && panelReachable && opening !== null ? (
@@ -2371,7 +2254,7 @@ export function MirrorStage(props: {
                   ? (problem.steps[0]?.label ?? null)
                   : session.unavailableNotice
               }
-              displayNotice={bannerText}
+              displayNotice={actionLine}
               onlyDisplay={onlyDisplay}
               onOnlyDisplay={async (enabled: boolean) => {
                 const current = () =>
@@ -2528,6 +2411,7 @@ export function MirrorStage(props: {
           />
         ) : (
           <InactiveMirrorPanel
+            notice={dropdownOpen ? null : actionLine}
             title={
               showPicture && MirrorView === null
                 ? mirrorStatusCopy.pictureUnavailable()
@@ -2576,17 +2460,6 @@ export function MirrorStage(props: {
             onChoose={(choiceId) => void session.chooseWindow(choiceId)}
             onCancel={session.cancelWindow}
           />
-        ) : showPicture && MirrorView !== null && pendingStatus !== null ? (
-          <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
-            <GlassSurface
-              glassEffectStyle="regular"
-              className="max-w-full flex-row items-center px-4 py-2.5"
-            >
-              <AppText className="text-center text-base font-t3-medium text-foreground">
-                {pendingStatus}
-              </AppText>
-            </GlassSurface>
-          </View>
         ) : null}
       </View>
 
@@ -2606,6 +2479,7 @@ export function MirrorStage(props: {
 
 export function InactiveMirrorPanel(props: {
   readonly title: string;
+  readonly notice?: string | null;
   /** Action line under the title for foreign routes and guided closes. */
   readonly guidance: string | null;
   readonly loading: boolean;
@@ -2685,6 +2559,9 @@ export function InactiveMirrorPanel(props: {
       <AppText accessibilityRole="header" className="text-center text-lg text-white">
         {problem?.title ?? openingLine ?? props.title}
       </AppText>
+      {props.notice && props.notice !== props.title ? (
+        <AppText className="text-center text-sm text-white">{props.notice}</AppText>
+      ) : null}
       {problem !== null ? (
         <>
           <AppText className="text-center text-sm text-[#BFC1C7]">{problem.detail}</AppText>
