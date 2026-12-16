@@ -1243,6 +1243,7 @@ class MirrorSession internal constructor(
         if (modes?.deniedPermission == "screenRecording") {
           publishSourcesLocked()
           share = Share.None
+          artwork.clear()
           settleShareLocked(error("notOffered"))
           return
         }
@@ -1411,11 +1412,9 @@ class MirrorSession internal constructor(
             artwork.release(icon)
             return@withLock
           }
-          // The list may have moved while the decode ran: no icon crosses then.
-          if (!artworkLiveLocked(epoch)) {
-            artwork.clear()
-            return@withLock
-          }
+          // The list may have moved while the decode ran: no icon crosses
+          // then, and the icons of a newer list stay.
+          if (!artworkLiveLocked(epoch)) return@withLock
           artwork.commit(icon)?.let { onWindowArtwork?.invoke(it) }
         }
       }
@@ -3496,8 +3495,6 @@ class MirrorSession internal constructor(
   }
 
   private fun retireRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus) {
-    // Background or leaving: no icon outlives the list it was drawn for.
-    artwork.clear()
     if (audioSession?.focus === focus) publishControlSourcesLocked()
     if (windowFocus === focus) {
       closeConnectionLocked(connectEpoch, "userDisconnected")

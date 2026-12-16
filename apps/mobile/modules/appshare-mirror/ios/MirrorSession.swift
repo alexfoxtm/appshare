@@ -1082,6 +1082,7 @@ final class MirrorSession {
           publishWindowSources(windowList)
           if sources.deniedPermission == "screenRecording" {
             share = .none
+            artwork.clear()
             settleShare(.notOffered)
           }
         }
@@ -1736,11 +1737,9 @@ final class MirrorSession {
           self.artwork.release(icon)
           return
         }
-        // The list may have moved while the decode ran: no icon crosses then.
-        guard self.artworkIsLive(owner: owner) else {
-          self.clearWindowArtwork()
-          return
-        }
+        // The list may have moved while the decode ran: no icon crosses then,
+        // and the icons of a newer list stay.
+        guard self.artworkIsLive(owner: owner) else { return }
         if let accepted = self.artwork.commit(icon) { self.onWindowArtwork?(accepted) }
       }
     }
@@ -1796,8 +1795,6 @@ final class MirrorSession {
   }
 
   func retireRouteFocus(_ focus: MirrorRouteFocus) {
-    // Background or leaving: no icon outlives the list it was drawn for.
-    artwork.clear()
     if registrationFocus === focus { registrationFocus = nil }
     defer { publishControlChange() }
     if windowFocus === focus {
@@ -3927,6 +3924,7 @@ func decodesWindowArtwork(_ png: Data) -> Bool {
     properties[kCGImagePropertyPixelWidth] as? Int == 96,
     properties[kCGImagePropertyPixelHeight] as? Int == 96
   else { return false }
+  // The image is lazy: only reading its pixels proves the body is whole.
   return CGImageSourceCreateImageAtIndex(
-    source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) != nil
+    source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)?.dataProvider?.data != nil
 }

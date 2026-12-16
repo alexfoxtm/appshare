@@ -20,23 +20,23 @@ describe("windowArtworkUri", () => {
   it("shares one icon across every row with an equal app name", () => {
     const choices = [choice("a1", "Safari"), choice("a2", "Safari"), choice("b1", "Notes")];
     const icons = [artwork("a1", "safari")];
-    expect(windowArtworkUri(icons, choices, choices[0])).toBe("safari");
-    expect(windowArtworkUri(icons, choices, choices[1])).toBe("safari");
-    expect(windowArtworkUri(icons, choices, choices[2])).toBeUndefined();
+    expect(windowArtworkUri(icons, choices, choices[0]!)).toBe("safari");
+    expect(windowArtworkUri(icons, choices, choices[1]!)).toBe("safari");
+    expect(windowArtworkUri(icons, choices, choices[2]!)).toBeUndefined();
   });
 
   it("keeps the symbol when no icon was sent", () => {
     const choices = [choice("a1", "Safari")];
-    expect(windowArtworkUri([], choices, choices[0])).toBeUndefined();
+    expect(windowArtworkUri([], choices, choices[0]!)).toBeUndefined();
   });
 
   it("never lends an icon to a different app", () => {
     const choices = [choice("a1", "Safari"), choice("b1", "Notes")];
-    expect(windowArtworkUri([artwork("a1")], choices, choices[1])).toBeUndefined();
+    expect(windowArtworkUri([artwork("a1")], choices, choices[1]!)).toBeUndefined();
   });
 
   it("finds an icon sent for any row of the app, not only the first", () => {
     const choices = [choice("a1", "Safari"), choice("a2", "Safari")];
-    expect(windowArtworkUri([artwork("a2", "second")], choices, choices[0])).toBe("second");
+    expect(windowArtworkUri([artwork("a2", "second")], choices, choices[0]!)).toBe("second");
   });
 });

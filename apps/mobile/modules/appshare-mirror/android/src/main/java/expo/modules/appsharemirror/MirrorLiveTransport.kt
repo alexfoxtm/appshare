@@ -550,8 +550,11 @@ private class MirrorLiveSocket(
         else -> 4 shl 20
       }
       if (length > cap) {
-        // Artwork is optional: drain an oversized body instead of ending the link.
-        if (first == MirrorWireKind.WINDOW_ARTWORK.value && channel == MirrorLiveChannel.MIRROR) {
+        // Artwork is optional: drain an oversized body instead of ending the
+        // link, up to the ordinary packet limit.
+        if (first == MirrorWireKind.WINDOW_ARTWORK.value && channel == MirrorLiveChannel.MIRROR &&
+          length <= 4 shl 20
+        ) {
           var remaining = length.toInt()
           while (remaining > 0) {
             val count = minOf(remaining, scratch.size)

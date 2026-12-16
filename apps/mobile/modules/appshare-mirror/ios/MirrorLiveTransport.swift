@@ -489,8 +489,9 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       case 215: cap = 65_536 // one window icon: checked by the session before any use
       default: cap = 4 << 20
       }
-      if bytes[0] == 215, length > cap, !terminalMode {
-        // Artwork is optional: drain an oversized body instead of ending the link.
+      if bytes[0] == 215, length > cap, length <= 4 << 20, !terminalMode {
+        // Artwork is optional: drain an oversized body instead of ending the
+        // link, up to the ordinary packet limit.
         discard(length, end: end)
         return
       }
