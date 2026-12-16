@@ -593,6 +593,21 @@ struct MirrorOwnedLinkProbe {
     check(!session.controlInputArmed, "A pre-grant frame cannot arm input")
     session.surfaceAccepted(grant, sequence: 3, size: size)
     check(session.controlInputArmed, "A post-grant frame can arm input")
+    // A Show in flight followed by a Hide ends hidden: the later press wins.
+    let keyboardView = AppShareMirrorView()
+    session.liveViewHost = keyboardView
+    let showRevision = session.sources.controlRevision!
+    try session.setKeyboard(
+      owner: owner, focus: focus, visible: true, revision: showRevision, isAppActive: { true })
+    check(
+      keyboardView.keyboardRequests == [true] && session.sources.controlKeyboard,
+      "An armed presentation can Show the keyboard")
+    try session.setKeyboard(
+      owner: owner, focus: focus, visible: false, revision: showRevision, isAppActive: { true })
+    check(
+      keyboardView.keyboardRequests == [true, false] && !session.sources.controlKeyboard,
+      "A Hide after a Show in flight ends hidden")
+
     session.streamPreferencesDidChange(nil, owner: link.owner)
     let stopped = nextWrite()
     let stop = Task {
@@ -606,6 +621,67 @@ struct MirrorOwnedLinkProbe {
     link.list(offer(5, consent: "offered"))
     try await stop.value
     await session.disconnect()
+  }
+
+  /// Hide is local, so it must outlive the grant, while its owner check and
+  /// Show's every check stay. A Stop that leaves no owner still allows Hide; a
+  /// different live owner does not.
+  private static func keyboardOwnerRule() async throws {
+    let (session, _, link) = try await connected()
+    let owner = session.ownerToken!
+    let view = AppShareMirrorView()
+    session.liveViewHost = view
+
+    func refuses(_ label: String, _ work: () throws -> Void) {
+      do {
+        try work()
+        check(false, label)
+      } catch let failure as MirrorModuleError {
+        check(failure.code == "superseded" || failure.code == "notOffered", label)
+      } catch {
+        check(false, label)
+      }
+    }
+
+    // A different live owner may not act for this connection.
+    refuses("A replaced owner cannot Hide") {
+      try session.setKeyboard(
+        owner: owner + "-old", focus: nil, visible: false, revision: "spent",
+        isAppActive: { true })
+    }
+    check(view.keyboardRequests.isEmpty, "A refused Hide never reaches the view")
+
+    // Show keeps every lease, focus and revision check.
+    refuses("Show with a spent revision is refused") {
+      try session.setKeyboard(
+        owner: owner, focus: nil, visible: true, revision: "spent", isAppActive: { true })
+    }
+    check(
+      view.keyboardRequests.isEmpty && !session.sources.controlKeyboard,
+      "A refused Show opens nothing")
+
+    // Hide works for the live owner with the same spent revision, twice, and
+    // sends nothing to the Mac.
+    var writes = link.writes.count
+    try session.setKeyboard(
+      owner: owner, focus: nil, visible: false, revision: "spent", isAppActive: { true })
+    try session.setKeyboard(
+      owner: owner, focus: nil, visible: false, revision: "spent", isAppActive: { true })
+    check(view.keyboardRequests == [false, false], "Repeating Hide is safe and reaches the view")
+    check(link.writes.count == writes, "Hide sends no key press to the Mac")
+
+    // Stop leaves no owner: Hide still works, Show is still refused.
+    await session.disconnect()
+    check(session.ownerToken == nil, "Stop left no owner")
+    writes = link.writes.count
+    try session.setKeyboard(
+      owner: "spent-owner", focus: nil, visible: false, revision: "spent", isAppActive: { true })
+    check(view.keyboardRequests == [false, false, false], "Hide after Stop reaches the view")
+    refuses("Show after Stop is refused") {
+      try session.setKeyboard(
+        owner: "spent-owner", focus: nil, visible: true, revision: "spent", isAppActive: { true })
+    }
+    check(link.writes.count == writes, "Neither press wrote to the Mac")
   }
 
   private static func retiredChoices() async throws {
@@ -939,6 +1015,7 @@ struct MirrorOwnedLinkProbe {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
     try await streamChoices()
+    try await keyboardOwnerRule()
     try await retiredChoices()
     try await retryRows()
     try await viewOnlyAdmission()
