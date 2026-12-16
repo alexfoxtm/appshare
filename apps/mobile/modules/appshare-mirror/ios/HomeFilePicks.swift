@@ -18,8 +18,9 @@ struct HomeFileRecord: Equatable {
 /// files recorded there are ever deleted. A picked item is identified by its id
 /// afterwards; a retry reads the recorded copy, never the provider again.
 ///
-/// File work runs on its own serial queue, so hashing 2 GiB never blocks the
-/// main actor, copies never overlap and at most four read handles stay open.
+/// Copies run on their own serial queue, so a slow download never holds the
+/// queue reads and deletes use, and the main actor never waits for either:
+/// `close` marks the store closed and cleans up off the main thread.
 final class HomeFilePickStore: @unchecked Sendable {
   private struct Identity: Equatable {
     let device: UInt64
@@ -39,21 +40,29 @@ final class HomeFilePickStore: @unchecked Sendable {
     var folderDescriptor: Int32 = -1
     var records: [Record] = []
     var handles: [(id: String, descriptor: Int32)] = []
+    var closed = false
   }
 
   private let owner: String
   private let root: URL
   private let state = OSAllocatedUnfairLock(initialState: State())
   private let io = DispatchQueue(label: "dev.appshare.send.read", qos: .utility)
+  private let copyQueue = DispatchQueue(label: "dev.appshare.send.copy", qos: .utility)
+  /// Copies in flight; `close` waits for them off the main thread.
+  private let copying = DispatchGroup()
+  /// Folders this process owns right now; a sweep never touches them.
+  private static let liveFolders = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+  private static let sweepQueue = DispatchQueue(
+    label: "dev.appshare.send.sweep", qos: .utility)
 
   static let folderPrefix = "appshare-send-"
-  /// One sweep per process, before any folder exists.
-  private static let sweepOnce: Void = HomeFilePickStore.sweepAbandoned(
-    root: FileManager.default.temporaryDirectory)
 
   init(owner: String, root: URL = FileManager.default.temporaryDirectory) {
     self.owner = owner
     self.root = root
+    // Copies left by a crash go at the next start, off the main thread,
+    // whether or not anything is picked this time.
+    Self.sweepQueue.async { Self.sweepAbandoned(root: root) }
   }
 
   var count: Int { state.withLock { $0.records.count } }
@@ -63,74 +72,89 @@ final class HomeFilePickStore: @unchecked Sendable {
   /// Copies one picked source into this run's folder. The source handle is
   /// opened read-only without following links; its identity must hold before
   /// and after the copy, and the copy stops at 2 GiB even when the source
-  /// claims no size.
-  func adopt(source: URL, suggestedName: String?, cancel: () -> Bool) -> Result<HomeFileRecord, HomeFilesItemReason> {
-    _ = Self.sweepOnce
-    return io.sync {
-      let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-      guard input >= 0 else { return .failure(.unreadable) }
-      defer { Darwin.close(input) }
-      var before = stat()
-      guard fstat(input, &before) == 0, before.st_size >= 0,
-        (before.st_mode & S_IFMT) == S_IFREG
-      else { return .failure(.unreadable) }
-      guard UInt64(before.st_size) <= HomeFilesLimits.maxFileSize else { return .failure(.tooLarge) }
-      let staged = state.withLock { $0.records.reduce(UInt64(0)) { $0 + $1.value.bytes } }
-      guard staged + UInt64(before.st_size) <= HomeFilesLimits.maxBatchSize else {
-        return .failure(.tooLarge)
-      }
-      let name = HomeFilesWire.clean(
-        suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? source.lastPathComponent)
-      guard ensureFolder() != nil else { return .failure(.unreadable) }
-      let folderDescriptor = state.withLock { $0.folderDescriptor }
-      guard folderDescriptor >= 0 else { return .failure(.unreadable) }
-      let id = UUID().uuidString.lowercased()
-      let storageName = id + ".bin"
-      let target = openat(
-        folderDescriptor, storageName, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-      guard target >= 0 else { return .failure(.unreadable) }
-      var kept = false
-      defer {
-        Darwin.close(target)
-        if !kept { _ = unlinkat(folderDescriptor, storageName, 0) }
-      }
-      var remaining = UInt64(before.st_size)
-      var buffer = [UInt8](repeating: 0, count: HomeFilesLimits.chunkSize)
-      while remaining > 0 {
-        if cancel() { return .failure(.unreadable) }
-        let want = Int(min(remaining, UInt64(buffer.count)))
-        let got = buffer.withUnsafeMutableBytes { Darwin.read(input, $0.baseAddress, want) }
-        guard got > 0 else { return .failure(.changed) }
-        var written = 0
-        while written < got {
-          let wrote = buffer.withUnsafeBytes {
-            write(target, $0.baseAddress!.advanced(by: written), got - written)
-          }
-          guard wrote > 0 else { return .failure(.unreadable) }
-          written += wrote
-        }
-        remaining -= UInt64(got)
-      }
-      // A short copy is a changed source; one extra byte means it grew.
-      var probe: UInt8 = 0
-      guard Darwin.read(input, &probe, 1) == 0 else { return .failure(.changed) }
-      var after = stat()
-      guard fstat(input, &after) == 0, Self.same(before, after) else { return .failure(.changed) }
-      var out = stat()
-      guard fstat(target, &out) == 0, out.st_size >= 0,
-        UInt64(out.st_size) == UInt64(before.st_size)
-      else { return .failure(.changed) }
-      let identity = Identity(
-        device: UInt64(out.st_dev), inode: UInt64(out.st_ino), size: UInt64(out.st_size),
-        seconds: Int64(out.st_mtimespec.tv_sec), nanoseconds: Int64(out.st_mtimespec.tv_nsec))
-      let record = Record(
-        value: HomeFileRecord(
-          id: id, name: name, bytes: UInt64(out.st_size), storageName: storageName),
-        identity: identity)
-      state.withLock { $0.records.append(record) }
-      kept = true
-      return .success(record.value)
+  /// claims no size. A closed store copies nothing.
+  func adopt(
+    source: URL, suggestedName: String?, cancel: () -> Bool
+  ) -> Result<HomeFileRecord, HomeFilesItemReason> {
+    copying.enter()
+    defer { copying.leave() }
+    return copyQueue.sync {
+      adoptOnQueue(source: source, suggestedName: suggestedName, cancel: cancel)
     }
+  }
+
+  private func adoptOnQueue(
+    source: URL, suggestedName: String?, cancel: () -> Bool
+  ) -> Result<HomeFileRecord, HomeFilesItemReason> {
+    if isClosed { return .failure(.unreadable) }
+    let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard input >= 0 else { return .failure(.unreadable) }
+    defer { Darwin.close(input) }
+    var before = stat()
+    guard fstat(input, &before) == 0, before.st_size >= 0,
+      (before.st_mode & S_IFMT) == S_IFREG
+    else { return .failure(.unreadable) }
+    guard UInt64(before.st_size) <= HomeFilesLimits.maxFileSize else { return .failure(.tooLarge) }
+    let staged = state.withLock { $0.records.reduce(UInt64(0)) { $0 + $1.value.bytes } }
+    guard staged + UInt64(before.st_size) <= HomeFilesLimits.maxBatchSize else {
+      return .failure(.tooLarge)
+    }
+    let name = HomeFilesWire.clean(Self.withExtension(
+      suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? source.lastPathComponent, source: source))
+    guard let folderDescriptor = openFolder() else { return .failure(.unreadable) }
+    defer { Darwin.close(folderDescriptor) }
+    let id = UUID().uuidString.lowercased()
+    let storageName = id + ".bin"
+    let target = openat(
+      folderDescriptor, storageName, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    guard target >= 0 else { return .failure(.unreadable) }
+    var kept = false
+    defer {
+      Darwin.close(target)
+      if !kept { _ = unlinkat(folderDescriptor, storageName, 0) }
+    }
+    var remaining = UInt64(before.st_size)
+    var buffer = [UInt8](repeating: 0, count: HomeFilesLimits.chunkSize)
+    while remaining > 0 {
+      if cancel() || isClosed { return .failure(.unreadable) }
+      let want = Int(min(remaining, UInt64(buffer.count)))
+      let got = buffer.withUnsafeMutableBytes { Darwin.read(input, $0.baseAddress, want) }
+      guard got > 0 else { return .failure(.changed) }
+      var written = 0
+      while written < got {
+        let wrote = buffer.withUnsafeBytes {
+          write(target, $0.baseAddress!.advanced(by: written), got - written)
+        }
+        guard wrote > 0 else { return .failure(.unreadable) }
+        written += wrote
+      }
+      remaining -= UInt64(got)
+    }
+    // A short copy is a changed source; one extra byte means it grew.
+    var probe: UInt8 = 0
+    guard Darwin.read(input, &probe, 1) == 0 else { return .failure(.changed) }
+    var after = stat()
+    guard fstat(input, &after) == 0, Self.same(before, after) else { return .failure(.changed) }
+    var out = stat()
+    guard fstat(target, &out) == 0, out.st_size >= 0,
+      UInt64(out.st_size) == UInt64(before.st_size)
+    else { return .failure(.changed) }
+    let identity = Identity(
+      device: UInt64(out.st_dev), inode: UInt64(out.st_ino), size: UInt64(out.st_size),
+      seconds: Int64(out.st_mtimespec.tv_sec), nanoseconds: Int64(out.st_mtimespec.tv_nsec))
+    let record = Record(
+      value: HomeFileRecord(
+        id: id, name: name, bytes: UInt64(out.st_size), storageName: storageName),
+      identity: identity)
+    // The store may have closed while the copy ran: then the copy is not kept.
+    let stored = state.withLock { state -> Bool in
+      guard !state.closed else { return false }
+      state.records.append(record)
+      return true
+    }
+    guard stored else { return .failure(.unreadable) }
+    kept = true
+    return .success(record.value)
   }
 
   /// SHA-256 of the recorded copy, read in 64 KiB pieces. Identity is checked
@@ -181,61 +205,95 @@ final class HomeFilePickStore: @unchecked Sendable {
     }
   }
 
-  /// Deletes one recorded copy; nothing else is ever unlinked.
+  /// Drops one recorded copy at once; its unlink runs off the caller's thread.
   func remove(_ id: String) {
-    io.sync {
-      closeHandle(id)
-      guard let storageName = state.withLock({ state -> String? in
-        guard let record = state.records.first(where: { $0.value.id == id }) else { return nil }
-        state.records.removeAll { $0.value.id == id }
-        return record.value.storageName
-      }), state.withLock({ $0.folderDescriptor }) >= 0
-      else { return }
-      _ = unlinkat(state.withLock { $0.folderDescriptor }, storageName, 0)
+    var handle: Int32?
+    let job = state.withLock { state -> (folder: Int32, storage: String)? in
+      guard let index = state.records.firstIndex(where: { $0.value.id == id }) else { return nil }
+      let record = state.records.remove(at: index)
+      if let handleIndex = state.handles.firstIndex(where: { $0.id == id }) {
+        handle = state.handles.remove(at: handleIndex).descriptor
+      }
+      guard state.folderDescriptor >= 0 else { return nil }
+      let folder = dup(state.folderDescriptor)
+      guard folder >= 0 else { return nil }
+      return (folder, record.value.storageName)
+    }
+    if let handle { Darwin.close(handle) }
+    guard let job else { return }
+    io.async {
+      _ = unlinkat(job.folder, job.storage, 0)
+      Darwin.close(job.folder)
     }
   }
 
   /// Deletes every recorded copy and the run folder. Unrecorded files are left.
+  /// Returns at once: the cleanup, and the wait for a copy still running, run
+  /// on the io queue.
   func close() {
-    io.sync {
-      let (descriptors, folderDescriptor, folder) = state.withLock {
-        state -> ([Int32], Int32, URL?) in
-        let descriptors = state.handles.map(\.descriptor)
-        let folderDescriptor = state.folderDescriptor
-        let folder = state.folder
-        state.handles = []
-        state.records = []
-        state.folderDescriptor = -1
-        state.folder = nil
-        return (descriptors, folderDescriptor, folder)
-      }
-      for descriptor in descriptors { Darwin.close(descriptor) }
+    let taken = state.withLock { state -> (Int32, [Int32], [String], URL?)? in
+      guard !state.closed else { return nil }
+      state.closed = true
+      let taken = (
+        state.folderDescriptor, state.handles.map(\.descriptor),
+        state.records.map(\.value.storageName), state.folder)
+      state.handles = []
+      state.records = []
+      state.folderDescriptor = -1
+      state.folder = nil
+      return taken
+    }
+    guard let (folderDescriptor, handles, storageNames, folder) = taken else { return }
+    io.async { [copying] in
+      // A copy sees the closed flag and ends; it may still be mid-chunk.
+      copying.wait()
+      for descriptor in handles { Darwin.close(descriptor) }
       guard folderDescriptor >= 0 else { return }
-      if let entries = try? FileManager.default.contentsOfDirectory(atPath: folder?.path ?? "") {
+      for storageName in storageNames { _ = unlinkat(folderDescriptor, storageName, 0) }
+      if let folder,
+        let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+      {
         for entry in entries { _ = unlinkat(folderDescriptor, entry, 0) }
       }
       Darwin.close(folderDescriptor)
-      if let folder { _ = rmdir(folder.path) }
+      if let folder {
+        _ = rmdir(folder.path)
+        Self.liveFolders.withLock { $0.remove(folder.path) }
+      }
     }
   }
 
+  var isClosed: Bool { state.withLock { $0.closed } }
+
   // MARK: - Queue-only helpers
 
-  private func ensureFolder() -> URL? {
-    if let folder = state.withLock({ $0.folder }) { return folder }
-    let folder = root.appendingPathComponent(
-      Self.folderPrefix + UUID().uuidString.lowercased(), isDirectory: true)
-    guard mkdir(folder.path, 0o700) == 0 else { return nil }
-    let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard descriptor >= 0 else {
-      _ = rmdir(folder.path)
-      return nil
+  /// A private descriptor of the run folder (or nil once closed). The caller
+  /// owns it, so a concurrent close can never invalidate it.
+  private func openFolder() -> Int32? {
+    state.withLock { state -> Int32? in
+      guard !state.closed else { return nil }
+      if state.folder == nil || state.folderDescriptor < 0 {
+        let folder = root.appendingPathComponent(
+          Self.folderPrefix + UUID().uuidString.lowercased(), isDirectory: true)
+        // Registered before it exists: the sweep can then never take it.
+        Self.liveFolders.withLock { $0.insert(folder.path) }
+        guard mkdir(folder.path, 0o700) == 0 else {
+          Self.liveFolders.withLock { $0.remove(folder.path) }
+          return nil
+        }
+        let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+          _ = rmdir(folder.path)
+          Self.liveFolders.withLock { $0.remove(folder.path) }
+          return nil
+        }
+        state.folder = folder
+        state.folderDescriptor = descriptor
+      }
+      let copy = dup(state.folderDescriptor)
+      guard copy >= 0 else { return nil }
+      return copy
     }
-    state.withLock {
-      $0.folder = folder
-      $0.folderDescriptor = descriptor
-    }
-    return folder
   }
 
   private func recordSize(_ id: String) -> UInt64? {
@@ -255,28 +313,19 @@ final class HomeFilePickStore: @unchecked Sendable {
 
   /// Opens (or reuses) a read-only handle, keeping at most four open.
   private func descriptorFor(_ id: String) -> Int32? {
-    if let handle = state.withLock({ $0.handles.first { $0.id == id } }) { return handle.descriptor }
-    let (storage, folderDescriptor) = state.withLock { state in
-      (state.records.first { $0.value.id == id }?.value.storageName, state.folderDescriptor)
-    }
-    guard let storage, folderDescriptor >= 0 else { return nil }
-    let descriptor = openat(folderDescriptor, storage, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-    guard descriptor >= 0 else { return nil }
-    let evicted = state.withLock { state -> Int32? in
+    state.withLock { state -> Int32? in
+      if let handle = state.handles.first(where: { $0.id == id }) { return handle.descriptor }
+      guard !state.closed, let storage = state.records.first(where: { $0.value.id == id })?
+        .value.storageName, state.folderDescriptor >= 0
+      else { return nil }
+      let descriptor = openat(
+        state.folderDescriptor, storage, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+      guard descriptor >= 0 else { return nil }
       let evicted = state.handles.count >= 4 ? state.handles.removeFirst().descriptor : nil
       state.handles.append((id, descriptor))
-      return evicted
+      if let evicted { Darwin.close(evicted) }
+      return descriptor
     }
-    if let evicted { Darwin.close(evicted) }
-    return descriptor
-  }
-
-  private func closeHandle(_ id: String) {
-    let descriptor = state.withLock { state -> Int32? in
-      guard let index = state.handles.firstIndex(where: { $0.id == id }) else { return nil }
-      return state.handles.remove(at: index).descriptor
-    }
-    if let descriptor { Darwin.close(descriptor) }
   }
 
   private static func same(_ a: stat, _ b: stat) -> Bool {
@@ -285,18 +334,35 @@ final class HomeFilePickStore: @unchecked Sendable {
       && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
   }
 
-  /// Removes only folders this class made, and only flat regular files in them.
+  /// Photos' `suggestedName` ("IMG_0001") usually has no extension while the
+  /// provider's URL ("IMG_0001.HEIC") does; without one the type is lost and
+  /// the saved file does not open.
+  private static func withExtension(_ name: String, source: URL) -> String {
+    guard (name as NSString).pathExtension.isEmpty else { return name }
+    let sourceExtension = source.pathExtension
+    guard !sourceExtension.isEmpty else { return name }
+    var base = name
+    while base.hasSuffix(".") { base.removeLast() }
+    return base.isEmpty ? source.lastPathComponent : base + "." + sourceExtension
+  }
+
+  /// Removes only folders this class made, only flat regular files in them,
+  /// and never a folder a live store owns.
   private static func sweepAbandoned(root: URL) {
     let rootDescriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard rootDescriptor >= 0 else { return }
     defer { Darwin.close(rootDescriptor) }
-    guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+    guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root.path) else {
+      return
+    }
     for entry in entries where entry.hasPrefix(folderPrefix) {
       let suffix = String(entry.dropFirst(folderPrefix.count))
       guard UUID(uuidString: suffix)?.uuidString.lowercased() == suffix else { continue }
+      let path = root.appendingPathComponent(entry).path
+      if liveFolders.withLock({ $0.contains(path) }) { continue }
       let descriptor = openat(rootDescriptor, entry, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
       guard descriptor >= 0 else { continue }
-      if let children = try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(entry).path) {
+      if let children = try? FileManager.default.contentsOfDirectory(atPath: path) {
         for child in children {
           var value = stat()
           guard fstatat(descriptor, child, &value, AT_SYMLINK_NOFOLLOW) == 0,
@@ -325,6 +391,7 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
   }
 
   private final class Pending {
+    let owner: String
     let store: HomeFilePickStore
     let kind: Kind
     let generation: UUID
@@ -333,11 +400,14 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
     var added = 0
     var refused = 0
     var expected = 0
+    /// Reads in progress, so a closed screen can cancel them.
+    var coordinators: [NSFileCoordinator] = []
 
     init(
-      store: HomeFilePickStore, kind: Kind, generation: UUID, limit: Int,
+      owner: String, store: HomeFilePickStore, kind: Kind, generation: UUID, limit: Int,
       completion: @escaping (Outcome) -> Void
     ) {
+      self.owner = owner
       self.store = store
       self.kind = kind
       self.generation = generation
@@ -350,12 +420,13 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
 
   /// Returns false when a picker is already open.
   func present(
-    kind: Kind, from presenter: UIViewController, store: HomeFilePickStore, remaining: Int,
-    completion: @escaping (Outcome) -> Void
+    owner: String, kind: Kind, from presenter: UIViewController, store: HomeFilePickStore,
+    remaining: Int, completion: @escaping (Outcome) -> Void
   ) -> Bool {
     guard pending == nil, remaining > 0 else { return false }
     let pending = Pending(
-      store: store, kind: kind, generation: UUID(), limit: remaining, completion: completion)
+      owner: owner, store: store, kind: kind, generation: UUID(), limit: remaining,
+      completion: completion)
     self.pending = pending
     switch kind {
     case .photos:
@@ -376,11 +447,19 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
     return true
   }
 
-  /// A link or screen change orphans the picker: its results go nowhere.
+  /// A link or screen change orphans the picker: its results go nowhere, and
+  /// a read still waiting for a cloud file is cancelled.
   func cancel() {
     guard let pending else { return }
     self.pending = nil
+    for coordinator in pending.coordinators { coordinator.cancel() }
     pending.completion(Outcome(added: pending.added, refused: pending.refused))
+  }
+
+  /// The screen that owns the picker closed: cancel only its own.
+  func cancel(owner: String) {
+    guard let pending, pending.owner == owner else { return }
+    cancel()
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -424,19 +503,24 @@ final class HomeFilesPicker: NSObject, PHPickerViewControllerDelegate, UIDocumen
     guard !accepted.isEmpty else { finish(pending); return }
     pending.expected = accepted.count
     for url in accepted {
-      // The provider URL is opened while its security scope is held, but the
-      // copy itself runs off the main thread: a slow cloud file must never
-      // freeze the screen.
+      // The provider URL is read while its security scope is held, and the
+      // copy itself runs off the main thread inside a file coordination: a
+      // slow cloud file must neither freeze the screen nor be refused because
+      // only its placeholder is downloaded yet.
       let scoped = url.startAccessingSecurityScopedResource()
       let store = pending.store
+      let coordinator = NSFileCoordinator()
+      pending.coordinators.append(coordinator)
       DispatchQueue.global(qos: .utility).async { [weak self] in
-        let outcome: Bool
-        if case .success = store.adopt(
-          source: url, suggestedName: url.lastPathComponent, cancel: { false })
-        {
-          outcome = true
-        } else {
-          outcome = false
+        var outcome = false
+        var coordinationError: NSError?
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) {
+          readURL in
+          if case .success = store.adopt(
+            source: readURL, suggestedName: url.lastPathComponent, cancel: { store.isClosed })
+          {
+            outcome = true
+          }
         }
         if scoped { url.stopAccessingSecurityScopedResource() }
         DispatchQueue.main.async { self?.settled(pending, success: outcome) }

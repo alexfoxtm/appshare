@@ -223,11 +223,34 @@ private final class Recorder {
   var last: HomeFilesSnapshot? { snapshots.last }
 }
 
+/// A reference box, so a probe can share a value with a hook.
+private final class Box<T>: @unchecked Sendable {
+  var v: T
+  init(_ v: T) { self.v = v }
+}
+
+/// A kept assertion that failed: collected so one run reports every fault.
+private struct ProbeFault: Error, CustomStringConvertible {
+  let description: String
+}
+
 @main
 @MainActor
 private struct HomeFileProbe {
   static func main() async throws {
     setvbuf(stdout, nil, _IONBF, 0)
+    let only = CommandLine.arguments.dropFirst().first
+    var faults: [String] = []
+    func keep(_ name: String, _ body: () async throws -> Void) async {
+      if let only, !name.hasPrefix(only) { return }
+      do {
+        try await body()
+        print("PASS \(name)")
+      } catch {
+        print("FAULT \(name): \(error)")
+        faults.append(name)
+      }
+    }
     try wireRules()
     print("PASS wire rules: exact Hello, names, offers, chunks, receipts, sender window, link watch")
     try await exactHelloAndNoEarlySend()
@@ -260,6 +283,14 @@ private struct HomeFileProbe {
     print("PASS close deletes exactly our copies")
     try mirrorAndTerminalHellos()
     print("PASS Mirror and Terminal Hellos byte-for-byte unchanged")
+    await keep("f01-stop-after-last-piece-unconfirmed", stopAfterLastPiece)
+    await keep("f02-receipt-during-piece-write", receiptDuringPieceWrite)
+    await keep("f03-send-remaining-redials", sendRemainingRedials)
+    await keep("f04-close-during-copy", closeDuringCopy)
+    await keep("f05-photo-name-keeps-extension", photoNameKeepsExtension)
+    await keep("f06-inactive-is-not-background", inactiveIsNotBackground)
+    await keep("f07-idle-timer-only-while-sending", idleTimerOnlyWhileSending)
+    if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
   // MARK: - Pure wire rules
@@ -371,13 +402,16 @@ private struct HomeFileProbe {
 
   static func makeSession(
     _ recorder: Recorder, store: HomeFilePickStore, mac: ScriptedMac,
+    authority: HomeFilesAuthority = .open,
     available: @escaping () -> Bool = { true },
+    active: @escaping () -> Bool = { true },
+    idle: @escaping (Bool) -> Void = { _ in },
     timing: HomeFilesTiming = .init(
       notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
       acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0)
   ) -> HomeFileSession {
     HomeFileSession(
-      owner: 1, picks: store, authority: .open,
+      owner: 1, picks: store, authority: authority,
       select: { _, _ in
         MirrorHomeSelection(
           revision: "rev", current: { true }, observe: { _ in {} }, removed: {},
@@ -388,9 +422,43 @@ private struct HomeFileProbe {
         return MirrorAuthenticatedConnection(connection: connection, close: { connection.forceCancel() })
       },
       helloValues: { ("0.7.0", "364", "iPhone") },
-      available: available, isAppActive: { true },
+      available: available, isAppActive: active,
+      setIdleTimerDisabled: idle,
       timing: timing,
       onSnapshot: { recorder.snapshots.append($0) })
+  }
+
+  /// The exact-owner gate, counting each handoff and running `hook` after the
+  /// handoff's bytes were given to the socket: the probe can act at that instant.
+  static func hooked(_ hook: Box<(Int) -> Void>) -> HomeFilesAuthority {
+    let count = Box(0)
+    return HomeFilesAuthority(
+      isCurrent: { true },
+      whileActive: { commit in
+        let ok = commit()
+        if ok {
+          count.v += 1
+          hook.v(count.v)
+        }
+        return ok
+      })
+  }
+
+  static func expect(_ ok: Bool, _ what: @autoclosure () -> String) throws {
+    if !ok { throw ProbeFault(description: what()) }
+  }
+
+  static func receipt(_ id: String, _ name: String) -> [String: Any] {
+    ["id": id, "verified": true, "savedFolder": "/Users/me/Downloads", "savedName": name]
+  }
+
+  static func makeSparse(_ root: URL, _ name: String, bytes: UInt64) throws -> URL {
+    let url = root.appendingPathComponent(name)
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: bytes)
+    try handle.close()
+    return url
   }
 
   static func waitFor(_ timeout: TimeInterval, _ condition: @escaping @MainActor () -> Bool) async -> Bool {
@@ -810,9 +878,244 @@ private struct HomeFileProbe {
       .first { $0.hasPrefix(HomeFilePickStore.folderPrefix) }!
     store.close()
     precondition(FileManager.default.fileExists(atPath: outside.path))
-    precondition(!FileManager.default.fileExists(
-      atPath: root.appendingPathComponent(folder).path))
+    // close cleans up off the main thread; wait for it.
+    let folderPath = root.appendingPathComponent(folder).path
+    let deadline = Date().addingTimeInterval(2)
+    while FileManager.default.fileExists(atPath: folderPath), Date() < deadline {
+      usleep(10_000)
+    }
+    precondition(!FileManager.default.fileExists(atPath: folderPath))
     precondition(!store.contains(first.id) && !store.contains(second.id))
+  }
+
+  // MARK: - Review findings (r13-send-ios-fix)
+
+  /// Finding 1: Stop while the last piece is being written must leave the item
+  /// unconfirmed, never ready: the Mac may already hold every byte.
+  static func stopAfterLastPiece() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "last.bin", bytes: 1000))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let hook = Box<(Int) -> Void>({ _ in })
+    let session = makeSession(recorder, store: store, mac: mac, authority: hooked(hook))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    // Handoff 3 is the only chunk: its bytes are queued, then the tap lands.
+    hook.v = { count in
+      guard count == 3 else { return }
+      // The tap lands while the piece is still being written: queued behind
+      // the handoff, it is processed before the write can return.
+      Task { @MainActor in session.stop() }
+      Thread.sleep(forTimeInterval: 0.02)
+    }
+    session.send([record.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    guard await waitFor(3, { recorder.last?.stop != nil }) else { throw ProbeError.unexpected }
+    let state = recorder.last?.items.first?.state
+    try expect(
+      state == .unconfirmed,
+      "Stop during the last piece must leave it unconfirmed, got \(state?.rawValue ?? "none")")
+    session.close()
+  }
+
+  /// Steady main-thread work, as list rendering would give.
+  static func load(_ on: Box<Bool>, chains: Int = 3) {
+    for _ in 0..<chains {
+      func step() {
+        guard on.v else { return }
+        Thread.sleep(forTimeInterval: 0.002)
+        DispatchQueue.main.async { step() }
+      }
+      DispatchQueue.main.async { step() }
+    }
+  }
+
+  /// Finding 2: a receipt that arrives while its piece is still being written
+  /// is kept; with the piece counted only after the write it is dropped and a
+  /// saved file ends unconfirmed. A busy main thread is the real 60 Hz case.
+  static func receiptDuringPieceWrite() async throws {
+    let runs = 10
+    var lost = 0
+    for _ in 0..<runs {
+      let root = try root()
+      defer { try? FileManager.default.removeItem(at: root) }
+      let store = HomeFilePickStore(owner: "1", root: root)
+      let record = try adopt(store, try makeFile(root, "busy.bin", bytes: 1000))
+      let recorder = Recorder()
+      let mac = try ScriptedMac()
+      let hook = Box<(Int) -> Void>({ _ in })
+      let session = makeSession(recorder, store: store, mac: mac, authority: hooked(hook))
+      session.start(macId: "paired", revision: "rev")
+      guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+      _ = try await mac.readFrameAsync(timeout: 3)
+      try mac.sendJSON(2, grantedList())
+      guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+      let busy = Box(true)
+      load(busy)
+      let offerID = Box("")
+      hook.v = { count in
+        guard count == 3 else { return }
+        try? mac.sendUpload(17, receipt(offerID.v, "busy.bin"))
+        // Give the receipt's main-actor hops time to run before the write's
+        // continuation can: that is the fast-reply order the bug drops.
+        for _ in 0..<200 { DispatchQueue.main.async { Thread.sleep(forTimeInterval: 0.0005) } }
+        Thread.sleep(forTimeInterval: 0.02)
+      }
+      session.send([record.id])
+      guard let offer = try await mac.readUploadAsync(timeout: 3),
+        let frame = UploadFrame(offer), frame.op == .offer
+      else { busy.v = false; throw ProbeError.unexpected }
+      offerID.v = frame.json?["id"] as? String ?? ""
+      try mac.sendUpload(14, ["id": offerID.v, "window": 65536])
+      guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+      else { busy.v = false; throw ProbeError.unexpected }
+      if !(await waitFor(1, { recorder.last?.items.first?.state == .sent })) { lost += 1 }
+      busy.v = false
+      session.close()
+    }
+    try expect(lost == 0, "the receipt was ignored in \(lost) of \(runs) sends under main-thread load")
+  }
+
+  /// Finding 3: with no live link, Send Remaining reconnects once by itself and
+  /// the queued pick goes out when the grant arrives; a failed dial is not
+  /// repeated until the person taps again.
+  static func sendRemainingRedials() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "again.bin", bytes: 1000))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    mac.shutdownWrite()
+    guard await waitFor(3, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard await waitFor(3, { mac.connectionCount == 2 }) else {
+      throw ProbeFault(description: "Send Remaining did not reconnect")
+    }
+    guard let hello = try await mac.readFrameAsync(timeout: 3), hello.kind == 23
+    else { throw ProbeError.unexpected }
+    try? await Task.sleep(for: .milliseconds(400))
+    try expect(mac.connectionCount == 2, "exactly one dial per tap, got \(mac.connectionCount)")
+    try mac.sendJSON(2, grantedList())
+    guard let upload = try await mac.readUploadAsync(timeout: 3), UploadFrame(upload)?.op == .offer
+    else { throw ProbeFault(description: "the queued pick did not go out after the grant") }
+    session.close()
+  }
+
+  /// Finding 4: closing while a large copy runs must not hold the main thread.
+  static func closeDuringCopy() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let url = try makeSparse(root, "big.mov", bytes: 2 << 30)
+    let started = Box(false)
+    let copy = Task.detached {
+      store.adopt(source: url, suggestedName: "big.mov", cancel: { started.v = true; return false })
+    }
+    guard await waitFor(2, { started.v }) else { throw ProbeError.unexpected }
+    let at = Date()
+    store.close()
+    let held = Int(Date().timeIntervalSince(at) * 1000)
+    _ = await copy.value
+    try expect(held < 100, "close() held the main thread \(held) ms during a 2 GiB copy")
+  }
+
+  /// Finding 5: Photos' suggested name has no extension; the type must survive.
+  static func photoNameKeepsExtension() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let url = try makeFile(root, "IMG_0001.HEIC", bytes: 10)
+    guard case .success(let record) = store.adopt(
+      source: url, suggestedName: "IMG_0001", cancel: { false })
+    else { throw ProbeError.unexpected }
+    try expect(
+      record.name.lowercased().hasSuffix(".heic"),
+      "an extensionless suggested name keeps the provider's type: \(record.name)")
+  }
+
+  /// Finding 6: an inactive app (Control Centre, a call banner) may still send;
+  /// only the background refuses writes.
+  static func inactiveIsNotBackground() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "inactive.bin", bytes: 128 * 1024))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let inactive = Box(false)
+    let session = makeSession(
+      recorder, store: store, mac: mac, active: { !inactive.v },
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
+        acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    guard let first = try await mac.readUploadAsync(timeout: 3), UploadFrame(first)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    inactive.v = true
+    try mac.sendUpload(16, ["id": frame.json?["id"] as? String ?? "", "received": 65536])
+    guard let second = try await mac.readUploadAsync(timeout: 1), UploadFrame(second)?.op == .chunk
+    else { throw ProbeFault(description: "an inactive app must keep sending") }
+    inactive.v = false
+    try expect(recorder.last?.stop == nil, "no stop while merely inactive")
+    session.close()
+  }
+
+  /// The phone stays awake only while a file is actually going out, and lets
+  /// go when the batch finishes.
+  static func idleTimerOnlyWhileSending() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "awake.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let idle = Box<[Bool]>([])
+    let session = makeSession(recorder, store: store, mac: mac, idle: { idle.v.append($0) })
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(17, receipt(frame.json?["id"] as? String ?? "", "awake.bin"))
+    guard await waitFor(3, { recorder.last?.items.first?.state == .sent }) else {
+      throw ProbeError.unexpected
+    }
+    guard await waitFor(2, { idle.v == [true, false] }) else {
+      throw ProbeFault(description: "wake exactly while sending, got \(idle.v)")
+    }
+    session.close()
   }
 
   // MARK: - Mirror and Terminal Hellos
