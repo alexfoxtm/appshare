@@ -14,11 +14,11 @@ Ported from the AppShare host tree at
 `vendor/sill-android`. The host tree is Apache-2.0; its `LICENSE` and `NOTICE`
 are in `third_party/sill/`.
 
-| Ported file | Source at the pin |
-| --- | --- |
-| `sill/protocol/{Address,Crypto,EmbeddedNet,Identity,Json,NetAddress,OneUsePairCode,Pairing,PairingPAKE,Tls,Wire,X25519}.kt` | `vendor/sill-android/protocol/src/main/kotlin/sill/protocol/` |
-| `sill/android/embedded/NativeNode.java` | `vendor/sill-android/app/src/main/java/sill/android/embedded/` |
-| `sill/android/embedded/{NativeInterfaces,NetworkPaths}.kt` | `vendor/sill-android/app/src/main/kotlin/sill/android/embedded/` |
+| Ported file                                                                                                                 | Source at the pin                                                |
+| --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `sill/protocol/{Address,Crypto,EmbeddedNet,Identity,Json,NetAddress,OneUsePairCode,Pairing,PairingPAKE,Tls,Wire,X25519}.kt` | `vendor/sill-android/protocol/src/main/kotlin/sill/protocol/`    |
+| `sill/android/embedded/NativeNode.java`                                                                                     | `vendor/sill-android/app/src/main/java/sill/android/embedded/`   |
+| `sill/android/embedded/{NativeInterfaces,NetworkPaths}.kt`                                                                  | `vendor/sill-android/app/src/main/kotlin/sill/android/embedded/` |
 
 The JNI symbols are fixed by the Go engine
 (`network/bridge/jni_android.go`, `interfaces_android.go`):
@@ -57,31 +57,27 @@ so those classes keep package `sill.android.embedded` and their names.
 `AppShareNetworkModule` (class `expo.modules.appsharenetwork.AppShareNetworkModule`),
 aligned with the Apple A1 surface:
 
-| Function | Reply |
-| --- | --- |
-| `call(request: String)` | JSON envelope. Only `start`, `status`, `login`, `stop`, `logout` run, each with only its own fields; anything else is `{"ok":false,"error":"not-allowed"}` and an unexpected field is `invalid-request`. `start`/`logout` use this app's own 0700 state dir and role `android`, whatever the request carries. Management replies are acknowledgements; `status` carries the real state. |
-| `getMacs()` | JSON `[{peer, macId, name}]`. No fingerprint, token or handle. |
-| `pairingState()` | JSON `{phase, code?, mac?, error?, attempt?}`. Phases `idle`, `waiting`, `comparing`, `failed`, `succeeded`. `attempt` is the non-secret id the native prompt is bound to. |
-| `forgetPairing(peer: String)` | `{"ok":true}` or `{"ok":false,"error":"storage"}`, durable. |
-| `resetPairings()` | Clears the records and forgets the device key, after cancelling attempts and pending dials. |
+| Function                      | Reply                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `call(request: String)`       | JSON envelope. Only `start`, `status`, `login`, `stop`, `logout` run, each with only its own fields; anything else is `{"ok":false,"error":"not-allowed"}` and an unexpected field is `invalid-request`. `start`/`logout` use this app's own 0700 state dir and role `android`, whatever the request carries. Management replies are acknowledgements; `status` carries the real state. |
+| `getMacs()`                   | JSON `[{peer, macId, name}]` from the legacy store. Home pairing neither reads nor writes it.                                                                                                                                                                                                                                                                                           |
+| `pairingState()`              | JSON `{phase, error?}` with safe values only; digits, labels and prompt IDs stay native.                                                                                                                                                                                                                                                                                                |
+| `isPairingAvailable()`        | Whether this build may present the scanner: the pairing switch, a declared camera, a camera, and a registered pairing module.                                                                                                                                                                                                                                                           |
+| `scanAndPair(options)`        | Presents one scanner for `{requestId, anchorTag, mountToken, copy?}` on the main queue and resolves once with the safe envelope (`{ok, peer, appId, macKey, environmentId}` after the durable save) or `{ok:false, error:<safe-code>}`. Never rejects and never takes a QR payload, digits or an answer.                                                                                |
+| `cancelPairing(requestId)`    | Synchronous and exact: remembered before the screen opens, stale IDs do nothing.                                                                                                                                                                                                                                                                                                        |
+| `forgetPairing(peer: String)` | `{"ok":true}` or `{"ok":false,"error":"storage"}` on the legacy store, durable.                                                                                                                                                                                                                                                                                                         |
+| `resetPairings()`             | Clears the legacy records and forgets the device key. In Home builds it answers `not-allowed`: that key also serves Wi-Fi pairings.                                                                                                                                                                                                                                                     |
 
-There is **no** JS `acceptComparison`, `declineComparison` or `cancelPairing`.
-The native scanner/confirmation screen owns the votes, as on Apple:
+The native activity owns QR intake, the six-digit comparison and both votes. JavaScript only presents it, passes plain copy, and may cancel its own request. Saving is the Home seam: `appshare-home` registers `NetworkPairingHome` with this module right after its store wins the CAS, and one admitted attempt then fixes the Mac, pin, peer and phone key:
 
 ```kotlin
-// Native-only, in-process (NetworkRuntime):
-NetworkRuntime.startNativePairing(context, invite, selectedPeer) // Boolean
-fun acceptComparison(attemptId: Long): Boolean
-fun declineComparison(attemptId: Long): Boolean
-fun cancelPairing(attemptId: Long? = null): Boolean
-fun dialSession(peer: String): DialedSession   // Mirror's seam
+// Native-only, in-process:
+NetworkPairingHome.admit(macID, pin, node, gate) // one immutable admission
+NetworkPairingHome.Admission.save(name, recognitionKey) // Home's store, last gate
+NetworkRuntime.dialSession(peer) // Mirror/Terminal's seam
 ```
 
-The scanner parses the QR into `NetworkPairInvite` (the secret is wiped after
-the attempt), shows the confirmation, and passes the selected peer. The
-confirmation screen reads `pairingState()` and answers with the `attempt` id it
-displayed. No Expo function takes a pairing URL, secret or provisional
-confirmation.
+`HomePairingAnchor` extends `AppSharePairingAnchorView`, so the one anchor in the Add Mac sheet serves both the Wi-Fi chooser and this scanner. Home's manifest carries `dev.appshare.pairing.enabled=true`; without it `isPairingAvailable()` is false and no button is shown.
 
 ## Pairing lifecycle
 
@@ -103,7 +99,9 @@ confirmation.
    the answer is sealed, ownership is checked, the write is durable, and
    success is published before the lock is released. A cancel, deadline,
    supersede, stop, logout or reset that wins first leaves no save and no
-   success card.
+   success card. In Home builds the write goes to Home's paired-Mac list
+   through `NetworkPairingHome`; its one-way gate is asked last, so a Forget,
+   blur, stop or module replacement that won leaves no row.
 
 ## Identity and storage
 
@@ -115,11 +113,14 @@ confirmation.
   same-app `dev.appshare.android.debug` upgrade signed by the saved 318
   signer (`179ea8d4…7a88`, the signer of the built 319 upgrade APK).
   Preview/development packages are isolated with their own alias.
-- Paired-Mac records are in `noBackupFilesDir`, written atomically, synced
-  and read back. A record needs a derived Mac id, a stable node, a name and a
-  32-byte recognition key; a new pin on a saved node is refused until it is
-  forgotten. An unreadable store fails closed instead of reading empty; only
-  an explicit reset clears it.
+- Paired-Mac records are written atomically, synced and read back. The legacy
+  list lives in `noBackupFilesDir/appshare-network`; Home builds save pairing
+  rows in `noBackupFilesDir/appshare-home/paired-macs-v1.json`, which the Home
+  module also lists, forgets and recovers after an interrupted write. A record
+  needs a derived Mac id, a stable peer, a name and a 32-byte recognition key;
+  a new pin on a saved node is refused until it is forgotten. An unreadable
+  store fails closed instead of reading empty; only an explicit reset clears
+  the legacy one.
 
 ## Android API floor
 
@@ -138,11 +139,11 @@ from `~/orca/tmp/appshare-mobile-070/network-libs/android` by default. Use
 `APPSHARE_NETWORK_LIBS` to select a different input directory.
 `network-libs.sha256` pins the exact engine files and their hashes.
 
-| Mode | Packaging behavior |
-| --- | --- |
+| Mode             | Packaging behavior                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------- |
 | `auto` (default) | Stage the full verified set when the source exists. An absent source produces an empty stage. |
-| `required` | Require the full verified set and a slice for every requested `reactNativeArchitectures` ABI. |
-| `none` | Produce an empty stage. |
+| `required`       | Require the full verified set and a slice for every requested `reactNativeArchitectures` ABI. |
+| `none`           | Produce an empty stage.                                                                       |
 
 Use the `appshareNetworkLibs` Gradle property or `APPSHARE_NETWORK_LIBS_MODE`
 to select a mode. In an Android project where Network is registered, run the
@@ -166,8 +167,9 @@ The supplied P0 files and static source directories are read-only inputs.
 The product `expo-module.config.json` registers Apple and Android
 (`platforms: ["apple", "android"]`; the Android module is
 `expo.modules.appsharenetwork.AppShareNetworkModule`). Android autolinking,
-pairing activation, consent policy, artifact provisioning and the production
-ABI decision are separate release gates.
+artifact provisioning and the production ABI decision are separate release
+gates; the pairing switch itself is set in `appshare-home`'s manifest, and the
+scanner is offered only when the Home store is registered.
 
 With the module registered, the Network package's application startup
 listener prepares the Galaxy Home route only on API 34 or newer with

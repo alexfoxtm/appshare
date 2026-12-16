@@ -22,6 +22,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useDuoEdgeRail, useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
 import { Menu } from "../../components/ui/Menu";
 import { home } from "../../connection/homePairing";
+import { canScanPairingCode } from "../../connection/pairing-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   LabelledHomeTabContext,
@@ -36,11 +37,7 @@ import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
-import {
-  canScanPairingCode,
-  PairEnvironmentSheet,
-  PairingUnavailable,
-} from "./PairEnvironmentSheet";
+import { PairEnvironmentSheet, PairingUnavailable } from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 import { useDevicePreferences } from "./useDevicePreferences";
 
@@ -589,9 +586,13 @@ export function ConnectionsRouteScreen({
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
           onSaved={() => {
+            // The Mac is already saved: show it now, so it can be opened
+            // without leaving the screen or waiting for the sheet to close.
+            refreshSavedMacs();
             if (searchOpen) toggleSearch();
             selectTab("devices");
           }}
+          onDevicesMayHaveChanged={refreshSavedMacs}
           onClose={() => {
             setPairingOpen(false);
             refreshSavedMacs();

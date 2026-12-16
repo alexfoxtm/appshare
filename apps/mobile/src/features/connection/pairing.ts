@@ -10,8 +10,9 @@ import { m } from "../../i18n/messages";
 export function appSharePairingErrorText(code: string): string | null {
   switch (code) {
     case "cancelled":
-    case "busy":
       return null;
+    case "busy":
+      return m(msg("Another pairing screen is open. Close it and try again."));
     case "pairing-unavailable":
       return m(msg("Pairing isn't available right now. Try again later."));
     case "camera-unconfigured":
@@ -20,6 +21,14 @@ export function appSharePairingErrorText(code: string): string | null {
           "The camera isn't configured for scanning. Use a version of AppShare that supports pairing.",
         ),
       );
+    case "camera-denied":
+      return m(msg("Allow camera access in Settings, then reopen the scanner."));
+    case "camera-restricted":
+      return m(
+        msg("Camera access is restricted on this device. Check Screen Time or device management."),
+      );
+    case "camera-unavailable":
+      return m(msg("The camera can't start right now. Another app may be using it. Try again."));
     case "denied":
       // The native comparison can be declined independently of camera permission.
       return m(msg("Pairing was denied. Check both screens and try again."));
@@ -30,13 +39,13 @@ export function appSharePairingErrorText(code: string): string | null {
     case "identity-mismatch":
       return m(msg("The Mac's identity didn't match. Try again."));
     case "duplicate":
-      return m(msg("Check Saved Macs for this Mac."));
+      return m(msg("This Mac is already saved. Forget this Mac here, then pair again."));
     case "re-pair-required":
       return m(msg("Forget the old pairing on this device before pairing again."));
     case "unconfirmed":
       return m(
         msg(
-          "Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.",
+          "Check your Mac: pairing wasn’t confirmed here. Remove this device on the Mac before trying a new code.",
         ),
       );
     case "not-paired":
@@ -53,13 +62,18 @@ export function appSharePairingErrorText(code: string): string | null {
     case "identity-unavailable":
       return m(msg("This device's identity isn't available. Try again."));
     case "bridge-unavailable":
-      return m(msg("The AppShare network isn't available in this build."));
+      return m(
+        msg(
+          "Can't reach your Mac over AppShare Network. Check that both devices are signed in to the same account and the Mac is online.",
+        ),
+      );
     case "refused-busy":
       return m(msg("Your Mac is busy pairing with another device. Wait a moment and try again."));
     case "refused-declined":
       return m(msg("Your Mac declined the pairing."));
     case "refused":
       return m(msg("Your Mac refused the pairing. Try again."));
+    case "expired":
     case "refused-expired":
       return m(msg("The code expired. Show a new code on your Mac."));
     case "refused-stopped":

@@ -311,7 +311,7 @@ vi.mock("../../connection/homePairing", () => ({
   readLocalNetworkAccess: () => harness.access,
 }));
 vi.mock("../../connection/pairing-command", () => ({
-  isAppSharePairingAvailable: () => harness.scan,
+  canScanPairingCode: () => harness.anchor !== null && harness.scan,
 }));
 vi.mock("../../../modules/appshare-mirror/src/index.ts", () => ({
   isHomeMirrorAvailable: async () => harness.mirrorAvailable,
@@ -502,16 +502,13 @@ it("shows the recovery checklist when pairing is unavailable on every route", as
   expect(section.text()).toContain("Setup checklist (ready, pairing:false)");
 });
 
-(process.env.T3_MOBILE_TEST_PLATFORM === "android" ? it.skip : it)(
-  "treats the network scanner as pairing available",
-  async () => {
-    harness.pairing = false;
-    harness.scan = true;
-    harness.anchor = {};
-    using section = await setup();
-    expect(section.text()).not.toContain("Setup checklist");
-  },
-);
+it("treats the network scanner as pairing available", async () => {
+  harness.pairing = false;
+  harness.scan = true;
+  harness.anchor = {};
+  using section = await setup();
+  expect(section.text()).not.toContain("Setup checklist");
+});
 
 it("links the checklist only to the existing AppShare Network settings page", async () => {
   harness.access = "denied";
@@ -1302,6 +1299,27 @@ it("gives a Network row its menu without a Forget", async () => {
   expect(section.labelled("Add to Favorites")).not.toBeNull();
   // A Network Mac is managed in AppShare Network, so the row cannot remove it.
   expect(section.labelled("Forget")).toBeNull();
+});
+
+it("keeps Forget for a Mac saved over AppShare Network as an ordinary Home row", async () => {
+  // Android saves a Network pairing as a plain Home row (source "wifi") with its
+  // peer as a routing hint. Only the source may hide Forget, never the peer.
+  harness.rows = [{ ...studio, peer: "peer-a" }];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(AsyncResult.success({}));
+  let confirmed: (() => void) | null = null;
+  vi.mocked(confirm).mockImplementationOnce((request) => {
+    confirmed = request.onConfirm;
+  });
+  using section = await setup({ layout: "list" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+  await act(async () => section.labelled("Forget")?.click());
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await act(async () => {
+    await confirmed?.();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
 });
 
 it("opens the same menu from the More actions action and closes it on Back", async () => {

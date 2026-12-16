@@ -8,38 +8,48 @@ import { Atom } from "effect/reactivity";
 import { requireOptionalNativeModule } from "expo";
 import { Platform } from "react-native";
 
+import { PairingAnchor } from "./homePairing";
+
 /**
- * The AppShare native pairing surface, resolved exactly like the mobile
- * connection runtime: Apple links `AppShareNetwork`; the Android build here
- * does not (expo-module.config.json excludes it), so nothing else is probed.
+ * The AppShare native pairing surface. Both platforms link `AppShareNetwork`
+ * in Home builds; a build without it gets no scanner button. The module is
+ * resolved once because Expo links it at build time, but whether its switch is
+ * on is asked per call, never cached.
  */
 type NativePairing = AppShareConnection.AppShareNativePairing & {
   cancelPairing(requestId: string): void;
 };
 const candidate =
-  Platform.OS === "ios"
-    ? requireOptionalNativeModule<NativePairing>("AppShareNetwork") ??
-      undefined
-    : undefined;
+  Platform.OS === "web"
+    ? undefined
+    : (requireOptionalNativeModule<NativePairing>("AppShareNetwork") ?? undefined);
 
-const nativePairing = typeof candidate?.cancelPairing === "function" ? candidate : undefined;
+const nativePairing = typeof candidate?.scanAndPair === "function" ? candidate : undefined;
 
 /** Configuration only: the entry point exists and its switch is on. Never probes the camera. */
 export const isAppSharePairingAvailable = (): boolean =>
   AppShareConnection.pairingAvailable(nativePairing);
+
+/**
+ * The one availability answer every entry uses (empty state, Add Mac, the
+ * recovery checklist and the compose route). Checked per call: a build without
+ * the native half, or with its switch off, shows no scan button.
+ */
+export const canScanPairingCode = (): boolean =>
+  PairingAnchor !== null && isAppSharePairingAvailable();
 
 const PAIRING_UNAVAILABLE = "The AppShare pairing screen is not available in this build.";
 
 /**
  * Pairing on its own: this module never imports the mobile connection runtime
  * or onboarding, so opening the scanner builds no registry, shell or session.
+ * The layer is chosen by the module's shape; the service re-checks the switch
+ * before each presentation.
  */
 const pairingLayer =
   nativePairing === undefined
     ? AppShareConnection.layerPairingUnavailable(PAIRING_UNAVAILABLE)
-    : AppShareConnection.pairingAvailable(nativePairing)
-      ? AppShareConnection.layerPairingFromNative(nativePairing)
-      : AppShareConnection.layerPairingUnavailable(PAIRING_UNAVAILABLE);
+    : AppShareConnection.layerPairingFromNative(nativePairing);
 
 export const pairingAtomRuntime = Atom.runtime(pairingLayer);
 
@@ -78,7 +88,12 @@ export const scanPairing = createRuntimeCommand(pairingAtomRuntime, {
     // the route that owns the sheet), the tag names the Fabric view, and the
     // peer is the chosen Mac. Nothing secret enters the key.
     key: (input: ScanPairingInput) =>
-      JSON.stringify([input.mountToken, input.anchorTag, input.selectedPeer ?? null, input.requestId]),
+      JSON.stringify([
+        input.mountToken,
+        input.anchorTag,
+        input.selectedPeer ?? null,
+        input.requestId,
+      ]),
   },
   execute: Effect.fn("MobileConnection.scanPairing")(function* (input: ScanPairingInput) {
     const pairing = yield* AppShareConnection.AppSharePairing;

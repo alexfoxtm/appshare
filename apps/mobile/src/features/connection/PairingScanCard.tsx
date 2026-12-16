@@ -33,7 +33,12 @@ export function PairingScanCard(props: {
     <Pressable
       ref={props.ref}
       accessibilityRole={props.disabled ? undefined : "button"}
-      accessibilityLabel={props.disabled ? undefined : gt`Scan AppShare Network QR`}
+      accessibilityLabel={props.disabled ? undefined : gt`Scan to connect`}
+      accessibilityHint={
+        props.disabled
+          ? undefined
+          : gt`Opens the scanner and connects to the Mac that shows the code.`
+      }
       disabled={props.disabled}
       onPress={props.onScanPress}
       className={cn(
@@ -83,7 +88,10 @@ export function PairingScanCard(props: {
               light ? "text-black/70" : "text-white/80",
             )}
           >
-            <T>Tap to scan</T>
+            <T>Scan to connect</T>
+          </Text>
+          <Text className={cn("text-center text-xs", light ? "text-black/60" : "text-white/60")}>
+            <T>Connects to the Mac showing the code.</T>
           </Text>
         </View>
       </View>
