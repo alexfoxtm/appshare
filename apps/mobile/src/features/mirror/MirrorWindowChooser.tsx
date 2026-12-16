@@ -196,6 +196,7 @@ export function MirrorWindowChooser(props: {
         accessibilityRole="button"
         accessibilityLabel={`${name}, ${chipCount}`}
         accessibilityState={{ selected }}
+        hitSlop={{ top: 4, bottom: 4 }}
         onPress={() => setApp(selected ? null : (filter?.app ?? null))}
         className={
           selected
@@ -312,8 +313,8 @@ export function MirrorWindowChooser(props: {
           </View>
         ) : null}
         {filters.length >= 2 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <View className="flex-row gap-2">
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} className="-my-1">
+            <View className="flex-row gap-2 py-1">
               {filterChip(null)}
               {filters.map((filter) => filterChip(filter))}
             </View>
