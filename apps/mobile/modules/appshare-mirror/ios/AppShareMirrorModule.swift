@@ -76,7 +76,8 @@ public final class AppShareMirrorModule: Module {
       "onShareStateChanged",
       "onSlowLinkChanged",
       "onHostSettingsChanged",
-      "onWindowArtwork"
+      "onWindowArtwork",
+      "homeFiles"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -754,8 +755,71 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // MARK: - Files
+
+    // The dedicated files link. The reservation is taken synchronously here,
+    // before any dial, so Mirror or Terminal cannot start in between; the
+    // session itself starts on the main actor.
+    Function("openHomeFiles") { (owner: Double, macId: String, revision: String) in
+      guard let number = Self.ownerNumber(owner), Self.lifecycle.isOwner(self.ownerID),
+        case .success(let admission) = Self.lifecycle.admission(for: self.ownerID),
+        admission.failure == nil
+      else { return }
+      let reservation = HomeFilesAdmission.shared.reserve(
+        owner: String(number), macId: macId, revision: revision, admission: admission)
+      Task { @MainActor in
+        HomeFileCenter.shared.open(
+          owner: number, macId: macId, revision: revision, reservation: reservation,
+          lifecycle: admission)
+      }
+    }
+
+    Function("closeHomeFiles") { (owner: Double) in
+      guard let number = Self.ownerNumber(owner) else { return }
+      HomeFilesAdmission.shared.retire(owner: String(number))
+      Task { @MainActor in HomeFileCenter.shared.close(owner: number) }
+    }
+
+    AsyncFunction("pickHomeFiles") { (owner: Double, kind: String, promise: Promise) in
+      Task { @MainActor in
+        guard let number = Self.ownerNumber(owner),
+          kind == "photos" || kind == "files",
+          let presenter = HomeFilesPicker.presenter()
+        else {
+          promise.resolve(["added": 0, "refused": 0])
+          return
+        }
+        let presented = HomeFileCenter.shared.pick(
+          owner: number, kind: kind == "photos" ? .photos : .files, from: presenter
+        ) { outcome in
+          promise.resolve(["added": outcome.added, "refused": outcome.refused])
+        }
+        if !presented { promise.resolve(["added": 0, "refused": 0]) }
+      }
+    }
+
+    Function("removeHomeFile") { (owner: Double, id: String) in
+      guard let number = Self.ownerNumber(owner) else { return }
+      Task { @MainActor in HomeFileCenter.shared.remove(owner: number, id: id) }
+    }
+
+    Function("sendHomeFiles") { (owner: Double, ids: [String]) in
+      guard let number = Self.ownerNumber(owner) else { return }
+      Task { @MainActor in HomeFileCenter.shared.send(owner: number, ids: ids) }
+    }
+
+    Function("stopHomeFiles") { (owner: Double) in
+      guard let number = Self.ownerNumber(owner) else { return }
+      Task { @MainActor in HomeFileCenter.shared.stop(owner: number) }
+    }
+
     OnCreate { [weak self] in
       guard let self else { return }
+      Task { @MainActor [weak self] in
+        HomeFileCenter.shared.emit = { [weak self] owner, snapshot in
+          self?.sendEvent("homeFiles", HomeFileCenter.payload(snapshot, owner: owner))
+        }
+      }
       let owner = self.ownerID
       self.startPathWatch()
       Self.homeReader.withLock { reader in
@@ -808,6 +872,7 @@ public final class AppShareMirrorModule: Module {
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
+        HomeFileCenter.shared.shutdown()
         let store = MirrorSessionStore.shared
         if store.home != nil { store.session.retireEndedAdmission() }
         guard store.moduleOwner == owner else { return }
@@ -825,6 +890,7 @@ public final class AppShareMirrorModule: Module {
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
+        HomeFileCenter.shared.background()
         let store = MirrorSessionStore.shared
         if store.home != nil { store.session.retireEndedAdmission() }
       }
@@ -840,6 +906,14 @@ public final class AppShareMirrorModule: Module {
   /// Retires the Terminal owner bound to an already ended module admission.
   private static func retireTerminal() -> [String] {
     HomeTerminalAdmission.shared.retireEnded()
+  }
+
+  /// A JS owner is an exact non-negative integer within the double range.
+  private static func ownerNumber(_ value: Double) -> Int? {
+    guard value.isFinite, value.rounded() == value, value >= 0,
+      value <= 9_007_199_254_740_992
+    else { return nil }
+    return Int(value)
   }
 
   private func setRouteFocus(_ focus: MirrorRouteFocus?, ending id: String? = nil) {
