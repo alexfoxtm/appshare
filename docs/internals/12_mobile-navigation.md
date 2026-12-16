@@ -35,25 +35,6 @@ behavior that is easy to break:
   `NativeScrollView` (lint enforces this): shifting via bounds origin rather than content offset
   avoids React Native layout passes resetting scroll position under the side bar.
 
-## The paired-Mac Terminal outlives its route
-
-A pushed screen detaches the covered screen's native subtree (Android drops lower fragments, iOS
-sets the window to nil), and a detached `HomeTerminal` view treats that as final. So the native
-Terminal is not owned by its route: [`HomeTerminalHost`](../../apps/mobile/src/features/terminal/HomeTerminalHost.tsx)
-renders it as the first sibling below the navigator, at the rect
-[`HomeTerminalRouteScreen`](../../apps/mobile/src/features/terminal/HomeTerminalRouteScreen.tsx)
-measures. The route keeps the whole session machine (admission, generation, input queue) and only
-publishes the admitted selection, the measured frame, the theme and `viewerActive` to the host.
-Blur or a covering screen never retires the owner: `viewerActive` gates input, IME and
-accessibility on both natives, and only a real dismiss, the explicit end, a cancellation or a
-native final phase retires it. The route card is transparent (`contentStyle` plus no body
-background) so the host shows through; do not give it an opaque background while a session is
-live.
-
-Touch-through to the native view below the navigator still depends on the react-native-screens
-fork exposing per-screen pass-through; the JS side keeps the content area pointer-transparent for
-that.
-
 ## Native media presentations
 
 - iOS uses AVKit for full-screen video, Quick Look for documents, and our own

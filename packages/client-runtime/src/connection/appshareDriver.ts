@@ -64,7 +64,7 @@ export function mapAppShareError(error: AppShare.AppShareError): ConnectionAttem
   if (error.code === "not-allowed") {
     return new ConnectionBlockedError({
       reason: "unsupported",
-      ...translatableDetail(msg`This Mac can’t open a workspace session in AppShare.`),
+      ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
       hop: "device",
       userActionRequired: true,
     });
@@ -148,12 +148,12 @@ export const make = Effect.gen(function* () {
         userActionRequired: true,
       });
     }
-    // The 0.7 host profile serves AppShare pairing and Home Mirror, but no
-    // workspace session RPC. Fail closed instead of dialing, opening a link or
+    // The 0.7 host profile serves AppShare pairing and Home Mirror, but no T3
+    // Code RPC session. Fail closed instead of dialing, opening a link or
     // deriving readiness from engine status.
     return yield* new ConnectionBlockedError({
       reason: "unsupported",
-      ...translatableDetail(msg`This Mac can’t open a workspace session in AppShare.`),
+      ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
       hop: "device",
       userActionRequired: true,
     });

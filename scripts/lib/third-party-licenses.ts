@@ -472,12 +472,9 @@ async function findPackageRoot(
 async function resolveDependencyPackage(
   dependencyName: string,
   fromPackageJsonPath: string,
-  workspaceRoot?: string,
 ): Promise<{ readonly packageJson: PackageJson; readonly packageRoot: string } | null> {
   const requireFromPackage = NodeModule.createRequire(fromPackageJsonPath);
-  // Node's unrestricted resolver can climb past a mobile export for missing optional
-  // dependencies. In a bounded workspace inspect the installed manifests directly.
-  const candidates = workspaceRoot ? [] : [`${dependencyName}/package.json`, dependencyName];
+  const candidates = [`${dependencyName}/package.json`, dependencyName];
   for (const candidate of candidates) {
     try {
       const resolved = requireFromPackage.resolve(candidate);
@@ -493,16 +490,8 @@ async function resolveDependencyPackage(
   const root = NodePath.parse(current).root;
   while (true) {
     const packageRoot = NodePath.join(current, "node_modules", dependencyName);
-    if (workspaceRoot && !packageRoot.startsWith(workspaceRoot + NodePath.sep)) {
-      throw new Error(`Dependency outside the mobile workspace: ${dependencyName}`);
-    }
     try {
-      const manifest = NodePath.join(packageRoot, "package.json");
-      const resolved = workspaceRoot ? await NodeFSP.realpath(manifest) : manifest;
-      if (workspaceRoot && !resolved.startsWith(workspaceRoot + NodePath.sep)) {
-        throw new Error(`Dependency outside the mobile workspace: ${dependencyName}`);
-      }
-      const packageJson = await readPackageJson(resolved);
+      const packageJson = await readPackageJson(NodePath.join(packageRoot, "package.json"));
       if (packageJson.name === dependencyName) {
         return { packageJson, packageRoot: await NodeFSP.realpath(packageRoot) };
       }
@@ -510,7 +499,7 @@ async function resolveDependencyPackage(
       const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
       if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     }
-    if (current === root || current === workspaceRoot) break;
+    if (current === root) break;
     current = NodePath.dirname(current);
   }
   return null;
@@ -592,7 +581,6 @@ async function isTypeOnlyPackage(packageJson: PackageJson, packageRoot: string):
 
 async function collectProductionDependencyPackages(
   packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>,
-  workspaceRoot?: string,
 ): Promise<PackageCollection> {
   const collection: PackageCollection = {
     byIdentity: new Map(),
@@ -602,7 +590,7 @@ async function collectProductionDependencyPackages(
   const visitManifest = async (packageJsonPath: string, bundle: string): Promise<void> => {
     const packageJson = await readPackageJson(packageJsonPath);
     for (const dependencyName of dependencyNames(packageJson)) {
-      const resolved = await resolveDependencyPackage(dependencyName, packageJsonPath, workspaceRoot);
+      const resolved = await resolveDependencyPackage(dependencyName, packageJsonPath);
       if (!resolved) continue;
       const visitKey = `${bundle}:${resolved.packageRoot}`;
       if (visited.has(visitKey)) continue;
@@ -634,12 +622,7 @@ async function collectProductionDependencyPackages(
   };
 
   for (const manifest of packageManifests) {
-    const path = asPath(manifest.path);
-    const resolved = workspaceRoot ? await NodeFSP.realpath(path) : path;
-    if (workspaceRoot && !resolved.startsWith(workspaceRoot + NodePath.sep)) {
-      throw new Error("Package manifest outside the mobile workspace");
-    }
-    await visitManifest(resolved, manifest.bundle);
+    await visitManifest(asPath(manifest.path), manifest.bundle);
   }
   return collection;
 }
@@ -989,17 +972,13 @@ function assertUniqueEntries(entries: ReadonlyArray<ThirdPartyLicenseEntry>): vo
 
 export async function generateThirdPartyLicenseManifest(input: {
   readonly configFile?: string | URL;
-  readonly workspaceRoot?: string;
   readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
   readonly bundledModuleIds?: ReadonlyArray<string>;
   readonly bundleName?: string;
 }): Promise<ThirdPartyLicenseManifest> {
-  const workspaceRoot = input.workspaceRoot === undefined
-    ? undefined
-    : await NodeFSP.realpath(input.workspaceRoot);
   const [{ config, directory }, collection] = await Promise.all([
     readConfig(input.configFile),
-    collectProductionDependencyPackages(input.packageManifests, workspaceRoot),
+    collectProductionDependencyPackages(input.packageManifests),
   ]);
   if (input.bundledModuleIds && input.bundleName) {
     await addBundledModulePackages(collection, input.bundledModuleIds, input.bundleName);

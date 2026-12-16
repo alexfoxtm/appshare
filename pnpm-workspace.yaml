@@ -254,8 +254,6 @@ patchedDependencies:
   expo-sharing@58.0.23: patches/expo-sharing@58.0.23.patch
   # Android: an RNHostView without a scrolling descendant (an app bar's buttons) is no longer the
   # scroll target a Material bottom sheet picks, so sheet content can sit below its header.
-  # The semantics modifier also takes a stateDescription, so TalkBack announces a formatted
-  # slider value instead of generic progress.
   "@expo/ui@58.0.29": patches/@expo__ui@58.0.29.patch
   # Exports the dependency-light subpaths mobile and the web diff parser import, re-measures
   # editor carets when the code font changes, stops the find bar reclaiming focus from the file,

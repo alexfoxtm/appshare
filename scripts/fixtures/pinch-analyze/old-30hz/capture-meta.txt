@@ -1,6 +1,0 @@
-# written by pinch-capture.sh
-captured_at_utc=2026-12-14T21:05:12Z
-device_now_before=12-14 16:02:07
-device_now_after=12-14 16:05:12
-serial=192.168.4.222:5555
-package=dev.appshare.android.debug

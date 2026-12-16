@@ -69,52 +69,6 @@ afterEach(async () => {
 });
 
 describe("third-party license generation", () => {
-  it("stops mobile dependency lookup at the workspace even for an alias or missing optional package", async () => {
-    const fixture = await createFixture();
-    const workspaceRoot = NodePath.join(fixture.root, "export");
-    const app = NodePath.join(workspaceRoot, "apps", "mobile");
-    const manifest = NodePath.join(app, "package.json");
-    await NodeFSP.mkdir(NodePath.join(app, "node_modules", "alias"), { recursive: true });
-    await writeJson(NodePath.join(app, "node_modules", "alias", "package.json"), {
-      name: "actual-package",
-      version: "1.0.0",
-    });
-    await writeJson(manifest, {
-      name: "mobile",
-      dependencies: { alias: "npm:actual-package@1" },
-      optionalDependencies: { "demo-dependency": "1.2.3" },
-    });
-    const input = {
-      workspaceRoot,
-      packageManifests: [{ bundle: "mobile", path: manifest }],
-    };
-    expect((await generateThirdPartyLicenseManifest(input)).entries).toEqual([]);
-    await NodeFSP.mkdir(NodePath.join(workspaceRoot, "node_modules"));
-    await NodeFSP.rename(
-      fixture.dependencyRoot,
-      NodePath.join(workspaceRoot, "node_modules", "demo-dependency"),
-    );
-    expect((await generateThirdPartyLicenseManifest(input)).entries.map((entry) => entry.name))
-      .toEqual(["demo-dependency"]);
-  });
-
-  it("rejects a mobile package symlink outside the export", async () => {
-    const fixture = await createFixture();
-    const workspaceRoot = NodePath.join(fixture.root, "export");
-    await NodeFSP.mkdir(NodePath.join(workspaceRoot, "node_modules"), { recursive: true });
-    const path = NodePath.join(workspaceRoot, "package.json");
-    await writeJson(path, { name: "mobile", dependencies: { "demo-dependency": "1.2.3" } });
-    await NodeFSP.symlink(
-      fixture.dependencyRoot,
-      NodePath.join(workspaceRoot, "node_modules", "demo-dependency"),
-      "junction",
-    );
-    await expect(generateThirdPartyLicenseManifest({
-      workspaceRoot,
-      packageManifests: [{ bundle: "mobile", path }],
-    })).rejects.toThrow("Dependency outside the mobile workspace");
-  });
-
   it("collects production packages and custom asset notices", async () => {
     const fixture = await createFixture();
     const manifest = await generateThirdPartyLicenseManifest({

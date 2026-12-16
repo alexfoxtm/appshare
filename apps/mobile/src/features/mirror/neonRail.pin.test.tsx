@@ -9,7 +9,10 @@
  *    the Duo right rail and the Galaxy/iPad horizontal top rail. The expected
  *    sequences are exact: adding, removing or reordering an item fails the pin.
  *    (Dividers and the flex spacer are chrome, not items, and are ignored.)
- * 2. Both platforms use the same menu order and current values.
+ * 2. Both platforms use the same menu order and current values, across the
+ *    conditional rows (Window, Request control, Gather, Resolution, audio,
+ *    Reset) in valid combinations, with no row repeated and no second Display,
+ *    Input or Frame rate when the rail or root already owns one.
  * 2b. Grant gating never removes — without a grant, Keyboard (rail), Input
  *    (rail toggle and menu choice) and Keys (menu row and key strip) are
  *    disabled but present; with a grant the same elements enable. Presence is
@@ -31,7 +34,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
-import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
+import type { HostSettings, MirrorAudio } from "../../../modules/appshare-mirror/src/index.ts";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
@@ -333,6 +336,36 @@ const settings: HostSettings = {
   captureScaleChoices: [1, 2],
 };
 
+/** One choice row's props, shared by the base fixture and the conditional rows. */
+const scalingRow = {
+  mode: "fit" as const,
+  fitLabel: "Fit screen",
+  fillDisabled: false,
+  enabled: true,
+  onSelect: noop,
+};
+
+const qualityRow = { settings, busy: false, disabled: false, note: null, onChange: noop };
+
+/** The Mac's audio readback: two independent feature states, one revision. */
+function audioRow(sound: MirrorAudio["sound"], mic: MirrorAudio["mic"]): MirrorAudio {
+  return { revision: "audio-1", sound, mic };
+}
+
+/**
+ * Every conditional root row the stage can pass in one valid screen-share
+ * state: Window (a window is offered), Request control, Gather, the dedicated
+ * Resolution and Frame rate controls, both audio features and Reset zoom.
+ */
+const everyRow = {
+  onOpenWindow: noop,
+  onRequestControl: noop,
+  gatherOnMatch: { value: true, onChange: noop },
+  resolution: { value: 1920 as const, onChange: noop },
+  audio: { state: audioRow("on", "off"), onChange: noop },
+  scaling: { ...scalingRow, onReset: noop },
+};
+
 function menuProps(extra: Record<string, unknown> = {}) {
   return {
     rect: { x: 98, y: 120, width: 280, height: 440 },
@@ -341,14 +374,8 @@ function menuProps(extra: Record<string, unknown> = {}) {
     onClose: noop,
     onEscape: noop,
     input: { mode: "touchpad" as const, enabled: true, onChange: noop },
-    scaling: {
-      mode: "fit" as const,
-      fitLabel: "Fit screen",
-      fillDisabled: false,
-      enabled: true,
-      onSelect: noop,
-    },
-    quality: { settings, busy: false, disabled: false, note: null, onChange: noop },
+    scaling: scalingRow,
+    quality: qualityRow,
     frameRate: { value: 60 as const, disabled: false, onChange: noop },
     keys: { open: false, available: true, onToggle: noop },
     spaces: { value: "2 / 4", row: <span>Space rows</span> },
@@ -381,8 +408,21 @@ function rowValue(container: HTMLElement, label: string): string | null {
   );
 }
 
+function expectDeduped(container: HTMLElement, variant: string, expected: readonly string[]): void {
+  expect(new Set(expected).size, `${variant} fixture repeats a row`).toBe(expected.length);
+  // Display belongs to the rail: More never offers a second way in.
+  expect(expected, `${variant} display`).not.toContain("Display");
+  // Input and Frame rate are each one control: a choice group, never a row too.
+  for (const title of ["Input", "Frame rate"]) {
+    expect(
+      container.querySelectorAll(`[aria-label="${title}"]`).length,
+      `${variant} ${title} drawn twice`,
+    ).toBeLessThanOrEqual(1);
+  }
+}
+
 test("the overflow menu keeps its rows, order and current values per platform", async () => {
-  const expected = [
+  const baseOrder = [
     "Quality",
     "Frame rate",
     "Input",
@@ -392,30 +432,193 @@ test("the overflow menu keeps its rows, order and current values per platform", 
     "Split at fold",
     "Gestures & help",
   ];
-  const rows = [
-    { variant: "android", node: <MirrorOverflowMenu {...menuProps()} /> },
-    { variant: "ios", node: <MirrorOverflowMenuIos {...menuProps()} /> },
+  // Each scenario is a state the stage can really pass: screen-only rows
+  // (Resolution, audio) need a screen share, Gather needs an offered screen,
+  // Reset needs a zoomed picture, and the rail owns Input on the Duo.
+  const scenarios = [
+    {
+      name: "base",
+      props: menuProps(),
+      expected: baseOrder,
+      values: {
+        Quality: "Balanced · 15 Mbps",
+        Keys: "Off",
+        Spaces: "2 / 4",
+        "Split at fold": "On",
+      },
+      picks: { Scaling: ["Fit screen"], Input: ["Trackpad"], "Frame rate": ["60 fps"] },
+    },
+    {
+      name: "every conditional row",
+      props: menuProps(everyRow),
+      expected: [
+        "Window",
+        "Request control",
+        "Quality",
+        "Frame rate",
+        "Gather windows on Match",
+        "Resolution",
+        "Input",
+        "Scaling",
+        "Reset zoom",
+        "Mac audio",
+        "Phone mic for Codex",
+        "Keys",
+        "Spaces",
+        "Split at fold",
+        "Gestures & help",
+      ],
+      values: {
+        "Gather windows on Match": "On",
+        "Mac audio": "On",
+        "Phone mic for Codex": "Off",
+      },
+      picks: { Resolution: ["1080p"], "Frame rate": ["60 fps"] },
+    },
+    {
+      name: "Duo window share: the rail owns Display and Input",
+      props: menuProps({
+        onOpenWindow: noop,
+        gatherOnMatch: { value: false, onChange: noop },
+        input: undefined,
+        frameRate: { value: "auto" as const, disabled: true, onChange: noop },
+      }),
+      expected: [
+        "Window",
+        "Quality",
+        "Frame rate",
+        "Gather windows on Match",
+        "Scaling",
+        "Keys",
+        "Spaces",
+        "Split at fold",
+        "Gestures & help",
+      ],
+      values: { "Gather windows on Match": "Off" },
+      picks: { "Frame rate": ["Auto"] },
+    },
+    {
+      name: "audio pending and unavailable",
+      props: menuProps({ audio: { state: audioRow("pending", "unavailable"), onChange: noop } }),
+      expected: [
+        "Quality",
+        "Frame rate",
+        "Input",
+        "Scaling",
+        "Mac audio",
+        "Phone mic for Codex",
+        "Keys",
+        "Spaces",
+        "Split at fold",
+        "Gestures & help",
+      ],
+      values: { "Mac audio": "Cancel request", "Phone mic for Codex": "Unavailable" },
+      picks: {},
+    },
+    {
+      name: "no optional rows",
+      props: menuProps({
+        quality: null,
+        frameRate: null,
+        input: undefined,
+        keys: null,
+        spaces: null,
+        split: null,
+        help: null,
+      }),
+      expected: ["Scaling"],
+      values: {},
+      picks: {},
+    },
   ];
-  for (const row of rows) {
-    const view = await render(row.node);
-    try {
-      expect(menuOrder(view.container), `${row.variant} order`).toEqual(expected);
-      expect(picked(view.container, "Scaling"), `${row.variant} scaling`).toEqual(["Fit screen"]);
-      expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe(
-        "Balanced · 15 Mbps",
-      );
-      expect(rowValue(view.container, "Keys"), `${row.variant} keys`).toBe("Off");
-      expect(rowValue(view.container, "Spaces"), `${row.variant} spaces`).toBe("2 / 4");
-      expect(rowValue(view.container, "Split at fold"), `${row.variant} split`).toBe("On");
-      expect(picked(view.container, "Input"), `${row.variant} input pick`).toEqual(["Trackpad"]);
-      expect(picked(view.container, "Frame rate"), `${row.variant} frame-rate pick`).toEqual([
-        "60 fps",
-      ]);
-    } finally {
-      await view.dispose();
+  const variants = [
+    {
+      name: "android",
+      node: (props: ReturnType<typeof menuProps>) => <MirrorOverflowMenu {...props} />,
+    },
+    {
+      name: "ios",
+      node: (props: ReturnType<typeof menuProps>) => <MirrorOverflowMenuIos {...props} />,
+    },
+  ];
+  for (const scenario of scenarios) {
+    for (const variant of variants) {
+      const view = await render(variant.node(scenario.props));
+      try {
+        const where = `${variant.name} ${scenario.name}`;
+        expect(menuOrder(view.container), `${where} order`).toEqual(scenario.expected);
+        expectDeduped(view.container, where, scenario.expected);
+        for (const [label, value] of Object.entries(scenario.values))
+          expect(rowValue(view.container, label), `${where} ${label}`).toBe(value);
+        for (const [title, choice] of Object.entries(scenario.picks))
+          expect(picked(view.container, title), `${where} ${title}`).toEqual(choice);
+      } finally {
+        await view.dispose();
+      }
     }
   }
 });
+
+test("the Quality page never repeats a control the root already has", async () => {
+  const page = (extra: Record<string, unknown>) =>
+    menuProps({
+      page: "quality" as const,
+      quality: { ...qualityRow, fields: true, changeField: noop },
+      ...extra,
+    });
+
+  // A screen share has a dedicated Resolution row on the root, so the page
+  // carries neither field section (Frame rate is covered below).
+  const screen = await render(
+    <MirrorOverflowMenu {...page({ resolution: { value: 1920, onChange: noop } })} />,
+  );
+  try {
+    expect(screen.container.textContent).not.toContain("Frame rate");
+    expect(screen.container.textContent).not.toContain("Resolution");
+  } finally {
+    await screen.dispose();
+  }
+
+  // A window share has no Resolution row, so that field section may stay.
+  const windowShare = await render(<MirrorOverflowMenu {...page({})} />);
+  try {
+    expect(windowShare.container.textContent).toContain("Resolution");
+  } finally {
+    await windowShare.dispose();
+  }
+
+  // Without a root Frame rate row, the page's field is the only control.
+  const fieldOnly = await render(<MirrorOverflowMenu {...page({ frameRate: null })} />);
+  try {
+    expect(fieldOnly.container.textContent).toContain("Frame rate");
+  } finally {
+    await fieldOnly.dispose();
+  }
+});
+
+// True product failure, test-only lane: a window share has no root Resolution
+// row, so the Quality page keeps its Frame rate field beside the root row.
+// The expected-failure marker keeps the suite green until the product
+// suppresses it; once fixed this test fails and is removed.
+test(
+  "the Quality page does not repeat Frame rate while the root row exists",
+  { fails: true },
+  async () => {
+    const view = await render(
+      <MirrorOverflowMenu
+        {...menuProps({
+          page: "quality" as const,
+          quality: { ...qualityRow, fields: true, changeField: noop },
+        })}
+      />,
+    );
+    try {
+      expect(view.container.textContent).not.toContain("Frame rate");
+    } finally {
+      await view.dispose();
+    }
+  },
+);
 
 // ---------------------------------------------------------------------------
 // 2b. Without a grant the input surfaces disable but stay; with one they enable.
