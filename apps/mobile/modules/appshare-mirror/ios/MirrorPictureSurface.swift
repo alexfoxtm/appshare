@@ -21,6 +21,14 @@ final class MirrorPictureSurface: UIView {
   /// Identifies the armed expiry: a task that wakes after a cancel and a new
   /// loss can never act as a second timer for it.
   private var expiryGeneration: UInt64 = 0
+  /// The one held frame of a replaced picture: the last drawn image stays on
+  /// the layer, dimmed and never interactive, until the next picture draws or
+  /// the opening's own deadline passes. One frame, no file, no animation.
+  private var openingHold = MirrorOpeningHold()
+  private var openingHoldTask: Task<Void, Never>?
+  /// Dim enough that an old picture cannot read as live, light enough to keep
+  /// the window's shape while the next one opens.
+  private static let openingHoldOpacity: Float = 0.45
 
   /// The Mac's picture, and the opaque cover the app-switcher snapshot must
   /// see instead while the app is not active (see `MirrorSnapshotCover`).
@@ -64,6 +72,70 @@ final class MirrorPictureSurface: UIView {
     CATransaction.commit()
   }
 
+  /// A grant replaced on the same live connection keeps its last drawn frame,
+  /// dimmed, until the next picture draws or the opening's own deadline
+  /// passes. A first start, another Mac, a background surface or no deadline
+  /// clears as before.
+  private func beginOpeningHold(previous: MirrorPictureGrantTag?, next: MirrorPictureGrantTag) {
+    endOpeningHold(clearsPicture: false)
+    guard MirrorOpeningHold.admits(
+      previousOwner: previous?.owner, nextOwner: next.owner,
+      hasPicture: pictureLayer.contents != nil,
+      appActive: UIApplication.shared.applicationState == .active,
+      hosted: superview != nil && window != nil),
+      let remaining = session?.pictureOpeningRemaining,
+      openingHold.begin(owner: next.owner, deadline: remaining)
+    else {
+      setPictureContents(nil)
+      return
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.opacity = Self.openingHoldOpacity
+    CATransaction.commit()
+    armOpeningHoldExpiry(remaining)
+  }
+
+  /// The one hold's one deadline, from the opening request itself: never a
+  /// new bound invented here.
+  private func armOpeningHoldExpiry(_ remaining: TimeInterval) {
+    openingHoldTask?.cancel()
+    openingHoldTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+      guard let self, self.openingHold.isHolding else { return }
+      self.endOpeningHold(clearsPicture: true)
+    }
+  }
+
+  /// Ends the hold if one is active. A late end can never touch a live picture:
+  /// only the hold it started restores opacity, and only a failed opening
+  /// clears the frame it kept.
+  private func endOpeningHold(clearsPicture: Bool) {
+    openingHoldTask?.cancel()
+    openingHoldTask = nil
+    guard openingHold.release() == .release else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.opacity = 1
+    if clearsPicture { pictureLayer.contents = nil }
+    CATransaction.commit()
+  }
+
+  /// The held frame is replaced in the same turn: the new image and full
+  /// opacity land together, so there is no blank between them.
+  private func presentCommit(_ image: AnyObject) {
+    let wasHolding = openingHold.isHolding
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.contents = image
+    if wasHolding { pictureLayer.opacity = 1 }
+    CATransaction.commit()
+    guard wasHolding else { return }
+    openingHoldTask?.cancel()
+    openingHoldTask = nil
+    _ = openingHold.drawn()
+  }
+
   func host(in view: AppShareMirrorView?, session: MirrorSession) {
     self.session = session
     let previous = intendedHost
@@ -80,6 +152,7 @@ final class MirrorPictureSurface: UIView {
       // Unhosted: no presentation can resume a held loss, so its expiry must
       // not end a share this surface no longer shows.
       clearSuspension()
+      endOpeningHold(clearsPicture: true)
       removeFromSuperview()
       return
     }
@@ -104,10 +177,11 @@ final class MirrorPictureSurface: UIView {
   }
 
   func attach(tag: MirrorPictureGrantTag, nonce: UInt64, onAck: @escaping @MainActor (MirrorRenderDriver.Ack) -> Bool) {
+    let previous = driver.activeGrant
     guard driver.bind(tag: tag, nonce: nonce) else { return }
     clearSuspension()
     liveAck = onAck
-    setPictureContents(nil)
+    beginOpeningHold(previous: previous, next: tag)
   }
 
   @discardableResult
@@ -115,6 +189,7 @@ final class MirrorPictureSurface: UIView {
     guard driver.revoke(expectedTag: expectedTag, expectedNonce: expectedNonce) else { return false }
     clearSuspension()
     liveAck = nil
+    endOpeningHold(clearsPicture: false)
     setPictureContents(nil)
     return true
   }
@@ -138,7 +213,7 @@ final class MirrorPictureSurface: UIView {
       if commit.grant.windowId != nil, session?.pictureGrant(owner: commit.grant.owner) != commit.grant {
         return
       }
-      setPictureContents(commit.image)
+      presentCommit(commit.image)
       driver.confirmCommit(commit)
       reevaluateReady()
     }) {
@@ -163,8 +238,12 @@ final class MirrorPictureSurface: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     // A surface out of every window has no presentation to resume: its loss
-    // and expiry die with the presentation.
-    if window == nil { clearSuspension() }
+    // and expiry die with the presentation. A held frame is not kept for a
+    // window nobody can see.
+    if window == nil {
+      clearSuspension()
+      endOpeningHold(clearsPicture: true)
+    }
     if let window { snapshotCover.rehosted(sceneState: window.windowScene?.activationState) }
     let center = NotificationCenter.default
     for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
@@ -205,6 +284,9 @@ final class MirrorPictureSurface: UIView {
             (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
     else { return }
     if note.name == UIWindow.didResignKeyNotification || note.name == UIScene.willDeactivateNotification {
+      // The app leaves the front: a held frame is never kept for a later
+      // return, where it could pass for the new picture.
+      endOpeningHold(clearsPicture: true)
       // A scene covers with itself: its snapshot can come before the app-wide
       // resignation finishes.
       if note.name == UIScene.willDeactivateNotification { snapshotCover.cover() }
@@ -376,7 +458,10 @@ final class MirrorPictureSurface: UIView {
   }
 
   func canAcceptControl(for host: AppShareMirrorView) -> Bool {
-    guard intendedHost === host, superview === host, let window,
+    // A held frame is the old picture, never a live one: it can never arm
+    // input, exactly like the blank it replaced.
+    guard !openingHold.isHolding,
+      intendedHost === host, superview === host, let window,
           host.window === window, window.isKeyWindow,
           window.windowScene?.activationState == .foregroundActive,
           bounds.width > 0, bounds.height > 0, host.bounds.width > 0, host.bounds.height > 0,

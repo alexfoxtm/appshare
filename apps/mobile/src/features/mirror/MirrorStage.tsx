@@ -2335,7 +2335,7 @@ export function MirrorStage(props: {
             key={zoom.key}
             ref={zoom.ref}
             startAt="fit"
-            pointerEvents={dropdownOpen ? "none" : "auto"}
+            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
             pinchEnabled
             {...streamPreferences}
             matchRequestSize={matchSize ?? undefined}

@@ -205,6 +205,8 @@ internal class MirrorSurfaceController(
   }
   private val transformDriver = MirrorTransformDriver(transformTarget)
   private var highRefresh = false
+  /** The armed deadline of the one held frame, if any. */
+  private var holdRunnable: Runnable? = null
 
   private val lifecycle = MirrorSurfaceLifecycle(
     sink = sink,
@@ -249,8 +251,32 @@ internal class MirrorSurfaceController(
     host.removeView(texture)
   }
 
+  /**
+   * Keeps the last drawn buffer on screen, dimmed and never interactive, for
+   * at most [remainingMs]: the next frame calls [showPicture] and replaces it,
+   * and the opening's own deadline hides it if none arrives. This view is the
+   * one place the held pixels already are; nothing is copied or written.
+   */
+  fun holdPicture(remainingMs: Long) {
+    if (stopped) return
+    cancelHold()
+    texture.alpha = HOLD_ALPHA
+    val runnable = Runnable {
+      holdRunnable = null
+      if (!stopped) texture.alpha = 0f
+    }
+    holdRunnable = runnable
+    texture.postDelayed(runnable, remainingMs.coerceAtLeast(0))
+  }
+
   fun showPicture(show: Boolean) {
+    cancelHold()
     texture.alpha = if (show && !stopped) 1f else 0f
+  }
+
+  private fun cancelHold() {
+    holdRunnable?.let { texture.removeCallbacks(it) }
+    holdRunnable = null
   }
 
   /**
@@ -327,4 +353,9 @@ internal class MirrorSurfaceController(
   }
 
   override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+
+  private companion object {
+    /** Dim enough that an old picture cannot read as live, light enough to keep its shape. */
+    const val HOLD_ALPHA = 0.45f
+  }
 }

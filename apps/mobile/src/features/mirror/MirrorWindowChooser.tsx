@@ -122,6 +122,10 @@ export function MirrorWindowChooser(props: {
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
   const [slowHint, setSlowHint] = useState(false);
+  // The window this chooser is opening, kept from the press itself with the
+  // icon already on the phone: the list is withdrawn once the choice is sent,
+  // and the wait still shows which window is coming.
+  const [pickedUri, setPickedUri] = useState<string | undefined>(undefined);
   const artwork = useWindowArtwork(props.artworkOfferId);
 
   const pending = props.state === "pending" && !props.choosing;
@@ -265,7 +269,7 @@ export function MirrorWindowChooser(props: {
 
   return (
     <View
-      className="absolute inset-0 bg-black"
+      className={props.choosing ? "absolute inset-0 bg-black/50" : "absolute inset-0 bg-black"}
       style={{
         paddingTop: props.padding.top,
         paddingLeft: props.padding.left,
@@ -273,6 +277,16 @@ export function MirrorWindowChooser(props: {
       }}
     >
       <View className={stacked ? "gap-2 px-4 pb-2" : "flex-row items-center gap-3 px-4 pb-2"}>
+        {props.choosing && pickedUri !== undefined ? (
+          <Image
+            accessibilityIgnoresInvertColors
+            // The icon stays in memory: the chooser's list is gone, and the
+            // default would write it to disk.
+            cachePolicy="none"
+            source={{ uri: pickedUri }}
+            style={{ width: 28, height: 28 }}
+          />
+        ) : null}
         <AppText
           accessibilityRole="header"
           accessibilityLiveRegion="polite"
@@ -381,7 +395,10 @@ export function MirrorWindowChooser(props: {
                   accessibilityRole="button"
                   accessibilityLabel={rowLabel(row.choice, row.title)}
                   disabled={props.disconnecting}
-                  onPress={() => props.onChoose(row.choice.id)}
+                  onPress={() => {
+                    setPickedUri(windowArtworkUri(artwork.icons(), choices, row.choice));
+                    props.onChoose(row.choice.id);
+                  }}
                   style={{ width: rowWidth, minHeight: 48 }}
                   className={
                     stacked
