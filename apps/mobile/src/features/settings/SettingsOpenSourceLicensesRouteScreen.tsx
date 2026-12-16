@@ -16,6 +16,7 @@ import { Platform, Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useDuoEdgeRail } from "../../components/ui/DuoEdgeRail";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
@@ -23,6 +24,12 @@ import { useNavigationContentClearance } from "../navigation/useNavigationConten
 import { SettingsScreen } from "./components/SettingsScreen";
 
 import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
+
+function useLicenseInsets() {
+  const insets = useSafeAreaInsets();
+  const duoRail = useDuoEdgeRail();
+  return { ...insets, right: duoRail ? 0 : insets.right };
+}
 
 function useMobileThirdPartyLicenses() {
   return useMemo(() => {
@@ -53,7 +60,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   const gt = useGT();
   const messages = useMessages();
   const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
+  const insets = useLicenseInsets();
   const navigationClearance = useNavigationContentClearance();
   const [query, setQuery] = useState("");
   const search = {
@@ -78,7 +85,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
     />
   );
 
-  if (!manifest) {
+  if (!manifest || entries.length === 0) {
     return (
       <SettingsScreen title={gt`Open source licenses`}>
         <View className="flex-1 items-center justify-center px-6">
@@ -96,6 +103,8 @@ export function SettingsOpenSourceLicensesRouteScreen() {
         renderScrollComponent={NativeScrollView}
         className="flex-1"
         contentContainerStyle={{
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
           paddingBottom:
             searchInset +
             (Platform.OS === "ios" ? 18 : Math.max(insets.bottom, 18) + 18) +
@@ -139,9 +148,9 @@ function ProjectSourceLink({ sourceUrl }: { readonly sourceUrl: string }) {
         accessibilityHint={gt`Opens the project website`}
         accessibilityRole="link"
         onPress={() => void openSource()}
-        className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
+        className="max-w-full min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
       >
-        <Text className="font-t3-medium text-primary-text">
+        <Text className="shrink font-t3-medium text-primary-text">
           <T>Project source</T>
         </Text>
         <SymbolView
@@ -170,7 +179,7 @@ type LicenseDetailProps = StaticScreenProps<{ readonly entryKey: string }>;
 export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailProps) {
   const gt = useGT();
   const messages = useMessages();
-  const insets = useSafeAreaInsets();
+  const insets = useLicenseInsets();
   const navigationClearance = useNavigationContentClearance();
   const manifest = useMobileThirdPartyLicenses();
   const entry = manifest
@@ -195,8 +204,10 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
       <ScrollView
         className="flex-1"
         contentInsetAdjustmentBehavior="automatic"
-        contentContainerClassName="gap-5 px-5 pt-4"
+        contentContainerClassName="gap-5 pt-4"
         contentContainerStyle={{
+          paddingLeft: Math.max(20, insets.left),
+          paddingRight: Math.max(20, insets.right),
           paddingBottom: Math.max(insets.bottom, 18) + 18 + navigationClearance,
         }}
         showsVerticalScrollIndicator={false}

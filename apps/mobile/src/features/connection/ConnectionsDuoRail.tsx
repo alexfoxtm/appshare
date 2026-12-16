@@ -13,7 +13,7 @@ import type { ConnectionsTab } from "./DeviceNavigation";
 
 /**
  * Home on the iPhone Duo: every control on the right-edge rail. Back, then the
- * three tabs, then the screen's actions; Appearance settings sits at the foot.
+ * three tabs, then the screen's actions; Settings sits at the foot.
  */
 export function ConnectionsDuoRail(props: {
   readonly onBack: (() => void) | null;
@@ -47,7 +47,7 @@ export function ConnectionsDuoRail(props: {
       hidden={props.hidden}
       keyboardHeight={props.searchOpen ? keyboardHeight : 0}
       bottom={
-        <DuoEdgeRailButton label={gt`Appearance settings`} onPress={props.onAppearance}>
+        <DuoEdgeRailButton label={gt`Settings`} onPress={props.onAppearance}>
           {props.appearanceGlyph}
         </DuoEdgeRailButton>
       }

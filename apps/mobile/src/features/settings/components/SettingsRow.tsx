@@ -1,6 +1,6 @@
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
-import { Platform } from "react-native";
+import { Platform, useWindowDimensions } from "react-native";
 
 import { ListRow } from "../../../components/ui/ListRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
@@ -21,6 +21,7 @@ export function SettingsRow(props: {
   readonly onPress?: () => void;
 }) {
   const navigation = useNavigation();
+  const { fontScale } = useWindowDimensions();
   const sidebar = use(SettingsSidebarContext);
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
   const routeName = useRoute().name;
@@ -29,7 +30,7 @@ export function SettingsRow(props: {
     props.valuePosition === "below" ||
     (props.valuePosition === undefined && Platform.OS === "android");
   const content = {
-    icon: props.icon,
+    icon: fontScale >= 2 ? undefined : props.icon,
     label: props.label,
     description: valueBelow ? props.value : undefined,
     detail: valueBelow ? undefined : props.value,

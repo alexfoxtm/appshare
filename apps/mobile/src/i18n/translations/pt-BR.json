@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Barra inferior ou lateral, dependendo do espaço disponível.",
+  "880e1f742ea30572": "Limita a taxa de quadros neste dispositivo ao espelhar uma tela. Não afeta janelas individuais.",
   "459d39ab12d0fca1": "Saia e entre novamente. Seus Macs salvos continuarão aqui.",
   "5f31e61d0a8578f5": "Nenhuma conexão com um Mac informada",
   "c42ba87b8f9c9784": "Abra um Mac salvo para verificar a conexão.",
@@ -349,7 +351,6 @@
   "1ca703499cf01b7f": ["Desktop (", ["device"], ")"],
   "fde4e843d123ffe2": "Fechar aba",
   "8c3395dd66ff7d44": "Abrir neste dispositivo",
-  "6e5333e2ae0c75fd": "Aparência",
   "944620dbb6250b1b": "Não foi possível salvar as configurações.",
   "2c5f31c3a2dd56d9": "Não foi possível carregar as configurações.",
   "638238d01af161bb": "Recarregar configurações",
@@ -13630,7 +13631,6 @@
   "303cd42c8d9bc7e3": "Adicionar um worktree de um repositório rastreado",
   "562eeedc0de805fe": "Nenhum outro repositório",
   "e290137d462c8040": "Um pequeno jabuti xereta viu dez cegonhas felizes.",
-  "db6e935f737ae3c0": "Mensagens, rótulos e títulos acompanham este tamanho.",
   "742e09370bcf1022": "Renderizar matemática",
   "fc81bc22e1922b68": ["Aparência ", ["mode"]],
   "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
@@ -14203,7 +14203,6 @@
     ]
   ],
   "e6ffd7d9b1cb0fbd": "A conexão de espelhamento foi encerrada.",
-  "9545bd69c26fd62b": "Configurações de aparência",
   "05b5d3b82d2b0f78": "Não foi possível confirmar a saída. Verifique o estado da conta.",
   "089781abb82d22e3": "Não foi possível sair. Tente novamente.",
   "0973ae0055493982": "Sair do AppShare Network",
@@ -14901,9 +14900,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Uma barra de navegação flutuante, como nos celulares Galaxy.",
-  "7efcf257c73685dd": "A barra de navegação padrão do Android.",
   "41fb6d331128569f": "Taxa de quadros do espelhamento",
-  "75f91f463e201a35": "A taxa de quadros que este telefone solicita a uma tela de Mac espelhada. Compartilhamentos de janela não enviam viewport, então a ignoram.",
   "7eaf660f7f0c7d2c": "Deixar o dispositivo escolher.",
   "6070273f221ed710": [
     [

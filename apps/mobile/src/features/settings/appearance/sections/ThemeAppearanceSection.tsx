@@ -113,7 +113,11 @@ function ModeCard(props: {
 }
 
 function SectionLabel({ children }: { readonly children: string }) {
-  return <Text className="px-2 text-sm font-t3-medium text-foreground-muted">{children}</Text>;
+  return (
+    <Text accessibilityRole="header" className="px-2 text-sm font-t3-medium text-foreground-muted">
+      {children}
+    </Text>
+  );
 }
 
 export function ThemeAppearanceSection() {
@@ -172,7 +176,10 @@ export function ThemeAppearanceSection() {
         </View>
       </View>
       {systemColorsAvailable ? (
-        <SettingsSection title={gt({ context: "app color palette" })`Colors`}>
+        <SettingsSection
+          titleAccessibilityRole="header"
+          title={gt({ context: "app color palette" })`Colors`}
+        >
           <View accessibilityRole="radiogroup">
             <SettingsChoiceRow
               label="AppShare"

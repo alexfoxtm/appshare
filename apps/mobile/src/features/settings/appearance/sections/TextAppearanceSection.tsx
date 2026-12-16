@@ -91,11 +91,13 @@ function FontMenuRow<Id extends string>(props: {
 
 export function TextAppearanceSection() {
   const gt = useGT();
-  const { isReady, appearance, setBaseFontSize, fontId, setFontId, monoFontId, setMonoFontId } =
-    useAppearancePreferences();
+  const { isReady, appearance, setBaseFontSize, fontId, setFontId } = useAppearancePreferences();
 
   return (
-    <SettingsSection title={gt({ context: "settings section for text size" })`Text`}>
+    <SettingsSection
+      titleAccessibilityRole="header"
+      title={gt({ context: "settings section for text size" })`Text`}
+    >
       <TextAppearancePreview fontSize={appearance.baseFontSize} />
       <AppearancePreviewSeparator />
       <FontSizeSliderRow
@@ -117,16 +119,23 @@ export function TextAppearanceSection() {
         selected={fontId}
         onSelect={setFontId}
       />
-      <FontMenuRow
-        disabled={!isReady}
-        icon="chevron.left.forwardslash.chevron.right"
-        label={gt({
-          context: "settings row for the typeface of code, diffs, and the terminal",
-        })`Monospace font`}
-        choices={MONO_FONT_CHOICES}
-        selected={monoFontId}
-        onSelect={setMonoFontId}
-      />
     </SettingsSection>
+  );
+}
+
+export function MonospaceFontRow() {
+  const gt = useGT();
+  const { isReady, monoFontId, setMonoFontId } = useAppearancePreferences();
+  return (
+    <FontMenuRow
+      disabled={!isReady}
+      icon="chevron.left.forwardslash.chevron.right"
+      label={gt({
+        context: "settings row for the typeface of code, diffs, and the terminal",
+      })`Monospace font`}
+      choices={MONO_FONT_CHOICES}
+      selected={monoFontId}
+      onSelect={setMonoFontId}
+    />
   );
 }
