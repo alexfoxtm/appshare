@@ -51,7 +51,8 @@ final class PairDeviceWindowController: NSWindowController, NSWindowDelegate {
         window.sharingType = PairingWindowSharing.pairingWindow(switchOn: model.settings.showPairingWindowToScreenSharing,
                                                                 byDevice: false).windowSharingType
         super.init(window: window)
-        let host = NSHostingController(rootView: LivePairDeviceView(model: model, state: state, close: { [weak self] in self?.close() }))
+        let host = NSHostingController(rootView: LivePairDeviceView(model: model, state: state, close: { [weak self] in self?.close() },
+                                                                   mayClose: { [weak self] in self?.mayAutoClose ?? true }))
         host.sizingOptions = [.preferredContentSize]
         window.contentViewController = host
         window.delegate = self
@@ -87,6 +88,15 @@ final class PairDeviceWindowController: NSWindowController, NSWindowDelegate {
     /// The window shows a code or a pairing's outcome.
     var isShowing: Bool { window?.isVisible == true && state.offer != nil }
 
+    /// Whether the window may close by itself now: never while VoiceOver is on, it has the
+    /// keyboard, or the pointer is over it (PromptAutoClose).
+    private var mayAutoClose: Bool {
+        guard let window else { return true }
+        return PromptAutoClose.mayClose(voiceOver: NSWorkspace.shared.isVoiceOverEnabled,
+                                        keyWindow: window.isKeyWindow,
+                                        pointerInside: window.frame.contains(NSEvent.mouseLocation))
+    }
+
     /// Settings › Devices' "Show the pairing window to screen sharing" on the window, for its offer:
     /// as each offer shows, and at once when the switch changes (an open window follows it).
     func applySharing() {
@@ -112,6 +122,7 @@ private struct LivePairDeviceView: View {
     let model: AppModel
     let state: PairingWindowState
     let close: () -> Void
+    let mayClose: () -> Bool
 
     var body: some View {
         if let offer = state.offer {
@@ -124,7 +135,8 @@ private struct LivePairDeviceView: View {
                                                            answer: { id, accept in model.answerComparison(id, accept: accept) }),
                            macName: Host.current().localizedName ?? "This Mac",
                            localDesktopMode: model.localDesktopMode,
-                           localDiscovery: model.permissions.checklist.network)
+                           localDiscovery: model.permissions.checklist.network,
+                           mayClose: mayClose)
                 // Remote Access turned off (or the pane's Cancel) closed the pairing: so does the window.
                 .onChange(of: status.pairing) { _, pairing in
                     if pairing == .closed { close() }
@@ -155,6 +167,8 @@ struct PairDeviceView: View {
     var macName = "This Mac"
     var localDesktopMode = false
     var localDiscovery: PermissionChecklist.Network?
+    /// Whether the window may close by itself now (PromptAutoClose); true in the previews.
+    var mayClose: () -> Bool = { true }
     /// The countdown's clock; fixed in the previews, live (once a second) otherwise.
     var now: Date?
 
@@ -240,9 +254,10 @@ struct PairDeviceView: View {
         .environment(\.colorScheme, .dark)
         .task(id: phase) {
             // Paired: closes itself after 3 s, unless the Turn On line still has something to say
-            // (never on a window a device opened, which has no such line).
+            // (never on a window a device opened, which has no such line), and never while the
+            // person may still be reading or using it (PromptAutoClose).
             guard case .paired = phase, remoteAccess || !showsAddress, now == nil else { return }
-            try? await Task.sleep(for: .seconds(3))
+            await PromptAutoClose.wait(delay: .seconds(3), mayClose: mayClose)
             if !Task.isCancelled { actions.close() }
         }
         .onChange(of: phase) { _, phase in
@@ -630,7 +645,8 @@ final class CableNoticeWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert([.moveToActiveSpace, .fullScreenAuxiliary])
         super.init(window: window)
-        let host = NSHostingController(rootView: LiveCableNoticeView(model: model, state: state, close: { [weak self] in self?.close() }))
+        let host = NSHostingController(rootView: LiveCableNoticeView(model: model, state: state, close: { [weak self] in self?.close() },
+                                                                     mayClose: { [weak self] in self?.mayAutoClose ?? true }))
         host.sizingOptions = [.preferredContentSize]
         window.contentViewController = host
         window.delegate = self
@@ -638,6 +654,15 @@ final class CableNoticeWindowController: NSWindowController, NSWindowDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// Whether the notice may close by itself now: never while VoiceOver is on, it has the
+    /// keyboard, or the pointer is over it (PromptAutoClose).
+    private var mayAutoClose: Bool {
+        guard let window else { return true }
+        return PromptAutoClose.mayClose(voiceOver: NSWorkspace.shared.isVoiceOverEnabled,
+                                        keyWindow: window.isKeyWindow,
+                                        pointerInside: window.frame.contains(NSEvent.mouseLocation))
+    }
 
     /// Shows the notice for this device (a second pairing while one shows takes its place).
     func show(_ notice: CableNotice) {
@@ -660,11 +685,13 @@ private struct LiveCableNoticeView: View {
     let model: AppModel
     let state: CableNoticeState
     let close: () -> Void
+    let mayClose: () -> Bool
 
     var body: some View {
         if let notice = state.notice {
             CableNoticeView(name: notice.name,
-                            actions: CableNoticeView.Actions(remove: { model.removeDevice(notice.fingerprint) }, close: close))
+                            actions: CableNoticeView.Actions(remove: { model.removeDevice(notice.fingerprint) }, close: close),
+                            mayClose: mayClose)
                 .id(notice.id)          // a new notice starts afresh: its own state and its own 10 s
         }
     }
@@ -680,6 +707,8 @@ struct CableNoticeView: View {
 
     let name: String
     let actions: Actions
+    /// Whether the notice may close by itself now (PromptAutoClose); true in the previews.
+    var mayClose: () -> Bool = { true }
     /// The previews: no closing by itself.
     var still = false
 
@@ -733,9 +762,10 @@ struct CableNoticeView: View {
         .background(AppShareAppearance.canvas)
         .environment(\.colorScheme, .dark)
         .task(id: clicks) {
-            // 10 s from when it appeared, and again from each Remove.
+            // 10 s from when it appeared, and again from each Remove, and never while the person
+            // may still be reading or using it (PromptAutoClose).
             guard !still else { return }
-            try? await Task.sleep(for: Self.showsFor)
+            await PromptAutoClose.wait(delay: Self.showsFor, mayClose: mayClose)
             if !Task.isCancelled { actions.close() }
         }
     }
