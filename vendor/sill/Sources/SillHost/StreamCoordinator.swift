@@ -304,6 +304,10 @@ package final class StreamCoordinator {
         let topology: [ViewerMirrorState.WorkspaceDisplay]
     }
     private var mirrorSpaceSwitch: Task<Void, Never>?
+    /// Whether the running switch opened Mission Control itself. Only that overview is ever
+    /// closed by the switch: the person's own overview makes `MirrorSpaces.select` refuse, and
+    /// must survive the refusal.
+    private var mirrorSpaceOverviewOpened = false
     /// The one approved phone's Space switch under its Mirror control grant. While it runs the
     /// grant is suspended: its scope is cleared, the consent is published pending with the same
     /// request, and only this record's own proven success resumes it (MirrorSpaceSwitchPolicy).
@@ -14070,7 +14074,9 @@ extension StreamCoordinator {
             publishPicker(id)
             return
         }
-        if let viewer = independentMirrors[id], request.mode == .mirror,
+        // A promoted viewer is still in independentMirrors, but its Stop belongs to the owner's
+        // path below, which checks a running switch first.
+        if let viewer = independentMirrors[id], request.mode == .mirror, viewerModeOwner != id,
            request.display == viewer.picture.displayUUID, request.control != nil {
             if !session.regrantMirrorControl(request, at: lock.revision) { session.rejected(request) }
             publishPicker(id)
@@ -14227,8 +14233,10 @@ extension StreamCoordinator {
 
     package struct MirrorStopTarget: Equatable {
         package enum State: Equatable {
-            /// Input control is live under this scope: the row offers Stop Control.
-            case controlling(scope: String)
+            /// Input control is live under this consent request: the row offers Stop Control.
+            /// The request, not the scope: a Space switch mints a new scope for the same
+            /// approval, and an item opened before it must still stop it.
+            case controlling(request: String)
             /// The person at the Mac stopped it: the row offers Allow Control.
             case stopped
         }
@@ -14249,12 +14257,12 @@ extension StreamCoordinator {
         // available (and the indicator on) and ends the switch with it.
         if let running = mirrorConsentSwitch, running.recipient == mirror.recipient, running.picture == mirror.generation {
             return MirrorStopTarget(picture: mirror.generation, connection: session.identity,
-                                    state: .controlling(scope: running.scope))
+                                    state: .controlling(request: running.request))
         }
-        guard let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation)
-        else { return nil }
+        guard publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) != nil,
+              let request = session.mirrorControlState?.request else { return nil }
         return MirrorStopTarget(picture: mirror.generation, connection: session.identity,
-                                state: .controlling(scope: scope))
+                                state: .controlling(request: request))
     }
 
     /// Devices the person at the Mac stopped that only watch now, because another one took the slot:
@@ -15210,12 +15218,14 @@ extension StreamCoordinator {
             deadline: MirrorSpaceSwitchPolicy.deadline(startedAt: ContinuousClock.now))
         mirrorConsentSwitch = record
         publishPicker(mirror.recipient)
+        mirrorSpaceOverviewOpened = false
         mirrorSpaceSwitch = Task { @MainActor [weak self] in
             guard let self else { return }
             let suspended = { [weak self] in self?.mirrorSwitchAuthorized(record) ?? false }
             let selected = await MirrorSpaces.select(request.space, from: record.snapshot, authorized: suspended, openOverview: {
                 guard case .chord(_, _, let key, let flags) = GestureChords.chord(for: .missionControl, table: self.hotKeyTable()) else { return false }
                 self.injector.chord(keyCode: key, flags: flags)
+                self.mirrorSpaceOverviewOpened = true
                 return true
             }, dismissOverview: { self.injector.chord(keyCode: 53, flags: 0) })
             await self.finishMirrorConsentSwitch(record, switched: selected)
@@ -15325,6 +15335,9 @@ extension StreamCoordinator {
         mirrorSpaceSwitch = nil
         print("Mirror Space switch resumed control on the new desktop.")
         publishPicker(record.recipient)
+        // A promoted viewer's picture comes from its own pipeline, so the primary capture's
+        // keyframe never reaches it and a still desktop would leave it waiting.
+        independentMirrors[record.recipient]?.pipeline.requestKeyframe()
         if let encoder { capture.recoverKeyframe(using: encoder) }
     }
 
@@ -15339,9 +15352,11 @@ extension StreamCoordinator {
     }
 
     /// Closes a Mission Control overview a switch opened and could not dismiss itself: its own
-    /// dismissal needs the switch still authorized, which a stop has already made false. Only a
-    /// visible overview is closed, and the switch opens one only when none was shown.
+    /// dismissal needs the switch still authorized, which a stop has already made false. Only an
+    /// overview this switch opened is closed: the person's own is not the switch's to dismiss.
     private func closeMirrorSpaceOverview() {
+        guard mirrorSpaceOverviewOpened else { return }
+        mirrorSpaceOverviewOpened = false
         guard MirrorSpaces.overviewVisible else { return }
         injector.chord(keyCode: 53, flags: 0)
     }

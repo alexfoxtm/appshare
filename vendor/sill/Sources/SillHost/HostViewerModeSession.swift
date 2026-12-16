@@ -835,7 +835,6 @@ final class HostViewerModeSession: @unchecked Sendable {
         lock.withLock { generation = UUID() }
     }
 
-
     /// Drops the Mirror control decision and every send correlation attached to it. The caller
     /// rotates the offer generation when the old decision must stop being approvable.
     /// Call with the lock held.

@@ -231,6 +231,18 @@ check(session.mirrorControlSuspended == nil, "the suspension is gone")
 check(session.mirrorControlState?.phase == .granted, "the consent is granted again")
 check(!session.resumeMirrorControlForSwitch(request: markedRequest.generation), "a late second resume grants nothing")
 
+// A promoted viewer's Stop that names the list from before pending is refused by the session,
+// so the suspension stays: the coordinator routes such a Stop to the running-switch check
+// (mirror-handover reads that branch) instead of the watcher branch.
+let listBeforeSwitch = session.offerGeneration
+_ = session.suspendMirrorControlForSwitch()
+let staleStop = ViewerModeRequest(generation: listBeforeSwitch, mode: .mirror, display: displayID, control: false)
+check(!session.regrantMirrorControl(staleStop, at: 1), "an old-list Stop is refused while a switch runs")
+check(session.mirrorControlSuspended == markedRequest.generation, "so the suspension survives it")
+check(session.resumeMirrorControlForSwitch(request: markedRequest.generation), "and the switch still resumes")
+let currentStop = ViewerModeRequest(generation: session.offerGeneration, mode: .mirror, display: displayID, control: false)
+check(session.regrantMirrorControl(currentStop, at: 1), "a Stop naming the new list ends it")
+
 // A stop clears the suspension with the consent; a replacement selection does too.
 _ = session.suspendMirrorControlForSwitch()
 session.revokeMirrorControl()

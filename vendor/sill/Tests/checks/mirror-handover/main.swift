@@ -434,5 +434,32 @@ check(coordinator.contains("mirrorStopHolds.holds(key)"), "the stop is read by p
 check(coordinator.contains("Self.namesControlHold ? hold : nil"),
       "one switch decides whether any hold is named to phones")
 
+// MARK: Stop during a Space switch: the promoted viewer is the owner, and its request survives
+
+check(ordered(body("private func requestViewerMode("),
+              ["independentMirrors[id], request.mode == .mirror,", "viewerModeOwner != id,",
+               "request.display == viewer.picture.displayUUID, request.control != nil"]),
+      "a promoted viewer's Stop reaches the running-switch check, so a Stop naming the old list still wins")
+check(ordered(body("package var mirrorStopTarget"),
+              ["if let running = mirrorConsentSwitch, running.recipient == mirror.recipient, running.picture == mirror.generation",
+               "state: .controlling(request: running.request)",
+               "guard publication.mirrorInputScope"]),
+      "a running switch keeps Stop Control on, before the suspended scope is read")
+check(body("package var mirrorStopTarget").contains("state: .controlling(request: running.request)"),
+      "a switching row is the consent request, not its dead scope")
+check(ordered(body("package var mirrorStopTarget"),
+              ["let request = session.mirrorControlState?.request", "state: .controlling(request: request)"]),
+      "a granted row is the same request, so an item opened before the switch still matches")
+check(ordered(body("private func finishMirrorConsentSwitch("),
+              ["print(\"Mirror Space switch resumed control on the new desktop.\")",
+               "independentMirrors[record.recipient]?.pipeline.requestKeyframe()"]),
+      "a promoted viewer is asked for a frame on its own pipeline after the switch")
+check(ordered(body("private func closeMirrorSpaceOverview("),
+              ["guard mirrorSpaceOverviewOpened else { return }", "guard MirrorSpaces.overviewVisible else { return }",
+               "injector.chord(keyCode: 53"]),
+      "only a Mission Control overview the switch opened is closed")
+check(body("private func beginMirrorConsentSwitch(").contains("self.mirrorSpaceOverviewOpened = true"),
+      "the switch remembers that it opened the overview")
+
 print("Mirror handover: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

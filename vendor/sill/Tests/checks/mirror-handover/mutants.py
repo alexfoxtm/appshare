@@ -62,10 +62,12 @@ MUTANTS += [
 
 COORDINATOR = "Sources/SillHost/StreamCoordinator.swift"
 TEXT = [
-    ("held keys stay down", "        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n",
-     "        mirrorFocusedKeyboard = nil\n"),
-    ("a repeating key keeps repeating", "        injector.stopRepeating()\n        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n",
-     "        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n"),
+    ("held keys stay down",
+     "        _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)\n        injector.stopRepeating()\n        injector.releaseKeys(of: mirror.recipient, revoked: true)\n",
+     "        _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)\n        injector.stopRepeating()\n"),
+    ("a repeating key keeps repeating",
+     "        _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)\n        injector.stopRepeating()\n        injector.releaseKeys(of: mirror.recipient, revoked: true)\n",
+     "        _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)\n        injector.releaseKeys(of: mirror.recipient, revoked: true)\n"),
     ("the old control outlives the move", "            retireMirrorControl(capture: mirror)\n        } else {\n            // No picture",
      "        } else {\n            // No picture"),
     ("the claimer is promoted before the old control ends",
@@ -87,6 +89,16 @@ TEXT += [
      "            }\n"
      "            if viewerModeOwner == nil { resetViewerMode(id) }\n", ""),
     ("a hold is named without its switch", "Self.namesControlHold ? hold : nil", "hold"),
+    ("the promoted viewer's Stop takes the watcher branch",
+     "independentMirrors[id], request.mode == .mirror, viewerModeOwner != id,",
+     "independentMirrors[id], request.mode == .mirror,"),
+    ("the suspended scope is read before the running switch",
+     "        if let running = mirrorConsentSwitch, running.recipient == mirror.recipient, running.picture == mirror.generation {\n"
+     "            return MirrorStopTarget(picture: mirror.generation, connection: session.identity,\n"
+     "                                    state: .controlling(request: running.request))\n"
+     "        }\n", ""),
+    ("a switching row holds the dead scope",
+     "state: .controlling(request: running.request)", "state: .controlling(request: running.scope)"),
 ]
 
 root = sys.argv[1]

@@ -16,10 +16,17 @@ picture, a Stop is named to its device, a reconnect of it stays stopped with no 
 ask, its touch takes nothing, and Allow Control works. What needs a real injector (held and
 repeating keys, the open drag) is the coordinator's order, read as text.
 
+Stop during an approved Space switch is read the same way: a promoted viewer's Stop is routed
+to the owner's path, whose running-switch check comes before the suspended scope, and a Stop
+row is identified by the consent request (which a switch keeps) rather than its dead scope.
+Only a Mission Control overview the switch opened is closed.
+
 **Compiles:** the files in `module.txt`; reads `SillHost/StreamCoordinator.swift` as text.
 
 `run.sh --mutants` changes one decision at a time (pairing key ignored, self replacement,
 mirroring ignored, pairing ignored, unpaired / consentless / automatic / stopped spectators
 promoted, oldest ask wins, the departing owner promoted) and requires the check to fail for
 each. The takeover's mutants do the same for its policy, the session, the wire and the
-coordinator's order, including the Stop kept by pairing key and the double-failure recovery.
+coordinator's order, including the Stop kept by pairing key, the double-failure recovery, the
+promoted viewer's Stop during a switch, the running switch before the scope, and the switching
+row's consent request.
