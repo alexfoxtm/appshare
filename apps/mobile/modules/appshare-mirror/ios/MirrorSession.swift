@@ -3617,8 +3617,24 @@ final class MirrorSession {
     switchTimeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(for: MirrorSpaceSwitch.wait) } catch { return }
       guard let self, self.spaces.switchWait != nil else { return }
-      self.endControlSwitch()
-      self.retireControlState()
+      // A silent refusal leaves the same grant in the list: keeping it costs
+      // nothing, while retiring it would drop control the Mac still shows.
+      let offer = self.windowList.flatMap(MirrorControlWire.offer)
+      let lease = self.controlLease
+      let stillGranted = offer?.phase == .granted && lease != nil
+        && offer?.controlScope == lease?.controlScope
+        && offer?.generation == lease?.grantedGeneration
+      switch self.spaces.expireSwitch(stillGranted: stillGranted) {
+      case .forget:
+        self.switchTimeout = nil
+        self.controlSuspendedForSwitch = false
+        self.publishControlChange()
+      case .retire:
+        self.endControlSwitch()
+        self.closeControlLink()
+      case .none:
+        break
+      }
     }
   }
 

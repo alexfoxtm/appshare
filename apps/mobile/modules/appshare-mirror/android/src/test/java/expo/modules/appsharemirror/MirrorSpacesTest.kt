@@ -329,6 +329,20 @@ class MirrorSpacesTest {
       MirrorSpaceSwitchAnswer.NONE,
       detached.observeSwitch(facts(scope = nextScope, generation = nextGeneration), now),
     )
+
+    // The 12 s bound: a silent refusal (never pending, same grant) forgets
+    // only the wait; a shown pending or a changed grant retires.
+    val refused = waiting()
+    assertEquals(MirrorSpaceTimeout.FORGET, refused.expireSwitch(stillGranted = true))
+    assertNull(refused.switchWait)
+    assertEquals(MirrorSpaceTimeout.RETIRE, waiting().expireSwitch(stillGranted = false))
+    val shown = waiting()
+    assertEquals(
+      MirrorSpaceSwitchAnswer.SWITCHING,
+      shown.observeSwitch(facts(MirrorSpaceConsentFacts.Phase.PENDING, scope = null), now),
+    )
+    assertEquals(MirrorSpaceTimeout.RETIRE, shown.expireSwitch(stillGranted = true))
+    assertEquals(MirrorSpaceTimeout.NONE, MirrorSpacesState().expireSwitch(stillGranted = true))
   }
 
   @Test
