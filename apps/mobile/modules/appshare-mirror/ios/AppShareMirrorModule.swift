@@ -259,13 +259,6 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("requestWindowChoices") { (options: [String: Any]?, promise: Promise) in
-      promise.resolve([
-        "offerId": "", "phase": "denied", "catalog": options?["catalog"] as? String ?? "running",
-        "choices": [[String: Any]](), "page": 0, "pageCount": 0,
-      ] as [String: Any])
-    }
-
     AsyncFunction("shareWindowChoice") { (options: [String: Any], promise: Promise) in
       Task { @MainActor in
         do {

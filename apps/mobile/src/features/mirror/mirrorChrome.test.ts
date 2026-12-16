@@ -155,21 +155,6 @@ describe("reserved bands and picture slot", () => {
     expect(overlap(chrome.content, chrome.duoRail!)).toBe(false);
   });
 
-  test("Duo notice banner stays left of the rail above the picture", () => {
-    const chrome = deriveMirrorChrome(
-      base({
-        platform: "ios",
-        window: { width: 900, height: 1350 },
-        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
-        hinge: verticalHinge(446, 1350),
-        bannerHeight: 48,
-      }),
-    );
-    expect(chrome.banner).toEqual({ x: 12, y: 40, width: 820, height: 48 });
-    expect(chrome.content.y).toBe(40 + 48 + 8);
-    expect(overlap(chrome.banner!, chrome.duoRail!)).toBe(false);
-    expect(overlap(chrome.banner!, chrome.content)).toBe(false);
-  });
 
   test("Duo with a vertical crease: still the rail, no top bar, picture across both panes", () => {
     const chrome = deriveMirrorChrome(
@@ -299,13 +284,6 @@ describe("reserved bands and picture slot", () => {
     );
   });
 
-  test("notice banner docks below the top bar and pushes the picture down", () => {
-    const chrome = deriveMirrorChrome(base({ bannerHeight: 52 }));
-    expect(chrome.banner).toEqual({ x: 12, y: 88, width: 688, height: 52 });
-    expect(chrome.content.y).toBe(88 + 52 + 8);
-    expect(overlap(chrome.banner!, chrome.topBar!)).toBe(false);
-    expect(overlap(chrome.banner!, chrome.content)).toBe(false);
-  });
 });
 
 /**
@@ -413,7 +391,6 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     );
     expect(chrome.keyboardButton).toEqual(fixture.keyboardButton);
     expect(chrome.keyboardInTopBar).toBe(fixture.keyboardInTopBar);
-    expect(chrome.banner).toBeNull();
     expect(chrome.keysStrip).toBeNull();
     expect(chrome.clipboardButton).toBeNull();
     // The picture is the remainder (§3.2.5): full safe width, strictly below
@@ -469,23 +446,19 @@ describe("Galaxy grammar (rail spec §2.1, §3.2, §7): exact-rect posture fixtu
     expect(overlap(chrome.keysStrip!, chrome.topBar!)).toBe(false);
   });
 
-  test("tabletop with a banner and the IME: picture capped by the hinge, strip in the lower deck", () => {
+  test("tabletop with the IME: picture capped by the hinge, strip in the lower deck", () => {
     const chrome = deriveMirrorChrome(
       base({
         hinge: horizontalHinge(420, 712),
-        bannerHeight: 52,
         keyboardReservedHeight: 300,
       }),
     );
     expect(chrome.topBar).toEqual({ x: 0, y: 24, width: 712, height: 56 });
-    expect(chrome.banner).toEqual({ x: 12, y: 88, width: 688, height: 52 });
     expect(chrome.keysStrip).toEqual({ x: 0, y: 496, width: 712, height: 48 });
-    expect(chrome.content).toEqual({ x: 0, y: 148, width: 712, height: 264 });
+    expect(chrome.content).toEqual({ x: 0, y: 84, width: 712, height: 328 });
     // The hinge caps the picture; the strip sits below hinge + clearance.
     expect(chrome.content.y + chrome.content.height).toBe(420 - 8);
     expect(chrome.keysStrip!.y).toBeGreaterThanOrEqual(420 + 8 + 8);
-    expect(overlap(chrome.banner!, chrome.topBar!)).toBe(false);
-    expect(overlap(chrome.keysStrip!, chrome.banner!)).toBe(false);
     expect(overlap(chrome.keysStrip!, chrome.content)).toBe(false);
   });
 });
@@ -972,47 +945,37 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
     expect(chrome.content.height).toBeGreaterThanOrEqual(48);
   });
 
-  test("Duo cover keeps a long notice clear of the key strip and the picture usable", () => {
+  test("Duo cover keeps the key strip clear of the picture with the IME up", () => {
     const input = base({
       platform: "ios",
       duo: true,
       window: { width: 678, height: 466 },
       safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
       keyboardReservedHeight: 306,
-      bannerHeight: 128,
       footerSize: 44,
     });
     const chrome = deriveMirrorChrome(input);
     expect(chrome.content.height).toBeGreaterThanOrEqual(44);
-    expect(chrome.banner!.height).toBeGreaterThanOrEqual(24);
-    expect(chrome.banner!.height).toBeLessThan(44);
-    expect(overlap(chrome.banner!, chrome.content)).toBe(false);
-    expect(overlap(chrome.banner!, chrome.keysStrip!)).toBe(false);
     expect(overlap(chrome.content, chrome.keysStrip!)).toBe(false);
     expect(chrome.keysStrip!.y + chrome.keysStrip!.height).toBe(160);
 
     const cramped = deriveMirrorChrome({ ...input, keyboardReservedHeight: 350 });
-    expect(cramped.keysStrip).toBeNull();
     expect(cramped.duoRailLayout!.footer).not.toBeNull();
     expect(cramped.content.height).toBeGreaterThanOrEqual(44);
     expect(cramped.content.y + cramped.content.height).toBeLessThanOrEqual(116);
+    expect(overlap(cramped.content, cramped.keysStrip!)).toBe(false);
   });
 
-  test("iPad short window caps a long notice and still keeps 44 pt of picture", () => {
+  test("iPad short window keeps 44 pt of picture and folds the strip into the bar", () => {
     const chrome = deriveMirrorChrome(
       base({
         platform: "ios",
         window: { width: 600, height: 500 },
         safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
         keyboardReservedHeight: 336,
-        bannerHeight: 68,
       }),
     );
-    // The measured 68 pt notice keeps its state upstream; only the band gives.
-    expect(chrome.banner).not.toBeNull();
-    expect(chrome.banner!.height).toBeLessThan(68);
     expect(chrome.content.height).toBeGreaterThanOrEqual(44);
-    expect(chrome.content.y).toBeGreaterThanOrEqual(chrome.banner!.y + chrome.banner!.height);
     expect(chrome.keysStrip).toBeNull();
     expect(chrome.keyboardInTopBar).toBe(true);
     expect(chrome.keyboardButton).not.toBeNull();
@@ -1065,14 +1028,13 @@ describe("Match request slot (the virtual display ignores temporary bands)", () 
     expect(matchAt(duo(), { floating: true })).toEqual({ x: 0, y: 0, width: 951, height: 669 });
   });
 
-  test("the IME, the key row and a notice never resize the request", () => {
+  test("the IME and the key row never resize the request", () => {
     for (const [name, input] of surfaces) {
       const resting = matchAt(input);
       for (const keyboardReservedHeight of [1, 248, 336, 800]) {
         expect(matchAt({ ...input, keyboardReservedHeight }), name).toEqual(resting);
       }
       expect(matchAt({ ...input, keysOpen: true }), name).toEqual(resting);
-      expect(matchAt({ ...input, bannerHeight: 68 }), name).toEqual(resting);
     }
     // The live slot does shrink: input stays bounded to what is drawn.
     expect(

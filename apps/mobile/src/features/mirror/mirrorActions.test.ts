@@ -7,7 +7,6 @@ import { describe, expect, test } from "vite-plus/test";
 
 import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
-import { flattenOfferPages, isOfferActionable } from "./mirrorOffers.ts";
 
 const MAC_A = "mac-a";
 const connectedA: ConnectionState = {
@@ -87,33 +86,5 @@ describe("shouldInvalidatePending", () => {
         MAC_A,
       ),
     ).toBe(true);
-  });
-});
-
-describe("offer-scoped rows", () => {
-  test("appended pages keep their own offerId", () => {
-    const rows = flattenOfferPages([
-      {
-        offerId: "offer-1",
-        phase: "ready",
-        choices: [{ id: "c1", app: "Safari", title: "One", kind: "window" }],
-      },
-      {
-        offerId: "offer-2",
-        phase: "ready",
-        choices: [{ id: "c1", app: "Safari", title: "Two", kind: "window" }],
-      },
-    ]);
-    expect(rows.map((row) => [row.offerId, row.choice.title])).toEqual([
-      ["offer-1", "One"],
-      ["offer-2", "Two"],
-    ]);
-  });
-
-  test("only ready offers are actionable", () => {
-    expect(isOfferActionable("ready")).toBe(true);
-    expect(isOfferActionable("available")).toBe(false);
-    expect(isOfferActionable("pending")).toBe(false);
-    expect(isOfferActionable("denied")).toBe(false);
   });
 });

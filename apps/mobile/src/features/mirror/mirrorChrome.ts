@@ -73,8 +73,6 @@ export type MirrorChromeInput = {
    * shrink or hide, lowered only on didShow/didHide (useMirrorKeyboard).
    */
   readonly keyboardReservedHeight: number;
-  /** The measured notice/error banner height; 0 when none is drawn. */
-  readonly bannerHeight?: number;
   /** Keys strip toggled on from the overflow menu while the IME is closed. */
   readonly keysOpen?: boolean;
 };
@@ -85,8 +83,6 @@ export type MirrorChrome = {
   readonly vertical: boolean;
   /** The slim horizontal bar, or null on the Duo. */
   readonly topBar: MirrorRect | null;
-  /** The notice banner band, below the bar (left screen on the Duo). */
-  readonly banner: MirrorRect | null;
   /** Reserved strip for the bottom-corner round buttons (zero when collapsed). */
   readonly bottomBand: MirrorRect;
   /** The round keyboard button: bottom-right, in the top bar when short, or the Duo rail's own bottom item (null: the rail owns it). */
@@ -126,7 +122,6 @@ export type MirrorChrome = {
 
 const HINGE_CLEARANCE = 8;
 const CHROME_GAP = 4;
-const BANNER_GAP = 8;
 const GALAXY_TARGET = 48;
 const GALAXY_INSET = 12;
 
@@ -152,10 +147,10 @@ export function mirrorChromeDevice(input: {
 }
 
 /**
- * The reserved bands and the picture slot: top bar, banner, bottom
- * reservation (IME row, keys strip or corner band), tabletop hinge, then the
- * rest. The Duo reserves only the right rail and the key strip, so the picture
- * fills everything else across the crease.
+ * The reserved bands and the picture slot: top bar, bottom reservation (IME
+ * row, keys strip or corner band), tabletop hinge, then the rest. The Duo
+ * reserves only the right rail and the key strip, so the picture fills
+ * everything else across the crease.
  */
 export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const { window: size, safeArea: safe, hinge } = input;
@@ -165,7 +160,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const android = input.platform === "android";
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const keyboardTop = h - Math.max(keyboard, safe.bottom);
-  const bannerHeight = clampNonNegative(input.bannerHeight ?? 0);
 
   if (device === "duo") {
     // One resolution for the panel, the control viewport, the content
@@ -214,15 +208,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       h - keyboard,
       hingeTop ?? Number.POSITIVE_INFINITY,
     );
-    // Keyboard stays on the rail if the strip would crowd out the compact
-    // notice and the last usable row of the picture.
-    const compactNotice = 24;
-    const minimumPicture = 44;
-    const stripClearance =
-      bannerHeight > 0 ? 2 * BANNER_GAP + compactNotice + minimumPicture + CHROME_GAP : 0;
+    // Keyboard stays on the rail only when the strip clears the safe top.
     if (keyboard > 0) {
       const stripY = keyboardTop - keyStripHeight;
-      if (stripY >= safe.top + stripClearance) {
+      if (stripY >= safe.top) {
         keysStrip = {
           x: safe.left,
           y: stripY,
@@ -241,26 +230,11 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
-    const room = Math.max(0, contentBottom - safe.top - 2 * BANNER_GAP);
-    const bannerBand =
-      keyboard > 0 && bannerHeight + minimumPicture > room
-        ? Math.min(bannerHeight, compactNotice, room)
-        : bannerHeight;
-    const banner: MirrorRect | null =
-      bannerBand > 0
-        ? {
-            x: safe.left + 12,
-            y: safe.top + BANNER_GAP,
-            width: Math.max(0, contentRight - safe.left - 24),
-            height: bannerBand,
-          }
-        : null;
-    const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
+    const contentTop = safe.top;
     return {
       device,
       vertical: true,
       topBar: null,
-      banner,
       bottomBand: { x: safe.left, y: h - safe.bottom, width: 0, height: 0 },
       keyboardButton: null,
       keyboardInTopBar: false,
@@ -298,31 +272,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     width: Math.max(0, available),
     height: topBarHeight,
   };
-  // A keyboard-up layout keeps a usable picture before it keeps a long notice:
-  // the floor is the platform's minimum row (48 dp Android, 44 pt iPad). The
-  // notice's intrinsic height stays with the caller; only its band is capped.
+  // The platform's minimum row for the picture when the keyboard is up
+  // (48 dp Android, 44 pt iPad).
   const pictureFloor = keyboard > 0 && !iphone ? (android ? 48 : 44) : 0;
-  const bannerTop = topBar.y + topBar.height + BANNER_GAP;
-  let bannerBand = bannerHeight;
-  if (pictureFloor > 0 && bannerHeight > 0) {
-    const room = Math.max(0, keyboardTop - bannerTop - BANNER_GAP);
-    // Leave the picture floor first; a compact notice action (24 pt visual,
-    // 44 pt hit slop) may claim at most the remainder when the floor is not
-    // feasible. The text scrolls inside whatever band is left.
-    const pictureFirst = Math.max(0, room - pictureFloor);
-    bannerBand = Math.min(bannerHeight, Math.min(room, Math.max(pictureFirst, 24)));
-  }
-  const banner: MirrorRect | null =
-    bannerBand > 0
-      ? {
-          x: safe.left + 12,
-          y: bannerTop,
-          width: Math.max(0, available - 24),
-          height: bannerBand,
-        }
-      : null;
-  const topFloor =
-    banner === null ? topBar.y + topBar.height + CHROME_GAP : banner.y + banner.height + BANNER_GAP;
+  const topFloor = topBar.y + topBar.height + CHROME_GAP;
 
   // The lower deck starts under a horizontal hinge; content stays above it.
   const tabletop =
@@ -442,7 +395,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     device,
     vertical: false,
     topBar,
-    banner,
     bottomBand,
     keyboardButton,
     keyboardInTopBar,
@@ -468,7 +420,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
  * "Match this device" virtual display is created with.
  */
 export function restingChromeInput(input: MirrorChromeInput): MirrorChromeInput {
-  return { ...input, keyboardReservedHeight: 0, keysOpen: false, bannerHeight: 0 };
+  return { ...input, keyboardReservedHeight: 0, keysOpen: false };
 }
 
 /**

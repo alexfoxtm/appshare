@@ -211,11 +211,6 @@ export type AppShareMirrorModule = {
   shareScreen: (
     opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
   ) => Promise<void>;
-  requestWindowChoices: (opts?: {
-    catalog?: "running" | "installed";
-    query?: string;
-    page?: number;
-  }) => Promise<WindowOffer>;
   shareWindowChoice: (opts: { offerId: string; choiceId: string }) => Promise<void>;
   shareWindowId: (opts: { windowId: number }) => Promise<void>;
   stopSharing: () => Promise<void>;
@@ -397,7 +392,6 @@ export function getAppShareMirror(): AppShareMirrorModule {
       return call(() => native.getSlowLink!());
     },
     shareScreen: (opts) => invoke("shareScreen", [opts]),
-    requestWindowChoices: (opts) => invoke("requestWindowChoices", [opts]),
     shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),
     shareWindowId: (opts) => invoke("shareWindowId", [opts]),
     stopSharing: () => invoke("stopSharing"),

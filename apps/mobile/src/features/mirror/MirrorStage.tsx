@@ -2268,8 +2268,6 @@ export function MirrorStage(props: {
               picker={picker}
               cardStyle={popoverCardStyle}
               sources={session.sources}
-              windowEpoch={session.windowEpoch}
-              getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
               rememberedDisplayId={rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
@@ -2305,7 +2303,6 @@ export function MirrorStage(props: {
                 session.control.phase === "pending" ||
                 session.control.phase === "stopping"
               }
-              liveOffer={session.sources.window.offer}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
@@ -2355,35 +2352,6 @@ export function MirrorStage(props: {
                     }
                   : null
               }
-              onShareWindowId={(windowId) => {
-                if (session.acting || session.disconnecting) return;
-                if (!canDispatch()) return;
-                void session.shareRoute({ target: "windowId", windowId }).then((result) => {
-                  if (!result || !session.isCurrentShareResult(result)) return;
-                  if (!result.ok && isSameOpening(openingRef.current, held)) {
-                    setNotice(result.message);
-                  }
-                });
-              }}
-              onShareWindowChoice={({ offerId, choiceId }) => {
-                if (session.acting || session.disconnecting) return;
-                if (!canDispatch()) return;
-                void session
-                  .shareRoute({ target: "windowChoice", offerId, choiceId })
-                  .then((result) => {
-                    if (!result || !session.isCurrentShareResult(result)) return;
-                    if (!result.ok) {
-                      if (isSameOpening(openingRef.current, held)) setNotice(result.message);
-                      return;
-                    }
-                    // A confirmed choice closes only its own live opening: a
-                    // newer opener is never closed and a closed card is not
-                    // closed twice.
-                    if (held !== null) closePopover(held);
-                  });
-              }}
-              requestWindowChoices={session.requestWindowChoices}
-              isOpeningLive={isOpeningLive}
               onClose={() => {
                 if (opening !== null) closePopover(opening);
               }}

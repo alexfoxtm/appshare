@@ -252,14 +252,6 @@ function makeApi() {
         }),
     ),
     inputModeCalls,
-    requestWindowChoices: async () => ({
-      offerId: "",
-      phase: "denied" as const,
-      catalog: "running" as const,
-      choices: [],
-      page: 0,
-      pageCount: 0,
-    }),
     shareWindowChoice: async () => {},
     shareWindowId: async () => {},
     stopSharingRoute: async (owner: string) => {
