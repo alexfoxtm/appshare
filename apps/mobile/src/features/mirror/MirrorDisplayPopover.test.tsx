@@ -459,6 +459,7 @@ vi.mock("react-native", () => {
       }),
     },
     Easing: { out: (easing: unknown) => easing, quad: "quad" },
+    RefreshControl: () => null,
     ScrollView: ({
       children,
       ref,
