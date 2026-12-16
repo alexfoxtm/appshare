@@ -1,47 +1,5 @@
 /**
- * Offer-scoped window rows (round 2/3) and the one window-list state every
- * surface names.
- *
- * `WindowChoice.id` is valid inside its offer only (contract §4.3): pages
- * appended by the chooser pager must keep their own `offerId` instead of
- * inheriting the first page's. Rows act only on `ready` offers.
- */
-
-import { msg } from "gt-react-native";
-
-import { m } from "../../i18n/messages";
-import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
-
-export type WindowOfferPhase = WindowOffer["phase"];
-
-export type WindowOfferPage = {
-  readonly offerId: string;
-  readonly phase: WindowOfferPhase;
-  readonly choices: readonly WindowChoice[];
-};
-
-export type WindowOfferRow = {
-  readonly offerId: string;
-  readonly phase: WindowOfferPhase;
-  readonly choice: WindowChoice;
-};
-
-/** Flatten pager pages into rows that each carry their own offer. */
-export function flattenOfferPages(pages: readonly WindowOfferPage[]): WindowOfferRow[] {
-  return pages.flatMap((page) =>
-    page.choices.map((choice) => ({ offerId: page.offerId, phase: page.phase, choice })),
-  );
-}
-
-/** Act only on ready/current choices; later offer updates re-gate the rows. */
-export function isOfferActionable(phase: WindowOfferPhase): boolean {
-  return phase === "ready";
-}
-
-/**
- * One window list's presentation, shared by the stage's full-screen chooser,
- * the paginated sheet and the guided diagnosis so no surface groups two
- * states as one.
+ * The one window-list state every surface names.
  *
  * `pending` is the Mac still preparing a list (or no answer yet); `denied` is
  * its refusal; `empty` is a ready list with nothing in it; `choices` is a
@@ -49,6 +7,12 @@ export function isOfferActionable(phase: WindowOfferPhase): boolean {
  * caller supplies them from a request that rejected or from an offer that is
  * no longer live, and they outrank a stale offer still held on screen.
  */
+
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
+
 export type WindowListState = "pending" | "denied" | "empty" | "choices" | "failed" | "closed";
 
 export function windowListState(
@@ -69,11 +33,6 @@ export function windowListState(
     case "ready":
       return offer.choices.length === 0 ? "empty" : "choices";
   }
-}
-
-/** No terminal answer is still being prepared: no spinner belongs on it. */
-export function isWindowListTerminal(state: WindowListState): boolean {
-  return state !== "pending" && state !== "choices";
 }
 
 /**

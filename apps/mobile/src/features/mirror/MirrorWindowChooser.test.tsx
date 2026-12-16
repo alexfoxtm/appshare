@@ -95,7 +95,6 @@ function session(overrides: Record<string, unknown> = {}) {
     windowRestart: null,
     windowDeadEnd: false,
     requestMirrorControl: async () => null,
-    requestWindowChoices: async () => offerA,
     selectDisplay: async () => null,
     setMirrorAudio: async () => null,
     setOnlyDisplay: async () => null,

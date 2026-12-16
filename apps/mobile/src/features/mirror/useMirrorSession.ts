@@ -2026,14 +2026,6 @@ export function useMirrorSession(
     snapshot.sources,
   ]);
 
-  // A rejected request stays a rejection: the caller must name the failure
-  // instead of reading it as an empty (or denied) offer.
-  const requestWindowChoices = useCallback(
-    (opts?: { catalog?: "running" | "installed"; page?: number }) =>
-      getAppShareMirror().requestWindowChoices(opts),
-    [],
-  );
-
   const cancelWindow = useCallback(() => {
     if (windowFailureRef.current !== null) {
       windowFailureRef.current = null;
@@ -2966,7 +2958,6 @@ export function useMirrorSession(
     requestMirrorControl,
     setOnlyDisplay,
     setMirrorAudio,
-    requestWindowChoices,
     stopAndDisconnect,
     generation: genRef.current,
     control: {

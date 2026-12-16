@@ -3,22 +3,18 @@
  * delayed focus restore lands only while that opening, its owner and the
  * originating button are still live. The failure case is the lifecycle
  * guard: a dismissal that lands after a route change, an ownership change or
- * a reopen must not pull focus, and a picked, offscreen or zero-area chooser
- * row must not take it back.
+ * a reopen must not pull focus.
  *
  * Held-callback regressions: a handler captured under opening A must act for
  * A only. Once A is closed, its toggle closes nothing and opens nothing, its
  * pick is refused, and its failure notice still lands (same id) while a newer
- * opening gets neither the notice nor a close. A chooser restore held across a
- * blur and refocus, an owner change or a newer opening must refuse focus even
- * when the route reads active again.
+ * opening gets neither the notice nor a close.
  */
 
 import { describe, expect, test } from "vite-plus/test";
 
 import {
   beginOpening,
-  canRestoreChooserFocus,
   canRestoreFocus,
   isLiveOpening,
   isSameOpening,
@@ -91,25 +87,6 @@ describe("display popover dismissal", () => {
     expect(canRestoreFocus({ ...live, originTag: null })).toBe(false);
     expect(canRestoreFocus({ ...live, originTag: 43 })).toBe(false);
     expect(canRestoreFocus({ ...live, current: null })).toBe(false);
-
-    const chooser = {
-      requestedChooser: 4,
-      currentChooser: 4,
-      mounted: true,
-      picked: false,
-      openingLive: true,
-      rowVisible: true,
-      rowTag: 7,
-    };
-    expect(canRestoreChooserFocus(chooser)).toBe(true);
-    // Picked a row, an older chooser, a closed route, an offscreen or
-    // zero-area row, an unmounted popover or a row with no native tag.
-    expect(canRestoreChooserFocus({ ...chooser, picked: true })).toBe(false);
-    expect(canRestoreChooserFocus({ ...chooser, currentChooser: 5 })).toBe(false);
-    expect(canRestoreChooserFocus({ ...chooser, openingLive: false })).toBe(false);
-    expect(canRestoreChooserFocus({ ...chooser, rowVisible: false })).toBe(false);
-    expect(canRestoreChooserFocus({ ...chooser, mounted: false })).toBe(false);
-    expect(canRestoreChooserFocus({ ...chooser, rowTag: null })).toBe(false);
   });
 
   test("a held callback acts for its own opening and keeps its failure feedback", () => {
@@ -137,17 +114,6 @@ describe("display popover dismissal", () => {
     current = requestDismissal(a).opening;
     expect(isSameOpening(current, a)).toBe(true);
     expect(isLiveOpening(current, a)).toBe(false);
-    expect(
-      canRestoreChooserFocus({
-        requestedChooser: 1,
-        currentChooser: 1,
-        mounted: true,
-        picked: false,
-        openingLive: liveA(),
-        rowVisible: true,
-        rowTag: 7,
-      }),
-    ).toBe(false);
   });
 
   test("a held callback never acts on a newer opening", () => {
@@ -187,17 +153,6 @@ describe("display popover dismissal", () => {
     tokenNow = { ...token, gen: token.gen + 1 };
     expect(routeActive).toBe(true);
     expect(liveC()).toBe(false);
-    expect(
-      canRestoreChooserFocus({
-        requestedChooser: 1,
-        currentChooser: 1,
-        mounted: true,
-        picked: false,
-        openingLive: liveC(),
-        rowVisible: true,
-        rowTag: 7,
-      }),
-    ).toBe(false);
 
     // An owner change keeps the record but breaks the captured token.
     tokenNow = token;

@@ -16,11 +16,6 @@
  * originating button still resolves to the same native tag. A dismissal that
  * races navigation, ownership or a reopen therefore closes the card but
  * leaves focus where the system put it.
- *
- * The window chooser is a nested native sheet with its own close, so it has
- * its own instance record: focus returns to the "Share a window…" row only on
- * an ordinary dismissal of the current chooser, once, while the row is still
- * mounted, visible with a positive area and reachable.
  */
 
 /** Ownership captured when the card opens. */
@@ -209,27 +204,3 @@ export function canRestoreFocus(check: FocusRestoreCheck): boolean {
   );
 }
 
-export interface ChooserRestoreCheck {
-  readonly requestedChooser: number;
-  readonly currentChooser: number;
-  readonly mounted: boolean;
-  /** A row pick is not a dismissal: it must not pull focus back. */
-  readonly picked: boolean;
-  /** The opening that owns this chooser is still live (route, owner, generation). */
-  readonly openingLive: boolean;
-  /** The row is inside the scroll viewport with a positive area. */
-  readonly rowVisible: boolean;
-  readonly rowTag: number | null;
-}
-
-/** Chooser focus returns only on an ordinary dismissal of the current sheet. */
-export function canRestoreChooserFocus(check: ChooserRestoreCheck): boolean {
-  return (
-    check.mounted &&
-    !check.picked &&
-    check.requestedChooser === check.currentChooser &&
-    check.openingLive &&
-    check.rowVisible &&
-    check.rowTag !== null
-  );
-}

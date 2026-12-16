@@ -320,17 +320,6 @@ class AppShareMirrorModule : Module() {
       )
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
-      mapOf(
-        "offerId" to "",
-        "phase" to "denied",
-        "catalog" to (options?.get("catalog") as? String ?: "running"),
-        "choices" to emptyList<Map<String, Any>>(),
-        "page" to 0,
-        "pageCount" to 0,
-      )
-    }
-
     AsyncFunction("shareWindowChoice").Coroutine { options: Map<String, Any?> ->
       ensureObservers()
       val offerId = options["offerId"] as? String

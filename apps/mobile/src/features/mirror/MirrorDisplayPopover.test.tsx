@@ -133,7 +133,6 @@ const native = vi.hoisted(() => ({
         revision: string,
       ) => Promise<void>
     >(),
-  requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
   changeQualityField:
@@ -693,15 +692,6 @@ const available: Sources = {
   window: { offered: true },
   siblings: [{ windowId: 12, app: "Editor", title: "Stale entry" }],
 };
-const offeredWindow: WindowOffer = {
-  offerId: "fixture-offer",
-  phase: "ready",
-  catalog: "running",
-  choices: [{ id: "fixture-choice", app: "Editor", title: "Draft", kind: "window" }],
-  page: 0,
-  pageCount: 2,
-};
-
 type PopoverEnvironment = {
   directScreen?: boolean;
   loading?: boolean;
@@ -827,7 +817,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.sendRouteKey.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
   native.dismissKeyboard.mockResolvedValue(undefined);
-  native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
   // Stable prop identities: a rerender must not resubscribe the native session.
@@ -962,12 +951,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
     renders: () => ({ ...renderCounts }),
     routeInactive,
     callback: (label: string) => captured.presses.get(button(label)!)!,
-    // Only the native chooser sheet is a dialog.
-    sheet: () => container.querySelector('section[role="dialog"]'),
-    reoffer() {
-      emit({ ...available, window: { offered: false } });
-      emit(available);
-    },
     async [Symbol.asyncDispose]() {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
@@ -1297,153 +1280,6 @@ it("treats an old bridge without a retry fact as a plain close", async () => {
   expect(ui.button("Retry")).not.toBeNull();
 });
 
-it("retires an open chooser at delivery even when React batches the revoke and reoffer", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  const launch = "Share a window";
-  await ui.press(launch);
-  const paginate = ui.callback("Load more windows");
-  const pick = ui.callback("Share Editor, Draft");
-  const dismiss = captured.dismiss.mock.lastCall![0];
-  const late = Promise.withResolvers<WindowOffer>();
-  native.requestWindowChoices.mockReturnValueOnce(late.promise);
-  await act(async () => paginate());
-  native.requestWindowChoices.mockResolvedValue({ ...offeredWindow, choices: [] });
-  await act(async () => {
-    ui.callback("Share Editor, Stale entry")();
-    ui.reoffer();
-    paginate();
-  });
-  expect(native.requestWindowChoices.mock.calls).toStrictEqual([[{ page: 0 }], [{ page: 1 }]]);
-  expect(native.shareRoute).not.toHaveBeenCalled();
-  expect(ui.sheet()).toBeNull();
-  expect(ui.button(launch)).not.toBeNull();
-
-  native.requestWindowChoices.mockResolvedValueOnce({
-    ...offeredWindow,
-    offerId: "fresh",
-    choices: [{ ...offeredWindow.choices[0]!, id: "new", title: "New draft" }],
-  });
-  await ui.press(launch);
-  await act(async () => {
-    late.resolve({ ...offeredWindow, page: 1 });
-    paginate();
-    pick();
-    dismiss();
-  });
-  expect(native.requestWindowChoices).toHaveBeenCalledTimes(3);
-  expect(native.requestWindowChoices).toHaveBeenLastCalledWith({ page: 0 });
-  expect(ui.button("Share Editor, Draft")).toBeNull();
-  expect(native.shareRoute).not.toHaveBeenCalled();
-  await ui.press("Share Editor, New draft");
-  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
-    target: "windowChoice",
-    offerId: "fresh",
-    choiceId: "new",
-  });
-});
-
-it("names a failed window page and waits for Retry instead of retrying", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
-  await ui.press("Share a window");
-  // A rejected request is a failure, not an empty (or denied) offer.
-  expect(ui.container.textContent).toContain("Couldn’t load the window list.");
-  expect(ui.container.textContent).not.toContain("No windows are offered right now.");
-  expect(ui.button("Retry loading windows")).not.toBeNull();
-  // No automatic retry: the failed page waits for the press.
-  expect(native.requestWindowChoices).toHaveBeenCalledExactlyOnceWith({ page: 0 });
-
-  await ui.press("Retry loading windows");
-  expect(native.requestWindowChoices.mock.calls).toStrictEqual([[{ page: 0 }], [{ page: 0 }]]);
-  expect(ui.button("Share Editor, Draft")).not.toBeNull();
-  expect(ui.container.textContent).not.toContain("Couldn’t load the window list.");
-});
-
-it("keeps loaded rows and retries the page that failed, not the first one", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  await ui.press("Share a window");
-  native.requestWindowChoices.mockRejectedValueOnce(new Error("bridge failed"));
-  await act(async () => ui.callback("Load more windows")());
-  expect(ui.container.textContent).toContain("Couldn’t load the window list.");
-  // The first page stays listed beside the failure.
-  expect(ui.button("Share Editor, Draft")).not.toBeNull();
-  await ui.press("Retry loading windows");
-  expect(native.requestWindowChoices.mock.calls).toStrictEqual([
-    [{ page: 0 }],
-    [{ page: 1 }],
-    [{ page: 1 }],
-  ]);
-});
-
-it("shows an empty offer as the empty state, without a Retry", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  native.requestWindowChoices.mockResolvedValue({
-    ...offeredWindow,
-    choices: [],
-    pageCount: 0,
-  });
-  await ui.press("Share a window");
-  expect(ui.container.textContent).toContain("No windows are available.");
-  expect(ui.container.textContent).not.toContain("Couldn’t load the window list.");
-  expect(ui.button("Retry loading windows")).toBeNull();
-});
-
-it("drops queued focus, stale presses and dismissals before the reoffer commits", async () => {
-  await using ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  const launch = "Share a window";
-  const frame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
-  vi.stubGlobal("requestAnimationFrame", frame);
-  await ui.press(launch);
-  await act(async () => captured.dismiss.mock.lastCall![0]());
-  const restore = frame.mock.lastCall![0];
-  const oldPress = ui.callback(launch);
-  await act(async () => {
-    ui.reoffer();
-    restore(0);
-    oldPress();
-  });
-  expect(captured.measure).not.toHaveBeenCalled();
-  expect(ui.sheet()).toBeNull();
-  await ui.press(launch);
-  await act(async () => captured.dismiss.mock.lastCall![0]());
-  frame.mock.lastCall![0](0);
-  captured.measure.mock.lastCall![0](0, 0, 100, 50);
-  const finish = captured.measure.mock.lastCall![0];
-  await act(async () => {
-    ui.reoffer();
-    finish(0, 0, 100, 100);
-  });
-  expect(captured.focus).not.toHaveBeenCalled();
-  await ui.press(launch);
-  const pick = ui.callback("Share Editor, Draft");
-  const close = captured.dismiss.mock.lastCall![0];
-  frame.mockClear();
-  await act(async () => {
-    ui.reoffer();
-    pick();
-    close();
-  });
-  expect(frame).not.toHaveBeenCalled();
-  expect(native.shareRoute).not.toHaveBeenCalled();
-  expect(ui.sheet()).toBeNull();
-  await ui.dismissPicker();
-  await ui.press("Open display options");
-  await act(async () => {
-    ui.callback("Start screen mirror")();
-    ui.reoffer();
-  });
-  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
-    target: "screen",
-    maxFrameRate: 0,
-    maxStreamLongEdge: 0,
-    displayId: undefined,
-  });
-});
 
 it("keeps Display and Input on the rail without repeating them in More", async () => {
   await using ui = await openPopover({
@@ -1941,7 +1777,6 @@ it("chooses one exact window on the paired device and waits for its own visible 
   await using ui = await openPopover();
   expect(ui.button(requestWindow)).toBeNull();
   await act(async () => ui.emit(macOffer));
-  expect(ui.button("Share a window")).toBeNull();
   expect(ui.button("Start screen mirror")).not.toBeNull();
   await ui.dismissPicker();
   await ui.openWindow();
@@ -1951,7 +1786,6 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
     target: "macWindow",
   });
-  expect(native.requestWindowChoices).not.toHaveBeenCalled();
   await act(async () => {
     ui.emit(pending);
     ui.share({ phase: "starting", target: "window" });
@@ -2088,7 +1922,6 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
   ]) {
     await act(async () => ui.emit({ ...macOffer, window } as Sources));
     expect(ui.button(requestWindow)).toBeNull();
-    expect(ui.button("Share a window")).toBeNull();
   }
   await act(async () =>
     ui.emit({
@@ -2147,7 +1980,6 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
   expect(native.disconnectRoute).toHaveBeenCalledExactlyOnceWith("last-owner");
   await act(async () => last.resolve());
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
-  expect(native.requestWindowChoices).not.toHaveBeenCalled();
 });
 
 const viewport: Viewport = {
@@ -2593,33 +2425,25 @@ it("marks native's current display while sharing, never the remembered pick", as
   expect(ui.button("Studio, selected")).toBeNull();
 });
 
-it("lists window rows only when the Mac offers windows", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit({ ...screens, window: { offered: false }, siblings: [] }));
-  await ui.dismissPicker();
-  await ui.press("More options");
-  expect(ui.button("Window")).toBeNull();
+it("preselects the remembered display without sharing on open", async () => {
+  await using ui = await openPopover({ rememberedDisplayId: "b" });
   await act(async () =>
     ui.emit({
-      ...screens,
-      window: { offered: true },
-      siblings: [{ windowId: 12, app: "Editor", title: "Stale entry" }],
+      ...available,
+      screen: {
+        ...available.screen,
+        displays: [
+          { id: "a", name: "Studio" },
+          { id: "b", name: "Desk" },
+        ],
+      },
     }),
   );
-  await ui.press("Window");
-  expect(ui.button("Studio")).toBeNull();
-  expect(ui.button("Share Editor, Stale entry")).not.toBeNull();
-  expect(ui.button("Share a window")).not.toBeNull();
-  // A ready offer lists its choices inline and drops the chooser step.
-  await act(async () =>
-    ui.emit({
-      ...screens,
-      window: { offered: false, offer: offeredWindow },
-      siblings: [],
-    }),
-  );
-  expect(ui.button("Share Editor, Draft")).not.toBeNull();
-  expect(ui.button("Share a window")).toBeNull();
+  expect(ui.button("Desk, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("Desk, selected")?.textContent).toContain("Last used");
+  expect(ui.button("Studio, selected")).toBeNull();
+  // Preselection is paint only: opening the card shares nothing.
+  expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
 it("keeps window choices and settings out of the iPhone display list", async () => {
@@ -2627,8 +2451,6 @@ it("keeps window choices and settings out of the iPhone display list", async () 
   await act(async () => ui.emit(screens));
   const card = ui.card()!;
   expect(ui.button("Studio")).not.toBeNull();
-  expect(ui.button("Share Editor, Stale entry")).toBeNull();
-  expect(ui.button("Share a window")).toBeNull();
   expect(ui.button("Close display options")).toBeNull();
   expect(card.style.width).toBe("288px");
   for (const moved of ["Quality", "Keys", "Spaces", "Split at fold"]) {
@@ -4485,49 +4307,6 @@ it("releases listeners, subscriptions and timers across twenty stage lifetimes",
   } finally {
     environment.screenReader = true;
   }
-});
-
-it("cancels the chooser focus frame when the card unmounts before it runs", async () => {
-  const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
-  const ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    const id = frames.next++;
-    frames.pending.set(id, callback);
-    return id;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.pending.delete(id));
-  await ui.press("Share a window");
-  // The sheet's ordinary dismissal queues one delayed focus restore.
-  await act(async () => captured.dismiss.mock.lastCall![0]());
-  expect(frames.pending.size).toBe(1);
-  await ui[Symbol.asyncDispose]();
-  expect(frames.pending.size).toBe(0);
-});
-
-it("cancels a superseded chooser focus frame instead of overwriting its id", async () => {
-  const frames = { next: 1, pending: new Map<number, FrameRequestCallback>() };
-  const ui = await openPopover({ openDisplay: false });
-  await ui.openWindow();
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    const id = frames.next++;
-    frames.pending.set(id, callback);
-    return id;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.pending.delete(id));
-  await ui.press("Share a window");
-  await act(async () => captured.dismiss.mock.lastCall![0]());
-  const first = [...frames.pending.keys()];
-  expect(first).toHaveLength(1);
-  // Dismiss, reopen and dismiss again before the first frame ran: the newer
-  // restore replaces it, never stacks a second frame the first callback could
-  // survive and clear.
-  await ui.press("Share a window");
-  await act(async () => captured.dismiss.mock.lastCall![0]());
-  expect(frames.pending.size).toBe(1);
-  expect(frames.pending.has(first[0]!)).toBe(false);
-  await ui[Symbol.asyncDispose]();
-  expect(frames.pending.size).toBe(0);
 });
 
 it("prioritizes a refusal without moving or intercepting the picture and yields to panels", async () => {
