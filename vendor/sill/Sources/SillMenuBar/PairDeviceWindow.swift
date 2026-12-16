@@ -6,6 +6,12 @@ import SwiftUI
 import SillHostCore
 import StreamProtocol
 
+/// A window whose Escape closes it when nothing in it takes Escape first (a Cancel button, a
+/// field being edited): the paired state's Done and the cable notice's OK are Return only.
+final class EscapeClosesWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { close() }
+}
+
 /// The offer the pairing window shows: set by the controller, read by its view.
 @MainActor @Observable
 final class PairingWindowState {
@@ -35,8 +41,8 @@ final class PairDeviceWindowController: NSWindowController, NSWindowDelegate {
 
     init(model: AppModel) {
         self.model = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 444, height: 528), styleMask: [.titled, .closable],
-                              backing: .buffered, defer: true)
+        let window = EscapeClosesWindow(contentRect: NSRect(x: 0, y: 0, width: 444, height: 528), styleMask: [.titled, .closable],
+                                        backing: .buffered, defer: true)
         window.title = "Pair Device"
         AppShareAppearance.apply(to: window)
         window.isReleasedWhenClosed = false
@@ -617,8 +623,8 @@ final class CableNoticeWindowController: NSWindowController, NSWindowDelegate {
 
     init(model: AppModel) {
         self.model = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 160), styleMask: [.titled, .closable],
-                              backing: .buffered, defer: true)
+        let window = EscapeClosesWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 160), styleMask: [.titled, .closable],
+                                        backing: .buffered, defer: true)
         window.title = "Paired over the USB Cable"
         AppShareAppearance.apply(to: window)
         window.isReleasedWhenClosed = false
