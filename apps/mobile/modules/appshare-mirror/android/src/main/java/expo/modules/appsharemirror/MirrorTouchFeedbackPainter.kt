@@ -1,6 +1,5 @@
 package expo.modules.appsharemirror
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,68 +8,63 @@ import android.provider.Settings
 import android.view.View
 
 /**
- * A transparent child view above the picture that paints [MirrorTouchFeedback]
- * marks where a touch was really sent as a click. It is not a control: touches
- * pass through to the Mirror view. It never touches the decoder, the feeder
- * queue or the Surface that shows video, and it stops invalidating as soon as
- * the marks expire, so nothing repaints while idle.
+ * Paints [MirrorTouchFeedback] marks over the picture, where a touch was really
+ * sent as a click. [host] draws it after its children: its LinearLayout base
+ * would give a second full-size child no width. It never touches the decoder,
+ * the feeder queue or the Surface that shows video, and it stops invalidating
+ * as soon as the marks expire, so nothing repaints while idle.
  */
-internal class MirrorTouchFeedbackOverlay(context: Context) : View(context) {
+internal class MirrorTouchFeedbackPainter(private val host: View) {
   private val feedback = MirrorTouchFeedback(animationsEnabled())
   private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
   private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-  init {
-    isClickable = false
-    isFocusable = false
-    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-  }
-
   fun tap(at: MirrorGeometry.Point) {
     feedback.tap(at, SystemClock.uptimeMillis())
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun secondaryTap(at: MirrorGeometry.Point) {
     feedback.secondaryTap(at, SystemClock.uptimeMillis())
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun beginHold(at: MirrorGeometry.Point) {
     feedback.beginHold(at, SystemClock.uptimeMillis())
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun beginDrag() {
     feedback.beginDrag(SystemClock.uptimeMillis())
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun moveHold(at: MirrorGeometry.Point) {
     feedback.moveHold(at)
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun endHold() {
     feedback.endHold(SystemClock.uptimeMillis())
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
   fun clear() {
     if (!feedback.isActive) return
     feedback.clear()
-    postInvalidateOnAnimation()
+    host.postInvalidateOnAnimation()
   }
 
-  override fun onDraw(canvas: Canvas) {
+  fun draw(canvas: Canvas) {
+    if (!feedback.isActive) return
     val now = SystemClock.uptimeMillis()
     feedback.tick(now)
-    val density = resources.displayMetrics.density
+    val density = host.resources.displayMetrics.density
     for (ripple in feedback.ripples) drawRipple(canvas, ripple, now, density)
     for (hold in feedback.holds) drawHold(canvas, hold, now, density)
     // A mark still moving is the only reason to draw again: a resting ring
     // waits for the next touch, and idle draws no frame at all.
-    if (needsFrame(now)) postInvalidateOnAnimation()
+    if (needsFrame(now)) host.postInvalidateOnAnimation()
   }
 
   private fun needsFrame(now: Long): Boolean {
@@ -161,7 +155,7 @@ internal class MirrorTouchFeedbackOverlay(context: Context) : View(context) {
   }
 
   private fun animationsEnabled(): Boolean = try {
-    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    Settings.Global.getFloat(host.context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
   } catch (_: Exception) {
     true
   }
