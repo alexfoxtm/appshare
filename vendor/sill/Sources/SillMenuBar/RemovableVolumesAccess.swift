@@ -51,6 +51,16 @@ enum RemovableVolumesAccess {
     }
     static let filesRefused = "If this folder is on an external drive, AppShare can’t save files there. Allow Removable Volumes in Settings › Permissions."
 
+    /// What Received Files warns under its folder: that the folder is no longer usable (a look
+    /// the caller took, so this stays pure and never touches a drive itself), else the Removable
+    /// Volumes rule above. No folder chosen has its own row, so it warns nothing here.
+    static func folderWarning(folderPath: String?, access: Access, usable: Bool) -> String? {
+        guard let folderPath, !folderPath.isEmpty else { return nil }
+        guard usable else { return folderUnavailable }
+        return filesWarning(folderPath: folderPath, access: access)
+    }
+    static let folderUnavailable = "This folder isn’t available now. Choose another folder for received files."
+
     // Settings › Permissions, the row in the form of Screen Recording's and Accessibility's.
     // Upstream Sill's wording, with the product name (house rule 5).
     static let title = "Removable Volumes"

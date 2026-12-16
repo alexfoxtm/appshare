@@ -59,5 +59,19 @@ for access in [A.Access.allowed, .denied, .notAsked, .unknown] {
 check(A.filesRefused.contains(A.title) && A.filesRefused.contains("Settings › Permissions"),
       "the warning names the row and where it is")
 
+// A folder that is no longer there (or can no longer be written) is not shown as fine. The
+// caller looks at the folder; the rule stays pure.
+let missing = A.folderUnavailable
+same(A.folderWarning(folderPath: home, access: .allowed, usable: false), missing, "a missing folder")
+same(A.folderWarning(folderPath: drive, access: .denied, usable: false), missing, "a missing folder on a refused drive")
+same(A.folderWarning(folderPath: home, access: .allowed, usable: true), nil, "a usable folder")
+same(A.folderWarning(folderPath: drive, access: .denied, usable: true), A.filesRefused, "a usable drive folder while refused")
+for access in [A.Access.allowed, .denied, .notAsked, .unknown] {
+    same(A.folderWarning(folderPath: nil, access: access, usable: false), nil, "no folder (\(access))")
+    same(A.folderWarning(folderPath: "", access: access, usable: false), nil, "an empty folder (\(access))")
+}
+check(missing.contains("Choose another folder") && !missing.contains("'") && !missing.contains("\""),
+      "the missing-folder warning says what to do, typographically")
+
 print(failures == 0 ? "ok   removable-volume-files: \(checks) checks" : "FAIL removable-volume-files: \(failures) of \(checks) checks failed")
 exit(failures == 0 ? 0 : 1)
