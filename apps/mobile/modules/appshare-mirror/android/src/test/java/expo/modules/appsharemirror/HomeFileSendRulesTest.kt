@@ -158,10 +158,12 @@ class HomeFileSendRulesTest {
       val offer = peer.readUpload(); peer.send(accept(offer.id, 65_536)); peer.readChunk()
       h.session.background()
       Thread.sleep(700)
-      assertEquals(
-        "CLOSED/true/true",
-        "${h.session.event().link}/${HomeTerminalAdmission.noteMirror("m")}/${peer.client.isClosed}",
-      )
+      assertEquals("CLOSED/true", "${h.session.event().link}/${peer.client.isClosed}")
+      assertEquals("the route is free", null, HomeTerminalAdmission.filesBlocker())
+      assertTrue("another Mac can take it", HomeTerminalAdmission.reserveFiles("another-mac"))
+      HomeTerminalAdmission.releaseFiles("another-mac")
+      assertTrue("a Mirror can take it too", HomeTerminalAdmission.noteMirror("m"))
+      HomeTerminalAdmission.forgetMirror("m")
     }
   }
 
@@ -287,8 +289,12 @@ class HomeFileSendRulesTest {
   @Test fun theSameOwnerOnAnotherMacIsANewSession() {
     val m = Any(); HomeFileRegistry.bindModule(m, true)
     val hello = MirrorNegotiatedHello("1", "1", 1, "p", filesOnly = true)
-    val a = HomeFileRegistry.open(m, 9, macId, "r1", ScriptedRoute(), hello, HomeFilePicks(temp.newFolder()), {})
-    val b = HomeFileRegistry.open(m, 9, "ZZZZZZZZ23456789", "r2", ScriptedRoute(), hello, HomeFilePicks(temp.newFolder()), {})
+    val a = HomeFileRegistry.open(
+      m, 9, macId, "r1", ScriptedRoute(), hello, HomeFilePicks(temp.newFolder()), publish = {},
+    )
+    val b = HomeFileRegistry.open(
+      m, 9, "ZZZZZZZZ23456789", "r2", ScriptedRoute(), hello, HomeFilePicks(temp.newFolder()), publish = {},
+    )
     HomeFileRegistry.destroy(m)
     assertTrue("same session returned for another Mac", a !== b)
   }
@@ -303,6 +309,146 @@ class HomeFileSendRulesTest {
     assertTrue("$m", m == null || m == m.lowercase())
   }
 
+  @Test fun theScreenIsHeldOnlyWhileAFileIsSending() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      assertEquals("idle holds nothing", emptyList<Boolean>(), h.awake.toList())
+      val id = h.add(ByteArray(1000))
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      assertEquals("the offer holds it", listOf(true), h.awake.toList())
+      peer.send(accept(offer.id, 65_536)); peer.readChunk(); peer.send(receipt(offer.id))
+      h.events.await { !it.sending && it.items.single().state == HomeFileState.SENT }
+      assertEquals("the receipt gives it back", listOf(true, false), h.awake.toList())
+    }
+  }
+
+  @Test fun aStopAndLeavingGiveTheScreenBack() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val a = h.add(ByteArray(200_000) { 7 })
+      h.session.send(listOf(a)); peer.readUpload()
+      h.session.stop()
+      h.events.await { it.stop == HomeFileStop.CANCELLED && !it.sending }
+      assertEquals("Stop gives it back", listOf(true, false), h.awake.toList())
+
+      val b = h.add(ByteArray(200_000) { 7 })
+      // The Stop already told the Mac to drop the abandoned transfer.
+      assertEquals(HomeFileWire.Op.CANCEL.value, peer.readUpload().op)
+      h.session.send(listOf(b))
+      assertEquals(HomeFileWire.Op.OFFER.value, peer.readUpload().op)
+      h.session.background()
+      h.events.await { it.stop == HomeFileStop.BACKGROUND }
+      assertEquals("leaving gives it back", listOf(true, false, true, false), h.awake.toList())
+    }
+  }
+
+  @Test fun sendRemainingWithNoLiveLinkDialsOnceAndSendsOnTheGrant() = runBlocking {
+    Harness().use { h ->
+      val first = ready(h)
+      val id = h.add(ByteArray(64) { 1 })
+      first.other.close()
+      h.events.await { it.link == HomeFileLink.CLOSED }
+      val next = h.open()
+      val before = h.route.dials.get()
+      h.session.send(listOf(id))
+      next.read()
+      next.send(status())
+      val offer = next.readUpload()
+      assertEquals(HomeFileWire.Op.OFFER.value, offer.op)
+      assertEquals("one dial for one tap", before + 1, h.route.dials.get())
+      next.expectNoUpload(300)
+      assertEquals("no dial loop", before + 1, h.route.dials.get())
+    }
+  }
+
+  @Test fun aFailedSendRemainingDialWaitsForTheNextTap() = runBlocking {
+    Harness().use { h ->
+      h.route.fail = true
+      val id = h.add(ByteArray(64) { 1 })
+      h.session.send(listOf(id))
+      h.events.await { it.link == HomeFileLink.UNREACHABLE }
+      Thread.sleep(400)
+      assertEquals("no retry without a tap", 1, h.route.dials.get())
+      h.session.send(listOf(id))
+      Thread.sleep(300)
+      assertEquals("the next tap dials once more", 2, h.route.dials.get())
+    }
+  }
+
+  @Test fun aStopDuringTheLastPieceKeepsItUnconfirmed() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val id = h.add(ByteArray(65_536) { 7 })
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536))
+      // One piece is the whole file; the Mac never reads it, so the last
+      // piece's write is still blocked when Stop lands.
+      h.events.await { it.items.single().state == HomeFileState.UNCONFIRMED }
+      h.session.stop()
+      h.events.await { it.stop == HomeFileStop.CANCELLED && !it.sending }
+      assertEquals(HomeFileState.UNCONFIRMED, h.session.event().items.single().state)
+    }
+  }
+
+  @Test fun aFastReceiptIsKept() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val id = h.add(ByteArray(1000))
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536))
+      // The receipt arrives while the last piece is still being written.
+      peer.send(receipt(offer.id))
+      peer.readChunk()
+      val e = h.events.await { !it.sending && it.items.single().state == HomeFileState.SENT }
+      assertEquals(HomeFileState.SENT, e.items.single().state)
+    }
+  }
+
+  @Test fun aStopLeavesTheQueuedFilesUnsent() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val slow = BlockingSource("slow.bin", ByteArray(1000))
+      val a = h.addSource(slow)
+      val b = h.add(ByteArray(2000))
+      h.session.send(listOf(a, b))
+      slow.entered.await()
+      h.session.stop()
+      slow.release.countDown()
+      peer.expectNoUpload(400)
+      assertEquals(HomeFileState.READY, h.session.event().items.last().state)
+    }
+  }
+
+  @Test fun aLostLinkWhilePreparingLeavesTheItemSendable() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val slow = BlockingSource("slow.bin", ByteArray(1000))
+      val id = h.addSource(slow)
+      h.session.send(listOf(id))
+      slow.entered.await()
+      peer.other.close()
+      h.events.await { it.stop == HomeFileStop.LOST }
+      slow.release.countDown()
+      Thread.sleep(300)
+      val item = h.session.event().items.single()
+      assertEquals("READY/null", "${item.state}/${item.reason}")
+    }
+  }
+
+  @Test fun removeWorksAfterAFailedConnect() = runBlocking {
+    Harness().use { h ->
+      h.route.fail = true
+      h.session.start()
+      h.events.await { it.link == HomeFileLink.UNREACHABLE }
+      val id = h.add(ByteArray(4))
+      h.session.remove(id)
+      assertTrue("the list is empty", h.session.event().items.isEmpty())
+    }
+  }
+
   // MARK: - Harness
 
   private inner class Harness : AutoCloseable {
@@ -312,11 +458,12 @@ class HomeFileSendRulesTest {
 
     val route = ScriptedRoute()
     val events = Channel<HomeFilesEvent>(Channel.UNLIMITED)
+    val awake = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val picks = HomeFilePicks(temp.newFolder(), maxFileSize = HomeFileWire.MAX_FILE_SIZE)
     val session = HomeFileSession(
       1, macId, "rev-1", route,
       MirrorNegotiatedHello("0.7.0", "1", 1, "Test phone", filesOnly = true),
-      picks, { events.trySend(it) },
+      picks, { events.trySend(it) }, keepAwake = { awake.add(it) },
       timings = HomeFileSession.Timings(
         notAllowedMillis = 250,
         outdatedMillis = 400,
@@ -345,6 +492,7 @@ class HomeFileSendRulesTest {
 
   private class ScriptedRoute : MirrorHomeRouteSource {
     val pending = LinkedBlockingQueue<MacPeer>()
+    val dials = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var fail = false
     @Volatile var gate: java.util.concurrent.CountDownLatch? = null
 
@@ -352,6 +500,7 @@ class HomeFileSendRulesTest {
       macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean,
     ): MirrorHomeRouteSource.Ticket = object : MirrorHomeRouteSource.Ticket {
       override fun open(): MirrorHomeRouteSource.Link {
+        dials.incrementAndGet()
         val g = gate; gate = null; g?.await()
         if (fail) throw MirrorHomeRouteSource.OpenError(MirrorHomeRouteSource.Reason.UNAVAILABLE)
         val peer = pending.poll(5, TimeUnit.SECONDS)
@@ -431,6 +580,8 @@ class HomeFileSendRulesTest {
         other = server.accept()
       }
       other.soTimeout = 4_000
+      // Small buffers so a big write really blocks when the Mac does not read.
+      other.receiveBufferSize = 1024
       input = DataInputStream(other.getInputStream())
     }
 

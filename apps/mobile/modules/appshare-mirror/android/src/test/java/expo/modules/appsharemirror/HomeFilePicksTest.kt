@@ -191,6 +191,39 @@ class HomeFilePicksTest {
     picks.close()
   }
 
+  @Test
+  fun aClosedStoreAdoptsNothing() {
+    val picks = picks()
+    picks.close()
+    val late = MemorySource("late.bin", byteArrayOf(1))
+    assertNull("a pick after close is refused", picks.add(late))
+    assertTrue("and its source is closed", late.closed)
+    assertEquals(
+      HomeFileReason.UNREADABLE,
+      (picks.prepare("anything") { false } as HomeFilePickResult.Failed).reason,
+    )
+  }
+
+  @Test
+  fun aStaleRunIsSweptAtStartAndALiveOneIsKept() {
+    val root = temp.newFolder("copies")
+    val stale = File(root, "run-stale").apply { mkdirs() }
+    File(stale, ".lock").writeText("")
+    File(stale, "copy-old.part").writeText("old")
+    val live = File(root, "run-live").apply { mkdirs() }
+    val channel = java.nio.channels.FileChannel.open(
+      File(live, ".lock").toPath(),
+      java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE,
+    )
+    val held = channel.lock()
+    val picks = HomeFilePicks(root)
+    picks.close()
+    held.release()
+    channel.close()
+    assertFalse("a run no lock holds is swept", stale.exists())
+    assertTrue("a run still locked is kept", live.exists())
+  }
+
   private fun HomeFilePicks.copyForTest(id: String): File? {
     val entriesField = HomeFilePicks::class.java.getDeclaredField("entries")
     entriesField.isAccessible = true
