@@ -475,7 +475,6 @@ class MirrorSession internal constructor(
   )
   private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
-  internal val controlWriterIdle: Boolean get() = controlWrites == 0 && wireTurn?.isCompleted != false
   @Volatile internal var lastControlStopReason: ControlStopReason? = null
     private set
   /** Latched on Main while one lease retirement is being published. */

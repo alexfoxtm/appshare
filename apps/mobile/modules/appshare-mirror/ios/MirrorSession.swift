@@ -175,7 +175,6 @@ final class MirrorSession {
   private var link: (any MirrorLink)?
   private var transportTurn: Task<Result<[String: String], MirrorModuleError>, Never>?
   private var wireTurn: Task<Void, Never>?
-  private var wireSequence: UInt64 = 0
   // Reconnect owner: one retry window per drop until a stable link resets it.
   private var retryAttempt = 0
   private var retryBudget = 0
@@ -1723,12 +1722,9 @@ final class MirrorSession {
     }
     let owner = connectEpoch
     let previous = wireTurn
-    wireSequence &+= 1
-    let sequence = wireSequence
     wireTurn = Task { @MainActor [weak self] in
       await previous?.value
       guard let self else { return }
-      defer { if sequence == self.wireSequence { self.wireTurn = nil } }
       // Once handed to the transport the payload is immutable. A later
       // sample needs its own turn, even if this send is still suspended.
       if let move, pendingControlMove === move { pendingControlMove = nil }
@@ -2121,7 +2117,6 @@ final class MirrorSession {
   private var pendingControlMove: PendingControlMove?
   /// Bounded control write chain: an unbounded queue of held keys is a leak.
   private var controlWritesPending = 0
-  var controlWriterIdle: Bool { controlWritesPending == 0 && wireTurn == nil }
   private static let maxPendingControlWrites = 32
   /// The mode-change fence over the ordered input queue; reset per connection.
   private var inputFence = MirrorInputFence<PointerPress>()

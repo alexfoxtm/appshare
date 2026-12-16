@@ -210,7 +210,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val hoverFrame = Choreographer.FrameCallback {
     hoverScheduled = false
     val lease = currentLease()
-    val at = hardware.take(lease, session.controlWriterIdle)
+    val at = hardware.take(lease)
     if (at != null && lease != null && !densityChanged && !canStartTrackpad) {
       session.sendControlPointer("move", at, lease, hover = true)
     }
@@ -2195,7 +2195,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       fraction(MirrorGeometry.Point(point.x + dx / density, point.y + dy / density)) ?: return false
     } else null
     val events = hardware.sample(
-      lease, session.controlWriterIdle, !canStartTrackpad && lease.picture.window == null,
+      lease, !canStartTrackpad && lease.picture.window == null,
       fraction(point), picture, secondary, end,
     )
     if (hardware.hasHover && !hoverScheduled) {

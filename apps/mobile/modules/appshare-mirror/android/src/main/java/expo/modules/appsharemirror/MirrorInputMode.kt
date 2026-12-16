@@ -54,11 +54,11 @@ internal class MirrorHardwarePointer<L : Any> {
   fun cancel() { pending = null }
 
   fun sample(
-    lease: L?, idle: Boolean, direct: Boolean, raw: MirrorGeometry.Point?,
+    lease: L?, direct: Boolean, raw: MirrorGeometry.Point?,
     picture: MirrorGeometry.Size, secondary: Boolean = false, wheelEnd: MirrorGeometry.Point? = null,
   ): List<MirrorTrackpadEvent> {
     cancel()
-    if (lease == null || !idle || raw == null || !MirrorGeometry.isInsideFrame(raw)) return emptyList()
+    if (lease == null || raw == null || !MirrorGeometry.isInsideFrame(raw)) return emptyList()
     val at = MirrorGeometry.clampToFrame(raw, picture)
     if (secondary) return listOf(
       MirrorTrackpadEvent.Pointer("rightDown", at), MirrorTrackpadEvent.Pointer("rightUp", at),
@@ -75,10 +75,10 @@ internal class MirrorHardwarePointer<L : Any> {
 
   val hasHover get() = pending != null
 
-  fun take(lease: L?, idle: Boolean): MirrorGeometry.Point? {
+  fun take(lease: L?): MirrorGeometry.Point? {
     val sample = pending
     cancel()
-    return sample?.second?.takeIf { idle && sample.first === lease }
+    return sample?.second?.takeIf { sample.first === lease }
   }
 }
 

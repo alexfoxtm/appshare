@@ -857,7 +857,7 @@ final class AppShareMirrorView: ExpoView {
   @objc private func flushHover() {
     hoverLink?.invalidate()
     hoverLink = nil
-    guard let at = hardware.take(lease: pointerLease, idle: session.controlWriterIdle),
+    guard let at = hardware.take(lease: pointerLease),
           let stroke = session.beginControlStroke(from: self, registration: callbackRegistration, hover: true)
     else { return }
     stroke.send(.pointer(action: "move", x: at.x, y: at.y))
@@ -873,7 +873,7 @@ final class AppShareMirrorView: ExpoView {
       guard end != nil else { return }
     }
     let events = hardware.sample(
-      lease: lease, idle: session.controlWriterIdle,
+      lease: lease,
       direct: session.inputMode == .directTouch && !lease.singleWindow,
       raw: frameFraction(at: point, picture: picture), picture: picture, secondary: secondary, wheelEnd: end)
     guard !events.isEmpty,

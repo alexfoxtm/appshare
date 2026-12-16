@@ -60,11 +60,11 @@ struct MirrorHardwarePointer<Lease: Equatable> {
   mutating func cancel() { pending = nil }
 
   mutating func sample(
-    lease: Lease?, idle: Bool, direct: Bool, raw: MirrorGeometry.Point?,
+    lease: Lease?, direct: Bool, raw: MirrorGeometry.Point?,
     picture: MirrorGeometry.Size, secondary: Bool = false, wheelEnd: MirrorGeometry.Point? = nil
   ) -> [MirrorTrackpadEvent] {
     cancel()
-    guard let lease, idle, let raw, MirrorGeometry.isInsideFrame(raw) else { return [] }
+    guard let lease, let raw, MirrorGeometry.isInsideFrame(raw) else { return [] }
     let at = MirrorGeometry.clampToFrame(raw, picture: picture)
     if secondary {
       return [.pointer(action: "rightDown", fraction: at), .pointer(action: "rightUp", fraction: at)]
@@ -78,9 +78,9 @@ struct MirrorHardwarePointer<Lease: Equatable> {
     return []
   }
 
-  mutating func take(lease: Lease?, idle: Bool) -> MirrorGeometry.Point? {
+  mutating func take(lease: Lease?) -> MirrorGeometry.Point? {
     defer { cancel() }
-    guard let pending, idle, pending.0 == lease else { return nil }
+    guard let pending, pending.0 == lease else { return nil }
     return pending.1
   }
 }
