@@ -2288,7 +2288,7 @@ export function MirrorStage(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Dismiss notice"
-                hitSlop={noticeCompact ? 10 : undefined}
+                hitSlop={noticeCompact ? 12 : undefined}
                 onPress={() => {
                   setNotice(null);
                   setErrorDismissed(true);
