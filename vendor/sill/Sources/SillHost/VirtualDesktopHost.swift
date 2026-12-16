@@ -136,7 +136,7 @@ final class VirtualDesktopHost {
         if ended.grantRevoked { releaseWake() }
         if ended.releaseDisplay {
             releaseDisplay()
-        } else if let session = book.session {
+        } else if book.session != nil {
             heldClaim = nil
         } else if let claim = ledger.live[.ownedDesktop] {
             heldClaim = claim

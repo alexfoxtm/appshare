@@ -361,7 +361,7 @@ final class WindowCatalog {
     }
 
     private nonisolated static func captureContent(timeout: TimeInterval,
-        _ invoke: (@escaping (SCShareableContent?, Error?) -> Void) -> Void
+        _ invoke: (@escaping @Sendable (SCShareableContent?, Error?) -> Void) -> Void
     ) async -> (content: SCShareableContent?, outcome: CaptureProbeOutcome) {
         let once = CaptureCompletion()
         return await withCheckedContinuation { c in

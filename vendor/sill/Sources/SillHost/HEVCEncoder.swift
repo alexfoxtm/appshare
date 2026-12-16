@@ -200,10 +200,13 @@ final class HEVCEncoder {
     /// hardware request is not a promise, and VideoToolbox can quietly hand back a software one
     /// (Saffsanity/sill#278). Nil when the property cannot be read.
     static func acceleration(of session: VTCompressionSession) -> Bool? {
-        var value: CFTypeRef?
+        // CopyProperty hands back a +1 reference; Unmanaged keeps ARC out of the raw out-parameter
+        // and takeRetainedValue balances that reference (HALMicrophoneOutput reads CF properties
+        // the same way).
+        var value: Unmanaged<CFTypeRef>?
         let status = VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
                                            allocator: nil, valueOut: &value)
-        return EncoderIdentity.measured(value, status: status).measured
+        return EncoderIdentity.measured(value?.takeRetainedValue(), status: status).measured
     }
 
     /// Records the measured identity, never the requested one. A quiet probe keeps no counter and

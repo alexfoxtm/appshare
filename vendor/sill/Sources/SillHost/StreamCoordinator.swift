@@ -13403,8 +13403,8 @@ extension StreamCoordinator {
             gatheredDesktop = (id, layout, monitor)
             Task { @MainActor [weak self] in
                 guard let self, self.gatheredDesktop?.layout === layout else { return }
-                let completed = await layout.gather(to: mirror.bounds) { [weak self, weak layout] pid in
-                    guard let self, let layout, self.gatheredDesktop?.layout === layout else { return false }
+                let completed = await layout.gather(to: mirror.bounds) { [weak self] pid in
+                    guard let self, self.gatheredDesktop?.layout === layout else { return false }
                     return authorized() && mirror.admitsInput(to: pid)
                 }
                 guard self.gatheredDesktop?.layout === layout else { return }

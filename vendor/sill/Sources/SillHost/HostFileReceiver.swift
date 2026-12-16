@@ -152,7 +152,7 @@ final class HostFileReceiver {
     private func write(_ chunk: FileTransfer.Chunk?, to t: Transfer, done: @escaping () -> Void) {
         t.writing = true
         let store = t.store
-        io.async {
+        io.async { [self] in
             let result = Result { () -> UInt64 in
                 if let chunk { try store.write(chunk) }
                 if store.written == store.offer.size { try store.verify() }
