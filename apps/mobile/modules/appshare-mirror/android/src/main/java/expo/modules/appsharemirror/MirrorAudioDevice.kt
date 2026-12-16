@@ -101,9 +101,13 @@ internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDev
       for (payload in data) {
         if (!current()) return
         if (payload.firstOrNull()?.toInt() == 1) {
+          // A format of another subscription or grant returns null: leave the one
+          // playing untouched. This subscription's unusable format throws, and the
+          // worker ends the subscription rather than staying on in silence.
+          val next = MirrorAudioWire.soundFormat(payload, scope, id) ?: continue
           decoder?.close()
           decoder = null
-          format = MirrorAudioWire.soundFormat(payload, scope, id)
+          format = next
           continue
         }
         val active = format ?: continue

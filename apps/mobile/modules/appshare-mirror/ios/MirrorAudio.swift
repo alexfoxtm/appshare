@@ -282,8 +282,6 @@ final class MirrorAudio {
   }
 
   private struct SoundFormat: Decodable {
-    let grant: String
-    let subscription: String
     let codec: String
     let sampleRate: Int
     let channels: Int
@@ -293,18 +291,31 @@ final class MirrorAudio {
     let cookie: Data
   }
 
+  /// Just the two fields that say whose format a message is, read before the rest
+  /// is trusted: a late format of an earlier subscription or grant is not news
+  /// for this stream.
+  private struct SoundOwner: Decodable {
+    let grant: String
+    let subscription: String
+  }
+
   func sound(_ data: Data) {
     guard let request = requests[.sound], request.subscribed else { return }
     guard current else { stop(.sound); return }
     do {
       if data.first == 1 {
+        // Attribute it first. A format of another subscription or grant leaves the
+        // one playing untouched; only this subscription's unusable format ends it.
+        guard data.count <= 4096,
+          let owner = try? JSONDecoder().decode(SoundOwner.self, from: data.dropFirst()),
+          owner.grant == picture.scope, owner.subscription == request.id
+        else { return }
         format = nil
         nextSoundPacket = nil
         device.stopSound()
-        guard data.count <= 4096,
-          let f = try? JSONDecoder().decode(SoundFormat.self, from: data.dropFirst()),
-          f.grant == picture.scope, f.subscription == request.id, f.codec == "aac-eld",
-          f.sampleRate == 48000, f.channels == 2, [480, 512].contains(f.framesPerPacket),
+        guard let f = try? JSONDecoder().decode(SoundFormat.self, from: data.dropFirst()),
+          f.codec == "aac-eld", f.sampleRate == 48000, f.channels == 2,
+          [480, 512].contains(f.framesPerPacket),
           (0...2048).contains(f.primingFrames), (1...256).contains(f.cookie.count)
         else {
           // Nothing after an unusable format can play: without this the row would
