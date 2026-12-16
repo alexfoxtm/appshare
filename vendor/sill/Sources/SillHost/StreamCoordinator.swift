@@ -1195,6 +1195,12 @@ package final class StreamCoordinator {
     /// Microphone in scoped mode, only on the person's opt-in for one share, restored at every exit and at launch.
     private var microphoneRoute: MicrophoneRoute?
     private var microphoneRouteSystem: CoreAudioMicrophoneRouteSystem?
+    /// The route's last word from its queue (`sill.mic`), for the main actor's decisions: the route itself,
+    /// its Core Audio and its state are touched only there. A listener change or a route call updates them.
+    private var microphoneRouted = false
+    private var microphoneHoldsInput = false
+    /// Counts route operations so an older one's late answer cannot overwrite a newer one's choice.
+    private var microphoneRouteEpoch = 0
     /// Ends a route kept through an authorized window handoff that never arrived.
     private var microphoneRouteLapse: Task<Void, Never>?
     private var microphoneRouteFromPicker = false

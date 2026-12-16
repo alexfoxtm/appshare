@@ -14,7 +14,8 @@ import Foundation
 ///   share, the route yields and leaves that choice alone at the end.
 /// - Restored on every exit (`end`) and at launch (`recover`): to the input in use before, or, when that is gone,
 ///   to the fallback (the built-in input), and the driver is made non-routable again either way.
-/// All calls on one thread (the coordinator's main actor).
+/// All calls on `queue` (the coordinator's `sill.mic`), never the main actor: a wedged Core Audio
+/// blocks the microphone, not the picture, the control or the menu.
 final class MicrophoneRoute {
     struct Record: Codable, Equatable {
         let previousUID: String
@@ -54,21 +55,36 @@ final class MicrophoneRoute {
     private let system: MicrophoneRouteSystem
     private let journal: MicrophoneRouteJournal
     private let clock: () -> Double
+    /// Where every Core Audio call and every change of `state` runs.
+    let queue: DispatchQueue
     private(set) var state: State = .idle
     /// Lines for the host log and the share's note.
     var onChange: ((State) -> Void)?
 
-    init(system: MicrophoneRouteSystem, journal: MicrophoneRouteJournal, clock: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
+    init(system: MicrophoneRouteSystem, journal: MicrophoneRouteJournal, queue: DispatchQueue,
+         clock: @escaping () -> Double = { Date().timeIntervalSince1970 }) {
         self.system = system
         self.journal = journal
+        self.queue = queue
         self.clock = clock
     }
 
-    var isRouted: Bool { if case .routed = state { return true } else { return false } }
+    /// Runs `work` on `queue` (never the caller's thread), after every call already handed to it. The
+    /// coordinator hands each route operation over this way, so the main actor never waits on Core Audio.
+    func perform(_ work: @escaping () -> Void) { queue.async(execute: work) }
+
+    var isRouted: Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if case .routed = state { return true } else { return false }
+    }
     /// The Core Audio listener may not have processed a local input change yet.
-    var hasDefaultInput: Bool { isRouted && system.defaultInputUID() == system.appShareUID }
+    var hasDefaultInput: Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return isRouted && system.defaultInputUID() == system.appShareUID
+    }
 
     func begin() -> BeginResult {
+        dispatchPrecondition(condition: .onQueue(queue))
         if isRouted {
             guard let current = system.defaultInputUID() else { return .pendingVerification }
             if current == system.appShareUID { return .kept }
@@ -108,6 +124,7 @@ final class MicrophoneRoute {
     /// The default input changed (a Core Audio listener) or a periodic look: a move away during the share is
     /// the person's choice.
     func observe() {
+        dispatchPrecondition(condition: .onQueue(queue))
         guard isRouted, let current = system.defaultInputUID(), current != system.appShareUID else { return }
         yield()
     }
@@ -121,6 +138,7 @@ final class MicrophoneRoute {
 
     @discardableResult
     func end() -> EndResult {
+        dispatchPrecondition(condition: .onQueue(queue))
         guard case .routed(let previous) = state else { return .nothing }
         state = .idle
         defer { onChange?(state) }
@@ -130,6 +148,7 @@ final class MicrophoneRoute {
     /// At launch: a journal left by a crash, a kill or a power loss during a share.
     @discardableResult
     func recover() -> EndResult {
+        dispatchPrecondition(condition: .onQueue(queue))
         guard state == .idle else { return .nothing }
         guard let record = journal.load() else {
             // Never leave the driver routable without a share (a crash between the switch and the journal's

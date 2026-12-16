@@ -263,21 +263,26 @@ final class CoreAudioMicrophoneRouteSystem: MicrophoneRouteSystem {
     private typealias H = HALMicrophoneOutput
     private var listener: AudioObjectPropertyListenerBlock?
 
-    /// Calls `changed` on the main queue whenever the Mac's default input changes, until `stopWatching`.
-    func watchDefaultInput(_ changed: @escaping () -> Void) {
-        guard listener == nil else { return }
-        var address = H.property(kAudioHardwarePropertyDefaultInputDevice)
-        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block) == noErr {
-            listener = block
+    /// Calls `changed` on `queue` whenever the Mac's default input changes, until `stopWatching(on:)`.
+    /// Registers and removes on that queue too: Core Audio is never called on the main actor.
+    func watchDefaultInput(on queue: DispatchQueue, _ changed: @escaping () -> Void) {
+        queue.async { [self] in
+            guard listener == nil else { return }
+            var address = H.property(kAudioHardwarePropertyDefaultInputDevice)
+            let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block) == noErr {
+                listener = block
+            }
         }
     }
 
-    func stopWatching() {
-        guard let block = listener else { return }
-        var address = H.property(kAudioHardwarePropertyDefaultInputDevice)
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
-        listener = nil
+    func stopWatching(on queue: DispatchQueue) {
+        queue.async { [self] in
+            guard let block = listener else { return }
+            var address = H.property(kAudioHardwarePropertyDefaultInputDevice)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+            listener = nil
+        }
     }
 
     func defaultInputUID() -> String? {
