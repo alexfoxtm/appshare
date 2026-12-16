@@ -1,21 +1,8 @@
 /**
- * Pure viewer geometry for the Mirror route (round 1/3 of the viewer lane).
- *
- * One hierarchy on every device class; this module picks the rectangles and
- * the capsule mode, and the screens draw them. No platform, view or wire
- * dependency: call it in unit tests with vectors for phone, pad, Duo and
- * Galaxy postures.
- *
- * Design source: `orca/tmp/appshare-mobile-070/design/receipt.md` §Design.
- * The module contract (`modules/appshare-mirror`) owns zoom and fit; this
- * file only decides where the picture, deck, capsule and popover go.
- *
- * Round 3 (tabletop deck): the picture keeps its rectangle in every laptop
- * state. An additive `deck` field plans the docked controls and the display
- * panel inside the region that is actually visible: the safe top, the hinge
- * and the keyboard all bound it. A pane too short for the measured capsule is
- * still reachable (the stage scrolls it), and a card with no room for its
- * head is marked unreachable instead of opening at zero height.
+ * Pure viewer geometry for the Mirror route: one hierarchy on every device class, picking
+ * the rectangles and capsule mode the screens draw, with no platform, view or wire
+ * dependency. The mirror module owns zoom and fit; this only places picture, deck, capsule
+ * and popover. On a tabletop the deck stays inside safe top, hinge and keyboard.
  */
 
 import { MOBILE_MIRROR_DECK } from "../../lib/designTokens";
@@ -105,11 +92,10 @@ export type MirrorDeck = {
 };
 
 /**
- * Whether the current deck plan can draw the display card at all. A flat or
- * book posture has no deck and keeps today's floating card. A docked plan
- * must be marked reachable AND carry a positive area: `deriveDeck` marks a
- * card with no room for its head unreachable, and a zero-width column can
- * still be marked reachable, so the area is checked here too.
+ * Whether the current deck plan can draw the display card at all. A flat or book posture has
+ * no deck and keeps today's floating card. A docked plan must be marked reachable AND carry a
+ * positive area: `deriveDeck` marks a card with no room for its head unreachable, and a
+ * zero-width column can still be marked reachable.
  */
 export function isDeckPanelReachable(deck: MirrorDeck | null): boolean {
   return (
@@ -191,11 +177,10 @@ function deckColumn(deckRect: MirrorRect, maxWidth: number): { x: number; width:
 }
 
 /**
- * Plans the docked deck for a laptop posture. The band the controls need is
- * `pad + measured capsule + one gap`; the panel goes below that band when the
- * deck holds it, beside the capsule on a wide short deck, and in the upper
- * pane when the keyboard covers the deck. No rectangle crosses the hinge or
- * the keyboard, and the picture is never resized.
+ * Plans the docked deck for a laptop posture. The band the controls need is `pad + measured
+ * capsule + one gap`; the panel goes below it when the deck holds it, beside the capsule on a
+ * wide short deck, and in the upper pane when the keyboard covers the deck. No rectangle
+ * crosses the hinge or the keyboard, and the picture is never resized.
  */
 function deriveDeck(args: {
   readonly hinge: MirrorHinge;
@@ -360,11 +345,10 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     const hinge = input.hinge as MirrorHinge;
     const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
     const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
-    // The side follows the hinge centre against the window centre — not the
-    // safe-area x, which a landscape cutout can push past any threshold —
-    // and not the wider usable width. Either side stays off the crease by
-    // construction; a cutout may leave the picked side narrower, never
-    // crossed.
+    // The side follows the hinge centre against the window centre, not the safe-area x (a
+    // landscape cutout can push that past any threshold) or the wider usable width. Either
+    // side stays off the crease by construction; a cutout may leave the picked side
+    // narrower, never crossed.
     const hingeCentre = hinge.rect.x + hinge.rect.width / 2;
     const side: "left" | "right" = hingeCentre >= w / 2 ? "left" : "right";
     const leftWidth = clampNonNegative(creaseLeft - left);
@@ -498,12 +482,10 @@ export function deriveInactivePanelSlot(input: {
 }
 
 /**
- * The inactive panel draws inside the picture slot, which already excludes
- * the top bar, the Duo rail and the reserved bottom band. It still pads the
- * safe edges the slot can reach, the floating capsule over its foot, the
- * input deck, a rail that crosses it, and the crease it spans, so its centred
- * content is never under a control or on a hinge. The panel scrolls; this
- * only says where its content may sit.
+ * The inactive panel draws inside the picture slot, which already excludes the top bar, the
+ * Duo rail and the reserved bottom band. It still pads the safe edges the slot can reach, the
+ * floating capsule over its foot, the input deck, a rail that crosses it, and the crease it
+ * spans, so centred content is never under a control or on a hinge.
  */
 export function deriveInactivePanelPadding(input: {
   readonly window: { readonly width: number; readonly height: number };

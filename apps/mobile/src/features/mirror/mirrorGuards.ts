@@ -43,12 +43,10 @@ function identityOf(connection: ConnectionState | null): string | null {
 }
 
 /**
- * Whether a connection event invalidates pending actions: the identity
- * changed, or an actionable connection stopped being actionable. Callers bump
- * their local generation on true so a check captured before the event fails
- * closed instead of acting on the new connection. A brand-new live
- * connection for this route starts clean — nothing could be scoped to it
- * yet — while a foreign Mac always invalidates.
+ * Whether a connection event invalidates pending actions: the identity changed, or an
+ * actionable connection stopped being actionable. Callers bump their local generation on true
+ * so a check captured before the event fails closed instead of acting on the new connection.
+ * A brand-new live connection for this route starts clean; a foreign Mac always invalidates.
  */
 export function shouldInvalidatePending(
   prev: ConnectionState | null,

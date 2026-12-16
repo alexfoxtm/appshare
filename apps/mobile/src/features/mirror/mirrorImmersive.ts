@@ -1,13 +1,8 @@
 /**
- * The inset hold that keeps hiding the status bar from moving anything.
- * Pure: no React, no platform calls.
- *
- * Hiding the status bar gives its room back to the window: on an iPad or the
- * iPhone Duo the bar's strip is part of the safe area (the iPhone's notch is
- * not the bar), so every layout reading it would move. The hold keeps the
- * largest edges seen in the current window geometry - a hide changes nothing -
- * while a new geometry (rotation, split screen, fold) starts over on the
- * values the window really has.
+ * The inset hold that keeps hiding the status bar from moving anything. Pure: no React, no
+ * platform calls. Hiding the bar gives its room back to the window, and on an iPad or the Duo
+ * that strip is part of the safe area, so every layout reading it would move. The hold keeps
+ * the largest edges seen in the current geometry; a new geometry starts over.
  */
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";

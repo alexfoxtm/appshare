@@ -1,11 +1,8 @@
 /**
- * The fixed foreground/background pairs of the Mirror chrome panels.
- *
- * The anchored menu and the help sheet are always a dark platter, whatever
- * the app theme is. Their text therefore cannot ride the theme's
- * `foreground`/`foreground-muted` roles: the light theme's near-black values
- * measure ~1.1:1 and ~3.4:1 on the panel. These pairs are fixed instead, and
- * `mirrorHelpContrast.test.ts` holds each one to WCAG AA in every theme.
+ * The fixed foreground/background pairs of the Mirror chrome panels. The anchored menu and the
+ * help sheet are always a dark platter, whatever the app theme: the light theme's near-black
+ * `foreground` values measure ~1.1:1 and ~3.4:1 on it. These pairs are fixed, and
+ * `mirrorHelpContrast.test.ts` holds each to WCAG AA in every theme.
  */
 
 /** The anchored help sheet's fill (`bg-[#1C1D20]`). */

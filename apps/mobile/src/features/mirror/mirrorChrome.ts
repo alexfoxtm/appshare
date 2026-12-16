@@ -1,11 +1,8 @@
 /**
- * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands
- * first, the mirror picture strictly inside what remains. Galaxy (Android),
- * iPad and the ordinary iPhone get the top bar plus corner buttons; the
- * iPhone Duo gets the right rail in every posture, with every control in it,
- * and the picture takes all the rest of the screen. The iPhone's horizontal
- * grammar is the Neon one in both orientations, sized from its real insets.
- * No device names are read.
+ * Pure chrome geometry for the Mirror route (rail spec §3): reserved bands first, the picture
+ * strictly inside what remains. Galaxy, iPad and the ordinary iPhone get the top bar plus
+ * corner buttons; the iPhone Duo gets the right rail in every posture with every control in
+ * it, and the picture takes the rest. The Neon horizontal grammar, from real insets.
  */
 
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -424,11 +421,10 @@ export function restingChromeInput(input: MirrorChromeInput): MirrorChromeInput 
 }
 
 /**
- * The picture slot a "Match this device" request asks the Mac for: the
- * resting chrome's picture, or the whole window when the resting layout draws
- * the picture there (the floating Duo toolbar, the Android overlay grammar).
- * The live slot still bounds input; only the virtual display request uses
- * this, so a keyboard that comes and goes never reshapes the display.
+ * The picture slot a "Match this device" request asks the Mac for: the resting chrome's
+ * picture, or the whole window when the resting layout draws the picture there (the floating
+ * Duo toolbar, the Android overlay grammar). The live slot still bounds input; only the
+ * virtual display request uses this, so a keyboard that comes and goes never reshapes it.
  */
 export function deriveMatchRequestRect(
   chrome: MirrorChrome,

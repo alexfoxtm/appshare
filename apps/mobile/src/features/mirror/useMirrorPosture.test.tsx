@@ -1,17 +1,8 @@
 /**
- * Mounted delivery path for the Android fold signal: the real
- * `AndroidHingeObserver` (fake native view for `T3FoldPosture`) feeds the real
- * `useMirrorPosture` hook, and `deriveMirrorLayout` turns
- * each delivery into a posture, a picture/deck plan and a control rail.
- *
- * These are transition tests, not one-shot vectors: one mounted tree is walked
- * flat -> book -> tabletop -> laptop -> flat (and rotated in between) while
- * every step re-checks what the previous posture could leave behind. The hinge
- * is replaced, never merged; the picture, deck, popover and rail stay inside
- * the window and off the 8pt crease band; the split toggle only matters when
- * the crease has no angle; an empty event clears back to flat. A crease must
- * span the window it claims, so a report from before a rotation is dropped
- * instead of being read as a new posture.
+ * Mounted delivery path for the Android fold signal: the real `AndroidHingeObserver` (fake
+ * native view for `T3FoldPosture`) feeds `useMirrorPosture`, and `deriveMirrorLayout` turns
+ * each delivery into a posture, a picture/deck plan and a rail. One tree walks flat -> book ->
+ * tabletop -> laptop -> flat, re-checking each step; a report from before a rotation is dropped.
  */
 
 import { act, useState } from "react";

@@ -1,21 +1,8 @@
 /**
- * Display popover dismissal: one opening, one dismissal, one focus restore.
- *
- * Every way out of the popover (its head close, the scrim tap, Android back
- * and the assistive escape gesture) funnels through the same opening record.
- * The record is created when the card opens and captures, at that moment, the
- * connection ownership and the native Display button. An opening is consumed
- * by its first dismissal; a second event from the same opening (escape and
- * back in one tick, or both native sheet callbacks) is a no-op. A callback
- * that arrives after a newer opening has started carries the older record and
- * is refused, so it can neither dismiss nor focus the newer card.
- *
- * Focus restoration is a separate, delayed decision: it may only land while
- * that same opening object is still current, the route is live, the
- * connection still has the owner and generation captured at open, and the
- * originating button still resolves to the same native tag. A dismissal that
- * races navigation, ownership or a reopen therefore closes the card but
- * leaves focus where the system put it.
+ * Display popover dismissal: one opening, one dismissal, one focus restore. Every way out
+ * (head close, scrim tap, Android back, assistive escape) uses the record made at open with
+ * the connection owner and native Display button: its first dismissal consumes it, a stale
+ * one cannot touch a newer card, and focus lands only while all of them are still live.
  */
 
 /** Ownership captured when the card opens. */
@@ -203,4 +190,3 @@ export function canRestoreFocus(check: FocusRestoreCheck): boolean {
     check.originTag === check.requested.originTag
   );
 }
-

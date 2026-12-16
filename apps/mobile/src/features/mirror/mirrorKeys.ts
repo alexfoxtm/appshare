@@ -1,12 +1,8 @@
 /**
- * The compact key row's fixed keys, their USB HID usages and the one
- * admission rule the row shares with the session.
- *
- * The usages are exactly the numbers `MirrorHID` (iOS) and `MirrorHid`
- * (Android) admit on the same key path: Esc, Tab, the four arrows, Return,
- * forward Delete, Home, End, Page Up and Page Down. The row is a shortcut
- * into that existing key path, never a new wire event, and it never asks the
- * Mac for control.
+ * The compact key row's fixed keys, their USB HID usages and the one admission rule the row
+ * shares with the session. The usages are exactly the numbers `MirrorHID` (iOS) and `MirrorHid`
+ * (Android) admit on the same key path: Esc, Tab, the four arrows, Return, forward Delete, Home,
+ * End, Page Up and Page Down. The row is a shortcut into that path, never a new wire event.
  */
 
 export type MirrorKeyName =
@@ -57,11 +53,10 @@ export function isMirrorKeyUsage(usage: number): boolean {
 }
 
 /**
- * The row's admission. It exists only while the Mac's control consent is
- * active for a whole-display share and this build has the native HID tap
- * path: a window share is single-window, so it has no key row (the same rule
- * that keeps Touchpad off one). In-flight work disables it instead of
- * removing it, so the row never jumps while a person aims.
+ * The row's admission. It exists only while the Mac's control consent is active for a
+ * whole-display share and this build has the native HID tap path: a window share is
+ * single-window, so it has no key row (the same rule that keeps Touchpad off one). In-flight
+ * work disables it instead of removing it, so the row never jumps while a person aims.
  */
 export function mirrorKeyRowState(input: {
   readonly consent: "available" | "pending" | "active" | undefined;

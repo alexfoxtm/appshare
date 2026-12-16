@@ -1,27 +1,8 @@
 /**
- * The Mirror zoom switch's base mode: Fit or Fill, never the momentary zoom.
- *
- * The switch has exactly two options and never none. Its subject is the base
- * scale of the drawing, not a pinch on top of it: Fill once the picture is
- * based on the cover (no letterbox band left), Fit while it is based on the
- * whole frame. A pinch magnifies on top of that base and must not move the
- * switch: from Fit it may pass the cover and still read Fit, and from Fill it
- * stays Fill.
- *
- * The scroll-view port reports the base itself: `isCover` is `base == .fill`
- * there, so between gestures a reading decides directly. `isFit` wins the tie
- * at zoom 1: the cover is at least 1, so Fill cannot draw anything different
- * there, and the Fill option is disabled.
- *
- * A native that only reports the momentary zoom (`isCover` is an equality
- * with the cover) would flip the switch on the first pinch. So once a pinch
- * has run, its readings are held until the person chooses a mode again: a
- * gesture never decides the base.
- *
- * The hold belongs to one share. It drops when the viewport goes empty (the
- * share ended) or the native view remounts; a same-share resize keeps it. A
- * new share that replaces the frame in place, with no empty reading, cannot
- * be told apart from a resize here, so the held mode stays until a choice.
+ * The Mirror zoom switch's base mode: Fit or Fill, never the momentary zoom, and never none.
+ * Its subject is the base scale, not a pinch on top: Fill once based on the cover, Fit while
+ * based on the whole frame; a pinch must not move it, so after one the readings are held
+ * until the person chooses again. The hold belongs to one share and drops on an empty viewport.
  */
 
 export type MirrorZoomMode = "fit" | "fill";
