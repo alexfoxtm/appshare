@@ -206,6 +206,8 @@ final class StreamServer {
         var frameTimes = FramePacing.FrameTimes()
         var lastFrameDrainAt: TimeInterval?
         var pacing = FramePacing.State()
+        /// Its Mirror pressure, one sample a second (MirrorPressure).
+        var mirrorPressure = MirrorPressure()
         var evicted = false
         var reportsPiPOwner = false
         var lastPiPOwner: PiPPictureOwner?
@@ -502,7 +504,9 @@ final class StreamServer {
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
     var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
     var onMirrorMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
-    var onMirrorLimits: ((NWConnection, UUID, Int?, Int) -> Void)?
+    var onMirrorLimits: ((NWConnection, UUID, Int?, Int, Bool?) -> Void)?
+    /// One fresh reading per active Mirror viewer on each network-queue sweep.
+    var onMirrorPressure: ((NWConnection, UUID, MirrorPressure.Reading) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -2037,6 +2041,7 @@ final class StreamServer {
                     requireFreshPicture(client)
                 }
             }
+            sampleMirrorPressure(client, now: now)
             let second = LinkJudge.Second(sent: client.sentThisSecond, withheld: client.withheldThisSecond, taken: client.takenThisSecond,
                                           waiting: client.pendingBytes, heard: client.lastHeardAt > since)
             client.sentThisSecond = 0
@@ -2141,6 +2146,7 @@ final class StreamServer {
                 client.takenThisSecond = 0
                 client.credit?.acknowledgedThisSecond = 0
                 client.credit?.congestedSeconds = 0
+                client.mirrorPressure = MirrorPressure(credit: client.credit)
                 if client.credit != nil { client.pacing.wantsKeyframe = true }
             }
         }
@@ -2657,6 +2663,9 @@ final class StreamServer {
                     client.pacing.restart()
                     requireFreshPicture(client)
                 }
+                if client.scopedPictureGeneration != generation {
+                    client.mirrorPressure = MirrorPressure(credit: client.credit, withheld: client.withheldThisSecond)
+                }
                 client.scopedPictureGeneration = generation
                 if let modeState, modeState.terminalConsent != nil {
                     client.sentTerminalGeneration = modeState.generation
@@ -2972,6 +2981,7 @@ final class StreamServer {
                         let confirming = client.credit?.confirmed == false
                         if client.credit?.acknowledge(offset, now: now) == true {
                             if confirming { self.scheduleMeasuredIdleCatalog(for: client) }
+                            if let credit = client.credit { client.mirrorPressure.acknowledged(credit) }
                             if client.awayVideo != nil, let credit = client.credit {
                                 client.awayVideo?.observeAcked(credit.justAcked, now: now)
                                 self.observeKeyframeDelivery(client, credit: credit, now: now)
@@ -3577,7 +3587,7 @@ final class StreamServer {
         guard let display = mirror?.display ?? scopedPublication?.grant?.mirrorDisplay,
               admitsMirror(display: display, generation: generation, epoch: mirror?.epoch ?? scopedCaptureEpoch,
                            client: client) else { return }
-        onMirrorLimits?(client.connection, generation, viewport.maxStreamLongEdge, fps)
+        onMirrorLimits?(client.connection, generation, viewport.maxStreamLongEdge, fps, viewport.autoFPS)
     }
 
     private func requestIndependentKeyframe(for client: Client) {
@@ -3973,6 +3983,23 @@ final class StreamServer {
                             takenKeyframeBytes: client.homeKeyframe.takenBytes, keyframeTook: client.homeKeyframe.took,
                             homeFollowerHold: client.homeFollowerHold,
                             lateWait: client.frameTimes.lateWait(now: now))
+    }
+
+    private func sampleMirrorPressure(_ client: Client, now: TimeInterval) {
+        let mirror = client.independentMirror
+        guard !client.backgroundPaused, let generation = client.scopedPictureGeneration,
+              let display = mirror?.display ?? scopedPublication?.grant?.mirrorDisplay,
+              admitsMirror(display: display, generation: generation, epoch: mirror?.epoch ?? scopedCaptureEpoch,
+                           client: client) else {
+            client.mirrorPressure = MirrorPressure(credit: client.credit)
+            return
+        }
+        let reading = client.mirrorPressure.sample(
+            pacing: client.pacing, withheld: client.withheldThisSecond, backlog: backlog(of: client, now: now),
+            credit: client.credit, waiting: !client.waitingFrames.isEmpty, bitrate: streamCreditBitrate(client),
+            allowance: client.awayVideo?.trialDrainAllowance(uptime: ProcessInfo.processInfo.systemUptime) ?? 0,
+            now: now)
+        onMirrorPressure?(client.connection, generation, reading)
     }
 
     private func requireFreshPicture(_ client: Client) {
@@ -4495,6 +4522,7 @@ final class StreamServer {
             }
         }
         let isFrame = frameAt != nil
+        let legacyGeneration = isFrame && client.credit == nil ? client.scopedPictureGeneration : nil
         let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
         let legacyHome = !remote && client.credit == nil
@@ -4540,6 +4568,9 @@ final class StreamServer {
                                                   keyframeBytes: isFrame && isKeyframe ? data.count : 0)
             }
             if isFrame {
+                if error == nil, let legacyGeneration, legacyGeneration == client.scopedPictureGeneration {
+                    client.mirrorPressure.drainedLegacyFrame()
+                }
                 let takenAt = Date().timeIntervalSince1970
                 if !remote { client.homeKeyframe.frameTaken(at: takenAt) }
                 client.frameTimes.removeOldest(at: takenAt)

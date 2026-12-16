@@ -143,6 +143,28 @@ for bad: Double in [0, -1, .nan, .infinity, -.infinity] {
     check(B.held(vp(1117, 642, bad)) == vp(1117, 642, nil), "a scale of \(bad) goes as none: the Mac window left alone")
 }
 
+// MARK: - autoFPS (an optional flag beside the rate)
+
+let autoSent = Viewport(width: 1117, height: 642, scale: 1, fps: 120, autoFPS: true)
+let autoJSON = String(decoding: try! JSONEncoder().encode(autoSent), as: UTF8.self)
+check(autoJSON.contains("\"autoFPS\":true"), "autoFPS is the key's spelling, sent when true")
+check(decoded(autoJSON) == autoSent, "a viewport with autoFPS round-trips")
+check(decoded(#"{"width":1117,"height":642,"fps":120}"#)?.autoFPS == nil,
+      "an older device's viewport has no autoFPS: nil")
+check(decoded(#"{"width":1117,"height":642,"fps":120,"autoFPS":false}"#)?.autoFPS == false,
+      "an explicit false stays false, not nil (the legacy rule)")
+check(decoded(#"{"width":1117,"height":642,"autoFPS":null}"#)?.autoFPS == nil, "an explicit null is nil")
+check(decoded(#"{"width":1117,"height":642,"autoFPS":1}"#) == nil && decoded(#"{"width":1117,"height":642,"autoFPS":"true"}"#) == nil,
+      "autoFPS is a JSON bool: 1 and \"true\" refuse the whole viewport")
+check(B.refusal(autoSent) == nil && B.held(autoSent) == autoSent,
+      "autoFPS is no part of the bounds: taken, and held as it is")
+check(B.held(Viewport(width: 0.5, height: 20000, scale: nil, fps: 120, autoFPS: true))
+      == Viewport(width: 1, height: 16384, scale: nil, fps: 120, autoFPS: true),
+      "held clamps the sides and keeps autoFPS")
+struct ViewportBeforeAutoFPS: Decodable { var width: Double; var height: Double; var fps: Int? }
+check((try? JSONDecoder().decode(ViewportBeforeAutoFPS.self, from: Data(autoJSON.utf8)))?.fps == 120,
+      "an older host's viewport reader ignores autoFPS")
+
 // MARK: - The numbers in the host's lines
 
 check(B.whole(1512.7) == "1512" && B.whole(-3.9) == "-3" && B.whole(0.0) == "0" && B.whole(-0.0) == "0", "whole: toward zero, as Int() printed it")

@@ -46,6 +46,25 @@ let controlRequest = ViewerModeRequest(generation: modeRequest.generation, mode:
 precondition(ViewerModeRequest.parse(Wire.encode(controlRequest)) == controlRequest)
 let wrongMode = ViewerModeRequest(generation: modeRequest.generation, mode: .windows, display: exactDisplay, control: true)
 precondition(ViewerModeRequest.parse(Wire.encode(wrongMode)) == nil)
+// autoFPS rides beside the ordinary fields, and only there: the marked flat requests keep their exact shapes.
+let autoRequest = ViewerModeRequest(generation: modeRequest.generation, mode: .mirror, display: exactDisplay,
+                                    control: true, autoFPS: true)
+precondition(ViewerModeRequest.parse(Wire.encode(autoRequest)) == autoRequest)
+precondition(String(decoding: Wire.encode(autoRequest), as: UTF8.self).contains("\"autoFPS\":true"),
+             "autoFPS is the key's spelling")
+let autoJSON = #"{"generation":"\#(modeRequest.generation)","mode":"mirror","display":"\#(exactDisplay)","control":true"#
+precondition(ViewerModeRequest.parse(Data((autoJSON + "}").utf8))?.autoFPS == nil,
+             "an older device's request has no autoFPS: nil")
+precondition(ViewerModeRequest.parse(Data((autoJSON + #","autoFPS":false}"#).utf8))?.autoFPS == false,
+             "an explicit false stays false, not nil (the legacy rule)")
+precondition(ViewerModeRequest.parse(Data((autoJSON + #","autoFPS":1}"#).utf8)) == nil,
+             "autoFPS is a JSON bool: 1 refuses the whole request")
+precondition(ViewerModeRequest.parse(Wire.encode(ViewerModeRequest(generation: modeRequest.generation, mode: .windows,
+                                                                   autoFPS: true, singleWindow: 1))) == nil,
+             "the exact single-window request keeps its three keys: autoFPS is never attached")
+struct ViewerModeRequestBeforeAutoFPS: Decodable { let generation: String; let mode: ViewerMode; let display: String?; let control: Bool? }
+precondition((try? JSONDecoder().decode(ViewerModeRequestBeforeAutoFPS.self, from: Wire.encode(autoRequest)))?.control == true,
+             "an older host's request reader ignores autoFPS")
 var mirrorList = WindowList(macName: "Mac", windows: [], active: .desktop)
 mirrorList.scopedWindow = true
 mirrorList.viewerModes = ViewerModeState(generation: modeRequest.generation, offered: [.mirror], active: .mirror)

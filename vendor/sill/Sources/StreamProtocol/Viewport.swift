@@ -18,8 +18,12 @@ public struct Viewport: Codable, Hashable {
     /// The rate this device wants the stream at: its panel's ceiling (120 on ProMotion, 60
     /// elsewhere), or 60 while Low Power Mode caps the panel. nil (an older client) means 60.
     /// The host runs the stream at the highest rate among its connected clients and restarts the
-    /// pipeline when that changes.
+    /// pipeline when that changes. With `autoFPS` true it is a ceiling, not the exact ask.
     public var fps: Int?
+    /// Whether `fps` is this device's ceiling rather than the rate itself. True asks a host that
+    /// adapts the stream rate to settle anywhere below it, never above; nil or false keeps the
+    /// legacy rule, `fps` as sent. An older host ignores the key, and an older device sends none.
+    public var autoFPS: Bool?
     /// On Mirror, bind the FPS and pixel limit to this viewer's published picture.
     public var mirrorPictureScope: String?
     /// Longest encoded side in pixels (1280, 1920, 2560 or 3840). Nil selects automatic sizing.
@@ -37,8 +41,10 @@ public struct Viewport: Codable, Hashable {
     public var scopedFrameRate: ScopedFrameRate?
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
-                fitSharedWindow: Bool? = nil, mirrorPictureScope: String? = nil, maxStreamLongEdge: Int? = nil) {
+                autoFPS: Bool? = nil, fitSharedWindow: Bool? = nil, mirrorPictureScope: String? = nil,
+                maxStreamLongEdge: Int? = nil) {
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
+        self.autoFPS = autoFPS
         self.fitSharedWindow = fitSharedWindow
         self.mirrorPictureScope = mirrorPictureScope
         self.maxStreamLongEdge = maxStreamLongEdge

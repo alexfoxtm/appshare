@@ -595,6 +595,10 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
     public let display: String?
     public let control: Bool?
     public var fps: Int?
+    /// AppShare: true marks the fps this device's viewport carries as its ceiling, so a host that
+    /// adapts the stream rate may settle below it, never above. Nil or false keeps the legacy rule,
+    /// the rate as sent. An older host ignores the key, and an older device sends none.
+    public let autoFPS: Bool?
     public var maxStreamLongEdge: Int?
     public static let matchingDisplay = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
     public var onlyDisplay: Bool?
@@ -611,11 +615,12 @@ public struct ViewerModeRequest: Codable, Equatable, Sendable {
     public let mirrorControlConsent: Int?
 
     public init(generation: String, mode: ViewerMode, display: String? = nil, control: Bool? = nil,
-                singleWindow: Int? = nil, terminalConsent: Int? = nil,
+                autoFPS: Bool? = nil, singleWindow: Int? = nil, terminalConsent: Int? = nil,
                 mirrorControlConsent: Int? = nil) {
         self.singleWindow = singleWindow
         self.terminalConsent = terminalConsent
         self.mirrorControlConsent = mirrorControlConsent
+        self.autoFPS = autoFPS
         self.generation = generation
         self.mode = mode
         self.display = display

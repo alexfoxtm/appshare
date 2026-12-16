@@ -259,6 +259,14 @@ package final class StreamCoordinator {
 
     private var independentMirrors: [ObjectIdentifier: IndependentMirror] = [:]
     private var mirrorCapture: MirrorCapture?
+    /// One Mirror viewer's Auto policy, kept only for the picture generation it was asked for.
+    /// Explicit long edges and rates live in it too: Auto moves only the dimensions the viewer
+    /// left to Auto (`AutoStreamPolicy`).
+    private struct AutoStream {
+        let generation: UUID
+        var policy: AutoStreamPolicy.State
+    }
+    private var autoStreams: [ObjectIdentifier: AutoStream] = [:]
     private var mirrorAudio: MirrorAudioState?
     private var mirrorAudioPrompt: MirrorAudioPrompt?
     private var mirrorAudioRequests: Set<String> = []
@@ -1683,6 +1691,7 @@ package final class StreamCoordinator {
                     handoff = (successor, key, departureLock)
                 }
                 self.routes[id] = nil
+                self.autoStreams[id] = nil
                 self.scopedViewports[id] = nil
                 self.scopedFrameRates[id] = nil
                 // A departure lowers or raises the plain Desktop's ceiling like a viewport does.
@@ -1827,22 +1836,15 @@ package final class StreamCoordinator {
                                         pictureCommitted: pictureCommitted, foreground: foreground)
             }
         }
-        server.onMirrorLimits = { [weak self] connection, generation, edge, requested in
+        server.onMirrorLimits = { [weak self] connection, generation, edge, requested, autoFPS in
             Task { @MainActor in
-                let id = ObjectIdentifier(connection)
-                guard let self, self.connections[id] === connection, !self.revoked.contains(id),
-                      self.lockReading == .unlocked,
-                      self.viewerModes[id]?.admitsMirror(generation: generation, at: self.lockGate.snapshot.revision) == true,
-                      let picture = self.independentMirrors[id]?.picture ?? self.mirrorCapture,
-                      picture.recipient == id, picture.generation == generation,
-                      self.publication.allowsMirror(display: picture.display, generation: generation,
-                                                    epoch: picture.epoch, to: id) else { return }
-                let rate = min(requested, self.mirrorCaptureCeiling)
-                if let viewer = self.independentMirrors[id] {
-                    viewer.pipeline.setLimits(edge: edge, fps: rate)
-                } else {
-                    self.encoder?.setMirrorLimits(maxLongEdge: edge, fps: rate)
-                }
+                self?.takeMirrorLimits(connection: connection, generation: generation, edge: edge,
+                                       requested: requested, autoFPS: autoFPS)
+            }
+        }
+        server.onMirrorPressure = { [weak self] connection, generation, reading in
+            Task { @MainActor in
+                self?.takeMirrorPressure(connection: connection, generation: generation, reading: reading)
             }
         }
         server.onIndependentMirrorKeyframeNeeded = { [weak self] connection, generation in
@@ -9529,7 +9531,9 @@ extension StreamCoordinator {
     private func closeScopedLockedRecipient() {
         guard let connection = scopedLockedRecipient else { return }
         scopedLockedRecipient = nil
-        connections[ObjectIdentifier(connection)] = nil
+        let id = ObjectIdentifier(connection)
+        connections[id] = nil
+        autoStreams[id] = nil
         connection.cancel()
     }
 
@@ -12811,6 +12815,7 @@ extension StreamCoordinator {
     }
 
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
+        autoStreams.removeValue(forKey: id)
         let matched = matchingDisplays.removeValue(forKey: id)
         defer { restoreDesktop(for: id, retiring: matched) }
         // A question about a picture that is stopping is moot: dismiss it before anything else.
@@ -13823,6 +13828,58 @@ extension StreamCoordinator {
     // SCK cannot reliably change cadence midstream. Each encoder limits its own output.
     private var mirrorCaptureCeiling: Int { useSoftwareEncoder ? min(60, maxFPS) : maxFPS }
 
+    /// The guard a Mirror viewer's limit request and its pressure samples share: the connection is
+    /// the live one, unlocked, admitted for exactly this picture generation, and still the
+    /// recipient the publication allows. Another viewer's picture never passes it.
+    private func liveMirror(_ id: ObjectIdentifier, connection: NWConnection, generation: UUID) -> Bool {
+        guard connections[id] === connection, !revoked.contains(id),
+              lockReading == .unlocked,
+              viewerModes[id]?.admitsMirror(generation: generation, at: lockGate.snapshot.revision) == true,
+              let picture = independentMirrors[id]?.picture ?? mirrorCapture,
+              picture.recipient == id, picture.generation == generation,
+              publication.allowsMirror(display: picture.display, generation: generation,
+                                       epoch: picture.epoch, to: id) else { return false }
+        return true
+    }
+
+    /// A viewer's requested limits, after its Auto policy: an explicit long edge or rate goes
+    /// through as asked, Auto starts at its first step, and a legacy viewer keeps its own rate.
+    private func takeMirrorLimits(connection: NWConnection, generation: UUID, edge: Int?,
+                                  requested: Int, autoFPS: Bool?) {
+        let id = ObjectIdentifier(connection)
+        guard liveMirror(id, connection: connection, generation: generation) else { return }
+        var lane: AutoStream
+        if let existing = autoStreams[id], existing.generation == generation {
+            lane = existing
+        } else {
+            lane = AutoStream(generation: generation, policy: AutoStreamPolicy.State())
+        }
+        lane.policy.request(longEdge: edge, fps: requested, autoFPS: autoFPS,
+                            remote: routes[id]?.isAway == true)
+        autoStreams[id] = lane
+        applyMirrorLimits(lane.policy.caps, to: id)
+    }
+
+    private func takeMirrorPressure(connection: NWConnection, generation: UUID, reading: MirrorPressure.Reading) {
+        let id = ObjectIdentifier(connection)
+        guard liveMirror(id, connection: connection, generation: generation),
+              var lane = autoStreams[id], lane.generation == generation else { return }
+        let changed = lane.policy.sample(reading)
+        autoStreams[id] = lane
+        if changed { applyMirrorLimits(lane.policy.caps, to: id) }
+    }
+
+    /// The one place a Mirror's limits reach its encoder: the primary's encoder, or the
+    /// independent viewer's own pipeline.
+    private func applyMirrorLimits(_ caps: AutoStreamPolicy.Caps, to id: ObjectIdentifier) {
+        let rate = min(caps.fps, mirrorCaptureCeiling)
+        if let viewer = independentMirrors[id] {
+            viewer.pipeline.setLimits(edge: caps.longEdge, fps: rate)
+        } else {
+            encoder?.setMirrorLimits(maxLongEdge: caps.longEdge, fps: rate)
+        }
+    }
+
     private func startViewerMirror(_ selection: HostViewerModeSession.Selection, request: ViewerModeRequest, session: HostViewerModeSession,
                                    connection: NWConnection, requestedAt: TimeInterval, retarget: MirrorRetarget?,
                                    workspace: MirrorWorkspaceDestination? = nil, independent: Bool = false, current: @escaping () -> Bool) async {
@@ -13955,8 +14012,15 @@ extension StreamCoordinator {
                 && (created == nil || matchingDisplays[id]?.isLive == true)
         }
         let bounds = CGDisplayBounds(displayID)
-        let limits = HEVCEncoder.MirrorLimits(maxLongEdge: request.maxStreamLongEdge,
-                                              fps: min(request.fps ?? 60, mirrorCaptureCeiling))
+        // The first limits are the policy's too: an away Auto Mirror opens at 1280 and 30, not at
+        // the display's own size and full rate.
+        var auto = autoStreams[id].flatMap { $0.generation == generation ? $0.policy : nil }
+            ?? AutoStreamPolicy.State()
+        auto.request(longEdge: request.maxStreamLongEdge, fps: request.fps ?? 60,
+                     autoFPS: request.autoFPS, remote: routes[id]?.isAway == true)
+        autoStreams[id] = AutoStream(generation: generation, policy: auto)
+        let limits = HEVCEncoder.MirrorLimits(maxLongEdge: auto.caps.longEdge,
+                                              fps: min(auto.caps.fps, mirrorCaptureCeiling))
         let picture = MirrorCapture(limits: limits, recipient: id, generation: generation, epoch: epoch, display: displayID,
                                       filter: filter, hardwareUUID: hardwareUUID, displayUUID: displayUUID, displays: displays, bounds: bounds,
                                       includedApplications: includedApplications)
