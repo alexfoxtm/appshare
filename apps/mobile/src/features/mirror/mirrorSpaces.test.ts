@@ -33,13 +33,13 @@ const REVISION = "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f";
 const OWNERSHIP = "own-6f1c2a5e";
 
 function offer(overrides: Partial<Spaces> = {}): Spaces {
-  return { revision: REVISION, current: "2", ids: ["1", "2", "3"], ...overrides };
+  return { revision: REVISION, current: "2", ids: ["1", "2", "3"], consentSwitch: 1, ...overrides };
 }
 
 describe("validSpaces", () => {
   test("accepts the current offer and keeps Mission Control's order", () => {
     const parsed = validSpaces(offer({ ids: ["3", "1", "2"] }));
-    expect(parsed).toEqual({ revision: REVISION, current: "2", ids: ["3", "1", "2"] });
+    expect(parsed).toEqual({ revision: REVISION, current: "2", ids: ["3", "1", "2"], consentSwitch: 1 });
   });
 
   test("is absent when the host sends nothing", () => {
@@ -102,6 +102,13 @@ describe("validSpaces", () => {
     ids.push("4");
     expect(parsed?.ids).toEqual(["1", "2", "3"]);
   });
+
+  test("keeps only the Mac's exact switch marker", () => {
+    expect(validSpaces(offer())?.consentSwitch).toBe(1);
+    for (const other of [0, 2, undefined]) {
+      expect(validSpaces(offer({ consentSwitch: other }))?.consentSwitch).toBeUndefined();
+    }
+  });
 });
 
 describe("id, revision and ownership predicates", () => {
@@ -133,6 +140,9 @@ describe("canOfferSpaces", () => {
     expect(canOfferSpaces(offer(), true)).toBe(true);
     // A one-desktop offer is valid but has no choice, so no chooser.
     expect(canOfferSpaces(offer({ ids: ["2"] }), true)).toBe(false);
+    // An older Mac does not mark the viewer: it would drop the tap, so no row.
+    expect(canOfferSpaces(offer({ consentSwitch: undefined }), true)).toBe(false);
+    expect(canOfferSpaces(offer({ consentSwitch: 0 }), true)).toBe(false);
   });
 
   test("hides without capability, without an offer, or with an invalid offer", () => {
@@ -162,6 +172,8 @@ describe("captureSpace", () => {
     expect(captureSpace(offer(), "3", "")).toBeNull();
     expect(captureSpace(offer(), "3", "x".repeat(129))).toBeNull();
     expect(captureSpace(undefined, "3", OWNERSHIP)).toBeNull();
+    // An unmarked offer is never acted on, even with everything else right.
+    expect(captureSpace(offer({ consentSwitch: undefined }), "3", OWNERSHIP)).toBeNull();
   });
 });
 
