@@ -160,6 +160,8 @@ class MirrorSession internal constructor(
    * lock, background, a new list or leaving; kept in memory only.
    */
   private var artwork = MirrorWindowArtworkStore()
+  /** Deterministic test seam for the bounded icon decode. */
+  internal var artworkDecoder: (ByteArray) -> Boolean = MirrorWindowArtworkStore::decodeIcon
 
   data class PictureGrant(
     val owner: Int, val generation: Int, val scope: String,
@@ -1463,7 +1465,7 @@ class MirrorSession internal constructor(
     }
     val epoch = inbound.owner
     scope.launch(Dispatchers.Default) {
-      val decodes = MirrorWindowArtworkStore.decodeIcon(icon.png)
+      val decodes = artworkDecoder(icon.png)
       withContext(Dispatchers.Main.immediate) {
         shareMutex.withLock {
           if (!decodes) {

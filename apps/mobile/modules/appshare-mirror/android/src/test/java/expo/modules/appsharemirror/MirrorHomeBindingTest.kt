@@ -2398,11 +2398,26 @@ class MirrorHomeBindingTest {
       session.onSources = { if (it.windowOffer != null) choicesReady.complete(Unit) }
       peer.send(2, packets.v2Waiting.toByteArray())
       choicesReady.await()
+      val ask = withContext(Dispatchers.IO) { peer.readArtworkAsk() }
+      assertEquals(packets.requestId, ask.getString("offer"))
+      assertEquals(packets.waitingId, ask.getString("generation"))
+      // One bounded icon reaches the session, and the choose clears it.
+      val iconArrived = CompletableDeferred<Unit>()
+      session.onWindowArtwork = { iconArrived.complete(Unit) }
+      session.artworkDecoder = { true }
+      peer.send(
+        MirrorWireKind.WINDOW_ARTWORK.value,
+        packets.requestId.toByteArray(Charsets.US_ASCII) +
+          packets.choiceId.toByteArray(Charsets.US_ASCII) +
+          MirrorWindowArtworkStore.PNG_SIGNATURE + ByteArray(64),
+      )
+      iconArrived.await()
+      assertEquals(1, session.windowArtworkSnapshot().size)
       val choose = async { session.shareWindowChoiceRoute(owner, focus, packets.requestId, packets.choiceId) }
-      withContext(Dispatchers.IO) { peer.readArtworkAsk() }
       withContext(Dispatchers.IO) { peer.read(202) }
       peer.send(2, packets.v2Approved.toByteArray())
       choose.await()
+      assertEquals("choose clears the icons", 0, session.windowArtworkSnapshot().size)
       peer.send(1, byteArrayOf(9))
       sink.submitted.receive()
       val observer = requireNotNull(sink.onRendered)
