@@ -63,6 +63,7 @@ private final class Probe {
     capsLockIsTypingNotAChord()
     duplicateChordDownIsNotASecondEdge()
     onlyANewPressTakesControl()
+    aCancelIsNotALift()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
   }
 
@@ -81,6 +82,19 @@ private final class Probe {
     check(edges.began(0x04, at: time + 0.05), "released and pressed again counts")
     check(edges.began(0x04, at: time + 3), "a lost release does not mute the key for good")
     check(!edges.began(0xE3, at: 0) && !edges.began(0, at: 0), "a modifier or no key never counts")
+  }
+
+  /// A cancel is not a lift: UIKit cancels a held key when its field gives up
+  /// focus and can still repeat it, so a repeat after the cancel must look
+  /// held. Only a real end lets the next press count.
+  private func aCancelIsNotALift() {
+    var edges = MirrorKeyEdges()
+    check(edges.press(0x04, phase: .began, at: 10), "a fresh press counts")
+    check(!edges.press(0x04, phase: .cancelled, at: 10.2), "a cancel never counts")
+    check(!edges.press(0x04, phase: .began, at: 10.4), "a repeat after a cancel still looks held")
+    check(!edges.press(0x04, phase: .ended, at: 10.6), "an end counts nothing")
+    check(edges.press(0x04, phase: .began, at: 10.8), "a real lift clears the record")
+    check(!edges.press(0xE3, phase: .began, at: 0), "a modifier never counts")
   }
 
   /// The reported bug: one special key set `handled` for the whole set, so a

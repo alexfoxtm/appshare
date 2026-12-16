@@ -954,7 +954,7 @@ final class AppShareMirrorView: ExpoView {
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     // While the keyboard field owns the keys it has already noted these.
-    let typed = keyboardBridge == nil && notePresses(presses, down: true)
+    let typed = keyboardBridge == nil && notePresses(presses, phase: .began)
     guard session.controlHold == .taken, typed else {
       super.pressesBegan(presses, with: event)
       return
@@ -963,28 +963,25 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    notePresses(presses, down: false)
+    notePresses(presses, phase: .ended)
     super.pressesEnded(presses, with: event)
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    notePresses(presses, down: false)
+    // A cancel is not a lift: the key may still be held and repeat.
+    notePresses(presses, phase: .cancelled)
     super.pressesCancelled(presses, with: event)
   }
 
   /// Whether a key was newly pressed. A lone modifier never counts: it may be
   /// the start of a system shortcut such as Cmd-Tab.
   @discardableResult
-  private func notePresses(_ presses: Set<UIPress>, down: Bool) -> Bool {
+  private func notePresses(_ presses: Set<UIPress>, phase: MirrorPressPhase) -> Bool {
     var typed = false
     for press in presses {
       guard let key = press.key else { continue }
       let usage = UInt16(truncatingIfNeeded: key.keyCode.rawValue)
-      if !down {
-        keyEdges.ended(usage)
-      } else if keyEdges.began(usage, at: press.timestamp) {
-        typed = true
-      }
+      if keyEdges.press(usage, phase: phase, at: press.timestamp) { typed = true }
     }
     return typed
   }
@@ -1806,7 +1803,7 @@ final class AppShareMirrorView: ExpoView {
       let bridge = MirrorKeyboardBridge(host: self) { [weak self] events in
         self?.sendKeyboard(events, generation: generation)
       }
-      bridge.onPresses = { [weak self] presses, down in self?.notePresses(presses, down: down) }
+      bridge.onPresses = { [weak self] presses, phase in self?.notePresses(presses, phase: phase) }
       bridge.onResign = { [weak self] in self?.keyboardResigned(generation: generation) }
       keyboardBridge = bridge
     }
