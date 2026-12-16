@@ -4136,7 +4136,7 @@ it("latches a modifier to exactly the next key and sends F-keys with bits", asyn
     );
     // Function keys carry the latched bits too (F1 = usage 58, Shift 1 << 17).
     await ui.press("Shift key");
-    await ui.press("Function key");
+    await ui.press("F1 key");
     expect(native.sendRouteKey).toHaveBeenLastCalledWith(
       "fixture-owner",
       "fixture-focus",

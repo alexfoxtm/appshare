@@ -48,14 +48,15 @@ vi.mock("../../components/ui/RowPressable", () => ({
     onPress,
   }: {
     accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean; disabled?: boolean; busy?: boolean };
+    accessibilityState?: { checked?: boolean; disabled?: boolean; busy?: boolean };
     children?: ReactNode;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
     <button
+      role="radio"
       aria-label={accessibilityLabel}
-      aria-selected={accessibilityState?.selected}
+      aria-checked={accessibilityState?.checked}
       disabled={disabled}
       onClick={onPress}
     >
@@ -111,7 +112,7 @@ it("shows the row for the real native payload and hands over what it displayed",
     "Space 3",
   ]);
   // The current desktop is marked and disabled; the marker never moves locally.
-  expect(ui.buttons()[1]?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.buttons()[1]?.getAttribute("aria-checked")).toBe("true");
   expect(ui.buttons()[1]?.disabled).toBe(true);
 
   ui.press("Space 3");
@@ -131,7 +132,7 @@ it("shows the row for the real native payload and hands over what it displayed",
   expect(ui.text()).not.toContain("changed");
   // Sent settles the guard; the Mac's later offer is the only thing that moves
   // the marker, so the row still shows the old current.
-  expect(ui.buttons()[1]?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.buttons()[1]?.getAttribute("aria-checked")).toBe("true");
   ui.unmount();
 });
 

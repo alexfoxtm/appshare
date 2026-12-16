@@ -74,7 +74,7 @@ export function MirrorSpacesRow(props: {
     chipWidth: chipSize,
   });
   return (
-    <View className="gap-2">
+    <View accessibilityRole="radiogroup" accessibilityLabel={gt`Spaces`} className="gap-2">
       <AppText
         accessibilityRole="header"
         className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
@@ -96,7 +96,7 @@ export function MirrorSpacesRow(props: {
           return (
             <RowPressable
               key={id}
-              accessibilityRole="button"
+              accessibilityRole="radio"
               accessibilityLabel={
                 current
                   ? gt`Space ${{ number: number ?? "?" }}, current`
@@ -104,7 +104,7 @@ export function MirrorSpacesRow(props: {
               }
               accessibilityHint={current ? undefined : gt`Shows this desktop on the Mac`}
               accessibilityState={{
-                selected: current,
+                checked: current,
                 disabled: current || switching !== null,
                 busy: switchingHere,
               }}
