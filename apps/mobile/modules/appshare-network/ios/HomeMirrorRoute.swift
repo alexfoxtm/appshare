@@ -161,11 +161,14 @@ public final class HomeMirrorRoute: @unchecked Sendable {
             try Task.checkCancellation()
             guard keep() else { throw CancellationError() }
             guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
+            // The LAN window is over: release the browser BEFORE the overlay
+            // dial, as Android does, so a second open cannot start a parallel
+            // LAN session while this one dials the fallback. release is
+            // idempotent, so the catch paths below stay correct.
+            release(use)
             let opened = try await Self.openSaved(
                 saved: saved, macId: macId, revision: revision, deadline: deadline,
                 keep: networkCurrent, dialQueue: dialQueue)
-            // The LAN window is over; only the saved connection remains.
-            release(use)
             let pathToken = HomePathStatus.begin(HomePathObservation(
                 kind: .overlay, interface: "unknown",
                 localAddress: nil, peerAddress: nil, generation: generation,
