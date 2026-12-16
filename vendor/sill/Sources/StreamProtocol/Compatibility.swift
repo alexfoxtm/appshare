@@ -202,6 +202,8 @@ public struct Hello: Codable, Sendable, Equatable {
     /// file transfers over kind 209 after explicit user acceptance. Nil from every other device.
     public var fileReceive: Int?
     public var fileSend: Int?
+    /// Dedicated upload connection. Never a viewer, including before the first list.
+    public var filesOnly: Int?
     /// 1 opts in to binding device-to-Mac offers to the upload grant in the host's list.
     public var uploadGrantBinding: Int?
     /// AppShare: 1 from a paired device that can be shown a host-approved Virtual Desktop.
@@ -250,6 +252,17 @@ public enum TerminalHello {
         guard let text = String(data: payload, encoding: .utf8) else { return .invalid }
         var json = RawJSON(text)
         guard let entries = json.object() else { return .invalid }
+        if entries.contains(where: { $0.key == "filesOnly" }) {
+            let keys: Set<String> = ["appVersion", "build", "protocol", "device",
+                                     "fileSend", "uploadGrantBinding", "filesOnly"]
+            guard entries.count == keys.count, Set(entries.map(\.key)) == keys else { return .invalid }
+            let values = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.value) })
+            guard isString(values["appVersion"]), isString(values["build"]), isString(values["device"]),
+                  isInteger(values["protocol"], SillProtocol.current),
+                  isInteger(values["fileSend"], 1), isInteger(values["uploadGrantBinding"], 1),
+                  isInteger(values["filesOnly"], 1) else { return .invalid }
+            return .absent // No Terminal marker. The door routes the decoded filesOnly marker.
+        }
         // Check marked Home control on the original bytes, before decoding
         // could collapse duplicate keys or normalize numeric markers.
         if entries.contains(where: { $0.key == "mirrorControlConsent" }) {
@@ -501,6 +514,18 @@ public enum TerminalHello {
 }
 
 extension Hello {
+    public var isExactFilesOnly: Bool {
+        guard let appVersion, let build, let device,
+              [appVersion, build, device].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            return false
+        }
+        var exact = Hello(appVersion: appVersion, build: build, protocol: SillProtocol.current, device: device)
+        exact.fileSend = 1
+        exact.uploadGrantBinding = 1
+        exact.filesOnly = 1
+        return self == exact
+    }
+
     /// The exact Home Mirror-control Hello: the four ordinary identity fields, `viewerModes` 1,
     /// `singleWindow` 1 and `mirrorControlConsent` 1, and no other capability or legacy field.
     ///

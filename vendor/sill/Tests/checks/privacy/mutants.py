@@ -54,7 +54,7 @@ M = [
     # Which departures count, and the wait.
     ("the wait with the switch off", F, "            guard on, !onlyAway || awaySeen else {", "            guard !onlyAway || awaySeen else {"),
     ("one of two devices leaving starts the wait", F, "            if sessions > 0 {\n                guard waitingSince", "            if sessions > 1 {\n                guard waitingSince"),
-    ("zero again restarts the wait (and a launch starts one)", F, "            guard was > 0 else { return [] }\n            guard on,", "            guard on,"),
+    ("zero again restarts the wait (and a launch starts one)", F, "            guard was > 0 else { return [] }\n            return lastLeft(at: now)", "            return lastLeft(at: now)"),
     ("a count below zero kept", F, "            sessions = max(0, count)\n", "            sessions = count\n"),
     ("a device back keeps the wait", F, "                waitingSince = nil\n                return [.line(Words.cameBack(grace))]",
      "                return [.line(Words.cameBack(grace))]"),

@@ -64,6 +64,10 @@ final class PrivacyLock {
         state.joined(away: away)
     }
 
+    func filesLeft() {
+        run(state.filesLeft(at: now()))
+    }
+
     /// The switches as the coordinator's target has them now (at once): Lock this Mac when the last device leaves,
     /// Turn off its display too, Only after a device away from home, and Wait before locking (`wait`, its seconds:
     /// a test host's own wait stays).

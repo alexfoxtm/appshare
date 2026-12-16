@@ -86,6 +86,10 @@ final class StreamServer {
     init(gate: LockGate) { lockGate = gate }
     func uploadGrant(_ id: ObjectIdentifier) -> UUID? { uploadGrant(for: id, at: lockGate.snapshot)?.id }
     func sendList(view: StreamMessage, plain: StreamMessage, to connection: NWConnection) { send(plain, to: connection) }
+    func sendFilesStatus(to connection: NWConnection, at lock: LockGate.Snapshot, grant: UUID?) {
+        send(StreamMessage(kind: .windowList, timestamp: 0, isKeyframe: false,
+                           payload: Wire.encode(UploadWire.Status(locked: lock.reading.locked, grant: grant))), to: connection)
+    }
     func sendUploadList(_ message: StreamMessage, to connection: NWConnection, grant: UUID, at lock: LockGate.Snapshot) {
         _ = whileUploadAuthorized(grant, for: ObjectIdentifier(connection), at: lock) { send(message, to: connection) }
     }
@@ -247,6 +251,32 @@ func run() async throws {
     catch { print("Fixture socket states: \(a.state), \(b.state)"); throw error }
     let gate = LockGate(), wire = StreamServer(gate: gate)
     let receiver = HostFileReceiver(server: wire, gate: gate)
+    do {
+        let fixture = ConsentFixture(server: wire, fileReceiver: receiver)
+        let key = Data([7]), id = ObjectIdentifier(b), owner = ObjectIdentifier(a)
+        fixture.routes[id] = .init(fingerprint: key)
+        fixture.connections[id] = b
+        fixture.injector.owner = owner
+        fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
+        require(fixture.injector.owner == nil, "pre-Hello successor inherited a held drag")
+        fixture.inputHellos.insert(id)
+        fixture.injector.owner = owner
+        fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
+        require(fixture.injector.owner == id, "identified viewer lost a held drag")
+        fixture.connections.removeAll()
+        fixture.routes.removeAll()
+        fixture.inputHellos.removeAll()
+        fixture.fileLinks[id] = (b, .init(fingerprint: key), 1)
+        fixture.fileSendHellos[id] = (b, true)
+        fixture.injector.owner = owner
+        fixture.finishDepartedInput((a, (b, key, gate.snapshot)))
+        require(fixture.injector.owner == nil, "files successor inherited a held drag")
+        fixture.refreshFilesConsent(for: key)
+        require(fixture.pickers.isEmpty && wire.lastList.flatMap { Wire.decode(UploadWire.Status.self, from: $0.payload) }
+            == .init(locked: false, grant: nil), "disabled upload published a picker or lost status")
+        wire.lists.removeAll()
+        print("PASS surviving drag released for pre-Hello and Files, transferred to a viewer; disabled Files status only")
+    }
     let grant = UUID()
     // Give both sockets the same synthetic token so the receiver must compare socket identity.
     let authority = StreamServer.UploadGrant(id: grant, issuance: nil)
@@ -335,7 +365,8 @@ func run() async throws {
     require(routing.pickers == [bID] && wire.uploadGrant(aID) == grant, "wrong consent recipient")
     guard case .receiving = receiver.status else { fatalError("unrelated grant change cancelled owner") }
     routing.refreshFilesConsent(for: aKey)
-    require(routing.pickers == [bID, aID] && receiver.status == .idle, "re-pair left owner or picker live")
+    require(routing.pickers == [bID, aID] && receiver.status == .idle && receiver.idleAssertion == nil,
+            "re-pair left owner, idle assertion or picker live")
     let leftovers = try fm.contentsOfDirectory(atPath: dest.appendingPathComponent(HostFileStore.staging).path)
     require(leftovers.isEmpty, "re-pair retained a partial file")
     await send(.offer(invalid), from: b)
