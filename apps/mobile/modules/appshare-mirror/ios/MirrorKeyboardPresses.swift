@@ -58,6 +58,13 @@ enum MirrorHardwareKeys {
   }
 }
 
+/// One UIKit press phase. `cancelled` is not a lift: UIKit cancels a held key
+/// when its field gives up focus and can still repeat it to the next
+/// responder, so the edge record must survive a cancel.
+enum MirrorPressPhase {
+  case began, ended, cancelled
+}
+
 /// Tells a key just pressed from one a finger never lifted, so a key held
 /// through a handover cannot take control back. UIKit may repeat the began of a
 /// held key, and may lose its end when the first responder changes, so a key
@@ -67,6 +74,16 @@ struct MirrorKeyEdges {
   static let repeatWindow: TimeInterval = 2.5
 
   private var lastBegan: [UInt16: TimeInterval] = [:]
+
+  /// Whether this is a new press of a key that is not a modifier, for one
+  /// UIKit phase. Only `ended` clears the record: see `MirrorPressPhase`.
+  mutating func press(_ rawUsage: UInt16, phase: MirrorPressPhase, at time: TimeInterval) -> Bool {
+    switch phase {
+    case .began: return began(rawUsage, at: time)
+    case .ended: ended(rawUsage); return false
+    case .cancelled: return false
+    }
+  }
 
   /// Whether this is a new press of a key that is not a modifier.
   mutating func began(_ rawUsage: UInt16, at time: TimeInterval) -> Bool {

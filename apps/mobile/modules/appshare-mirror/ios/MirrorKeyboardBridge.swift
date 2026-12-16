@@ -16,7 +16,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   var onResign: (() -> Void)?
 
   /// Every hardware press the field meets, sent or not.
-  var onPresses: ((Set<UIPress>, Bool) -> Void)? {
+  var onPresses: ((Set<UIPress>, MirrorPressPhase) -> Void)? {
     didSet { field.pressesHandler = onPresses }
   }
 
@@ -124,7 +124,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
 /// keys this contract sends as HID pairs, and refuses every clipboard action.
 final class MirrorKeyboardField: UITextField {
   var keyHandler: ((UInt32, UInt32, Bool) -> Void)?
-  var pressesHandler: ((Set<UIPress>, Bool) -> Void)?
+  var pressesHandler: ((Set<UIPress>, MirrorPressPhase) -> Void)?
   private var partition = MirrorKeyboardPressPartition()
 
   override var canBecomeFirstResponder: Bool { true }
@@ -160,7 +160,7 @@ final class MirrorKeyboardField: UITextField {
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    pressesHandler?(presses, true)
+    pressesHandler?(presses, .began)
     let ordered = Array(presses)
     let (downs, forward) = partition.began(ordered.map(describe))
     for down in downs {
@@ -172,7 +172,7 @@ final class MirrorKeyboardField: UITextField {
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    pressesHandler?(presses, false)
+    pressesHandler?(presses, .ended)
     let ordered = Array(presses)
     let (ups, forward) = partition.ended(ordered.map(describe))
     for up in ups {
@@ -184,7 +184,7 @@ final class MirrorKeyboardField: UITextField {
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    pressesHandler?(presses, false)
+    pressesHandler?(presses, .cancelled)
     let ordered = Array(presses)
     let (ups, forward) = partition.cancelled(ordered.map(describe))
     for up in ups {
