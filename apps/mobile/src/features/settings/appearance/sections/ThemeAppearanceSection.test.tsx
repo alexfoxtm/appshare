@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * The Color scheme row offers System, Light and Dark, marks the persisted
  * themeMode (not the resolved appearance), and every pick - including the

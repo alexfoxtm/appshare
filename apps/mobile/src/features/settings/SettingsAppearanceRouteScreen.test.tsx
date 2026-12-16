@@ -1,3 +1,4 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist outside this feature.
 // @vitest-environment jsdom
 
 import { act, type ReactNode } from "react";
