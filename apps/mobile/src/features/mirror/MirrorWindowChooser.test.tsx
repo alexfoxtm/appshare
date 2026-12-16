@@ -85,10 +85,15 @@ function session(overrides: Record<string, unknown> = {}) {
     getWindowEpoch: () => 0,
     isCurrentShareResult: () => true,
     loading: false,
+    openingTo: null,
     pendingOffer: offerA,
     pendingWindow: { macId: "mac-1", owner: "attempt-a" },
     quality: {},
     reload: () => {},
+    restartWindow: () => {},
+    restarting: false,
+    windowRestart: null,
+    windowDeadEnd: false,
     requestMirrorControl: async () => null,
     requestWindowChoices: async () => offerA,
     selectDisplay: async () => null,
@@ -290,7 +295,13 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label?: string; onPress?: () => void }) => (
+    <button aria-label={label} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: async () => true }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -417,4 +428,101 @@ it("stacks the row and keeps the filters at 3.12× text", async () => {
   );
   expect(ui.text()).toContain("All (4)");
   expect(ui.text()).toContain("Xcode (2)");
+});
+
+it("keeps the search and the app filter across a Refresh", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  await using ui = await renderStage();
+  await ui.press("Safari, 2");
+  await ui.type("Docs");
+  expect(ui.text()).toContain("1 of 4 windows");
+  await ui.press("Refresh");
+  expect(restarts.count).toBe(1);
+
+  // The retry holds no list yet; the chooser stays mounted with its query.
+  current = session({
+    restarting: true,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+      siblings: [],
+    },
+  });
+  await ui.rerender();
+  // No list, no search field; the query stays inside the mounted chooser.
+  expect(ui.field()).toBeNull();
+  // Refresh keeps its place (and the reader's focus) but cannot stack a retry.
+  expect(ui.button("Refresh")?.hasAttribute("disabled")).toBe(true);
+
+  // The refreshed list comes back: the same filter and search apply to it.
+  current = session();
+  await ui.rerender();
+  expect(ui.field()?.value).toBe("Docs");
+  expect(ui.text()).toContain("1 of 4 windows");
+  expect(ui.button("Safari, 2")?.getAttribute("aria-selected")).toBe("true");
+});
+
+it("replaces a failed or empty list with Try again", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    error: "Couldn’t load the window list.",
+    pendingOffer: undefined,
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("Couldn’t load the window list.");
+  expect(ui.button("Refresh")).toBeNull();
+  await ui.press("Try again");
+  expect(restarts.count).toBe(1);
+
+  current = session({
+    pendingOffer: { ...offerA, choices: [] },
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+  });
+  await ui.rerender();
+  expect(ui.button("Try again")).not.toBeNull();
+  await ui.press("Try again");
+  expect(restarts.count).toBe(2);
+});
+
+it("offers Try again after the shared window closed", async () => {
+  const restarts = { count: 0 };
+  current = session({
+    pendingWindow: null,
+    pendingOffer: undefined,
+    share: { phase: "ended", reason: "windowClosed" },
+    connection: { phase: "closed", macId: "mac-1", reason: "windowClosed", willRetry: false },
+    windowDeadEnd: true,
+    restartWindow: () => {
+      restarts.count += 1;
+    },
+    reload: () => {
+      throw new Error("a closed window is reopened, not just reconnected");
+    },
+    sources: {
+      screen: { offered: false, canControl: false, displays: [] },
+      window: { offered: false },
+      siblings: [],
+    },
+    sourcePublication: {
+      screen: { offered: false, canControl: false, displays: [] },
+      window: { offered: false },
+      siblings: [],
+    },
+  });
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("The shared window closed.");
+  await ui.press("Try again");
+  expect(restarts.count).toBe(1);
 });

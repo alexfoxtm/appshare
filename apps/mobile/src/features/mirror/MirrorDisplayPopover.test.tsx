@@ -938,6 +938,10 @@ async function openPopover(options: PopoverEnvironment = {}) {
       owner = nextOwner;
       return press("Retry");
     },
+    retryWindow(nextOwner: string) {
+      owner = nextOwner;
+      return press("Try again");
+    },
     async reconnect(nextOwner: string, sources: Sources) {
       live = false;
       await act(async () =>
@@ -1088,7 +1092,7 @@ it("reports a failed preference load and never replays the failed press", async 
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
-it("keeps the window close line until Retry and ignores both old callbacks afterward", async () => {
+it("keeps the window close line until Try again and ignores both old callbacks afterward", async () => {
   await using ui = await openPopover({ openDisplay: false });
   const ended = { phase: "ended", reason: "windowClosed", endedOwner: owner } as const;
   const finish = () => {
@@ -1103,8 +1107,8 @@ it("keeps the window close line until Retry and ignores both old callbacks after
   live = false;
   await act(async () => finish());
   expect(ui.container.textContent).toContain("The shared window closed.");
-  expect(ui.button("Retry")).not.toBeNull();
-  await ui.retryConnection("replacement");
+  expect(ui.button("Try again")).not.toBeNull();
+  await ui.retryWindow("replacement");
   await act(async () => {
     ui.share({ phase: "sharing", target: "screen", picture: { width: 800, height: 600 } });
     finish();

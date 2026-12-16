@@ -59,6 +59,9 @@ export function MirrorWindowChooser(props: {
   readonly fontScale: number;
   readonly onChoose: (choiceId: string) => void;
   readonly onCancel: () => void;
+  /** One manual retry: Refresh while a list shows, Try again at a dead end. */
+  readonly onRestart: () => void;
+  readonly restarting: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -79,8 +82,11 @@ export function MirrorWindowChooser(props: {
   const choices = props.choices ?? [];
   const filters = windowAppFilters(choices);
   // A list that no longer holds the filtered app drops the filter: never a
-  // blank list that hides every window.
-  if (app !== null && !filters.some((filter) => filter.app === app)) setApp(null);
+  // blank list that hides every window. While a retry has no list yet, keep
+  // the search and filter so the refreshed list comes back as it was.
+  if (props.state === "choices" && app !== null && !filters.some((filter) => filter.app === app)) {
+    setApp(null);
+  }
   const rows = windowChooserRows(choices);
   const shown = visibleWindowRows(rows, { query, app });
   const listWidth = Math.max(
@@ -179,6 +185,30 @@ export function MirrorWindowChooser(props: {
         >
           {props.label}
         </AppText>
+        {props.state === "choices" || props.restarting ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={resolve(msg("Refresh"))}
+            disabled={props.restarting}
+            className="min-h-[48px] items-center justify-center rounded-full bg-secondary px-4"
+            onPress={props.onRestart}
+          >
+            <AppText className="text-base font-t3-medium text-secondary-foreground">
+              {resolve(msg("Refresh"))}
+            </AppText>
+          </Pressable>
+        ) : props.state === "failed" || props.state === "empty" || props.state === "closed" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={resolve(msg("Try again"))}
+            className="min-h-[48px] items-center justify-center rounded-full bg-secondary px-4"
+            onPress={props.onRestart}
+          >
+            <AppText className="text-base font-t3-medium text-secondary-foreground">
+              {resolve(msg("Try again"))}
+            </AppText>
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={resolve(msg("Cancel"))}

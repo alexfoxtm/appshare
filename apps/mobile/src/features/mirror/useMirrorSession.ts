@@ -209,6 +209,12 @@ type ConnectionFeedback = {
   announced?: boolean;
 };
 
+/**
+ * One manual window retry. `running` owns the teardown and the ask; `failed`
+ * keeps the chooser up with the Mac's answer instead of looping by itself.
+ */
+export type WindowRestart = { phase: "running" } | { phase: "failed"; message: string };
+
 type HomeFailureReader = NonNullable<
   ReturnType<typeof getAppShareMirror>["currentHomeRouteFailure"]
 >;
@@ -609,6 +615,22 @@ export function useMirrorSession(
   } | null>(null);
   const windowChoice = useRef<MirrorActionToken | null>(null);
   const [choosing, setChoosing] = useState(false);
+  // One manual window retry at a time. The ref is what a second tap reads
+  // before React can commit the first; the op fences every late continuation
+  // and every event of the owner the retry replaced.
+  const [windowRestart, setWindowRestart] = useState<WindowRestart | null>(null);
+  const windowRestartRef = useRef<WindowRestart | null>(null);
+  const windowRestartOp = useRef(0);
+  /** The one window ask waiting for a fresh, connected offer to dispatch. */
+  const windowAskRef = useRef<{
+    op: number;
+    previous: MirrorActionToken | null;
+    asked: boolean;
+  } | null>(null);
+  const [windowAsk, setWindowAsk] = useState<number | null>(null);
+  /** A window start that ended without a pick: its dead end keeps Try again. */
+  const [windowFailure, setWindowFailure] = useState<string | null>(null);
+  const windowFailureRef = useRef<string | null>(null);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -632,6 +654,12 @@ export function useMirrorSession(
     () => activeRef.current && interactiveRef.current && (isRouteActive?.() ?? true),
     [isRouteActive],
   );
+
+  /** One write path for the manual window retry: the ref callbacks read, the state the stage paints. */
+  const commitWindowRestart = useCallback((next: WindowRestart | null) => {
+    windowRestartRef.current = next;
+    setWindowRestart(next);
+  }, []);
 
   /** One write path: the ref a callback reads and the state the chip paints. */
   const commitInputModeState = useCallback((next: MirrorInputModeState) => {
@@ -775,6 +803,19 @@ export function useMirrorSession(
 
   const retireRouteFocus = useCallback(() => {
     activeRef.current = false;
+    // A manual window retry belongs to the route presentation that started
+    // it: leaving, backgrounding or a Mac change ends it before any of its
+    // continuations can reconnect or ask again.
+    windowRestartOp.current += 1;
+    if (windowAskRef.current !== null) {
+      windowAskRef.current = null;
+      setWindowAsk(null);
+    }
+    if (windowRestartRef.current !== null) commitWindowRestart(null);
+    if (windowFailureRef.current !== null) {
+      windowFailureRef.current = null;
+      setWindowFailure(null);
+    }
     diagnosis.retire();
     retireShare();
     retireDirect();
@@ -791,7 +832,14 @@ export function useMirrorSession(
     const attempt = attemptRef.current;
     attemptRef.current = null;
     if (attempt !== null) releaseAttempt(attempt);
-  }, [retireShare, retireDirect, retireControl, clearPictureConsent, diagnosis]);
+  }, [
+    retireShare,
+    retireDirect,
+    retireControl,
+    clearPictureConsent,
+    diagnosis,
+    commitWindowRestart,
+  ]);
 
   const retire = useCallback(() => {
     retireRouteFocus();
@@ -1126,6 +1174,18 @@ export function useMirrorSession(
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive || !mayObserve()) return;
+        // A retry already fenced the owner it replaced: its late connection
+        // events may not displace the fresh attempt. Closes stay observable,
+        // because they are how the released link is seen.
+        if (
+          windowRestartRef.current !== null &&
+          connection.phase !== "closed" &&
+          connection.phase !== "idle" &&
+          "owner" in connection &&
+          connection.owner !== undefined &&
+          connection.owner !== attemptRef.current
+        )
+          return;
         const windowClosed = connection.phase === "closed" && connection.reason === "windowClosed";
         if (
           windowClosed &&
@@ -1246,6 +1306,14 @@ export function useMirrorSession(
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayObserve() || !attemptRef.current) return;
+        // The replaced owner's late ended event may not retire the new list.
+        if (
+          windowRestartRef.current !== null &&
+          share.phase === "ended" &&
+          share.endedOwner !== undefined &&
+          share.endedOwner !== attemptRef.current
+        )
+          return;
         if (
           share.phase === "ended" &&
           share.reason === "windowClosed" &&
@@ -1791,6 +1859,8 @@ export function useMirrorSession(
           setChoosing(false);
           sourcesRef.current = null;
           shareStateRef.current = { phase: "starting", target: "window" };
+          windowFailureRef.current = null;
+          setWindowFailure(null);
           setSnapshot((prev) => ({
             ...prev,
             pendingWindow: token,
@@ -1824,6 +1894,12 @@ export function useMirrorSession(
       } catch (value) {
         if (macWindowRef.current === token) {
           retireWindow();
+          // A timeout keeps a manual Try again; a plain refusal is said as it
+          // is and leaves the ordinary Retry.
+          if (isMirrorError(value) && value.code === "timeout") {
+            windowFailureRef.current = toMessage(value);
+            setWindowFailure(windowFailureRef.current);
+          }
           void getAppShareMirror()
             .stopSharingRoute(owner)
             .catch(() => releaseAttempt(owner));
@@ -1959,25 +2035,175 @@ export function useMirrorSession(
   );
 
   const cancelWindow = useCallback(() => {
-    const token = snapshot.pendingWindow;
+    if (windowFailureRef.current !== null) {
+      windowFailureRef.current = null;
+      setWindowFailure(null);
+    }
+    const restarting = windowRestartRef.current !== null;
+    if (restarting) {
+      // A Cancel during the retry ends it: no late continuation may reconnect
+      // or ask, and no old owner may paint over what is left.
+      windowRestartOp.current += 1;
+      windowAskRef.current = null;
+      setWindowAsk(null);
+      commitWindowRestart(null);
+      retireDirect();
+    }
+    const token = macWindowRef.current ?? snapshot.pendingWindow;
     if (
-      !token?.owner ||
-      macWindowRef.current !== token ||
-      !shareRef.current ||
-      teardownRef.current ||
-      !isActionCurrent(token)
-    )
+      token?.owner &&
+      macWindowRef.current === token &&
+      shareRef.current &&
+      !teardownRef.current &&
+      isActionCurrent(token)
+    ) {
+      retireDirect();
+      retireShare();
+      const api = getAppShareMirror();
+      // Revoke queued admission as well as a start already waiting on the Mac.
+      const focus = routeFocusRef.current;
+      routeFocusRef.current = undefined;
+      if (focus !== undefined) api.endRouteFocus(focus);
+      const owner = token.owner;
+      void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
       return;
-    retireDirect();
-    retireShare();
+    }
+    if (restarting) {
+      // Nothing was asked on the reconnected link: close the chooser view and
+      // keep the home connection the retry opened.
+      shareRef.current = null;
+      setActing(false);
+      setChoosing(false);
+      macWindowRef.current = null;
+      windowChoice.current = null;
+      rawSourcesRef.current = null;
+      sourcesRef.current = null;
+      shareStateRef.current = null;
+      setSnapshot((prev) => ({ ...prev, pendingWindow: null, share: null, sources: null }));
+    }
+  }, [snapshot.pendingWindow, isActionCurrent, retireDirect, retireShare, commitWindowRestart]);
+
+  /**
+   * One manual window retry, for Refresh and Try again. It owns the teardown:
+   * the running request is stopped, its link disconnected and only then is a
+   * fresh attempt opened and asked for a window again. A second tap joins the
+   * one in flight; nothing restarts by itself.
+   */
+  const restartWindow = useCallback(async () => {
+    if (!mayAct() || teardownRef.current || disconnecting) return;
+    if (windowRestartRef.current?.phase === "running") return;
+    const previous = macWindowRef.current;
+    const closed = snapshot.connection?.phase === "closed" ? snapshot.connection : null;
+    const ended = snapshot.share?.phase === "ended" ? snapshot.share : null;
+    const oldOwner =
+      previous?.owner ?? ownerOf(connectionRef.current) ?? closed?.endedOwner ?? ended?.endedOwner;
     const api = getAppShareMirror();
-    // Revoke queued admission as well as a start already waiting on the Mac.
-    const focus = routeFocusRef.current;
-    routeFocusRef.current = undefined;
-    if (focus !== undefined) api.endRouteFocus(focus);
-    const owner = token.owner;
-    void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
-  }, [snapshot.pendingWindow, isActionCurrent, retireDirect, retireShare]);
+    const op = ++windowRestartOp.current;
+    const current = () => windowRestartOp.current === op && mayAct();
+    commitWindowRestart({ phase: "running" });
+    setDirectError(null);
+    setChoosing(false);
+    setActing(false);
+    diagnosis.retire();
+    feedbackRef.current = null;
+    shareRef.current = null;
+    macWindowRef.current = null;
+    windowChoice.current = null;
+    rawSourcesRef.current = null;
+    sourcesRef.current = null;
+    setSnapshot((prev) => ({ ...prev, sources: null, error: null }));
+    try {
+      if (oldOwner !== undefined) {
+        // End the list request first, then the link it lives on. Both settle
+        // only after the owner released them, so no second request can ride
+        // the old one.
+        await api.stopSharingRoute(oldOwner).catch(() => {});
+        if (!current()) return;
+        await api.disconnectRoute(oldOwner).catch(() => {});
+        if (!current()) return;
+      }
+      // The old owner is released: fence it so none of its late events can
+      // change the next list.
+      genRef.current += 1;
+      attemptRef.current = null;
+      const focus = routeFocusRef.current;
+      routeFocusRef.current = undefined;
+      if (focus !== undefined) api.endRouteFocus(focus);
+      directStartRef.current = null;
+      directDecisionRef.current = null;
+      directAttemptRef.current = null;
+      shareStateRef.current = null;
+      const attempt = await api.prepareHomeRoute(macId, revision);
+      if (!current()) {
+        releaseAttempt(attempt);
+        return;
+      }
+      attemptRef.current = attempt;
+      await api.connectRoute(macId, attempt);
+      if (!current()) return;
+      // The reconnect carries no share: the ask below starts the new one.
+      setSnapshot((prev) => ({ ...prev, share: null }));
+      shareStateRef.current = null;
+      windowAskRef.current = { op, previous, asked: false };
+      setWindowAsk(op);
+    } catch (value) {
+      if (!current()) return;
+      commitWindowRestart({ phase: "failed", message: toMessage(value) });
+    }
+  }, [
+    commitWindowRestart,
+    diagnosis,
+    disconnecting,
+    macId,
+    mayAct,
+    revision,
+    snapshot.connection,
+    snapshot.share,
+  ]);
+
+  // Ask again only on the reconnected route's fresh offer; the restart's op
+  // fences every answer. A definitive offer without the window picker is the
+  // Mac's refusal, said once instead of looped.
+  useEffect(() => {
+    const ask = windowAskRef.current;
+    if (ask === null || ask.op !== windowAsk || ask.asked) return;
+    if (windowRestartRef.current?.phase !== "running" || !mayAct()) return;
+    if (!canRequestWindow) {
+      const publication = snapshot.sources;
+      if (publication !== null && isDefinitiveOffer(publication) && !hasWindowPicker(publication)) {
+        windowAskRef.current = null;
+        setWindowAsk(null);
+        commitWindowRestart({ phase: "failed", message: directUnavailableLine(publication) });
+      }
+      return;
+    }
+    ask.asked = true;
+    void shareRoute({ target: "macWindow" }).then((result) => {
+      if (windowRestartOp.current !== ask.op || windowRestartRef.current?.phase !== "running")
+        return;
+      if (result === null) {
+        windowAskRef.current = null;
+        commitWindowRestart({
+          phase: "failed",
+          message: m(msg("The window list closed.")),
+        });
+      } else if (!result.ok) {
+        windowAskRef.current = null;
+        commitWindowRestart({ phase: "failed", message: result.message });
+      }
+    });
+  }, [canRequestWindow, commitWindowRestart, mayAct, shareRoute, snapshot.sources, windowAsk]);
+
+  // The new request owns the chooser as soon as it exists: the retry is over.
+  useEffect(() => {
+    const ask = windowAskRef.current;
+    if (ask === null || ask.op !== windowRestartOp.current || !ask.asked) return;
+    if (snapshot.pendingWindow && snapshot.pendingWindow !== ask.previous) {
+      windowAskRef.current = null;
+      setWindowAsk(null);
+      commitWindowRestart(null);
+    }
+  }, [commitWindowRestart, snapshot.pendingWindow]);
 
   const pendingOffer = snapshot.pendingWindow ? snapshot.sources?.window.offer : undefined;
   const chooseWindow = async (choiceId: string) => {
@@ -2717,6 +2943,13 @@ export function useMirrorSession(
     shownScreen,
     canRequestWindow,
     cancelWindow,
+    restartWindow: () => void restartWindow(),
+    restarting: windowRestart?.phase === "running",
+    windowRestart,
+    windowDeadEnd:
+      windowFailure !== null ||
+      (snapshot.connection?.phase === "closed" && snapshot.connection.reason === "windowClosed") ||
+      (snapshot.share?.phase === "ended" && snapshot.share.reason === "windowClosed"),
     pendingOffer,
     chooseWindow,
     choosing,

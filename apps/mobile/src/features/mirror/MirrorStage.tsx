@@ -1173,20 +1173,34 @@ export function MirrorStage(props: {
   /**
    * The window list's one state while the chooser waits. A list that was live
    * and is gone is closed; a held error is a failure; the offer's own phase
-   * names the rest.
+   * names the rest. A manual retry owns the state while it runs or after it
+   * failed, so the old owner's answer never paints over it.
    */
-  const chooserState = windowListState(session.pendingOffer, {
-    closed:
-      windowOfferSeen && session.sourcePublication !== null && session.pendingOffer === undefined,
-    failed: session.error !== null,
-  });
-  const waitingLabel = session.choosing
-    ? windowListCopy.choosing()
-    : chooserState === "failed"
-      ? (session.error ?? windowListCopy.failed())
-      : chooserState === "choices"
-        ? windowListCopy.choices()
-        : windowListCopy[chooserState]();
+  const windowRestart = session.windowRestart;
+  const chooserState =
+    windowRestart?.phase === "failed"
+      ? "failed"
+      : windowRestart?.phase === "running"
+        ? "pending"
+        : windowListState(session.pendingOffer, {
+            closed:
+              windowOfferSeen &&
+              session.sourcePublication !== null &&
+              session.pendingOffer === undefined,
+            failed: session.error !== null,
+          });
+  const waitingLabel =
+    windowRestart?.phase === "failed"
+      ? windowRestart.message
+      : windowRestart?.phase === "running"
+        ? windowListCopy.pending()
+        : session.choosing
+          ? windowListCopy.choosing()
+          : chooserState === "failed"
+            ? (session.error ?? windowListCopy.failed())
+            : chooserState === "choices"
+              ? windowListCopy.choices()
+              : windowListCopy[chooserState]();
   const macName = useMirrorDisconnectName(
     props.macId,
     props.revision,
@@ -2442,20 +2456,23 @@ export function MirrorStage(props: {
             padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
-            canRetry={!actionable}
+            canRetry={!actionable || session.windowDeadEnd}
             opening={session.openingTo}
             onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
-            onRetry={session.reload}
+            onRetry={session.windowDeadEnd ? session.restartWindow : session.reload}
+            retryLabel={session.windowDeadEnd ? gt`Try again` : undefined}
             onExit={props.onClose}
           />
         )}
-        {showPicture && waitingForWindow ? (
+        {(waitingForWindow || windowRestart !== null) && (showPicture || windowRestart !== null) ? (
           <MirrorWindowChooser
             state={chooserState}
             label={waitingLabel}
             choosing={session.choosing}
             choices={choices}
             disconnecting={session.disconnecting}
+            restarting={session.restarting}
+            onRestart={session.restartWindow}
             padding={{
               top: insets.top + 12,
               bottom:
@@ -2510,6 +2527,8 @@ export function InactiveMirrorPanel(props: {
   /** The stage's Display card, when this state can actually open it. */
   readonly onOpenDisplay?: (() => void) | undefined;
   readonly onRetry: () => void;
+  /** The retry's own name when it reopens the last request, not just the link. */
+  readonly retryLabel?: string | undefined;
   readonly onExit: () => void;
 }) {
   const gt = useGT();
@@ -2623,7 +2642,11 @@ export function InactiveMirrorPanel(props: {
       {exit ? (
         <View className="flex-row flex-wrap justify-center gap-3">
           {retry ? (
-            <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
+            <Button
+              label={props.retryLabel ?? gt`Retry`}
+              icon="arrow.clockwise"
+              onPress={props.onRetry}
+            />
           ) : null}
           {problem?.action === "openDisplay" && props.onOpenDisplay ? (
             <Button
