@@ -14807,5 +14807,404 @@
   "44f2fbf62c10710a": "Kod hittad.",
   "3365f5fbe26b052d": "Jämför koden med Macen.",
   "31631beb732e8bd7": "Följer Macen",
-  "0bddd2027d42d478": "Sparad på den här enheten · Online nu"
+  "0bddd2027d42d478": "Sparad på den här enheten · Online nu",
+  "e52b1d5a813c1f05": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Skickar ",
+          [
+            "count"
+          ],
+          " fil till ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Skickar ",
+          [
+            "count"
+          ],
+          " filer till ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "3291cbb291e8dfe0": [
+    [
+      "name"
+    ],
+    " kan inte skickas."
+  ],
+  "a0dbe4eb659b2d72": [
+    "Skickade ",
+    [
+      "sent"
+    ],
+    " av ",
+    [
+      "total"
+    ],
+    " till ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "38dd86dce75c6dc6": [
+    "Ansluter till ",
+    [
+      "macName"
+    ],
+    "…"
+  ],
+  "274ad411f0b55eec": [
+    "Filerna hamnar i ",
+    [
+      "folder"
+    ],
+    " på ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "c4b3009792424d77": [
+    "Filerna hamnar i mappen som valts på ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "521a6975ec97cd5d": [
+    "På ",
+    [
+      "macName"
+    ],
+    ": öppna AppShare-inställningar → Enheter och slå på ”Tillåt filöverföring till denna Mac”."
+  ],
+  "718d9bc56d244c4a": "Redan på? Kolla Delning → Mottagna filer.",
+  "aad95893686e36cc": [
+    [
+      "macName"
+    ],
+    " är låst. Lås upp den för att skicka filer."
+  ],
+  "6626bced797b9e70": [
+    "Kan inte nå ",
+    [
+      "macName"
+    ],
+    ". Se till att den är vaken och att AppShare är öppet."
+  ],
+  "677b379b57d21ee8": [
+    "Uppdatera AppShare på ",
+    [
+      "macName"
+    ],
+    " för att skicka filer."
+  ],
+  "bccd8045ba316122": "Stäng Mirror först.",
+  "3d84bc4d99c1b319": "Avsluta Terminal först.",
+  "03291935aa506f85": [
+    "Anslutningen till ",
+    [
+      "macName"
+    ],
+    " stängdes."
+  ],
+  "56cdb70b6993b949": "Du använder mobildata.",
+  "e0116a408b6a8ec1": [
+    "Förbereder ",
+    [
+      "name"
+    ],
+    "…"
+  ],
+  "9fba726eee2a29ab": "Förbereder dina filer…",
+  "9f6576dedcad48ef": [
+    "Skickar ",
+    [
+      "index"
+    ],
+    " av ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ]
+  ],
+  "4d5c4bdb7bcd38e0": [
+    "Skickar ",
+    [
+      "index"
+    ],
+    " av ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ],
+    " · ",
+    [
+      "percent"
+    ],
+    " %"
+  ],
+  "a5d379b0bd4616c4": "Håll AppShare öppet.",
+  "e70dea02f2fcda8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Skickade ",
+          [
+            "count"
+          ],
+          " fil till ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Skickade ",
+          [
+            "count"
+          ],
+          " filer till ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "f57610cf9903f996": [
+    "Sparat i ",
+    [
+      "folder"
+    ],
+    "."
+  ],
+  "75144d33db6cc7f7": [
+    "Skickade ",
+    [
+      "sent"
+    ],
+    " av ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "79d3e6ccbcd1095c": "Stoppat.",
+  "1af2c197f1ba5242": [
+    "Stoppat. Skickade ",
+    [
+      "sent"
+    ],
+    " av ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "9d5fd551a1a0de99": [
+    "Skickade ",
+    [
+      "sent"
+    ],
+    " av ",
+    [
+      "total"
+    ],
+    ". Överföringen stoppades när du lämnade AppShare."
+  ],
+  "65adc27c17d0237e": [
+    [
+      "name"
+    ],
+    " börjar om från början."
+  ],
+  "3801c462e1078574": [
+    "Skickade ",
+    [
+      "sent"
+    ],
+    " av ",
+    [
+      "total"
+    ],
+    ". Anslutningen tappades."
+  ],
+  "024654bb3091d0a5": [
+    "Stoppat på ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "db31012bb4a6e7ea": "Anslutningen tappades.",
+  "8cf8a5f47921ec17": [
+    [
+      "macName"
+    ],
+    " är låst. Överföringen stoppades."
+  ],
+  "496d2747b7b96f36": [
+    [
+      "macName"
+    ],
+    " tar inte emot filer från den här enheten."
+  ],
+  "105151225e7c205f": [
+    "Inte tillräckligt med ledigt utrymme på ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "cca56e9dc451bb69": [
+    [
+      "macName"
+    ],
+    " kan inte spara i den valda mappen."
+  ],
+  "6a8461cfb1169d75": [
+    [
+      "macName"
+    ],
+    " tar emot en annan fil. Försök igen när den är klar."
+  ],
+  "57621fc3dad12a10": "Överföringen stoppades när du lämnade AppShare.",
+  "742668363cc6fee9": [
+    "Kolla ",
+    [
+      "name"
+    ],
+    " på ",
+    [
+      "macName"
+    ],
+    ". Att skicka igen kan spara en andra kopia."
+  ],
+  "278ecbdab4b35ec3": [
+    "Sparat som ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "d49cecea8a68350c": [
+    [
+      "name"
+    ],
+    " kan inte läsas."
+  ],
+  "ad8b5d2f40ad4983": [
+    [
+      "name"
+    ],
+    " ändrades under överföringen."
+  ],
+  "f5217eb1f89b05e3": [
+    [
+      "name"
+    ],
+    " är för stor."
+  ],
+  "532816f45871fcd3": [
+    [
+      "macName"
+    ],
+    " nekade ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ca95a6c5a9c6f3da": [
+    [
+      "macName"
+    ],
+    " svarade inte för ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "015f04be63e2eda8": [
+    [
+      "name"
+    ],
+    " kunde inte skickas."
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " fil"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " filer"
+        ]
+      }
+    ]
+  ],
+  "96f1ddc7b6cda8cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " fil · ",
+          [
+            "size"
+          ]
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " filer · ",
+          [
+            "size"
+          ]
+        ]
+      }
+    ]
+  ],
+  "e871dc45010bd53c": [
+    "Cirka ",
+    [
+      "minutes"
+    ],
+    " min kvar"
+  ]
 }
