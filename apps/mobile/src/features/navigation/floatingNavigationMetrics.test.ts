@@ -197,6 +197,73 @@ it("keeps the rail only when every labelled destination fits", () => {
   expect(
     navigationRailFits({ count: 4, scale: 2, height: 800, topInset: 24, bottomInset: 16 }),
   ).toBe(true);
+  // Android's own font scale multiplies the label on top of the app's: a
+  // window that fits at 1x no longer fits when system text is enlarged.
+  expect(
+    navigationRailFits({ count: 4, scale: 1, height: 380, topInset: 24, bottomInset: 12 }),
+  ).toBe(true);
+  expect(
+    navigationRailFits({
+      count: 4,
+      scale: 1,
+      fontScale: 2,
+      height: 380,
+      topInset: 24,
+      bottomInset: 12,
+    }),
+  ).toBe(false);
+  expect(
+    navigationRailFits({
+      count: 4,
+      scale: 1,
+      fontScale: 2,
+      height: 800,
+      topInset: 24,
+      bottomInset: 12,
+    }),
+  ).toBe(true);
+});
+
+it("prices the label line in whole physical pixels at the display density", () => {
+  const fits = (fontScale: number, density: number, height: number) =>
+    navigationRailFits({
+      count: 4,
+      scale: 1,
+      fontScale,
+      density,
+      height,
+      topInset: 24,
+      bottomInset: 12,
+    });
+  // 15sp at 2.75x density is 41.25 physical pixels. The line is laid out on the
+  // next whole pixel (42, i.e. 15.27dp), so four rows need 337.09dp: 337 is
+  // short and 338 is the first height that fits.
+  expect(fits(1, 2.75, 337)).toBe(false);
+  expect(fits(1, 2.75, 338)).toBe(true);
+  // Ignoring the density prices the line at 15dp and wrongly fits 337.
+  expect(fits(1, 1, 337)).toBe(true);
+});
+
+it("rounds the app scale to sp before the font scale and density", () => {
+  const fits = (fontScale: number, height: number) =>
+    navigationRailFits({
+      count: 4,
+      scale: 1.375,
+      fontScale,
+      density: 2.75,
+      height,
+      topInset: 24,
+      bottomInset: 12,
+    });
+  // The style is round(15 * 1.375) = 21sp, so 1.15x system text at 2.75x is
+  // 66.41 px and the line is 67 / 2.75 = 24.36dp, not round(15 * 1.375 * 1.15)
+  // = 24. Four rows need 373.45dp.
+  expect(fits(1.15, 373)).toBe(false);
+  expect(fits(1.15, 374)).toBe(true);
+  // Android's Small font is 0.85x, not 1x: 49.09 px ceil to 50 and the line is
+  // 18.18dp, so 348 is short where the unrounded 17.85dp line would have fit.
+  expect(fits(0.85, 348)).toBe(false);
+  expect(fits(0.85, 349)).toBe(true);
 });
 
 it("narrows the pane by both safe-area edges", () => {

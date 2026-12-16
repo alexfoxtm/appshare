@@ -20,6 +20,7 @@ import {
   MATERIAL_NAVIGATION_FAB_MARGIN,
   materialNavigationMetrics,
   type MaterialNavigationMetrics,
+  NAVIGATION_RAIL_LABEL_LINE_HEIGHT,
   NAVIGATION_RAIL_WIDTH,
   navigationRailFits,
 } from "./floatingNavigationMetrics";
@@ -118,7 +119,7 @@ function NavigationItemView(props: {
           numberOfLines={1}
           style={{
             fontSize: Math.round((rail ? 12 : 11) * props.scale),
-            lineHeight: Math.round((rail ? 15 : 14) * props.scale),
+            lineHeight: Math.round((rail ? NAVIGATION_RAIL_LABEL_LINE_HEIGHT : 14) * props.scale),
             color: tint,
           }}
         >
@@ -361,7 +362,7 @@ export function AndroidNavigationSurface(
   props: AndroidNavigationProps & { readonly visible: boolean; readonly children: ReactNode },
 ) {
   const floatingTabs = useAndroidFloatingTabs();
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale, scale: density } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { scale, fabSize } = useAndroidControlSizing();
   const preferredLayout = resolveAndroidNavigationLayout(
@@ -375,6 +376,8 @@ export function AndroidNavigationSurface(
     !navigationRailFits({
       count: ROOT_NAVIGATION_DESTINATIONS.length,
       scale,
+      fontScale,
+      density,
       height,
       topInset: insets.top,
       bottomInset: insets.bottom,

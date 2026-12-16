@@ -147,6 +147,24 @@ export function floatingNavigationMetrics(input: {
   };
 }
 
+/** Material's rail label: 12dp type on a 15dp line before either scale. */
+export const NAVIGATION_RAIL_LABEL_LINE_HEIGHT = 15;
+
+/**
+ * The line box one rail label occupies. The style rounds the design line to sp
+ * first; Android then multiplies by the font scale and density and lays the
+ * line out on whole physical pixels, so the box is that ceiling back in dp.
+ */
+function navigationRailLabelLineHeight(input: {
+  readonly scale: number;
+  readonly fontScale?: number;
+  readonly density?: number;
+}): number {
+  const density = input.density ?? 1;
+  const line = Math.round(NAVIGATION_RAIL_LABEL_LINE_HEIGHT * Math.max(1, input.scale));
+  return Math.ceil(line * (input.fontScale ?? 1) * density) / density;
+}
+
 /**
  * A Material rail needs room for every labelled destination above the gesture
  * area. In a short split the bottom bar keeps all four reachable instead.
@@ -154,13 +172,16 @@ export function floatingNavigationMetrics(input: {
 export function navigationRailFits(input: {
   readonly count: number;
   readonly scale: number;
+  /** System font scale; 1 when the caller has no window of its own. */
+  readonly fontScale?: number;
+  /** Display density in physical pixels per dp; 1 without a window. */
+  readonly density?: number;
   readonly height: number;
   readonly topInset: number;
   readonly bottomInset: number;
 }): boolean {
-  const unit = Math.max(1, input.scale);
-  // Indicator (32), gap (3), label (15 * scale) and vertical padding (8).
-  const itemHeight = 43 + Math.round(15 * unit);
+  // Indicator (32), gap (3), label line and vertical padding (8).
+  const itemHeight = 43 + navigationRailLabelLineHeight(input);
   const needed = input.count * itemHeight + (input.count - 1) * 12 + 32;
   return input.height - input.topInset - input.bottomInset >= needed;
 }
