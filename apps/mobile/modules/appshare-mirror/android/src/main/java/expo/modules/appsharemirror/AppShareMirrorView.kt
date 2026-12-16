@@ -99,6 +99,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
   private val mainHandler = Handler(Looper.getMainLooper())
+  /** The Recents-preview share held while this view is attached; see [RecentsProtection]. */
+  private var recentsHold: RecentsProtection.Hold? = null
 
   private var pane = MirrorGeometry.Size.ZERO
   private var picture: MirrorGeometry.Size? = null
@@ -377,6 +379,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    // The Mac's picture is on this view from the next frame: the app switcher
+    // must not keep a copy of it (Android 13+ hides only the Recents picture).
+    protectRecents()
     context.getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, mainHandler)
     context.registerReceiver(powerListener, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
     refreshDensity()
@@ -412,7 +417,18 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     removeOnLayoutChangeListener(densityLayout)
     context.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
     context.unregisterReceiver(powerListener)
+    unprotectRecents()
     super.onDetachedFromWindow()
+  }
+
+  private fun protectRecents() {
+    if (recentsHold != null) return
+    recentsHold = RecentsProtection.acquire(appContext.currentActivity)
+  }
+
+  private fun unprotectRecents() {
+    recentsHold?.release()
+    recentsHold = null
   }
 
   /**

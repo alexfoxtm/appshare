@@ -1,19 +1,15 @@
 package expo.modules.appsharemirror
 
-import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
-import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.Window
-import android.view.WindowManager
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -55,8 +51,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var everFocused = false
   @Volatile private var phase: String? = null
   private var modifier = Modifier.NONE
-  private var protectedActivity: Activity? = null
-  private var protectedWindow: Window? = null
+  private var recentsHold: RecentsProtection.Hold? = null
 
   // A short foreground loss suspends an opened owner; it never restarts it.
   private val suspension = HomeTerminalSuspension(HomeTerminalSuspension.BOUND_MILLIS)
@@ -604,25 +599,13 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   // The app switcher snapshot must never contain Terminal cells.
   private fun protect() {
-    if (protectedActivity != null || protectedWindow != null) return
-    val activity = appContext.currentActivity ?: return
-    // Android 13+ can hide Recents previews without blocking user screenshots.
-    if (Build.VERSION.SDK_INT >= 33) {
-      activity.setRecentsScreenshotEnabled(false)
-      protectedActivity = activity
-      return
-    }
-    val window = activity.window
-    if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) return
-    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    protectedWindow = window
+    if (recentsHold != null) return
+    recentsHold = RecentsProtection.acquire(appContext.currentActivity)
   }
 
   private fun unprotect() {
-    if (Build.VERSION.SDK_INT >= 33) protectedActivity?.setRecentsScreenshotEnabled(true)
-    protectedActivity = null
-    protectedWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    protectedWindow = null
+    recentsHold?.release()
+    recentsHold = null
   }
 
   /**
