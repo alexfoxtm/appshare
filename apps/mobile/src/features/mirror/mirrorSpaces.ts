@@ -60,12 +60,19 @@ export function validSpaces(spaces: Spaces | null | undefined): Spaces | null {
   if (!ordered.every(isSpaceId)) return null;
   if (new Set(ordered).size !== ordered.length) return null;
   if (typeof current !== "string" || !ordered.includes(current)) return null;
-  return { revision, current, ids: ordered };
+  // Only the Mac's exact marker crosses; anything else is no marker.
+  return {
+    revision,
+    current,
+    ids: ordered,
+    ...(spaces.consentSwitch === 1 ? { consentSwitch: 1 as const } : {}),
+  };
 }
 
 /**
  * Whether the compact chooser may appear: native capability plus a valid
- * offer with at least two desktops. Never shown disabled or guessed.
+ * offer the Mac marked for this viewer with at least two desktops. Never
+ * shown disabled or guessed.
  */
 export function canOfferSpaces(
   spaces: Spaces | null | undefined,
@@ -73,7 +80,7 @@ export function canOfferSpaces(
 ): boolean {
   if (canSelect !== true) return false;
   const offer = validSpaces(spaces);
-  return offer !== null && offer.ids.length >= 2;
+  return offer !== null && offer.consentSwitch === 1 && offer.ids.length >= 2;
 }
 
 /**
@@ -99,7 +106,8 @@ export function captureSpace(
   ownership: string | undefined,
 ): MirrorSpaceSnapshot | null {
   const offer = validSpaces(spaces);
-  if (offer === null || !offer.ids.includes(space) || space === offer.current) return null;
+  if (offer === null || offer.consentSwitch !== 1) return null;
+  if (!offer.ids.includes(space) || space === offer.current) return null;
   if (!isSpaceOwnership(ownership)) return null;
   return Object.freeze({
     ownership,

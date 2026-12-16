@@ -76,6 +76,12 @@ export type Spaces = {
   readonly revision: string;
   readonly current: string;
   readonly ids: readonly string[];
+  /**
+   * The Mac marks this viewer (`consentSwitch: 1`) when its live control grant
+   * may switch desktops. Absent from an older Mac, which then gets no row: it
+   * would drop the tap silently.
+   */
+  readonly consentSwitch?: number;
 };
 
 export type WindowChoice = {
@@ -169,6 +175,12 @@ export type Sources = {
      * 128 units; the native format is opaque.
      */
     spacesOwnership?: string;
+    /**
+     * The desktop a running switch of this viewer is leaving for, once the Mac
+     * showed it. The row marks it and takes no taps until the new desktop is
+     * drawn; absent when no switch of ours runs.
+     */
+    switchingSpace?: string;
   };
   window: { offered: boolean; offer?: WindowOffer; devicePicker?: true };
   /**

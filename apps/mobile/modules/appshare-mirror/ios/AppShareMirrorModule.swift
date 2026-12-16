@@ -984,10 +984,15 @@ public final class AppShareMirrorModule: Module {
     }
     if let hold = sources.controlHold { screen["controlHold"] = hold }
     if let spaces = sources.spaces {
-      screen["spaces"] = ["revision": spaces.revision, "current": spaces.current, "ids": spaces.ids]
+      var offer: [String: Any] = [
+        "revision": spaces.revision, "current": spaces.current, "ids": spaces.ids,
+      ]
+      if spaces.consentSwitch { offer["consentSwitch"] = 1 }
+      screen["spaces"] = offer
       screen["canSelectSpaces"] = sources.canSelectSpaces
       if let ownership = sources.spacesOwnership { screen["spacesOwnership"] = ownership }
     }
+    if let switching = sources.switchingSpace { screen["switchingSpace"] = switching }
     var window: [String: Any] = ["offered": false]
     if let offer = sources.windowOffer {
       // The dedicated v2 request's exact choices, in the shape JS already
