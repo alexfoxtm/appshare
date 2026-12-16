@@ -172,9 +172,9 @@ final class HomeTerminalView: ExpoView {
         guard let self, self.viewerActive else { return }
         self.session?.sendInput(data)
       },
-      // VT replies are terminal-generated, not user input, and never consume a
-      // one-shot modifier either.
-      onReply: { [weak self] data in self?.session?.sendInput(data) },
+      // VT replies are terminal-generated, not user input: they never consume a
+      // one-shot modifier, and they stay live while user input is suspended.
+      onReply: { [weak self] data in self?.session?.sendReply(data) },
       onResize: { [weak self] cols, rows in self?.rendererResized(cols: cols, rows: rows) },
       onFocusRequest: { [weak self] in self?.focusInput() },
       withSelectionOwner: { [weak self] present in

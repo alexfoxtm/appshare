@@ -29,7 +29,14 @@ enum HomeTerminalLimits {
 /// and exact byte counts. Each consumed slot is cleared on pop, so retained
 /// memory tracks `bytes` even while the dead prefix waits for compaction.
 struct HomeTerminalPendingInput {
-  private var chunks: [Data] = []
+  /// One queued write. A VT reply is terminal-generated protocol traffic, not
+  /// user input: a suspension drops the latter but keeps the former.
+  struct Entry: Equatable {
+    let bytes: Data
+    let isReply: Bool
+  }
+
+  private var chunks: [Entry] = []
   private(set) var head = 0
   private(set) var bytes = 0
 
@@ -37,7 +44,7 @@ struct HomeTerminalPendingInput {
   /// checks that consumed slots release their chunks instead of retaining them
   /// until compaction.
   var retainedBytes: Int {
-    chunks.reduce(0) { $0 + $1.count }
+    chunks.reduce(0) { $0 + $1.bytes.count }
   }
 
   /// The dead prefix compacts once it reaches this size and holds at least
@@ -47,22 +54,42 @@ struct HomeTerminalPendingInput {
 
   var isEmpty: Bool { head >= chunks.count }
   var count: Int { chunks.count - head }
+  var first: Entry? { head < chunks.count ? chunks[head] : nil }
 
-  mutating func append(_ chunk: Data) {
-    chunks.append(chunk)
+  mutating func append(_ chunk: Data, isReply: Bool = false) {
+    chunks.append(Entry(bytes: chunk, isReply: isReply))
     bytes += chunk.count
   }
 
-  mutating func popFirst() -> Data? {
+  mutating func popFirst() -> Entry? {
     guard head < chunks.count else { return nil }
     let chunk = chunks[head]
     // Release the slot now: the head index alone would keep this chunk's
     // storage alive until the dead prefix is compacted.
-    chunks[head] = Data()
+    chunks[head] = Entry(bytes: Data(), isReply: false)
     head += 1
-    bytes -= chunk.count
+    bytes -= chunk.bytes.count
     compactIfNeeded()
     return chunk
+  }
+
+  /// Drops queued user input for a suspension but keeps queued VT replies in
+  /// order: they are protocol traffic for the same kept attachment, and the
+  /// Mac's app may be waiting for them.
+  mutating func removeUserInput() {
+    guard head < chunks.count else { return }
+    var kept: [Entry] = []
+    kept.reserveCapacity(chunks.count - head)
+    var keptBytes = 0
+    for index in head..<chunks.count {
+      let entry = chunks[index]
+      guard entry.isReply else { continue }
+      kept.append(entry)
+      keptBytes += entry.bytes.count
+    }
+    chunks = kept
+    head = 0
+    bytes = keptBytes
   }
 
   mutating func removeAll() {
