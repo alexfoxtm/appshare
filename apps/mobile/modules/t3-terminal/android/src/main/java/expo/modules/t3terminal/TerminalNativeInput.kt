@@ -35,6 +35,12 @@ interface TerminalNativeSink {
 
   fun onReply(bytes: ByteArray)
 
+  /**
+   * A hardware paste chord (Cmd+V, Ctrl+Shift+V). The owner reads the
+   * clipboard on this deliberate press; the renderer never does.
+   */
+  fun onPaste() {}
+
   /** The renderer was lost after it had worked; the owner must retire. */
   fun onUnavailable() {}
 }
@@ -64,6 +70,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
   var onText: ((String) -> Unit)? = null
   var onDelete: ((Int) -> Unit)? = null
   var onForwardDelete: ((Int) -> Unit)? = null
+  var onPaste: (() -> Unit)? = null
   var enabledForInput = false
     set(value) {
       field = value
@@ -145,6 +152,17 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
 
   private fun keyDown(event: KeyEvent): Boolean {
     val keyCode = event.keyCode
+    // The paste chord is checked before Ctrl mapping: Ctrl+Shift+V must not
+    // become a plain Ctrl+V byte. Plain Ctrl+V still falls through to it.
+    if (keyCode == KeyEvent.KEYCODE_V &&
+      (event.isMetaPressed || (event.isCtrlPressed && event.isShiftPressed))
+    ) {
+      val paste = onPaste
+      if (paste != null) {
+        paste()
+        return true
+      }
+    }
     when {
       keyCode == KeyEvent.KEYCODE_DEL -> {
         // Hardware DEL stays ordinary input even when there is no tracked history.

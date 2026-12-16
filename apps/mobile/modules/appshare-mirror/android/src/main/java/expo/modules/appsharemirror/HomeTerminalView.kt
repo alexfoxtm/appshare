@@ -1,7 +1,10 @@
 package expo.modules.appsharemirror
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -33,6 +36,13 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private data class Selection(val macId: String, val revision: String, val owner: String)
 
+  /** Encoded paste waiting for the person's answer; never the clipboard text. */
+  private class PendingPaste(
+    val bytes: ByteArray,
+    val bracketed: Boolean,
+    val confirmed: Boolean = false,
+  )
+
   private val onStatus by EventDispatcher()
   private val terminal = T3TerminalView(context, appContext)
   private val terminalFocusability = terminal.descendantFocusability
@@ -59,6 +69,10 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   // An owned confirmation (leave/end Alert) is an app window, not a leave.
   private val confirmation = HomeTerminalConfirmation()
   private var heldFocusLoss = false
+  private var pendingPaste: PendingPaste? = null
+  private var pasteDialog: AlertDialog? = null
+  private var pasteToken: Long? = null
+  private var pasteTokenSequence = 0L
   private val cover = View(context)
   private var watchingScreen = false
   private val screenOff = object : BroadcastReceiver() {
@@ -131,7 +145,11 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   /** Republishes user input only for the exact current presentation. */
-  private fun resumeInput(): Boolean = active?.resumeInput() == true
+  private fun resumeInput(): Boolean {
+    val resumed = active?.resumeInput() == true
+    if (resumed) deliverConfirmedPaste()
+    return resumed
+  }
 
   init {
     addView(terminal, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -164,6 +182,10 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
       override fun onReply(bytes: ByteArray) {
         active?.reply(bytes)
+      }
+
+      override fun onPaste() {
+        pasteFromClipboard()
       }
 
       override fun onUnavailable() {
@@ -467,6 +489,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       // These never reach the host, so they never consume a modifier.
       "keyboard" -> terminal.nativeToggleKeyboard()
       "clear" -> terminal.nativeClear()
+      // The clipboard is read natively, on this press only; only encoded
+      // bytes travel from here.
+      "paste" -> {
+        pasteFromClipboard()
+        true
+      }
       else -> {
         // Raw sequence: the sink's resolver applies any pending modifier once.
         val data = terminalData(key) ?: return false
@@ -549,6 +577,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     else HomeTerminalAdmission.retire(owner, module)
     if (activeOwner != owner) return
     clearSuspension()
+    clearPaste()
     confirmation.clear()
     heldFocusLoss = false
     modifier = Modifier.NONE
@@ -574,6 +603,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun terminate(reason: String) {
     clearSuspension()
+    clearPaste()
     confirmation.clear()
     heldFocusLoss = false
     active?.close(reason)
@@ -744,8 +774,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (pending == Modifier.NONE) return text
     modifier = Modifier.NONE
     publishModifier()
-    // Cmd+V is the host paste chord: never read or forward the clipboard here.
-    if (pending == Modifier.META && text.equals("v", ignoreCase = true)) return null
+    // Cmd+V is the host paste chord: it pastes natively, never forwarding a
+    // clipboard byte or the chord itself to the program.
+    if (pending == Modifier.META && text.equals("v", ignoreCase = true)) {
+      pasteFromClipboard()
+      return null
+    }
     return resolveModified(text, pending)
   }
 
@@ -773,6 +807,155 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     return if (modifier == Modifier.CTRL) HomeTerminalKeymap.applyCtrl(data) else "\u001b$data"
   }
 
+  /**
+   * The one clipboard read: on a deliberate paste press only, for the exact
+   * ready owner. The text is encoded by the renderer here and dropped; it is
+   * never stored, logged or published to JavaScript. Android 12+ shows its own
+   * clipboard notice for this read.
+   */
+  private fun pasteFromClipboard() {
+    if (pendingPaste != null) return
+    val session = active ?: return
+    if (!HomeTerminalPaste.allowsInput(
+        viewerActive = viewerActive,
+        ready = phase == "ready",
+        suspended = suspension.isSuspended,
+        attached = attached,
+        appActive = HomeTerminalRegistry.foreground,
+        ownerCurrent = bound && HomeTerminalAdmission.isHeld(activeClaim),
+      )
+    ) return
+    // A paste is not a key: an armed one-shot modifier is cleared, not applied.
+    if (modifier != Modifier.NONE) {
+      modifier = Modifier.NONE
+      publishModifier()
+    }
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      ?: return
+    // hasPrimaryClip first: an empty clipboard does no work and shows no notice.
+    if (!clipboard.hasPrimaryClip()) return
+    val clip = clipboard.primaryClip ?: return
+    if (clip.itemCount == 0) return
+    val text = clip.getItemAt(0).coerceToText(context)?.toString()
+    if (text.isNullOrEmpty()) return
+    val encoded = terminal.nativeEncodePaste(text) ?: return
+    val bracketed = HomeTerminalPaste.isBracketed(encoded)
+    val commands = HomeTerminalPaste.commandsRun(encoded)
+    if (HomeTerminalPaste.needsConfirmation(bracketed, encoded)) {
+      // Only the encoded bytes are kept while the person decides, never the text.
+      pendingPaste = PendingPaste(encoded, bracketed)
+      showPasteDialog(
+        title = "Paste and run $commands commands?",
+        positive = "Paste",
+        negative = "Cancel",
+        message = "Each command runs in the Terminal.",
+      ) { accepted ->
+        val paste = pendingPaste
+        if (!accepted || paste == null) {
+          pendingPaste = null
+          return@showPasteDialog
+        }
+        pendingPaste = PendingPaste(paste.bytes, paste.bracketed, confirmed = true)
+        deliverConfirmedPaste()
+      }
+      return
+    }
+    when (session.sendPaste(encoded, bracketed)) {
+      HomeTerminalSession.PasteOutcome.TOO_LONG ->
+        showPasteDialog(title = "The clipboard is too long to paste.", positive = "OK", negative = null)
+      else -> Unit
+    }
+  }
+
+  /**
+   * Delivers a confirmed paste once input is live again. The owned dialog
+   * retires input while it holds focus, so the answer usually arrives before
+   * the focus returns; the paste then waits for the validated resume instead of
+   * being lost or forced through a suspended episode.
+   */
+  private fun deliverConfirmedPaste() {
+    val paste = pendingPaste ?: return
+    if (!paste.confirmed) return
+    if (!viewerActive || phase != "ready" || suspension.isSuspended) return
+    val session = active ?: return
+    if (!session.inputState().active) return
+    pendingPaste = null
+    if (session.sendPaste(paste.bytes, paste.bracketed) ==
+      HomeTerminalSession.PasteOutcome.TOO_LONG
+    ) {
+      showPasteDialog(title = "The clipboard is too long to paste.", positive = "OK", negative = null)
+    }
+  }
+
+  /**
+   * One owned dialog that holds the foreground bound while it owns window
+   * focus. It shows a count or a fixed message, never clipboard text.
+   */
+  private fun showPasteDialog(
+    title: String,
+    positive: String,
+    negative: String?,
+    message: String? = null,
+    onAnswer: ((Boolean) -> Unit)? = null,
+  ) {
+    val activity = appContext.currentActivity
+    if (activity == null) {
+      onAnswer?.invoke(false)
+      return
+    }
+    dismissPasteDialog()
+    val token = ++pasteTokenSequence
+    pasteToken = token
+    confirmation.hold(token)
+    val builder = AlertDialog.Builder(activity)
+      .setTitle(title)
+      .setPositiveButton(positive) { _, _ -> answerPaste(token, true, onAnswer) }
+    if (message != null) builder.setMessage(message)
+    if (negative != null) {
+      builder.setNegativeButton(negative) { _, _ -> answerPaste(token, false, onAnswer) }
+    }
+    val dialog = builder.create()
+    dialog.setOnCancelListener { answerPaste(token, false, onAnswer) }
+    dialog.setOnDismissListener {
+      if (pasteToken == token) answerPaste(token, false, onAnswer)
+    }
+    pasteDialog = dialog
+    dialog.show()
+  }
+
+  private fun answerPaste(token: Long, accepted: Boolean, onAnswer: ((Boolean) -> Unit)?) {
+    if (pasteToken != token) return
+    pasteToken = null
+    confirmation.release(token)
+    val dialog = pasteDialog
+    pasteDialog = null
+    try {
+      dialog?.dismiss()
+    } catch (_: Exception) {
+      // The activity window is already gone; the hold is released above.
+    }
+    onAnswer?.invoke(accepted)
+  }
+
+  private fun dismissPasteDialog() {
+    val token = pasteToken
+    pasteToken = null
+    if (token != null) confirmation.release(token)
+    val dialog = pasteDialog
+    pasteDialog = null
+    try {
+      dialog?.dismiss()
+    } catch (_: Exception) {
+      // The activity window is already gone; the hold is released above.
+    }
+  }
+
+  /** A session that retires drops any paste it was asking about. */
+  private fun clearPaste() {
+    dismissPasteDialog()
+    pendingPaste = null
+  }
+
   private companion object {
     val TERMINAL_PHASES = setOf("ended", "unavailable", "closed", "failed")
     val MAC_ID = Regex("[0-9A-HJKMNP-TV-Z]{16}")
@@ -780,7 +963,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     val OWNER = Regex("[A-Za-z0-9_-]{1,128}")
     val KEYS = setOf(
       "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-      "slash", "dash", "keyboard",
+      "slash", "dash", "keyboard", "paste",
     )
     const val DEFAULT_FONT_SIZE = 10.5f
     const val MIN_FONT_SIZE = 6f
