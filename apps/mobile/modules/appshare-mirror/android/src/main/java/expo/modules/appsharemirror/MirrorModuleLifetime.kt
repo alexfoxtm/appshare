@@ -82,13 +82,23 @@ internal class MirrorModuleLifetime(
     val current = foreground?.takeIf { module === owner } ?: return null
     if (focusSequence == Long.MAX_VALUE) return null
     val focus = RouteFocus("focus-${++focusSequence}", macId, current)
-    current.replaceFocus(focus)?.let(retireFocus)
+    // A Files link holding the one Home route keeps this Mirror from opening;
+    // with no Files link, Mirror admits exactly as before.
+    if (!HomeTerminalAdmission.noteMirror(focus.id)) return null
+    current.replaceFocus(focus)?.let { previous ->
+      HomeTerminalAdmission.forgetMirror(previous.id)
+      retireFocus(previous)
+    }
     return focus.id
   }
 
   @Synchronized
   fun endRouteFocus(owner: Any, id: String) {
-    if (module === owner) foreground?.replaceFocus(null, ending = id)?.let(retireFocus)
+    if (module !== owner) return
+    foreground?.replaceFocus(null, ending = id)?.let { previous ->
+      HomeTerminalAdmission.forgetMirror(previous.id)
+      retireFocus(previous)
+    }
   }
 
   @Synchronized
@@ -97,6 +107,7 @@ internal class MirrorModuleLifetime(
 
   private fun retireForeground() {
     val previous = foreground ?: return
+    previous.currentFocus()?.let { HomeTerminalAdmission.forgetMirror(it.id) }
     previous.revoke()
     foreground = null
     retire(previous)

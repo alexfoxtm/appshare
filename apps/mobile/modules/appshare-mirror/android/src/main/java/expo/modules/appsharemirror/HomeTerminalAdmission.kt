@@ -42,6 +42,11 @@ internal object HomeTerminalAdmission {
   private var windowObserver: Any? = null
   // Opaque press IDs are one-use even across Expo module replacement.
   private val spentOwners = HashSet<String>()
+  // The one Home route shared by Mirror, Terminal and Files. A Files owner is
+  // exclusive; Mirror and Terminal keep exactly their old behaviour when no
+  // Files owner holds it.
+  private var filesOwner: String? = null
+  private val mirrorOwners = HashSet<String>()
 
   private val MAC_ID = Regex("[0-9A-HJKMNP-TV-Z]{16}")
   private val OPAQUE = Regex("[A-Za-z0-9_-]{1,96}")
@@ -133,6 +138,7 @@ internal object HomeTerminalAdmission {
     if (!installed) return false
     if (!owner.matches(OWNER) || !macId.matches(MAC_ID) || !revision.matches(OPAQUE)) return false
     synchronized(lock) {
+      if (filesOwner != null) return false
       if (module != null) {
         if (module !== this.module || !canClaimWindow(window)) return false
       } else if (this.module != null) {
@@ -272,6 +278,49 @@ internal object HomeTerminalAdmission {
       foreground = true
       windowFocused = true
       spentOwners.clear()
+      filesOwner = null
+      mirrorOwners.clear()
+    }
+  }
+
+  // MARK: - The one Home route shared with Files
+
+  /** A Mirror route is open: refused only while a Files owner holds the route. */
+  fun noteMirror(id: String): Boolean = synchronized(lock) {
+    if (filesOwner != null) return false
+    mirrorOwners.add(id)
+    true
+  }
+
+  fun forgetMirror(id: String) {
+    synchronized(lock) { mirrorOwners.remove(id) }
+  }
+
+  /**
+   * The exact Files owner. Null refuses; [filesBlocker] names who holds it.
+   * Repeated calls from the same owner are the same admission.
+   */
+  fun reserveFiles(owner: String): Boolean = synchronized(lock) {
+    if (filesOwner == owner) return true
+    if (filesOwner != null || mirrorOwners.isNotEmpty()) return false
+    val current = reservation
+    if (current != null && !current.cancelled && !current.retired) return false
+    filesOwner = owner
+    true
+  }
+
+  /** Releases only the exact owner that holds it. */
+  fun releaseFiles(owner: String) {
+    synchronized(lock) { if (filesOwner == owner) filesOwner = null }
+  }
+
+  /** "mirror", "terminal" or null when nothing else holds the route. */
+  fun filesBlocker(): String? = synchronized(lock) {
+    when {
+      mirrorOwners.isNotEmpty() -> "mirror"
+      reservation?.let { !it.cancelled && !it.retired } == true -> "terminal"
+      filesOwner != null -> "files"
+      else -> null
     }
   }
 
