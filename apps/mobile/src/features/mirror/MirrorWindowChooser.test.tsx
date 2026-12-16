@@ -275,9 +275,15 @@ vi.mock("expo", () => ({
   }),
 }));
 vi.mock("expo-image", () => ({
-  Image: ({ source, onDisplay }: { source: { uri: string }; onDisplay: () => void }) => (
-    <img alt="" src={source.uri} onLoad={onDisplay} />
-  ),
+  Image: ({
+    source,
+    onDisplay,
+    onError,
+  }: {
+    source: { uri: string };
+    onDisplay: () => void;
+    onError?: () => void;
+  }) => <img alt="" src={source.uri} onLoad={onDisplay} onError={onError} />,
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("../../lib/useHoverGesture", () => ({
@@ -369,6 +375,13 @@ async function renderStage() {
         for (const image of container.querySelectorAll("img")) {
           image.dispatchEvent(new Event("load"));
         }
+      });
+    },
+    /** Native reports one row's icon as undecodable. */
+    async failArtwork(label: string) {
+      await act(async () => {
+        const image = button(label)!.querySelector("img");
+        image?.dispatchEvent(new Event("error"));
       });
     },
     field,
@@ -586,6 +599,16 @@ it("draws an app’s icon on each of its rows once it paints, and only there", a
   await ui.type("xcode");
   await ui.type("");
   expect(ui.slot("Safari, Docs")).toEqual({ icon: "safari.png", placeholder: false });
+});
+
+it("keeps the symbol when an app’s icon fails to decode", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "broken.png"));
+  expect(ui.slot("Safari, Pull request #294")).toEqual({ icon: "broken.png", placeholder: true });
+  // A failed decode never paints: the row keeps its symbol instead of a
+  // blank slot.
+  await ui.failArtwork("Safari, Pull request #294");
+  expect(ui.slot("Safari, Pull request #294")).toEqual({ icon: "broken.png", placeholder: true });
 });
 
 it("shows icons native held before the chooser mounted", async () => {

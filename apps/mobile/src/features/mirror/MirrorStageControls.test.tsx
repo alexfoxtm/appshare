@@ -1,0 +1,373 @@
+/**
+ * The stage's Display button and its first-picture wait, through the real
+ * MirrorStage: an open Display card stays closable from its button while a
+ * window request blocks new openings (and a closed one cannot open), and a
+ * stalled window start names the wait and offers Try again - never for a
+ * screen start, and a late picture removes both.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
+
+import { MirrorStage } from "./MirrorStage";
+
+const harness = vi.hoisted(() => ({
+  width: 390,
+  height: 844,
+  fontScale: 1,
+  keyboardHeight: 0,
+  restarts: 0,
+}));
+
+const sources = {
+  screen: {
+    offered: true,
+    canControl: false,
+    displays: [{ id: "a", name: "Studio" }],
+  },
+  window: { offered: false },
+};
+
+function session(overrides: Record<string, unknown> = {}) {
+  return {
+    acting: false,
+    canRequestWindow: true,
+    cancelWindow: () => {},
+    captureToken: () => ({ macId: "mac-1", owner: "attempt-a" }),
+    chooseWindow: async () => {},
+    choosing: false,
+    connection: {
+      phase: "connected",
+      macId: "mac-1",
+      macName: "Studio",
+      owner: "attempt-a",
+    },
+    control: {
+      phase: "idle",
+      keyboardVisible: false,
+      canToggleKeyboard: false,
+      setKeyboard: async () => null,
+      inputMode: null,
+      keys: null,
+    },
+    disconnecting: false,
+    displaced: false,
+    error: null,
+    generation: 0,
+    getWindowEpoch: () => 0,
+    isCurrentShareResult: () => true,
+    loading: false,
+    openingTo: null,
+    pendingOffer: undefined,
+    pendingWindow: null,
+    quality: {},
+    reload: () => {},
+    restartWindow: () => {
+      harness.restarts += 1;
+    },
+    restarting: false,
+    windowRestart: null,
+    windowDeadEnd: false,
+    selectDisplay: async () => null,
+    setMirrorAudio: async () => null,
+    setOnlyDisplay: async () => null,
+    share: { phase: "none" },
+    shareRoute: async () => null,
+    shownScreen: null,
+    sourcePublication: sources,
+    sources,
+    switchingTo: null,
+    unavailableNotice: null,
+    windowEpoch: 0,
+    ...overrides,
+  };
+}
+
+let current = session();
+
+vi.mock("./useMirrorSession", () => ({
+  useMirrorSession: () => current,
+}));
+vi.mock("./useMirrorKeyboard", () => ({
+  useMirrorKeyboard: () => ({
+    height: harness.keyboardHeight,
+    lift: 0,
+    reservedHeight: harness.keyboardHeight,
+  }),
+}));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorDisconnectName", () => ({
+  useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
+}));
+vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
+vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
+vi.mock("./MirrorWindowChooser", () => ({ MirrorWindowChooser: () => null }));
+
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    isReady: true,
+    preferencesLoadState: null,
+    retryPreferencesLoad: () => {},
+    mirrorGatherOnMatch: false,
+    setMirrorGatherOnMatch: () => {},
+    mirrorFrameRate: "auto" as const,
+    setMirrorFrameRate: () => {},
+    mirrorMaxStreamLongEdge: 0,
+    setMirrorMaxStreamLongEdge: () => {},
+  }),
+}));
+
+vi.mock("../../connection/homePairing", () => ({ readLocalNetworkAccess: () => "granted" }));
+vi.mock("../../connection/savedMacsNative", () => ({ readDisconnectName: () => null }));
+
+vi.mock("react-native", () => {
+  const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const ScrollView = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  return {
+    View,
+    ScrollView,
+    Platform: { OS: "ios", isPad: false },
+    findNodeHandle: () => 42,
+    AccessibilityInfo: {
+      isScreenReaderEnabled: async () => false,
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
+      setAccessibilityFocus: () => {},
+      announceForAccessibility: () => {},
+    },
+    AppState: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+    Linking: { openSettings: async () => {} },
+    useWindowDimensions: () => ({
+      width: harness.width,
+      height: harness.height,
+      fontScale: harness.fontScale,
+    }),
+    Animated: {
+      createAnimatedComponent: <T,>(component: T) => component,
+      Value: class {
+        setValue() {}
+        stopAnimation() {}
+        interpolate() {
+          return {};
+        }
+      },
+      timing: () => ({ start: (done?: () => void) => done?.() }),
+      Easing: { out: () => {}, ease: () => {} },
+    },
+    Pressable: ({
+      children,
+      accessibilityLabel,
+      accessibilityState,
+      disabled,
+      onPress,
+      className,
+    }: {
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+      accessibilityLabel?: string;
+      accessibilityState?: { selected?: boolean; disabled?: boolean; expanded?: boolean };
+      disabled?: boolean;
+      onPress?: () => void;
+      className?: string;
+    }) => (
+      <button
+        aria-label={accessibilityLabel}
+        aria-selected={accessibilityState?.selected}
+        aria-disabled={accessibilityState?.disabled}
+        aria-expanded={accessibilityState?.expanded}
+        data-class={className}
+        disabled={disabled}
+        onClick={disabled ? undefined : onPress}
+      >
+        {typeof children === "function" ? children({ pressed: false }) : children}
+      </button>
+    ),
+  };
+});
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: () => {} },
+  KeyboardEvents: { addListener: () => ({ remove() {} }) },
+  useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) =>
+    select({ isVisible: harness.keyboardHeight > 0, height: harness.keyboardHeight }),
+}));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ addListener: () => () => {}, setOptions: () => {} }),
+}));
+vi.mock("expo", () => ({
+  Platform: { OS: "ios" },
+  requireNativeView: () => () => null,
+  requireOptionalNativeModule: () => ({}),
+}));
+vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
+vi.mock("../../lib/useHoverGesture", () => ({
+  useHoverGesture: () => ({ hovered: false, hoverGesture: {} }),
+}));
+vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
+vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
+vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: () => null,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label?: string; onPress?: () => void }) => (
+    <button aria-label={label} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: async () => true }));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: ({
+    children,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+  }) => <div aria-label={accessibilityLabel}>{children}</div>,
+}));
+vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
+vi.mock("../../components/ui/OverlayPortal", () => ({
+  OverlayPortal: ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ children }: { children?: ReactNode }) => <section>{children}</section>,
+}));
+
+const stageProps = {
+  macId: "mac-1",
+  revision: "r1",
+  active: true,
+  foreground: true,
+  isRouteActive: () => true,
+  subscribeToRouteInactive: () => () => {},
+  onClose: () => {},
+};
+
+async function renderStage() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<MirrorStage {...stageProps} />);
+  });
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const card = () => container.querySelector<HTMLElement>('[aria-label="Display options"]');
+  return {
+    button,
+    card,
+    text: () => container.textContent ?? "",
+    async press(label: string) {
+      await act(async () => button(label)!.click());
+    },
+    async advance(ms: number) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    },
+    async rerender() {
+      await act(async () => {
+        root.render(<MirrorStage {...stageProps} />);
+      });
+    },
+    async [Symbol.asyncDispose]() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+beforeEach(() => {
+  harness.width = 390;
+  harness.height = 844;
+  harness.fontScale = 1;
+  harness.keyboardHeight = 0;
+  harness.restarts = 0;
+  current = session();
+});
+
+it("keeps an open Display card closable while a window request blocks new ones", async () => {
+  await using ui = await renderStage();
+  expect(ui.card()).toBeNull();
+  await ui.press("Open display options");
+  expect(ui.card()).not.toBeNull();
+
+  // A window request becomes pending while the card is open: the opening
+  // guard now refuses, but this card is already open and must stay closable.
+  current = session({
+    pendingWindow: { macId: "mac-1", owner: "attempt-a" },
+    share: { phase: "starting", target: "window" },
+  });
+  await ui.rerender();
+  expect(ui.card()).not.toBeNull();
+  const display = ui.button("Open display options")!;
+  expect(display.disabled).toBe(false);
+  await ui.press("Open display options");
+  expect(ui.card()).toBeNull();
+
+  // Closed and blocked, the same button cannot open anything.
+  expect(ui.button("Open display options")!.disabled).toBe(true);
+  await ui.press("Open display options");
+  expect(ui.card()).toBeNull();
+});
+
+it("stages a stalled window start, offers Try again, and a late picture removes both", async () => {
+  vi.useFakeTimers();
+  try {
+    current = session({ share: { phase: "starting", target: "window" } });
+    await using ui = await renderStage();
+    expect(ui.text()).not.toContain("Check that the Mac is awake and still sharing.");
+    expect(ui.button("Try again")).toBeNull();
+
+    await ui.advance(14_000);
+    expect(ui.text()).not.toContain("Check that the Mac is awake and still sharing.");
+    expect(ui.button("Try again")).toBeNull();
+
+    await ui.advance(1_000);
+    expect(ui.text()).toContain("Check that the Mac is awake and still sharing.");
+    await ui.press("Try again");
+    expect(harness.restarts).toBe(1);
+
+    // A late picture ends the wait: no guidance and no Try again stay behind.
+    current = session({
+      share: {
+        phase: "sharing",
+        target: "window",
+        app: "Xcode",
+        title: "MirrorStage.tsx",
+        picture: { width: 100, height: 100 },
+      },
+    });
+    await ui.rerender();
+    expect(ui.text()).not.toContain("Check that the Mac is awake and still sharing.");
+    expect(ui.button("Try again")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never offers Try again for a stalled screen start", async () => {
+  vi.useFakeTimers();
+  try {
+    current = session({ share: { phase: "starting", target: "screen" } });
+    await using ui = await renderStage();
+    await ui.advance(15_000);
+    expect(ui.text()).toContain("Check that the Mac is awake and still sharing.");
+    expect(ui.button("Try again")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
