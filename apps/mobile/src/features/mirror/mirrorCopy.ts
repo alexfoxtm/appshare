@@ -138,9 +138,6 @@ export const mirrorStatusCopy = {
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),
   windowClosed,
-  macLocked: () => m(msg("The Mac locked.")),
-  revoked: () => m(msg("The Mac stopped sharing.")),
-  connectionClosed: () => m(msg("The connection closed.")),
 };
 
 /** One line for a share-end reason; null stays null. */

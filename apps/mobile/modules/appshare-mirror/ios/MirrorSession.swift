@@ -16,7 +16,6 @@ final class MirrorSession {
     case starting(target: String)
     case sharingScreen(displayId: String?, picture: MirrorGeometry.Size)
     case sharingWindow(app: String, title: String, picture: MirrorGeometry.Size)
-    case switching
     case ended(reason: String, endedOwner: String)
   }
 

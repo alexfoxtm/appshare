@@ -601,9 +601,9 @@ it("survives one rejected getter: the others load and listeners stay live", asyn
   expect(harness.latest().connection).toEqual(connectedA);
   expect(harness.latest().error).not.toBeNull();
   await act(async () => {
-    harness.api.emit("onShareStateChanged", { phase: "switching" } as ShareState);
+    harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
   });
-  expect(harness.latest().share).toEqual({ phase: "switching" });
+  expect(harness.latest().share).toEqual({ phase: "starting", target: "screen" });
   await harness.dispose();
 });
 
@@ -1890,7 +1890,7 @@ it("releases every listener, subscription, focus and attempt across twenty sessi
       // A retired session's events reach nothing: its listeners are gone.
       const calls = [...harness.api.calls];
       harness.api.emit("onConnectionStateChanged", connectedA);
-      harness.api.emit("onShareStateChanged", { phase: "switching" } as ShareState);
+      harness.api.emit("onShareStateChanged", { phase: "starting", target: "screen" } as ShareState);
       expect(harness.api.calls).toEqual(calls);
     }
   } finally {
