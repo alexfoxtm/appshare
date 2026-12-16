@@ -498,6 +498,12 @@ export type AppShareMirrorViewProps = ViewProps & {
   /** Screen shares only. Zero means Auto, absence means preferences are still unknown. */
   maxFrameRate?: number;
   maxStreamLongEdge?: number;
+  /**
+   * The picture slot at rest, for a "Match this device" request: the virtual
+   * display is created in this shape, while the live pane still bounds input.
+   * Absent means the native side sizes it from the current pane.
+   */
+  matchRequestSize?: Size;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;

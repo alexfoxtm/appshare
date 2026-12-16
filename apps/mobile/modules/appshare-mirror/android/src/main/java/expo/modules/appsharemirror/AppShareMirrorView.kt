@@ -56,6 +56,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   var maxFrameRate: Int? = null
   var maxStreamLongEdge: Int? = null
+  /** The resting picture slot from JS. It sizes a fresh Match display only. */
+  var matchRequestSize: MirrorGeometry.Size? = null
 
   /** React Native may reuse this view, and sets only the props the next component has. */
   internal fun resetForRecycle() {
@@ -84,6 +86,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true,
     )
     session.paneDidChange(pane, preferences, localCursor = true)
+  }
+
+  internal fun sendMatchRequestSize() {
+    if (!isAttachedToWindow) return
+    session.matchRequestSizeDidChange(matchRequestSize)
   }
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
@@ -349,6 +356,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     context.registerReceiver(powerListener, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
     refreshDensity()
     sendStreamPreferences()
+    sendMatchRequestSize()
     val binding = session.pictureBinding
     if (binding != null && MirrorLiveActivation.enabled(context)) {
       val view = WeakReference(this)

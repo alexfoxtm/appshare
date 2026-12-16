@@ -47,6 +47,16 @@ final class AppShareMirrorView: ExpoView {
       preferencesChanged = true
     }
   }
+  private var matchSizeOwner: Int?
+  private var matchSizeChanged = false
+  /// The resting picture slot from JS. It sizes a fresh Match display only;
+  /// the live pane still sizes input.
+  var matchRequestSize: MirrorGeometry.Size? {
+    didSet {
+      matchSizeOwner = session.ownerEpoch
+      matchSizeChanged = true
+    }
+  }
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
@@ -636,6 +646,12 @@ final class AppShareMirrorView: ExpoView {
       let edge = edgeOwner == nil || edgeOwner == owner ? maxStreamLongEdge : current?.maxStreamLongEdge
       session.streamPreferencesDidChange(
         MirrorStreamPreferences(maxFrameRate: rate, maxStreamLongEdge: edge), owner: owner)
+    }
+    if publishForHost, matchSizeChanged {
+      matchSizeChanged = false
+      let owner = session.ownerEpoch
+      guard matchSizeOwner == nil || matchSizeOwner == owner else { return }
+      session.matchRequestSizeDidChange(matchRequestSize, owner: owner)
     }
   }
 

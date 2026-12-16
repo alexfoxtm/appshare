@@ -400,8 +400,15 @@ class AppShareMirrorModule : Module() {
       Prop("maxStreamLongEdge") { view: AppShareMirrorView, value: Int? ->
         view.maxStreamLongEdge = value
       }
+      Prop("matchRequestSize") { view: AppShareMirrorView, value: Map<String, Any?>? ->
+        val width = (value?.get("width") as? Number)?.toDouble()
+        val height = (value?.get("height") as? Number)?.toDouble()
+        view.matchRequestSize =
+          if (width == null || height == null) null else MirrorGeometry.Size(width, height)
+      }
       OnViewDidUpdateProps { view: AppShareMirrorView ->
         view.sendStreamPreferences()
+        view.sendMatchRequestSize()
       }
       OnViewDestroys { view: AppShareMirrorView ->
         view.resetForRecycle()

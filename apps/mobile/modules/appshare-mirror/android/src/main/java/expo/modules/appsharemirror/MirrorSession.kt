@@ -318,6 +318,11 @@ class MirrorSession internal constructor(
   internal val streamEpoch get() = connectEpoch
   private var streamPreferences: MirrorStreamPreferences? = null
   private var measuredPane: MirrorGeometry.Size? = null
+  /**
+   * The resting picture slot JS laid out, with the connection it came from.
+   * It sizes a fresh Match display only; the live pane still sizes input.
+   */
+  @Volatile private var matchRequestSize: Pair<MirrorGeometry.Size, Int>? = null
   private var localCursor = true
   private var committedViewport: MirrorViewportMessage? = null
 
@@ -3308,7 +3313,7 @@ class MirrorSession internal constructor(
     val stream = if (request.mode == "mirror" && request.control != true) {
       streamPreferences ?: return
     } else null
-    val payload = request.payload(stream, measuredPane)
+    val payload = request.payload(stream, measuredPane, matchRequestSizeForRequest())
     enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, pending.admitted, route, authorize = { committing ->
       if (pendingShare !== pending || pending.sent || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation ||
@@ -3807,6 +3812,15 @@ class MirrorSession internal constructor(
       }
     }
   }
+
+  /** The resting picture slot from JS, kept for this connection only. */
+  internal fun matchRequestSizeDidChange(size: MirrorGeometry.Size?) {
+    val owner = connectEpoch
+    matchRequestSize = size?.let { it to owner }
+  }
+
+  private fun matchRequestSizeForRequest(): MirrorGeometry.Size? =
+    matchRequestSize?.takeIf { it.second == connectEpoch }?.first
 
   internal fun paneDidChange(
     pane: MirrorGeometry.Size, preferences: MirrorStreamPreferences?, localCursor: Boolean,

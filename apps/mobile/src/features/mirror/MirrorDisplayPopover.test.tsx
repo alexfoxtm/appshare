@@ -170,7 +170,11 @@ let live = false;
 let gatherOnMatch = true;
 let loadState: "loading" | "failed" | "ready" = "ready";
 const retryLoad = vi.fn();
-let viewStream: { maxFrameRate?: number; maxStreamLongEdge?: number } = {};
+let viewStream: {
+  maxFrameRate?: number;
+  maxStreamLongEdge?: number;
+  matchRequestSize?: { width: number; height: number };
+} = {};
 let owner = "fixture-owner";
 let connectCalls = 0;
 /** Native event listeners still attached; a remove detaches for real here. */
@@ -223,6 +227,7 @@ vi.mock("expo", () => {
         pointerEvents?: string;
         maxFrameRate?: number;
         maxStreamLongEdge?: number;
+        matchRequestSize?: { width: number; height: number };
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
@@ -2121,6 +2126,72 @@ it("keeps an explicit Match opt-out across a reconnect", async () => {
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
 });
+
+/**
+ * A fresh stage under the current keyboard state: the drawn picture rectangle
+ * beside the resting size the native view was given.
+ */
+async function measureMatchRequest(options: PopoverEnvironment = {}) {
+  await using ui = await openPopover(options);
+  await showPicture(ui);
+  const picture = ui.container.querySelector<HTMLElement>('[data-testid="mirror-picture"]')!;
+  return {
+    drawn: {
+      width: Number.parseFloat(picture.style.width),
+      height: Number.parseFloat(picture.style.height),
+    },
+    requested: viewStream.matchRequestSize,
+  };
+}
+
+it("sizes Match from the resting slot, never the IME-squeezed picture", async () => {
+  const window = { width: 390, height: 844 };
+  const rested = await measureMatchRequest({ window });
+  expect(rested.requested).toEqual(rested.drawn);
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    const squeezed = await measureMatchRequest({ window });
+    // Input stays bounded to the drawn picture...
+    expect(squeezed.drawn.height).toBeLessThan(rested.drawn.height);
+    // ...while the virtual display keeps the resting shape.
+    expect(squeezed.requested).toEqual(rested.requested);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it.skipIf(isAndroid)(
+  "asks Match for the whole window when the resting Duo toolbar floats",
+  async () => {
+    const window = { width: 951, height: 669 };
+    const insets = { top: 0, bottom: 34, left: 0, right: 84 };
+    const options: PopoverEnvironment = {
+      window,
+      insets,
+      isPad: false,
+      metrics: {
+        ...window,
+        hasHinge: true,
+        horizontalSizeClass: "compact",
+        verticalBarEdge: "right",
+        safeArea: insets,
+        reservedRegions: [],
+      },
+    };
+    // The floating toolbar overlays the picture: the request is the window.
+    expect((await measureMatchRequest(options)).requested).toEqual(window);
+    keyboard.visible = true;
+    keyboard.height = 336;
+    try {
+      expect((await measureMatchRequest(options)).requested).toEqual(window);
+    } finally {
+      keyboard.visible = false;
+      keyboard.height = 0;
+    }
+  },
+);
 
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();

@@ -92,7 +92,16 @@ import {
   type MirrorPanelPadding,
   type MirrorRect,
 } from "./mirrorLayout.ts";
-import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
+import {
+  deriveMatchRequestRect,
+  deriveMirrorChrome,
+  duoRailSlots,
+  duoRailStackHeight,
+  matchRequestSize,
+  restingChromeInput,
+  type MirrorChrome,
+  type MirrorChromeInput,
+} from "./mirrorChrome.ts";
 import {
   floatingDuoWidth,
   MirrorCornerButtons,
@@ -465,7 +474,7 @@ export function MirrorStage(props: {
         : Platform.OS === "android"
           ? 52
           : 48;
-  const reservedChrome = deriveMirrorChrome({
+  const chromeInput: MirrorChromeInput = {
     window: { width, height },
     safeArea: insets,
     platform: Platform.OS === "android" ? "android" : "ios",
@@ -483,7 +492,11 @@ export function MirrorStage(props: {
     metrics,
     // The pinned Keyboard footer exists whenever the rail draws its controls.
     footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
-  });
+  };
+  const reservedChrome = deriveMirrorChrome(chromeInput);
+  // What the picture slot is with the temporary bands gone: the size a Match
+  // request asks for, never the IME-reduced one. Input keeps the live chrome.
+  const restChrome = deriveMirrorChrome(restingChromeInput(chromeInput));
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
   // selected mode and zoom, and rebinding would reset both. A real background
@@ -597,59 +610,83 @@ export function MirrorStage(props: {
   const [dockRight, setDockRight] = useState(false);
   const toolbarHeight = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
   const dockLength = floatingDuoWidth({ ...duoButtons, handle: true });
-  const lane = reservedChrome.duoRailLayout;
-  // Use the same confirmed hit lane as the edge rail, without reserving its
-  // column in the picture. An obstructed right edge leaves the bottom usable.
-  const sidePanel =
-    lane !== null &&
-    !lane.fallback &&
-    lane.first.height > 0 &&
-    lane.viewport.height >= dockLength + 16 &&
-    width - insets.left - insets.right >= dockLength + 24
-      ? {
-          x: lane.centerX - toolbarHeight / 2,
-          y: lane.viewport.y + 8,
-          width: toolbarHeight,
-          height: dockLength,
-        }
-      : null;
-  const toolbarWidth = sidePanel !== null ? dockLength : floatingDuoWidth(duoButtons);
   const toolbarY =
     height - Math.max(insets.bottom + 8, metrics?.bottomBarInset ?? 0) - toolbarHeight;
-  const bottomPanel =
-    duoPhone &&
-    showPicture &&
-    mountPicture &&
-    MirrorView !== null &&
-    !waitingForWindow &&
-    Math.min(width, height) >= 600 &&
-    Math.abs(metrics.width - width) <= 0.5 &&
-    Math.abs(metrics.height - height) <= 0.5 &&
-    pictureHinge === null &&
-    trackpadDeck === null &&
-    keyboardReservedHeight === 0 &&
-    !keyboardVisible &&
-    !keysOpen &&
-    width - insets.left - insets.right >= toolbarWidth + 24 &&
-    toolbarY - reservedChrome.content.y >= 256 &&
-    !metrics.reservedRegions.some(
-      (region) =>
-        region.kind === "occlusion" &&
-        region.x < width - insets.right &&
-        region.x + region.width > insets.left &&
-        region.y < height - insets.bottom &&
-        region.y + region.height > insets.top,
-    )
-      ? {
-          x: Math.max(
-            insets.left + 12,
-            Math.min((width - toolbarWidth) / 2, width - insets.right - 12 - toolbarWidth),
-          ),
-          y: toolbarY,
-          width: toolbarWidth,
-          height: toolbarHeight,
-        }
-      : null;
+  /**
+   * The Duo's floating toolbar for one chrome reading and one moment: the
+   * rail's confirmed hit lane decides the side panel, the picture's free room
+   * the bottom one. The resting Match request asks the slot this share will
+   * have, so it reads the same conditions with the IME and the key row gone.
+   */
+  const floatingRailAt = (
+    chrome: MirrorChrome,
+    moment: { readonly keyboard: number; readonly ime: boolean; readonly keys: boolean; readonly sharing: boolean },
+  ) => {
+    const lane = chrome.duoRailLayout;
+    // Use the same confirmed hit lane as the edge rail, without reserving its
+    // column in the picture. An obstructed right edge leaves the bottom usable.
+    const side =
+      lane !== null &&
+      !lane.fallback &&
+      lane.first.height > 0 &&
+      lane.viewport.height >= dockLength + 16 &&
+      width - insets.left - insets.right >= dockLength + 24
+        ? {
+            x: lane.centerX - toolbarHeight / 2,
+            y: lane.viewport.y + 8,
+            width: toolbarHeight,
+            height: dockLength,
+          }
+        : null;
+    const barWidth = side !== null ? dockLength : floatingDuoWidth(duoButtons);
+    const bottom =
+      duoPhone &&
+      moment.sharing &&
+      MirrorView !== null &&
+      Math.min(width, height) >= 600 &&
+      Math.abs(metrics.width - width) <= 0.5 &&
+      Math.abs(metrics.height - height) <= 0.5 &&
+      pictureHinge === null &&
+      trackpadDeck === null &&
+      moment.keyboard === 0 &&
+      !moment.ime &&
+      !moment.keys &&
+      width - insets.left - insets.right >= barWidth + 24 &&
+      toolbarY - chrome.content.y >= 256 &&
+      !metrics.reservedRegions.some(
+        (region) =>
+          region.kind === "occlusion" &&
+          region.x < width - insets.right &&
+          region.x + region.width > insets.left &&
+          region.y < height - insets.bottom &&
+          region.y + region.height > insets.top,
+      )
+        ? {
+            x: Math.max(
+              insets.left + 12,
+              Math.min((width - barWidth) / 2, width - insets.right - 12 - barWidth),
+            ),
+            y: toolbarY,
+            width: barWidth,
+            height: toolbarHeight,
+          }
+        : null;
+    return { side, bottom };
+  };
+  const liveRail = floatingRailAt(reservedChrome, {
+    keyboard: keyboardReservedHeight,
+    ime: keyboardVisible,
+    keys: keysOpen,
+    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
+  });
+  const sidePanel = liveRail.side;
+  const bottomPanel = liveRail.bottom;
+  const restFloating = floatingRailAt(restChrome, {
+    keyboard: 0,
+    ime: false,
+    keys: false,
+    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
+  });
   const floatingSide = bottomPanel !== null && dockRight && sidePanel !== null;
   const floatingPanel = floatingSide ? sidePanel : bottomPanel;
   const railChrome =
@@ -1016,21 +1053,40 @@ export function MirrorStage(props: {
   // only the inactive page takes the recovered slot.
   // Fit and Fill need the same viewport. Matching the displayed aspect can
   // make them identical, so resizing on zoom mode would toggle the layout.
-  const overlayGalaxy =
+  const overlayGalaxyAt = (
+    chrome: MirrorChrome,
+    moment: { readonly ime: boolean; readonly keyboard: number; readonly keys: boolean },
+  ) =>
     Platform.OS === "android" &&
     pictureHinge === null &&
     trackpadDeck === null &&
-    !keyboardVisible &&
-    keyboardReservedHeight === 0 &&
-    !keysOpen &&
-    railChrome.banner === null &&
+    !moment.ime &&
+    moment.keyboard === 0 &&
+    !moment.keys &&
+    chrome.banner === null &&
     !screenReader;
+  const overlayGalaxy = overlayGalaxyAt(railChrome, {
+    ime: keyboardVisible,
+    keyboard: keyboardReservedHeight,
+    keys: keysOpen,
+  });
   const pageRect =
     mountPicture && MirrorView
       ? overlayGalaxy
         ? { x: 0, y: 0, width, height }
         : pictureRect
       : inactiveSlot;
+  // The Match request asks for the picture slot as it will rest: the IME, the
+  // key row and a notice gone, and the full-window overrides (the floating Duo
+  // toolbar, the Android overlay grammar) read at rest too. Input keeps the
+  // live pageRect above; only the virtual display is sized from this.
+  const matchSize = matchRequestSize(
+    deriveMatchRequestRect(restChrome, { width, height }, {
+      // The rail draws only with a layout; the picture goes full window exactly then.
+      floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
+      overlay: overlayGalaxyAt(restChrome, { ime: false, keyboard: 0, keys: false }),
+    }),
+  );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
@@ -2299,6 +2355,7 @@ export function MirrorStage(props: {
             pointerEvents={dropdownOpen ? "none" : "auto"}
             pinchEnabled
             {...streamPreferences}
+            matchRequestSize={matchSize ?? undefined}
             accessible={!waitingForWindow && !dropdownOpen}
             accessibilityElementsHidden={waitingForWindow || dropdownOpen}
             importantForAccessibility={

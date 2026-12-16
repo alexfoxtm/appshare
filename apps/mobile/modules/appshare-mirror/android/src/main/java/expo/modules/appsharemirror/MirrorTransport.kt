@@ -557,15 +557,19 @@ data class MirrorViewerModeRequest(
   /** The singleWindow marker: the negotiated version for a windows request. */
   val singleWindow: Int? = null,
 ) {
-  internal fun payload(stream: MirrorStreamPreferences? = null, pane: MirrorGeometry.Size? = null): ByteArray {
+  internal fun payload(
+    stream: MirrorStreamPreferences? = null,
+    pane: MirrorGeometry.Size? = null,
+    matchSize: MirrorGeometry.Size? = null,
+  ): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
     if (stream != null && mode == "mirror" && control != true) {
       json.put("fps", stream.fps)
       if (stream.autoFPS) json.put("autoFPS", true)
       if (stream.maxStreamLongEdge > 0) json.put("maxStreamLongEdge", stream.maxStreamLongEdge)
-      if (display == VIRTUAL_DISPLAY_ID && pane != null) {
-        json.put("w", pane.width.roundToInt().coerceIn(1, 16384))
-        json.put("h", pane.height.roundToInt().coerceIn(1, 16384))
+      matchRequestSize(matchSize, pane, display)?.let { size ->
+        json.put("w", size.width.roundToInt().coerceIn(1, 16384))
+        json.put("h", size.height.roundToInt().coerceIn(1, 16384))
       }
     }
     if (mode == "windows") {
@@ -576,6 +580,28 @@ data class MirrorViewerModeRequest(
     if (control != null) json.put("control", control)
     return json.toString().toByteArray(Charsets.UTF_8)
   }
+}
+
+/**
+ * The `w`/`h` one initial screen request carries: only "Match this device"
+ * takes a size, the resting slot when JS laid one out and the live pane
+ * otherwise. Null when there is nothing usable to send: the Mac refuses a
+ * fresh Match without a size.
+ */
+internal fun matchRequestSize(
+  match: MirrorGeometry.Size?,
+  pane: MirrorGeometry.Size?,
+  display: String?,
+): MirrorGeometry.Size? {
+  if (display != VIRTUAL_DISPLAY_ID) return null
+  val size = match ?: pane ?: return null
+  if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0) {
+    return null
+  }
+  return MirrorGeometry.Size(
+    width = size.width.coerceIn(1.0, 16384.0),
+    height = size.height.coerceIn(1.0, 16384.0),
+  )
 }
 
 /**

@@ -517,6 +517,22 @@ func mirrorViewportMessage(
     autoFPS: preferences.autoFPS)
 }
 
+/// The `w`/`h` one initial screen request carries: only "Match this device"
+/// takes a size, the resting slot when JS laid one out and the live pane
+/// otherwise. An unusable size composes nothing, so the Mac keeps its refusal.
+func matchRequestWH(
+  _ match: MirrorGeometry.Size?, pane: MirrorGeometry.Size?, for display: String?
+) -> (w: Int, h: Int)? {
+  guard display == MirrorMirrorGrant.virtualDisplayID else { return nil }
+  guard let size = match ?? pane,
+    size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
+  else { return nil }
+  return (
+    w: Int(min(max(size.width, 1), 16384).rounded()),
+    h: Int(min(max(size.height, 1), 16384).rounded())
+  )
+}
+
 /// Kind 202, the one choice message a v2 window request sends: the Mac's
 /// pending request R and one opaque id from its frozen choices. No app name,
 /// window number, path or wildcard ever travels.

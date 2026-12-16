@@ -196,6 +196,9 @@ final class MirrorSession {
   private var offerWait: (deadline: ContinuousClock.Instant, timeout: Task<Void, Never>)?
   private var reservedGeneration: String?
   private var pane: (size: MirrorGeometry.Size, localCursor: Bool)?
+  /// The resting picture slot JS laid out, tied to the connection it came
+  /// from. It sizes a fresh Match display only; the pane sizes input.
+  private var matchRequestSize: (size: MirrorGeometry.Size, owner: Int)?
   private var displayFPS = 60
   private(set) var streamPreferences: MirrorStreamPreferences?
   private var committedViewport: MirrorViewportMessage?
@@ -673,6 +676,7 @@ final class MirrorSession {
     let owned = link
     link = nil
     streamPreferences = nil
+    matchRequestSize = nil
     retireAudio()
     audioSuspended = false
     wireTurn = nil
@@ -1555,9 +1559,13 @@ final class MirrorSession {
       request.fps = preferences.fps(on: displayFPS)
       request.autoFPS = preferences.autoFPS
       request.maxStreamLongEdge = preferences.longEdge
-      if request.display == MirrorMirrorGrant.virtualDisplayID, let pane {
-        request.w = Int(pane.size.width.rounded())
-        request.h = Int(pane.size.height.rounded())
+      if let match = matchRequestWH(
+        matchRequestSize?.owner == connectEpoch ? matchRequestSize?.size : nil,
+        pane: pane?.size,
+        for: request.display
+      ) {
+        request.w = match.w
+        request.h = match.h
       }
     }
     guard let payload = try? JSONEncoder().encode(request) else {
@@ -1814,6 +1822,13 @@ final class MirrorSession {
     streamPreferences = preferences
     if pendingShare?.sent == false, pendingShare?.request.control == false { enqueueShare() }
     else { enqueueViewport() }
+  }
+
+  /// The resting picture slot JS laid out. It sizes a fresh Match display
+  /// only; the live pane still sizes input (kind 9).
+  func matchRequestSizeDidChange(_ size: MirrorGeometry.Size?, owner: Int) {
+    guard owner == connectEpoch else { return }
+    matchRequestSize = size.map { (size: $0, owner: owner) }
   }
 
   func paneDidChange(_ size: MirrorGeometry.Size, displayFPS: Int, localCursor: Bool) {

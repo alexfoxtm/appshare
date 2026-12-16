@@ -479,6 +479,14 @@ public final class AppShareMirrorModule: Module {
       Prop("maxStreamLongEdge") { (view: AppShareMirrorView, value: Int?) in
         view.maxStreamLongEdge = value
       }
+      Prop("matchRequestSize") { (view: AppShareMirrorView, value: [String: Any]?) in
+        view.matchRequestSize = value.flatMap { raw in
+          guard let width = (raw["width"] as? NSNumber)?.doubleValue,
+            let height = (raw["height"] as? NSNumber)?.doubleValue
+          else { return nil }
+          return MirrorGeometry.Size(width: width, height: height)
+        }
+      }
       AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
         view.currentViewport()
       }

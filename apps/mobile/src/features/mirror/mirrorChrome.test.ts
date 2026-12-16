@@ -8,10 +8,13 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
+  deriveMatchRequestRect,
   deriveMirrorChrome,
   duoRailSlots,
   duoRailStackHeight,
+  matchRequestSize,
   mirrorChromeDevice,
+  restingChromeInput,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
@@ -1013,5 +1016,91 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
     expect(chrome.keysStrip).toBeNull();
     expect(chrome.keyboardInTopBar).toBe(true);
     expect(chrome.keyboardButton).not.toBeNull();
+  });
+});
+
+describe("Match request slot (the virtual display ignores temporary bands)", () => {
+  const matchAt = (
+    input: MirrorChromeInput,
+    options: { readonly floating?: boolean; readonly overlay?: boolean } = {},
+  ) => deriveMatchRequestRect(deriveMirrorChrome(restingChromeInput(input)), input.window, options);
+
+  const duo = (overrides: Partial<MirrorChromeInput> = {}): MirrorChromeInput =>
+    base({
+      platform: "ios",
+      window: { width: 951, height: 669 },
+      safeArea: { top: 0, bottom: 34, left: 0, right: 84 },
+      duo: true,
+      ...overrides,
+    });
+  const surfaces: Array<[string, MirrorChromeInput]> = [
+    [
+      "iPhone",
+      base({
+        platform: "ios",
+        iphone: true,
+        window: { width: 390, height: 844 },
+        safeArea: { top: 47, bottom: 34, left: 0, right: 0 },
+      }),
+    ],
+    [
+      "iPad",
+      base({
+        platform: "ios",
+        window: { width: 820, height: 1180 },
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      }),
+    ],
+    ["Duo rail", duo({ hinge: verticalHinge(471, 669) })],
+    ["Duo flat (floating toolbar)", duo()],
+    ["Galaxy", base()],
+    ["tabletop", base({ platform: "ios", hinge: horizontalHinge(420, 712) })],
+  ];
+
+  test("at rest the request is exactly the drawn picture slot", () => {
+    for (const [, input] of surfaces) {
+      expect(matchAt(input)).toEqual(deriveMirrorChrome(input).content);
+    }
+    // A floating toolbar overlays the picture, so the slot is the window.
+    expect(matchAt(duo(), { floating: true })).toEqual({ x: 0, y: 0, width: 951, height: 669 });
+  });
+
+  test("the IME, the key row and a notice never resize the request", () => {
+    for (const [name, input] of surfaces) {
+      const resting = matchAt(input);
+      for (const keyboardReservedHeight of [1, 248, 336, 800]) {
+        expect(matchAt({ ...input, keyboardReservedHeight }), name).toEqual(resting);
+      }
+      expect(matchAt({ ...input, keysOpen: true }), name).toEqual(resting);
+      expect(matchAt({ ...input, bannerHeight: 68 }), name).toEqual(resting);
+    }
+    // The live slot does shrink: input stays bounded to what is drawn.
+    expect(
+      deriveMirrorChrome(base({ keyboardReservedHeight: 336 })).content.height,
+    ).toBeLessThan(deriveMirrorChrome(base()).content.height);
+    expect(
+      deriveMirrorChrome(duo({ hinge: verticalHinge(471, 669), keyboardReservedHeight: 336 }))
+        .content.height,
+    ).toBeLessThan(deriveMirrorChrome(duo({ hinge: verticalHinge(471, 669) })).content.height);
+  });
+
+  test("the Android overlay grammar draws the picture full-window at rest too", () => {
+    expect(matchAt(base(), { overlay: true })).toEqual({ x: 0, y: 0, width: 712, height: 844 });
+  });
+
+  test("a slot the native composer cannot use is not carried", () => {
+    expect(matchRequestSize({ x: 0, y: 0, width: 390, height: 700 })).toEqual({
+      width: 390,
+      height: 700,
+    });
+    for (const bad of [
+      { x: 0, y: 0, width: 0, height: 700 },
+      { x: 0, y: 0, width: 390, height: 0 },
+      { x: 0, y: 0, width: -1, height: 700 },
+      { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 700 },
+      { x: 0, y: 0, width: 390, height: Number.NaN },
+    ]) {
+      expect(matchRequestSize(bad)).toBeNull();
+    }
   });
 });

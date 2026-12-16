@@ -462,6 +462,56 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   };
 }
 
+/**
+ * The chrome input at rest: the IME, the key accessory and a notice are
+ * temporary bands that come and go, so they are never part of the size a
+ * "Match this device" virtual display is created with.
+ */
+export function restingChromeInput(input: MirrorChromeInput): MirrorChromeInput {
+  return { ...input, keyboardReservedHeight: 0, keysOpen: false, bannerHeight: 0 };
+}
+
+/**
+ * The picture slot a "Match this device" request asks the Mac for: the
+ * resting chrome's picture, or the whole window when the resting layout draws
+ * the picture there (the floating Duo toolbar, the Android overlay grammar).
+ * The live slot still bounds input; only the virtual display request uses
+ * this, so a keyboard that comes and goes never reshapes the display.
+ */
+export function deriveMatchRequestRect(
+  chrome: MirrorChrome,
+  window: { readonly width: number; readonly height: number },
+  options: { readonly floating?: boolean; readonly overlay?: boolean } = {},
+): MirrorRect {
+  if (options.floating === true || options.overlay === true) {
+    return {
+      x: 0,
+      y: 0,
+      width: clampNonNegative(window.width),
+      height: clampNonNegative(window.height),
+    };
+  }
+  return chrome.content;
+}
+
+/**
+ * The size a Match request can carry, or null when it has none: the native
+ * composer then falls back to the live pane, the same rule as a missing prop.
+ */
+export function matchRequestSize(
+  rect: MirrorRect,
+): { readonly width: number; readonly height: number } | null {
+  if (
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  return { width: rect.width, height: rect.height };
+}
+
 /** Where each Duo rail control sits, for anchoring its menu or card. */
 export type MirrorDuoRailSlots = {
   readonly display: MirrorRect;
