@@ -51,16 +51,20 @@ internal class HomePairedRoute(
       if (pin.size != 32 || !owner.isCurrent) return null
       val status = try { engine.status() } catch (_: Exception) { return null }
       if (status.state != "running") return null
-      val candidates = status.peers.filter { it.online && EmbeddedIds.isStable(it.id) && (nodeID == null || it.id == nodeID) }
-        .distinctBy { it.id }.take(8)
+      val online = status.peers.filter { it.online && EmbeddedIds.isStable(it.id) }.distinctBy { it.id }
+      // The saved peer goes first, but only as a hint: a stale or rotated
+      // node must fall back to the bounded search, and every candidate is
+      // still authenticated by the pin.
+      val hint = nodeID?.let { id -> online.firstOrNull { it.id == id } }
+      val candidates = (listOfNotNull(hint) + online.filter { it.id != hint?.id }).take(MAX_PEERS)
       for (peer in candidates) {
         if (closed || !isCurrent()) return null
         val remaining = deadlineNanos - nowNanos()
         if (remaining <= 0) return null
         val remainingMs = TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1)
-        // Without a paired node id every online Mac is a candidate: bound one
-        // peer so an unreachable Mac cannot consume the whole remaining deadline.
-        val attemptMs = if (nodeID == null && candidates.size > 1) {
+        // With more than one candidate an unreachable Mac must not consume the
+        // whole remaining deadline; the attempt's own deadline still bounds all.
+        val attemptMs = if (candidates.size > 1) {
           minOf(remainingMs, MULTI_PEER_CAP_MILLIS)
         } else {
           remainingMs
@@ -126,7 +130,10 @@ internal class HomePairedRoute(
   }
 
   private companion object {
-    /** Per-peer bound when no paired node id narrows the candidate list. */
+    /** Online peers tried in one bounded search. */
+    const val MAX_PEERS = 8
+
+    /** Per-peer bound when more than one peer could answer. */
     const val MULTI_PEER_CAP_MILLIS = 4_000L
   }
 }
