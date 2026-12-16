@@ -47,6 +47,7 @@ const harness = vi.hoisted(() => ({
   savePreferences: vi.fn(),
   toggleFavorite: vi.fn(),
   focus: vi.fn(),
+  announce: vi.fn(),
   symbols: [] as Array<unknown>,
   onLayout: null as
     | null
@@ -90,6 +91,7 @@ vi.mock("react-native", async () => {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
       setAccessibilityFocus: harness.focus,
+      announceForAccessibility: harness.announce,
     },
     // A row's root View is a distinct native node, so a focus handoff can be
     // traced to the row it lands on.
@@ -842,6 +844,13 @@ it("forgets the display and quality through the reactive preferences command", a
     mirrorQualityByMac: { other: { maxFPS: 60 } },
   });
   expect(section.text()).toContain("Forgotten on this device.");
+  // iOS ignores the live region, so the same line is announced once there;
+  // Android leaves it to the region and must not speak it twice.
+  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") {
+    expect(harness.announce).not.toHaveBeenCalled();
+  } else {
+    expect(harness.announce).toHaveBeenCalledExactlyOnceWith("Forgotten on this device.");
+  }
 });
 
 it("surfaces a preferences save failure instead of keeping a stale pick silently", async () => {

@@ -1059,6 +1059,20 @@ export function SavedMacMirrorSection({
     [navigation],
   );
 
+  // The notice is a live region on Android; iOS ignores it, so announce a new
+  // one once there. The row it is about has already changed underneath.
+  const announcedNotice = useRef<string | null>(null);
+  useEffect(() => {
+    if (!notice) {
+      announcedNotice.current = null;
+      return;
+    }
+    if (announcedNotice.current === notice) return;
+    announcedNotice.current = notice;
+    if (Platform.OS !== "ios" || !active()) return;
+    AccessibilityInfo.announceForAccessibility(notice);
+  }, [notice, active]);
+
   const invalidate = useCallback(() => {
     generation.current++;
     committed.current = null;
