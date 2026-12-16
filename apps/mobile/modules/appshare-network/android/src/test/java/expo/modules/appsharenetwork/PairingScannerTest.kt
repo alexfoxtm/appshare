@@ -1,9 +1,11 @@
 package expo.modules.appsharenetwork
 
+import android.view.MotionEvent
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -12,6 +14,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,16 +25,19 @@ import sill.protocol.PairedMac
 
 class PairingScannerTest {
   @Test
-  fun syntheticQrRequiresConsentAndReturnsTheRecordThatWonTheSaveFence() {
-    assertNull(PairingScanPolicy.gate(30, { true }, { true }, { true }))
+  fun oneScanGoesStraightToWaitingAndReturnsTheRecordThatWonTheSaveFence() {
+    assertNull(PairingScanPolicy.gate(30, { true }, { true }, { true }, { true }))
     val fixture = Fixture()
     val scan = fixture.open()
     val scanned = scan.camera.scan(PEER)
-    assertEquals(PairingScanPrompt.Consent(MacId.make(pin)), scan.prompts.last())
+    assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
     assertEquals(1, scan.camera.stops)
     assertEquals(0, fixture.preparations)
     assertEquals(0, fixture.home.checks)
-    scan.session.consent()
+    // The analyzer can deliver one more frame after the camera was told to stop.
+    assertNull(scan.camera.scan(PEER).secretSnapshot())
+    scan.camera.misread()
+    assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
     fixture.admissions.drain()
     fixture.votes = {
       scan.drain()
@@ -70,10 +76,14 @@ class PairingScannerTest {
   @Test
   fun retiredRefusedAndTimedOutLeasesSettleOnceWithoutAnUnauthorizedSave() {
     assertEquals("pairing-unavailable", PairingScanPolicy.gate(
-      29, { error("enabled") }, { error("camera") }, { error("feature") },
+      29, { error("enabled") }, { error("home") }, { error("camera") }, { error("feature") },
     ))
     assertEquals("pairing-unavailable", PairingScanPolicy.gate(
-      30, { false }, { error("camera") }, { error("feature") },
+      30, { false }, { error("home") }, { error("camera") }, { error("feature") },
+    ))
+    // A build or phone without the Home list has nowhere to save a Mac.
+    assertEquals("pairing-unavailable", PairingScanPolicy.gate(
+      34, { true }, { false }, { error("camera") }, { error("feature") },
     ))
 
     for (reason in listOf("stopped", "logged-out")) {
@@ -81,15 +91,12 @@ class PairingScannerTest {
       val idle = fixture.open()
       val wrong = idle.camera.scan("other-mac")
       assertNull(wrong.secretSnapshot())
-      val held = idle.camera.scan(PEER).secretForPairing()
       fixture.admission.cancelAll(fixture.coordinator, reason)
       idle.drain()
       idle.assertFailed(null, reason, "cancelled")
-      assertTrue(held.all { it == 0.toByte() })
 
       val pending = fixture.open()
       val queued = pending.camera.scan(PEER).secretForPairing()
-      pending.session.consent()
       fixture.admission.cancelAll(fixture.coordinator, reason)
       fixture.admissions.drain()
       pending.drain()
@@ -101,7 +108,6 @@ class PairingScannerTest {
     val replacing = Fixture()
     val retired = replacing.open()
     val abandoned = retired.camera.scan(PEER).secretForPairing()
-    retired.session.consent()
     // Replace the Expo module while the old admission is already preparing a runtime.
     val successorOwner = Any()
     replacing.duringPrepare = { replacing.admission.replaceModule(successorOwner) }
@@ -113,7 +119,6 @@ class PairingScannerTest {
     retired.assertFailed(null, "superseded", "cancelled")
     assertTrue(abandoned.all { it == 0.toByte() })
     successor.camera.scan(PEER)
-    successor.session.consent()
     replacing.admissions.drain()
     successor.drain()
     assertEquals(listOf(PairingScanUpdate.Admitted(1)), successor.updates)
@@ -161,7 +166,6 @@ class PairingScannerTest {
     val expired = Fixture()
     val expiredScan = expired.open()
     val expiredSecret = expiredScan.camera.scan(PEER).secretForPairing()
-    expiredScan.session.consent()
     expired.now += NetworkPairInvite.OFFER_MS + 1_000
     expired.admissions.drain()
     expiredScan.drain()
@@ -197,7 +201,6 @@ class PairingScannerTest {
         val f = Fixture(linked = false)
         val original = f.open(selectedPeer = null)
         val secret = original.camera.scan(PEER).secretForPairing()
-        original.session.consent()
         if (admitted) f.admissions.drain()
         val id = if (admitted) 1L else null
         var removed = 0
@@ -214,7 +217,6 @@ class PairingScannerTest {
 
         val successor = f.open()
         successor.camera.scan(PEER)
-        successor.session.consent()
         original.session.close()
         f.admissions.drain()
         f.actions.drain()
@@ -238,7 +240,6 @@ class PairingScannerTest {
     assertEquals(mapOf("ok" to true), f.admission.forget(f.coordinator, "unrelated") { true })
     assertTrue(scan.updates.isEmpty())
     val held = scan.camera.scan(PEER).secretForPairing()
-    scan.session.consent()
     f.duringPrepare = {
       assertEquals(mapOf("ok" to false, "error" to "storage"), f.admission.forget(f.coordinator, PEER) { false })
     }
@@ -356,7 +357,6 @@ class PairingScannerTest {
       val (scan, held) = main.submit<Pair<Scan, ByteArray>> {
         val scan = f.open()
         val held = scan.camera.scan(PEER).secretForPairing()
-        scan.session.consent()
         assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
         scan to held
       }.get(2, TimeUnit.SECONDS)
@@ -460,7 +460,6 @@ class PairingScannerTest {
       val f = Fixture()
       val scan = f.open()
       scan.camera.scan(PEER)
-      scan.session.consent()
       // The lease has handed the invite over; the coordinator has not registered it yet.
       f.onClock = {
         f.onClock = {}
@@ -484,6 +483,62 @@ class PairingScannerTest {
       f.admission.reset(f.coordinator, { error("must not clear") }, { error("must not delete the key") }),
     )
     assertTrue(scan.updates.isEmpty())
+  }
+
+  @Test
+  fun theRequestNamesTheScanAndCarriesEveryStringOfBothPlatforms() {
+    fun options(id: Any?, strings: Int) = PairingScanPolicy.options(
+      mapOf("requestId" to id, "copy" to (1..strings).associate { "key$it" to "text" }),
+    )
+    assertEquals(64, options(REQUEST, 64)?.copy?.size)
+    assertNull(options(REQUEST, 65))
+    for (bad in listOf(null, 7, "", "a b", "x".repeat(97))) assertNull("$bad", options(bad, 1))
+    assertNull(PairingScanPolicy.options(null))
+  }
+
+  @Test
+  fun aCancelFromJavaScriptEndsExactlyItsOwnScan() {
+    val early = PairingRequests()
+    early.cancel(REQUEST)
+    assertFalse(early.admit(REQUEST) { error("must not be live") })
+    assertTrue(early.admit("next") {})
+
+    for ((id, saves) in listOf(REQUEST to false, "an-older-scan" to true)) {
+      val requests = PairingRequests()
+      val f = Fixture()
+      val scan = f.start()
+      assertTrue(requests.admit(REQUEST, scan.session.revoker()))
+      f.votes = {
+        scan.drain()
+        scan.session.answer(1, true)
+        f.actions.drain()
+      }
+      // The main thread has not run the close that follows; the cancel alone must stop the save.
+      f.home.beforeCommit = { requests.cancel(id) }
+      f.exchanges.drain()
+      assertEquals(id, if (saves) 1 else 0, f.home.rows.size)
+      f.actions.drain()
+      scan.drain()
+      if (!saves) scan.assertFailed(1, "unconfirmed", "unconfirmed")
+    }
+
+    val finished = PairingRequests()
+    finished.admit(REQUEST) { error("a finished scan must not be ended again") }
+    finished.release(REQUEST)
+    finished.cancel(REQUEST)
+  }
+
+  @Test
+  fun aTapCountsOnlyOnAnUncoveredFocusedScreen() {
+    assertTrue(PairingTap.uncovered(0))
+    assertFalse(PairingTap.uncovered(MotionEvent.FLAG_WINDOW_IS_OBSCURED))
+    assertFalse(PairingTap.uncovered(MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED))
+    assertTrue(PairingTap.live(resumed = true, focused = true))
+    assertFalse(PairingTap.live(resumed = false, focused = true))
+    assertFalse(PairingTap.live(resumed = true, focused = false))
+
+    val manifest = File("src/main/AndroidManifest.xml").readText()
+    assertTrue("setHideOverlayWindows throws without it", "android.permission.HIDE_OVERLAY_WINDOWS" in manifest)
   }
 
   private class Hold {
@@ -552,7 +607,6 @@ class PairingScannerTest {
     fun start(): Scan {
       val scan = open()
       scan.camera.scan(PEER)
-      scan.session.consent()
       admissions.drain()
       return scan
     }
@@ -567,6 +621,7 @@ class PairingScannerTest {
     private val ui = Queue()
     val session = PairingScanSession(
       checkNotNull(PairingScanPolicy.options(buildMap {
+        put("requestId", REQUEST)
         put("anchorTag", 42.0)
         put("mountToken", "pairing-mount-1")
         if (peer != null) put("selectedPeer", peer)
@@ -619,6 +674,8 @@ class PairingScannerTest {
       stops++
     }
 
+    fun misread() = frame(PairingScanFrame.Invalid)
+
     fun scan(peer: String): NetworkPairInvite {
       val hex = pin.joinToString("") { "%02x".format(it) }
       val secret = "ab".repeat(32)
@@ -641,6 +698,7 @@ class PairingScannerTest {
 
   private companion object {
     const val PEER = "fixture-mac"
+    const val REQUEST = "scan_1-a"
     val pin = ByteArray(32) { it.toByte() }
     val record = PairedMac(MacId.make(pin), "Synthetic Mac", pin, ByteArray(32) { 1 }, nodeID = PEER)
   }

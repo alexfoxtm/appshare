@@ -7,8 +7,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.graphics.Typeface
+import android.os.Build
 import android.view.Gravity
 import android.view.View
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
@@ -61,6 +63,7 @@ class AppSharePairingActivity : ComponentActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    requestWindowFeature(Window.FEATURE_NO_TITLE)
     super.onCreate(savedInstanceState)
     val presentation = AppSharePairingPresentation.claim(
       intent.getStringExtra(AppSharePairingPresentation.SESSION), this,
@@ -75,6 +78,7 @@ class AppSharePairingActivity : ComponentActivity() {
       return
     }
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
     mounted = presentation
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = presentation.session.close()
@@ -96,12 +100,7 @@ class AppSharePairingActivity : ComponentActivity() {
       setPadding(0, dp(4), 0, dp(12))
     }
     scroll = ScrollView(this).apply { addView(panel) }
-    cancel = Button(this).apply {
-      text = copy("cancel", "Cancel")
-      isAllCaps = false
-      minHeight = dp(48)
-      setOnClickListener { mounted?.session?.close() }
-    }
+    cancel = PairingButton(this, copy("cancel", "Cancel")) { mounted?.session?.close() }
     root.addView(preview)
     root.addView(scroll)
     root.addView(cancel)
@@ -146,10 +145,10 @@ class AppSharePairingActivity : ComponentActivity() {
 
   private fun render(next: PairingScanPrompt) {
     val cameraReady = next is PairingScanPrompt.Scan && cameraAllowed()
-    val issue = when ((next as? PairingScanPrompt.Scan)?.issue) {
-      "wrong-mac" -> copy("wrongMac", "This code is for a different Mac. Scan the code on the Mac you selected.")
-      "invalid-code" -> copy("invalidCode", "Open pairing on your Mac and scan its AppShare code.")
-      else -> copy("scanCaption", "Scan the pairing code shown on your Mac.")
+    val issue = if ((next as? PairingScanPrompt.Scan)?.issue == null) {
+      copy("listeningCaption", "Point at the code on your Mac.")
+    } else {
+      copy("invalidCaption", "That’s not an AppShare code.")
     }
     if (cameraReady && shown is PairingScanPrompt.Scan && status != null) {
       if (status?.text != issue) status?.text = issue
@@ -187,13 +186,8 @@ class AppSharePairingActivity : ComponentActivity() {
           PairingCameraAccess.Action.ALLOWED -> Unit
         }
       }
-      is PairingScanPrompt.Consent -> {
-        text(copy("consentCaption", "Pair with this Mac?"))
-        text(next.macId, 20)
-        button(copy("pair", "Pair")) { mounted?.session?.consent() }
-      }
       PairingScanPrompt.Waiting -> {
-        text(copy("waiting", "Waiting for your Mac…")).accessibilityLiveRegion =
+        text(copy("waitingForMac", "Waiting for your Mac…")).accessibilityLiveRegion =
           View.ACCESSIBILITY_LIVE_REGION_POLITE
       }
       is PairingScanPrompt.Compare -> {
@@ -238,12 +232,7 @@ class AppSharePairingActivity : ComponentActivity() {
   }
 
   private fun button(label: String, action: () -> Unit) {
-    panel.addView(Button(this).apply {
-      text = label
-      isAllCaps = false
-      minHeight = dp(48)
-      setOnClickListener { action() }
-    })
+    panel.addView(PairingButton(this, label, action))
   }
 
   private fun dp(value: Int): Int = (resources.displayMetrics.density * value).roundToInt()

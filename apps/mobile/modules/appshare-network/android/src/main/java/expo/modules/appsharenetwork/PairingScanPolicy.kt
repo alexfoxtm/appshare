@@ -6,6 +6,8 @@ import sill.protocol.MacId
 import sill.protocol.PairedMac
 
 internal data class PairingScanOptions(
+  /** Required, so that a later cancel can name this scan. */
+  val requestId: String,
   val tag: Int?,
   val mountToken: String?,
   val selectedPeer: String?,
@@ -15,22 +17,30 @@ internal data class PairingScanOptions(
 internal object PairingScanPolicy {
   private val peerFormat = Regex("[A-Za-z0-9_-]{1,128}")
   private val mountFormat = Regex("[A-Za-z0-9-]{1,64}")
+  private val requestFormat = Regex("[A-Za-z0-9_-]{1,96}")
+
+  /** Every string the sheet sends for both platforms, with room to grow. */
+  const val MAX_COPY = 64
 
   fun gate(
     sdk: Int,
     enabled: () -> Boolean,
+    savesMacs: () -> Boolean,
     cameraDeclared: () -> Boolean,
     hasCamera: () -> Boolean,
   ): String? = when {
     !AndroidSupport.isSupported(sdk) -> "pairing-unavailable"
-    !enabled() -> "pairing-unavailable"
+    !enabled() || !savesMacs() -> "pairing-unavailable"
     !cameraDeclared() -> "camera-unconfigured"
     !hasCamera() -> "pairing-unavailable"
     else -> null
   }
 
+  fun isRequest(id: String): Boolean = requestFormat.matches(id)
+
   fun options(value: Any?): PairingScanOptions? {
-    val raw = if (value == null) emptyMap<Any?, Any?>() else value as? Map<*, *> ?: return null
+    val raw = value as? Map<*, *> ?: return null
+    val request = (raw["requestId"] as? String)?.takeIf(::isRequest) ?: return null
     val tag = if ("anchorTag" in raw) {
       val number = (raw["anchorTag"] as? Number)?.toDouble() ?: return null
       number.toInt().takeIf { it > 0 && it.toDouble() == number } ?: return null
@@ -44,13 +54,13 @@ internal object PairingScanPolicy {
     val copy = mutableMapOf<String, String>()
     if ("copy" in raw) {
       val entries = raw["copy"] as? Map<*, *> ?: return null
-      if (entries.size > 32) return null
+      if (entries.size > MAX_COPY) return null
       for ((key, value) in entries) {
         if (key !is String || key.length > 64 || value !is String || value.length > 320) return null
         if (value.isNotBlank()) copy[key] = value
       }
     }
-    return PairingScanOptions(tag, token, peer, copy)
+    return PairingScanOptions(request, tag, token, peer, copy)
   }
 
   fun observable(state: PairingState): Map<String, Any?> =

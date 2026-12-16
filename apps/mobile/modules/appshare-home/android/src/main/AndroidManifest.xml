@@ -7,6 +7,7 @@
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <application>
     <meta-data android:name="AppShareHomePairingEnabled" android:value="true" />
+    <meta-data android:name="dev.appshare.pairing.enabled" android:value="true" />
     <meta-data android:name="AppShareMirrorLiveEnabled" android:value="${appShareHomeMirror}" />
     <activity android:name=".HomePairingActivity"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"

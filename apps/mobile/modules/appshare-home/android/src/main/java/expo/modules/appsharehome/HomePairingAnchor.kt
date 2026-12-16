@@ -9,13 +9,14 @@ import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import expo.modules.appsharenetwork.AppSharePairingAnchorView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
-import expo.modules.kotlin.views.ExpoView
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
-class HomePairingAnchor(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+class HomePairingAnchor(context: Context, appContext: AppContext) :
+  AppSharePairingAnchorView(context, appContext) {
   internal var retire: (() -> Unit)? = null
 
   override fun setTag(tag: Any?) {

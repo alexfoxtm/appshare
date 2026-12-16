@@ -6,11 +6,14 @@
        appshare-home, which currently supplies both permissions to the app. -->
   <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+  <!-- AppSharePairingActivity hides other apps' overlays while the six digits are shown. -->
+  <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
   <application>
     <activity
       android:name=".AppSharePairingActivity"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
       android:excludeFromRecents="true"
-      android:exported="false" />
+      android:exported="false"
+      android:theme="@android:style/Theme.DeviceDefault.DayNight" />
   </application>
 </manifest>

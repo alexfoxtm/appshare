@@ -1,5 +1,6 @@
 package expo.modules.appsharehome
 
+import expo.modules.appsharenetwork.AppSharePairingAnchorView
 import expo.modules.appsharenetwork.PairingGate
 import expo.modules.appsharenetwork.PairingRefused
 import java.io.File
@@ -173,5 +174,12 @@ class HomeNetworkPairingTest {
     assertEquals("M".repeat(63) + "?", listed().single()["name"])
     pair(2)
     assertEquals(2, listed().size)
+  }
+
+  /** The sheet mounts one anchor, Home's, and the Network scanner looks it up by its own type. */
+  @Test fun theNetworkScannerOpensFromTheHomeSheet() {
+    assertTrue(AppSharePairingAnchorView::class.java.isAssignableFrom(HomePairingAnchor::class.java))
+    val manifest = File("src/main/AndroidManifest.xml").readText()
+    assertTrue("""android:name="dev.appshare.pairing.enabled" android:value="true"""" in manifest)
   }
 }
