@@ -1124,6 +1124,7 @@ private struct ReceivedFilesSection: View {
     let remote: RemoteAccess
     let volumes: RemovableVolumesAccess.Access
     @State private var folder = ""
+    @State private var usable = true
     @State private var problem: String?
 
     var body: some View {
@@ -1144,16 +1145,23 @@ private struct ReceivedFilesSection: View {
                 }
             }
             if let problem { Warning(problem) }
-            if let warning = RemovableVolumesAccess.filesWarning(folderPath: folder.isEmpty ? nil : folder, access: volumes) {
+            if let warning = RemovableVolumesAccess.folderWarning(folderPath: folder.isEmpty ? nil : folder, access: volumes, usable: usable) {
                 Warning(warning)
             }
             Footnote("Allow each paired device in Devices. Received files are marked as downloads.")
         }
-        .onAppear { folder = remote.fileFolder ?? "" }
+        .onAppear { look() }
+    }
+
+    /// The chosen folder as the host has it, and whether it is still usable (it may be gone,
+    /// unmounted or read-only since it was chosen).
+    private func look() {
+        folder = remote.fileFolder ?? ""
+        usable = remote.fileFolderUsable()
     }
 
     private func choose(_ path: String) {
         problem = remote.setFileFolder(path)
-        folder = remote.fileFolder ?? ""
+        look()
     }
 }

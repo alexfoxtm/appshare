@@ -33,6 +33,13 @@ MUTANTS = [
      "guard access == .denied || access == .notAsked, onAnotherDisk(folderPath) else { return nil }"),
     ("never warns", "        return filesRefused\n", "        return nil\n"),
     ("the warning names no row", "Allow Removable Volumes in Settings › Permissions.", "Allow it in System Settings."),
+    # The folder warning.
+    ("a missing folder read as fine", "        guard usable else { return folderUnavailable }", "        guard true else { return folderUnavailable }"),
+    ("a missing folder keeps the drive rule", "        guard usable else { return folderUnavailable }", "        guard usable else { return filesWarning(folderPath: folderPath, access: access) }"),
+    ("the folder warning forgets the drive rule", "        return filesWarning(folderPath: folderPath, access: access)", "        return nil"),
+    ("the folder warning always warns", "        guard usable else { return folderUnavailable }", "        return folderUnavailable"),
+    ("an empty folder warns", "        guard let folderPath, !folderPath.isEmpty else { return nil }", "        guard let folderPath else { return nil }"),
+    ("another missing-folder word", 'static let folderUnavailable = "This folder isn’t available now. Choose another folder for received files."', 'static let folderUnavailable = "This folder isn’t available now."'),
 ]
 caught = 0
 for name, old, new in MUTANTS:
