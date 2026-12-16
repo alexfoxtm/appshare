@@ -125,7 +125,6 @@ export function MirrorOverflowMenu(props: {
   return (
     <MirrorMenuPanel
       rect={props.rect}
-      fontScale={props.fontScale ?? 1}
       title={titles[page]}
       onBack={page === "root" ? undefined : () => setPage("root")}
       onClose={props.onClose}

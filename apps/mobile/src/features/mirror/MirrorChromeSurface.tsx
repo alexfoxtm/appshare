@@ -778,10 +778,6 @@ export function MirrorDismissLayer(props: {
   );
 }
 
-const MENU_ROW_HEIGHT = 48;
-// Header target, py-1 and the two borders.
-const MENU_HEADER_HEIGHT = MENU_ROW_HEIGHT + 8 + 2;
-
 /**
  * One anchored menu panel: a dark M3 surface with an optional header. The
  * panel is accessibility-modal, so it owns the whole reading order while it is
@@ -790,7 +786,6 @@ const MENU_HEADER_HEIGHT = MENU_ROW_HEIGHT + 8 + 2;
  */
 export function MirrorMenuPanel(props: {
   readonly rect: MirrorRect & { readonly bottom?: number };
-  readonly fontScale?: number;
   readonly title?: string;
   readonly onBack?: () => void;
   /** The labeled close button; drawn in the header whenever it is given. */
@@ -800,14 +795,6 @@ export function MirrorMenuPanel(props: {
   readonly children: ReactNode;
 }) {
   const gt = useGT();
-  const bodyHeight = props.rect.height - MENU_HEADER_HEIGHT;
-  const remainder = bodyHeight % MENU_ROW_HEIGHT;
-  const trimPartialRow =
-    props.onClose &&
-    !props.onBack &&
-    (props.fontScale ?? 1) <= 1 &&
-    bodyHeight >= 2 * MENU_ROW_HEIGHT &&
-    remainder < MENU_ROW_HEIGHT - 4;
   return (
     <View
       accessibilityRole="menu"
@@ -861,15 +848,12 @@ export function MirrorMenuPanel(props: {
           ) : null}
         </View>
       ) : null}
-      {/* The root starts with 48pt actions. Leave a partial row outside the
-          viewport on open; wrapped content still scrolls without snapping. */}
+      {/* The panel is bounded, so its rows scroll: every action stays
+          reachable at any height. */}
       <ScrollView
         bounces={false}
         showsVerticalScrollIndicator
-        style={{
-          flexShrink: 1,
-          maxHeight: trimPartialRow ? bodyHeight - remainder : undefined,
-        }}
+        style={{ flexShrink: 1 }}
         contentContainerStyle={{ paddingBottom: 4 }}
       >
         {props.children}
