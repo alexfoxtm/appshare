@@ -284,7 +284,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
   const terminalStyle = useTerminalStyle(fontSize, theme);
   const { onInput, onResize } = props;
-  const NativeTerminalSurfaceView = resolveNativeTerminalSurfaceView();
+  const NativeTerminalSurfaceView = useMemo(() => resolveNativeTerminalSurfaceView(), []);
   const gridCols = grid?.cols;
   const gridRows = grid?.rows;
   const sharedGrid = useMemo(
@@ -344,6 +344,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
   if (NativeTerminalSurfaceView) {
     return (
       <View style={props.style}>
+        {/* oxlint-disable-next-line react/static-components -- resolved once from the platform module, not created here */}
         <NativeTerminalSurfaceView
           ref={nativeRef}
           {...terminalStyle}

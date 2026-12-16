@@ -1,43 +1,31 @@
 /**
- * Powerline prompt handling for the mobile terminal surfaces.
- *
- * The owner's zsh prompt is dense with Nerd Font symbols (powerline
- * separators, branch/lock icons) plus 256-colour and truecolour SGR runs.
- * The bundled MesloLGS NF covers those codepoints (see app.config.ts and
- * `MOBILE_MONO_FONT_FAMILIES`); the platform monospace fonts do not, so they
- * render tofu boxes there. This module documents the symbol fallback used
- * when Meslo is not the active font, and pins the escape-handling contract
- * (SGR colours, inverse video, cursor tracking) a realistic prompt relies on.
- *
- * The native iOS/Android renderers own the real VT emulation (libghostty-vt);
- * `renderPromptToCells` is a small test fixture renderer, not a second
- * emulator. It exists so the prompt's exact escape sequence can be asserted
- * cell-by-cell: no dropped PUA glyphs, correct truecolour/256-colour
- * attributes, and the cursor landing after a multiline prompt.
+ * Powerline prompt handling for the mobile terminal surfaces: the owner's zsh prompt is dense
+ * with Nerd Font symbols plus 256-colour and truecolour SGR runs, and the bundled MesloLGS NF
+ * covers them where the platform monospace fonts render tofu. The native renderers own the VT
+ * emulation; `renderPromptToCells` is only a fixture that asserts the grid cell by cell.
  */
 
 /** The bundled Nerd Font patched monospace; keep aligned with fontFamilies.ts. */
 export const TERMINAL_NERD_FONT_FAMILY = "MesloLGS-NF-Regular";
 
 /**
- * Documented fallback for prompt symbols, used on surfaces whose font lacks
- * Nerd Font coverage (the "System" monospace choice, the JS text fallback).
- * Every replacement was chosen from glyphs both SF Mono and Roboto Mono
- * ship, so the fallback itself can never render tofu.
+ * Documented fallback for prompt symbols on surfaces whose font lacks Nerd Font coverage (the
+ * "System" monospace choice, the JS text fallback). Every replacement is a glyph both SF Mono
+ * and Roboto Mono ship, so the fallback itself can never render tofu.
  */
 export const POWERLINE_GLYPH_FALLBACKS: Readonly<Record<number, string>> = {
-  0xe0a0: "*", //  branch (powerline)
-  0xe0a2: "=", //  lock (powerline)
-  0xe0b0: "▶", //  right-hand solid separator (powerline)
-  0xe0b1: "›", //  right-hand thin separator (powerline)
-  0xe0b2: "◀", //  left-hand solid separator (powerline)
-  0xe0b3: "‹", //  left-hand thin separator (powerline)
-  0xe0b4: ")", //  right-hand rounded separator (powerline)
-  0xe0b6: "(", //  left-hand rounded separator (powerline)
-  0xf00c: "✓", //  check (nerd-fonts)
-  0xf00d: "✗", //  cross (nerd-fonts)
-  0xf013: "*", //  gear (nerd-fonts)
-  0xf07b: "~", //  folder (nerd-fonts; "~" already reads as "directory" in a prompt)
+  0xe0a0: "*" /* branch (powerline) */,
+  0xe0a2: "=" /* lock (powerline) */,
+  0xe0b0: "▶" /* right-hand solid separator (powerline) */,
+  0xe0b1: "›" /* right-hand thin separator (powerline) */,
+  0xe0b2: "◀" /* left-hand solid separator (powerline) */,
+  0xe0b3: "‹" /* left-hand thin separator (powerline) */,
+  0xe0b4: ")" /* right-hand rounded separator (powerline) */,
+  0xe0b6: "(" /* left-hand rounded separator (powerline) */,
+  0xf00c: "✓" /* check (nerd-fonts) */,
+  0xf00d: "✗" /* cross (nerd-fonts) */,
+  0xf013: "*" /* gear (nerd-fonts) */,
+  0xf07b: "~" /* folder (nerd-fonts; "~" already reads as "directory" in a prompt) */,
 };
 
 /** Codepoints the Nerd Fonts patched sets draw from. */
@@ -203,11 +191,10 @@ function applySgr(pen: Pen, params: ReadonlyArray<number>): void {
 }
 
 /**
- * Renders an escape-sequence prompt into cells plus the resting cursor, for
- * fixture assertions. Handles SGR colours (16/256/truecolour), bold and
- * inverse, CR/LF/CRLF, tab and edge wrapping; every other escape (OSC
- * hyperlinks, erase-line, cursor addressing) is consumed without effect so a
- * realistic prompt parses to the same grid the emulator draws.
+ * Renders an escape-sequence prompt into cells plus the resting cursor, for fixture
+ * assertions: SGR colours (16/256/truecolour), bold and inverse, CR/LF/CRLF, tab and edge
+ * wrapping; every other escape is consumed without effect so a realistic prompt parses to the
+ * same grid the emulator draws.
  */
 export function renderPromptToCells(input: string, cols = 80): TerminalPromptFrame {
   const width = Math.max(1, Math.min(400, Math.floor(cols)));
@@ -253,13 +240,14 @@ export function renderPromptToCells(input: string, cols = 80): TerminalPromptFra
     if (char === "\u001b") {
       const next = input[i + 1];
       if (next === "[") {
-        // oxlint-disable-next-line no-control-regex -- the fixture renderer consumes raw terminal output, so ESC matches literally here
         const match = /^\u001b\[([0-9;?]*)?([A-Za-z])/.exec(input.slice(i, i + 32));
         if (match) {
           const [, paramsText = "", final = ""] = match;
           if (final === "m") {
             const params =
-              paramsText === "" ? [0] : paramsText.split(";").map((p) => (p === "" ? 0 : Number(p)));
+              paramsText === ""
+                ? [0]
+                : paramsText.split(";").map((p) => (p === "" ? 0 : Number(p)));
             applySgr(
               pen,
               params.map((p) => (Number.isFinite(p) ? Math.trunc(p) : 0)),
