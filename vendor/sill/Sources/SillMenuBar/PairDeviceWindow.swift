@@ -341,7 +341,11 @@ struct PairDeviceView: View {
             if let localDiscovery, localDiscovery != .discoverable {
                 return localDiscovery.guidance + " See AppShare Settings › Permissions."
             }
-            return "Open AppShare on your device. Select this Mac from the list under Your Macs or use Add Mac → Find nearby Macs. If asked, allow Local Network or Nearby devices. Scan the QR code or enter the pairing code as prompted. Confirm on both devices only if the six digits match."
+            return """
+                Open AppShare on your device, then select this Mac under Your Macs or with Add Mac → Find nearby Macs.
+                Scan the QR code or enter the pairing code. Allow Local Network or Nearby devices if asked.
+                Confirm on both devices only if the six digits match.
+                """
         }
         return "In AppShare, select this Mac or choose Add a Mac… to scan the QR code."
     }
