@@ -26,6 +26,7 @@ final class AppShareMirrorView: ExpoView {
   let onViewportChange = EventDispatcher()
   let onPictureReady = EventDispatcher()
   let onTakeControl = EventDispatcher()
+  let onNotice = EventDispatcher()
 
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
@@ -1807,6 +1808,7 @@ final class AppShareMirrorView: ExpoView {
       })
       bridge.onPresses = { [weak self] presses, phase in self?.notePresses(presses, phase: phase) }
       bridge.onResign = { [weak self] in self?.keyboardResigned(generation: generation) }
+      bridge.onNotice = { [weak self] message in self?.onNotice(["message": message]) }
       keyboardBridge = bridge
     }
     guard keyboardBridge?.show() == true else {

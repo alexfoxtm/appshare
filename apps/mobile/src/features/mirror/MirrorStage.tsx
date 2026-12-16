@@ -2371,6 +2371,7 @@ export function MirrorStage(props: {
             onTakeControl={() => {
               if (!dropdownOpen) void session.control.take();
             }}
+            onNotice={(event) => setNotice(event.nativeEvent.message)}
             onViewportChange={(event) => zoom.record(event.nativeEvent)}
             style={{ flex: 1 }}
           />

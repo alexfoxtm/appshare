@@ -608,7 +608,7 @@ public final class AppShareMirrorModule: Module {
 
     View(AppShareMirrorView.self) {
       ViewName("Mirror")
-      Events("onViewportChange", "onPictureReady", "onTakeControl")
+      Events("onViewportChange", "onPictureReady", "onTakeControl", "onNotice")
       Prop("startAt") { (view: AppShareMirrorView, value: String?) in
         view.startAt = value ?? "fit"
       }

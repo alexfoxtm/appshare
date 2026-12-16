@@ -15,6 +15,8 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   /// The responder ended without this bridge asking (system dismissal or
   /// focus loss). Never fired while discarding on purpose.
   var onResign: (() -> Void)?
+  /// One short line for committed text this bridge cannot send.
+  var onNotice: ((String) -> Void)?
 
   /// Every hardware press the field meets, sent or not.
   var onPresses: ((Set<UIPress>, MirrorPressPhase) -> Void)? {
@@ -117,7 +119,14 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   /// phone's own bound sends nothing.
   private func sendText(_ text: String) {
     let events = MirrorCommittedText.events(text)
-    guard !events.isEmpty else { return }
+    guard !events.isEmpty else {
+      // Over the phone's own bound nothing can be sent; say so instead of
+      // dropping the paste in silence.
+      if text.utf8.count > MirrorCommittedText.maxEventBytes {
+        onNotice?("That paste is too long to send.")
+      }
+      return
+    }
     sendCommitted(events)
   }
 
