@@ -172,7 +172,7 @@ describe("mirrorLinkHealth", () => {
     expect(
       mirrorLinkHealth({
         ...base,
-        connection: { phase: "closed", macId: "mac-a", reason: "timeout", willRetry: false },
+        connection: { phase: "closed", macId: "mac-a", reason: "timeout" },
       }),
     ).toBeNull();
     expect(mirrorLinkHealth({ ...base, share: null })).toBeNull();
