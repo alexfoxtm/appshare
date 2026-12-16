@@ -113,6 +113,7 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var sentIcons = Set<String>()
     private var sentStills = Set<String>()
     private var artworkBytes = 0
+    private var iconAsked = false
     private var stillQueue: [String] = []
     private var stillAsked = Set<String>()
     /// The dedicated Terminal consent this link negotiated (`Hello.terminalConsent`): the state
@@ -321,10 +322,14 @@ final class HostViewerModeSession: @unchecked Sendable {
                   let deadline = selection?.deadline, .now < deadline,
                   self.generation.uuidString.lowercased() == generation, pendingSent,
                   window?.phase == .pending, window?.request == offer, chosenWindowID == nil,
-                  let choices = window?.choices, !choices.isEmpty, artworkViewer == nil else { return nil }
-            artworkViewer = viewer
-            artworkGeneration = self.generation
-            artworkDeadline = min(deadline, .now + .seconds(20))
+                  let choices = window?.choices, !choices.isEmpty, !iconAsked,
+                  artworkViewer == nil || artworkViewer == viewer else { return nil }
+            iconAsked = true
+            if artworkViewer == nil {
+                artworkViewer = viewer
+                artworkGeneration = self.generation
+                artworkDeadline = min(deadline, .now + .seconds(20))
+            }
             return choices
         }
     }
@@ -430,6 +435,7 @@ final class HostViewerModeSession: @unchecked Sendable {
         sentIcons = []
         sentStills = []
         artworkBytes = 0
+        iconAsked = false
         stillQueue = []
         stillAsked = []
     }

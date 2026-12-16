@@ -159,6 +159,13 @@ do {
                           now: at) { _ in accepted += 1 }
     }
     precondition(accepted == 15)
+    // A still asked first does not cost the list its icons: the same viewer joins the one queue, once.
+    precondition(budget.requestIcons(offer: budgetOffer, generation: budgetList.generation, viewer: a,
+                                     at: 4, foreground: true) == rows)
+    precondition(budget.requestIcons(offer: budgetOffer, generation: budgetList.generation, viewer: a,
+                                     at: 4, foreground: true) == nil)
+    precondition(budget.requestIcons(offer: budgetOffer, generation: budgetList.generation, viewer: b,
+                                     at: 4, foreground: true) == nil)
     print("Exact-window stills: one ask per drawn row, the icon gate, shared rate and total, JPEG only, ended by a choose.")
 }
 
