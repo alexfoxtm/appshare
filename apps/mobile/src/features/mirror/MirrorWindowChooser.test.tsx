@@ -161,8 +161,19 @@ vi.mock("../../connection/savedMacsNative", () => ({ readDisconnectName: () => n
 
 vi.mock("react-native", () => {
   const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
-  const ScrollView = ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) => (
-    <div data-scroll={horizontal ? "horizontal" : "vertical"}>{children}</div>
+  const ScrollView = ({
+    children,
+    horizontal,
+    refreshControl,
+  }: {
+    children?: ReactNode;
+    horizontal?: boolean;
+    refreshControl?: ReactNode;
+  }) => (
+    <div data-scroll={horizontal ? "horizontal" : "vertical"}>
+      {refreshControl}
+      {children}
+    </div>
   );
   const TextInput = ({
     accessibilityLabel,
@@ -189,6 +200,13 @@ vi.mock("react-native", () => {
     ActivityIndicator: ({ accessibilityLabel }: { accessibilityLabel?: string }) => (
       <span data-spinner="true" aria-label={accessibilityLabel} />
     ),
+    RefreshControl: ({
+      onRefresh,
+      refreshing,
+    }: {
+      onRefresh?: () => void;
+      refreshing?: boolean;
+    }) => <button aria-label="Pull to refresh" data-refreshing={refreshing} onClick={onRefresh} />,
     Platform: { OS: "ios", isPad: false },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
@@ -448,6 +466,15 @@ it("lists the Mac’s windows and narrows them by app and search", async () => {
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
 
+it("names the Mac and says Connected only while it is", async () => {
+  await using ui = await renderStage();
+  expect(ui.text()).toContain("Studio · Connected · 4 windows");
+  current = session({ connection: { phase: "reconnecting", macId: "mac-1", attempt: 1 } });
+  await ui.rerender();
+  expect(ui.text()).toContain("Reconnecting");
+  expect(ui.text()).not.toContain("Connected");
+});
+
 it("sends the live choice id on a pick and keeps Cancel reachable", async () => {
   await using ui = await renderStage();
   await ui.press("Safari, Pull request #294");
@@ -514,6 +541,33 @@ it("keeps the search and the app filter across a Refresh", async () => {
   expect(ui.field()?.value).toBe("Docs");
   expect(ui.text()).toContain("1 of 4 windows");
   expect(ui.button("Safari, 2")?.getAttribute("aria-selected")).toBe("true");
+});
+
+it("refreshes from a pull, one request at a time", async () => {
+  const restarts = { count: 0 };
+  const restartWindow = () => {
+    restarts.count += 1;
+  };
+  current = session({ restartWindow });
+  await using ui = await renderStage();
+  expect(ui.button("Pull to refresh")).not.toBeNull();
+  await ui.press("Pull to refresh");
+  expect(restarts.count).toBe(1);
+
+  // A retry in flight owns the one request: a second pull stacks nothing.
+  current = session({
+    restarting: true,
+    restartWindow,
+    windowRestart: { phase: "running" },
+    pendingOffer: undefined,
+    sources: {
+      screen: { offered: true, canControl: false, displays: [] },
+      window: { offered: false },
+    },
+  });
+  await ui.rerender();
+  await ui.press("Pull to refresh");
+  expect(restarts.count).toBe(1);
 });
 
 it("replaces a failed or empty list with Try again", async () => {
