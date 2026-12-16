@@ -212,6 +212,15 @@ export function ConnectionsRouteScreen({
     alignItems: "center" as const,
     justifyContent: "center" as const,
   };
+  // The hosted Galaxy root navigation already shows the selected destination.
+  // Keep the heading for TalkBack, but never draw the same name twice.
+  const headingStyle = hostedRootNavigation
+    ? ({ position: "absolute", width: 1, height: 1, opacity: 0 } as const)
+    : ({ flexShrink: 1, fontSize: 24, color: foregroundColor } as const);
+  // The layout switch opens list or grid, not a menu: on the Galaxy, where it
+  // sat beside the navigation, it must not read as another hamburger.
+  const layoutSwitchIcon =
+    layout === "grid" ? (hostedRootNavigation ? "list.bullet" : "list.number") : "square.grid.2x2";
   const canGoBack = focused && navigation.canGoBack();
 
   return (
@@ -273,11 +282,7 @@ export function ConnectionsRouteScreen({
                 <PersonGlyph />
               </Pressable>
             )}
-            <Text
-              accessibilityRole="header"
-              className="font-t3-bold"
-              style={{ flexShrink: 1, fontSize: 24, color: foregroundColor }}
-            >
+            <Text accessibilityRole="header" className="font-t3-bold" style={headingStyle}>
               {tabTitle}
             </Text>
             <View style={{ flex: 1 }} />
@@ -289,11 +294,7 @@ export function ConnectionsRouteScreen({
                 onPress={() => toggleLayout()}
                 style={iconButton}
               >
-                <SymbolView
-                  name={layout === "grid" ? "list.number" : "square.grid.2x2"}
-                  size={20}
-                  tintColor={foregroundColor}
-                />
+                <SymbolView name={layoutSwitchIcon} size={20} tintColor={foregroundColor} />
               </Pressable>
             )}
             <Pressable

@@ -28,7 +28,10 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   return {
     // The react project compiles Platform.OS per test platform.
-    Platform: { OS: "ios", isPad: false },
+    Platform: {
+      OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+      isPad: false,
+    },
     View: ({ children, style }: { children?: ReactNode; style?: object }) => (
       <div style={style}>{children}</div>
     ),
@@ -87,7 +90,19 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-icon={name} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    accessibilityRole,
+    style,
+  }: {
+    children?: ReactNode;
+    accessibilityRole?: string;
+    style?: { opacity?: number; position?: string };
+  }) => (
+    <span role={accessibilityRole} data-opacity={style?.opacity} data-position={style?.position}>
+      {children}
+    </span>
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
@@ -440,6 +455,33 @@ test("one tab title, one target-state layout icon and one Add Mac owner per surf
   ui = await render();
   try {
     expect(ui.container.querySelectorAll('button[aria-label="Add Mac"]')).toHaveLength(1);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("the Galaxy header names the destination once and never draws a menu glyph", async () => {
+  const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+  env.duo = false;
+  env.hosted = true;
+  const ui = await render();
+  try {
+    // The heading stays in the tree for TalkBack on every platform.
+    const heading = ui.container.querySelector<HTMLElement>('[role="header"]')!;
+    expect(heading.textContent).toBe("Devices");
+    const layoutSwitch = ui.container.querySelector('button[aria-label="Show list view"] i')!;
+    if (android) {
+      // The hosted root navigation already shows the selected tab, so the
+      // heading is not drawn a second time.
+      expect(heading.getAttribute("data-opacity")).toBe("0");
+      expect(heading.getAttribute("data-position")).toBe("absolute");
+      // The switch shows the list it opens, not a hamburger.
+      expect(layoutSwitch.getAttribute("data-icon")).toBe("list.bullet");
+    } else {
+      expect(heading.getAttribute("data-opacity")).toBeNull();
+      expect(heading.getAttribute("data-position")).toBeNull();
+      expect(layoutSwitch.getAttribute("data-icon")).toBe("list.number");
+    }
   } finally {
     await ui.dispose();
   }
