@@ -19,6 +19,19 @@ export function isConnectionActionable(
   return connection.macId === routeMacId;
 }
 
+/**
+ * Whether the Display opening guard must refuse: a Mac-window share is
+ * pending, or this pane cannot hold the smallest card. The guard and the
+ * Display button read the same answer, so the button is announced disabled
+ * exactly while a press could not open anything.
+ */
+export function isDisplayOpeningBlocked(
+  waitingForWindow: boolean,
+  panelReachable: boolean,
+): boolean {
+  return waitingForWindow || !panelReachable;
+}
+
 function identityOf(connection: ConnectionState | null): string | null {
   if (connection === null) return null;
   switch (connection.phase) {
@@ -52,4 +65,3 @@ export function shouldInvalidatePending(
   }
   return isConnectionActionable(prev, routeMacId) && !isConnectionActionable(next, routeMacId);
 }
-

@@ -6,7 +6,11 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
-import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
+import {
+  isConnectionActionable,
+  isDisplayOpeningBlocked,
+  shouldInvalidatePending,
+} from "./mirrorGuards.ts";
 import { flattenOfferPages, isOfferActionable } from "./mirrorOffers.ts";
 
 const MAC_A = "mac-a";
@@ -75,6 +79,20 @@ describe("shouldInvalidatePending", () => {
 
   test("a first-seen foreign Mac invalidates", () => {
     expect(shouldInvalidatePending(null, { ...connectedA, macId: "mac-b" }, MAC_A)).toBe(true);
+  });
+});
+
+describe("isDisplayOpeningBlocked", () => {
+  test("refuses while a window share is pending", () => {
+    expect(isDisplayOpeningBlocked(true, true)).toBe(true);
+  });
+
+  test("refuses when the pane has no room for the card", () => {
+    expect(isDisplayOpeningBlocked(false, false)).toBe(true);
+  });
+
+  test("admits a settled share in a pane that can hold the card", () => {
+    expect(isDisplayOpeningBlocked(false, true)).toBe(false);
   });
 });
 

@@ -60,7 +60,7 @@ import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { isConnectionActionable } from "./mirrorGuards.ts";
+import { isConnectionActionable, isDisplayOpeningBlocked } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
@@ -1155,6 +1155,7 @@ export function MirrorStage(props: {
     session.share.target === "screen" &&
     session.share.displayId &&
     session.share.displayId !== "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rearm the once-per-route Match default when the Mac confirms a physical display
   useLayoutEffect(() => {
     if (physical) gatherHandled.current = false;
   }, [physical]);
@@ -1355,18 +1356,22 @@ export function MirrorStage(props: {
   // The Duo rail owns its card: it never docks into the tabletop deck.
   const deckDocked = !controlsColumn && layout.capsule.mode === "docked";
   const panelReachable = deckDocked ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
+  // The exact reasons the opening guard below refuses: a pending window share
+  // and a pane with no room for the card. The Display button reads the same
+  // condition, so it is never announced enabled while a press can do nothing.
+  const displayOpeningBlocked = isDisplayOpeningBlocked(waitingForWindow, panelReachable);
 
   const openPopover = (
     origin: RefObject<ElementRef<typeof Pressable> | null> = displayRef,
     kind: "screens" | "windows" = "screens",
   ): boolean => {
-    if (waitingForWindow) return false;
+    // A pending window share, or a pane with no room for the card, would
+    // orphan or hide it; the deck plan and the rail slot both refuse it,
+    // before any side effect.
+    if (displayOpeningBlocked) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
     if (!mayBeginOpening(openingRef.current)) return false;
-    // A pane with no room for the card would open an unreachable card; the
-    // deck plan and the rail slot both refuse it, before any side effect.
-    if (!panelReachable) return false;
     openingOriginRef.current = origin;
     openingRef.current = beginOpening(session.captureToken(), controlTag(origin));
     pendingFocusRef.current = null;
@@ -1703,9 +1708,13 @@ export function MirrorStage(props: {
     setPicker(null);
   }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
+  // Same condition as the opening guard: the button is announced disabled
+  // exactly while a press could not open the card.
+  const displayDisabled = session.acting || session.disconnecting || displayOpeningBlocked;
   const menuOwner = useRef<symbol | null>(null);
   const menuToken = overflowOpen ? session.captureToken() : null;
   const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the per-open symbol is a lifetime registry: the ref names the render that owns the menu until it unmounts
   useLayoutEffect(() => {
     menuOwner.current = menuRender;
     return () => {
@@ -1781,7 +1790,7 @@ export function MirrorStage(props: {
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}
                 displayName={displayName}
-                displayDisabled={session.acting || session.disconnecting}
+                displayDisabled={displayDisabled}
                 displayOpen={popoverOpen}
                 onOpenDisplay={onOpenDisplay}
                 onDisconnect={disconnectFromExit}
@@ -1801,7 +1810,7 @@ export function MirrorStage(props: {
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}
                 displayName={displayName}
-                displayDisabled={session.acting || session.disconnecting}
+                displayDisabled={displayDisabled}
                 displayOpen={popoverOpen}
                 onOpenDisplay={onOpenDisplay}
                 onDisconnect={disconnectFromExit}
@@ -2268,7 +2277,7 @@ export function MirrorStage(props: {
             problem={problem}
             retrying={retrying}
             canRetry={!actionable}
-            onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
+            onOpenDisplay={showChrome && !displayOpeningBlocked ? onOpenDisplay : undefined}
             onRetry={session.reload}
             onExit={props.onClose}
           />

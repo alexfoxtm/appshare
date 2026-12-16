@@ -92,6 +92,7 @@ function NavigationItemView(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: 3,
+        paddingHorizontal: rail ? 6 : 0,
         paddingVertical: 4,
       }}
     >
@@ -278,8 +279,9 @@ function MaterialNavigationRail(props: MaterialNavigationProps) {
       testID="material-navigation-rail"
       accessibilityRole="tablist"
       style={{
-        width: NAVIGATION_RAIL_WIDTH + props.insets.left,
-        alignItems: "center",
+        minWidth: NAVIGATION_RAIL_WIDTH + props.insets.left,
+        maxWidth: 120 + props.insets.left,
+        alignItems: "stretch",
         gap: 12,
         backgroundColor: colors.containerColor,
         borderRightWidth: 1,
@@ -290,7 +292,7 @@ function MaterialNavigationRail(props: MaterialNavigationProps) {
       }}
     >
       {items.map((item) => (
-        <View key={item.id} style={{ width: NAVIGATION_RAIL_WIDTH }}>
+        <View key={item.id}>
           <NavigationItemView
             item={item}
             active={props.activeId === item.id}
