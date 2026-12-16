@@ -62,6 +62,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
 vi.mock("../connection/DeviceArtwork", () => ({ DeviceArtwork: () => null }));
+vi.mock("../connection/SavedMacActionsMenu", () => ({ SavedMacActionsMenu: () => null }));
 vi.mock("../connection/savedMacsNative", () => ({
   readSavedMacs: expo.readSavedMacs,
   readSavedMacPeers: async () => null,
