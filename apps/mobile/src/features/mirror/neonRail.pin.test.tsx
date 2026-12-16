@@ -417,6 +417,80 @@ test("the overflow menu keeps its rows, order and current values per platform", 
   }
 });
 
+test("Quality separates Mac settings from device screen preferences", async () => {
+  const page = (extra: Record<string, unknown>) =>
+    menuProps({
+      page: "quality" as const,
+      quality: {
+        settings,
+        busy: false,
+        disabled: false,
+        note: null,
+        onChange: noop,
+        fields: true,
+        changeField: noop,
+      },
+      ...extra,
+    });
+
+  const screen = await render(
+    <MirrorOverflowMenu {...page({ resolution: { value: 1920, onChange: noop } })} />,
+  );
+  try {
+    expect(screen.container.textContent).toContain("Mac frame rate (all devices)");
+    expect(screen.container.textContent).toContain("Mac capture scale (all devices)");
+    expect(screen.container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(screen.container.textContent).not.toContain("Resolution");
+  } finally {
+    await screen.dispose();
+  }
+
+  // A window share disables the device cap and keeps both Mac fields.
+  const windowShare = await render(
+    <MirrorOverflowMenu
+      {...page({ frameRate: { value: "auto", disabled: true, onChange: noop } })}
+    />,
+  );
+  try {
+    expect(windowShare.container.textContent).toContain("Frame rate");
+    expect(windowShare.container.textContent).toContain("Resolution");
+  } finally {
+    await windowShare.dispose();
+  }
+
+  // Without a root Frame rate row, the page's field is the only control.
+  const fieldOnly = await render(<MirrorOverflowMenu {...page({ frameRate: null })} />);
+  try {
+    expect(fieldOnly.container.textContent).toContain("Frame rate");
+  } finally {
+    await fieldOnly.dispose();
+  }
+});
+
+test("before sharing, the root keeps the only Frame rate control", async () => {
+  const view = await render(
+    <MirrorOverflowMenu
+      {...menuProps({
+        page: "quality" as const,
+        quality: {
+          settings,
+          busy: false,
+          disabled: false,
+          note: null,
+          onChange: noop,
+          fields: true,
+          changeField: noop,
+        },
+      })}
+    />,
+  );
+  try {
+    expect(view.container.textContent).not.toContain("Frame rate");
+  } finally {
+    await view.dispose();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2b. Without a grant the input surfaces disable but stay; with one they enable.
 // ---------------------------------------------------------------------------

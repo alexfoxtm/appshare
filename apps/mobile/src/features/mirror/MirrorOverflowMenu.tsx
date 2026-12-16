@@ -52,7 +52,7 @@ export function MirrorOverflowMenu(props: {
     readonly disabled: boolean;
     readonly note: string | null;
     readonly onChange: (bitrate: number | null) => void;
-    /** Per-field host rows (frame rate, resolution), as in the Display card. */
+    /** Per-field host rows for frame rate and capture scale. */
     readonly fields?: boolean;
     readonly changeField?: (field: QualityField, value: number | null) => void;
     readonly remembered?: MirrorQualityMemory;
@@ -107,6 +107,18 @@ export function MirrorOverflowMenu(props: {
     ? qualitySummary(props.quality.settings)?.current
     : undefined;
   const spacesRow = props.spaces?.row ?? null;
+  // Only a live screen share supplies the device's viewport resolution.
+  const screenShare = props.resolution !== undefined;
+  // A window share disables the device cap. Hide it only if the Mac offers a working control.
+  const windowFrameRateAvailable =
+    !screenShare &&
+    qualitySection &&
+    props.quality?.fields === true &&
+    props.quality?.changeField !== undefined;
+  const frameRate =
+    props.frameRate != null && !(props.frameRate.disabled && windowFrameRateAvailable)
+      ? props.frameRate
+      : null;
 
   return (
     <MirrorMenuPanel
@@ -146,15 +158,15 @@ export function MirrorOverflowMenu(props: {
               onPress={() => setPage("quality")}
             />
           ) : null}
-          {props.frameRate ? (
+          {frameRate ? (
             <MirrorMenuChoiceRow
               icon="timer"
               title={gt`Frame rate`}
               choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
-              selected={props.frameRate.value}
-              disabled={props.frameRate.disabled}
-              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
-              onSelect={(value) => props.frameRate?.onChange(value)}
+              selected={frameRate.value}
+              disabled={frameRate.disabled}
+              note={frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => frameRate.onChange(value)}
             />
           ) : null}
           {props.gatherOnMatch ? (
@@ -300,7 +312,9 @@ export function MirrorOverflowMenu(props: {
               disabled={props.quality?.disabled ?? false}
               note={props.quality?.note ?? null}
               onChange={(bitrate) => props.quality?.onChange(bitrate)}
-              fields={!props.resolution && props.quality?.fields}
+              fields={props.quality?.fields}
+              screenShare={screenShare}
+              frameRateField={screenShare || frameRate === null}
               onChangeField={
                 props.quality?.changeField
                   ? (field, value) => void props.quality?.changeField?.(field, value)

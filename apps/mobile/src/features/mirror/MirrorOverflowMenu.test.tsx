@@ -361,6 +361,89 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
   }
 });
 
+it("keeps screen preferences separate from one Mac change per Quality pick", async () => {
+  const ui = setup();
+  const onRate = vi.fn();
+  const onResolution = vi.fn();
+  const changeField = vi.fn();
+  const onChange = vi.fn();
+  const quality = { settings, busy: false, disabled: false, note: null, onChange, fields: true };
+  const screen = {
+    frameRate: { value: 60 as const, disabled: false, onChange: onRate },
+    resolution: { value: 1920 as const, onChange: onResolution },
+    quality: { ...quality, changeField },
+  };
+  try {
+    await ui.render(screen);
+    await act(async () => ui.choice("Frame rate")!.segment("30 fps").click());
+    await act(async () => ui.choice("Resolution")!.segment("720p").click());
+    await ui.press("Quality");
+    expect(changeField).not.toHaveBeenCalled();
+    expect(new Set(ui.labels()).size).toBe(ui.labels().length);
+    expect(ui.labels()).toContain("Mac frame rate (all devices), 30 fps");
+    await ui.press("Mac frame rate (all devices), 30 fps");
+    await ui.press("Mac capture scale (all devices), Standard");
+    await ui.press("Mac frame rate (all devices), Auto (60 fps)");
+    await ui.press("Mac capture scale (all devices), Auto (Retina)");
+    expect(changeField.mock.calls).toEqual([
+      ["maxFPS", 30],
+      ["captureScale", 1],
+      ["maxFPS", null],
+      ["captureScale", null],
+    ]);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onRate).toHaveBeenCalledExactlyOnceWith(30);
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith(1280);
+
+    for (const lock of [{ busy: true }, { disabled: true }]) {
+      await ui.render({ ...screen, quality: { ...screen.quality, ...lock } });
+      expect(ui.row("Mac frame rate (all devices), 30 fps")!.disabled).toBe(true);
+      expect(ui.row("Mac capture scale (all devices), Standard")!.disabled).toBe(true);
+    }
+    for (const unavailable of [quality, { ...screen.quality, fields: false }]) {
+      await ui.render({ ...screen, quality: unavailable });
+      expect(ui.text()).not.toContain("all devices");
+      expect(ui.row("Balanced, 15 Mbps")).not.toBeNull();
+    }
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("draws one Frame rate while a window share cannot use the device's", async () => {
+  const ui = setup();
+  const onRate = vi.fn();
+  const quality = {
+    settings,
+    busy: false,
+    disabled: false,
+    note: null,
+    onChange: vi.fn(),
+    fields: true,
+    changeField: vi.fn(),
+  };
+  try {
+    // A window share disables the device frame rate; the Mac's own row works.
+    await ui.render({ frameRate: { value: 30, disabled: true, onChange: onRate }, quality });
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
+    await ui.press("Quality");
+    expect(ui.text()).toContain("Frame rate");
+    expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
+    await ui.press("Back");
+
+    // A Mac without the field rows leaves the disabled device row and reason.
+    await ui.render({
+      frameRate: { value: 30, disabled: true, onChange: onRate },
+      quality: { ...quality, fields: false },
+    });
+    expect(ui.choice("Frame rate")).not.toBeNull();
+    expect(ui.text()).toContain("Screen shares only.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("drills into a submenu in place and Back pops exactly one level", async () => {
   const ui = setup();
   const onClose = vi.fn();
@@ -435,7 +518,7 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
   const ui = setup();
   try {
     await ui.render();
-    // Quality holds resolution only; frame rate lives on the root.
+    // A bitrate-only build has no per-field controls.
     await ui.press("Quality");
     expect(new Set(ui.labels()).size).toBe(ui.labels().length);
     expect(ui.choice("Frame rate")).toBeNull();

@@ -1,10 +1,11 @@
 /**
- * The Display card's Quality section: Auto and the supported presets, the
+ * The menu's Quality section: Auto and the supported presets, the
  * Mac's current quality and what runs, then one row each for the frame rate
- * limit and the resolution. It sends one field per press (kind 17) and never
+ * limit and capture scale. It sends one field per press (kind 17) and never
  * touches the picture's size, the display or the connection.
  */
 
+import { useGT } from "gt-react-native";
 import { ActivityIndicator, View } from "react-native";
 
 import type { HostSettings, QualityField } from "../../../modules/appshare-mirror/src/index.ts";
@@ -29,6 +30,7 @@ import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 
 function QualityRow(props: {
   readonly label: string;
+  readonly scope?: string;
   readonly subtitle: string;
   readonly hint?: string;
   readonly selected: boolean;
@@ -37,10 +39,13 @@ function QualityRow(props: {
   readonly trailing?: string;
   readonly onPress?: () => void;
 }) {
+  const gt = useGT();
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityLabel={props.label}
+      accessibilityLabel={
+        props.scope ? gt`${{ setting: props.scope }}, ${{ value: props.label }}` : props.label
+      }
       accessibilityHint={props.hint}
       accessibilityState={{ selected: props.selected, disabled: props.disabled }}
       disabled={props.disabled}
@@ -78,13 +83,17 @@ export function MirrorQualitySection(props: {
   readonly note: string | null;
   /** A preset, or null for Auto. */
   readonly onChange: (bitrate: number | null) => void;
-  /** Whether this build can change one field at a time (frame rate, resolution). */
+  /** Whether this build can change one field at a time (frame rate, capture scale). */
   readonly fields?: boolean;
+  /** Screen shares also have device-only preferences on the root page. */
+  readonly screenShare?: boolean;
+  readonly frameRateField?: boolean;
   /** One row's change; null returns that field to Auto. */
   readonly onChangeField?: (field: QualityField, value: number | null) => void;
   /** This device's remembered pick per row, shown until the Mac pins one. */
   readonly remembered?: MirrorQualityMemory;
 }) {
+  const gt = useGT();
   const settings = props.settings;
   if (settings === null || !settings.supported) return null;
   const selection: QualitySelection = qualitySelection(settings);
@@ -97,12 +106,18 @@ export function MirrorQualitySection(props: {
   const fieldRows = (field: "maxFPS" | "captureScale") => {
     const onChangeField = props.onChangeField;
     if (!fields || onChangeField === undefined) return null;
+    if (field === "maxFPS" && props.frameRateField === false) return null;
     const current = qualityFieldValue(settings, field);
     const choices = qualityFieldChoices(settings, field);
     const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
     const waiting = qualityFieldPending(settings, field);
     const name = field === "maxFPS" ? maxFPSName : captureScaleName;
     const title = field === "maxFPS" ? "Frame rate" : "Resolution";
+    const scope = props.screenShare
+      ? field === "maxFPS"
+        ? gt`Mac frame rate (all devices)`
+        : gt`Mac capture scale (all devices)`
+      : undefined;
     const currentName = current === null ? null : name(current);
     const currentReason = qualityFieldCurrentReason(settings, field);
     return (
@@ -111,16 +126,23 @@ export function MirrorQualitySection(props: {
           accessibilityRole="header"
           className="px-2 text-xs font-t3-bold uppercase text-[#BFC1C7]"
         >
-          {title}
+          {scope ?? title}
         </AppText>
         <QualityRow
+          scope={scope}
           label={
             currentName === null
-              ? `Auto ${title.toLowerCase()}`
-              : `Auto. The Mac's now: ${currentName}`
+              ? gt`Auto`
+              : scope
+                ? gt`Auto (${{ currentName }})`
+                : `Auto. The Mac's now: ${currentName}`
           }
-          subtitle={currentName === null ? "Follows the Mac" : `Follows the Mac: ${currentName}`}
-          hint={`Keeps the ${title.toLowerCase()} chosen on the Mac`}
+          subtitle={
+            scope || currentName === null
+              ? gt`Follows the Mac’s setting`
+              : `Follows the Mac: ${currentName}`
+          }
+          hint={scope ? undefined : `Keeps the ${title.toLowerCase()} chosen on the Mac`}
           selected={selected === "auto"}
           disabled={locked}
           onPress={() => onChangeField(field, null)}
@@ -128,9 +150,10 @@ export function MirrorQualitySection(props: {
         {choices.map((value) => (
           <QualityRow
             key={value}
+            scope={scope}
             label={name(value)}
-            subtitle={value === current ? "The Mac's now" : "Sets it for every device"}
-            hint={`Sets the ${title.toLowerCase()} on the Mac for every device`}
+            subtitle={value === current ? gt`Current Mac setting` : gt`Sets it for every device`}
+            hint={scope ? undefined : `Sets the ${title.toLowerCase()} on the Mac for every device`}
             selected={selected === value}
             disabled={locked}
             waiting={waiting === value}
@@ -139,6 +162,7 @@ export function MirrorQualitySection(props: {
         ))}
         {currentName !== null && currentReason !== null ? (
           <QualityRow
+            scope={scope}
             label={`${currentName}, not offered`}
             subtitle={currentReason}
             selected={false}
