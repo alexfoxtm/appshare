@@ -156,6 +156,14 @@ internal class MirrorHevcDecoder(
     /** Set under [lock]; read by the workers without it. */
     @Volatile
     var revoked = false
+
+    /**
+     * Start of the feeder's current codec input dequeue, or 0 when it is not
+     * in one. Written only by the feeder thread; a sync-loss log on the
+     * reader reads it to tell a blocked codec from a full queue.
+     */
+    @Volatile
+    var dequeueStartedAt = 0L
     var failed = false
     var recoveryCheck: Runnable? = null
     val renderReports = MirrorRenderReports()
@@ -614,7 +622,12 @@ internal class MirrorHevcDecoder(
           val unit = take.unit
           try {
             var index = -1
-            while (index < 0 && !owner.revoked) index = owner.codec.dequeueInputBuffer(INPUT_WAIT_US)
+            owner.dequeueStartedAt = System.nanoTime()
+            try {
+              while (index < 0 && !owner.revoked) index = owner.codec.dequeueInputBuffer(INPUT_WAIT_US)
+            } finally {
+              owner.dequeueStartedAt = 0L
+            }
             if (index < 0) {
               loseSync(owner, DecoderLossReason.FEEDER_REJECTION)
               continue
@@ -860,7 +873,16 @@ internal class MirrorHevcDecoder(
     // The visible picture is frozen from here until a fresh keyframe renders:
     // a control lease over it must retire, revalidated at dispatch. The
     // displaced generation names exactly the decision this loss retires.
-    if (firstLoss) reason.log()
+    if (firstLoss) {
+      val detail = if (reason == DecoderLossReason.FEEDER_BACKLOG) {
+        val started = owner.dequeueStartedAt
+        val dequeueUs = if (started == 0L) -1L else (System.nanoTime() - started) / 1_000
+        owner.feed.overflowDetail(dequeueUs)
+      } else {
+        null
+      }
+      reason.log(detail)
+    }
     notifyDisplacedLocked(displaced)
   }
 
@@ -1124,6 +1146,21 @@ internal class FeedQueue(
 
   private class Queued(val unit: AccessUnit, val chain: Int)
 
+  /**
+   * Why one [offer] overflowed: the bounded queue it refused, the unit that
+   * did not fit, which bound said no, and how long the reader had already
+   * waited in this burst (-1 when it had not waited). Allocated only on an
+   * overflow, never per frame.
+   */
+  private class Overflow(
+    val deltaCount: Int,
+    val deltaBytes: Int,
+    val unitBytes: Int,
+    val countLimit: Boolean,
+    val byteLimit: Boolean,
+    val waitNanos: Long,
+  )
+
   private val monitor = Object()
   private val queue = ArrayDeque<Queued>()
   private var closed = false
@@ -1132,6 +1169,12 @@ internal class FeedQueue(
   /** Bytes of queued deltas; a keyframe at the head does not count against [byteBudget]. */
   private var deltaBytes = 0
   private var waitedForRoom = false
+
+  /** How long the reader waited in this burst, or -1 when it did not wait. */
+  private var waitedNanos = -1L
+
+  /** Last overflow decision; read by [overflowDetail] right after it. */
+  private var overflow: Overflow? = null
 
   /** Guarded by [monitor]; volatile so the feeder and tests can read it. */
   @Volatile
@@ -1151,6 +1194,7 @@ internal class FeedQueue(
   fun onParameterSets(): Int = synchronized(monitor) {
     chain += 1
     waitedForRoom = false
+    waitedNanos = -1L
     clearLocked()
     needKeyframe = true
     monitor.notifyAll()
@@ -1174,16 +1218,21 @@ internal class FeedQueue(
   fun awaitDeltaRoom(bytes: Int) = synchronized(monitor) {
     if (closed || waitedForRoom || bytes > byteBudget || deltaFits(bytes)) return
     waitedForRoom = true
+    val started = System.nanoTime()
     var remaining = TimeUnit.MILLISECONDS.toNanos(8)
-    val deadline = System.nanoTime() + remaining
-    while (remaining > 0 && !closed && !deltaFits(bytes)) {
-      try {
-        waitForRoom(monitor, remaining)
-      } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-        return
+    val deadline = started + remaining
+    try {
+      while (remaining > 0 && !closed && !deltaFits(bytes)) {
+        try {
+          waitForRoom(monitor, remaining)
+        } catch (_: InterruptedException) {
+          Thread.currentThread().interrupt()
+          return
+        }
+        remaining = deadline - System.nanoTime()
       }
-      remaining = deadline - System.nanoTime()
+    } finally {
+      waitedNanos = System.nanoTime() - started
     }
   }
 
@@ -1197,8 +1246,20 @@ internal class FeedQueue(
     if (closed) return Offer.CLOSED
     val bytes = unit.data.size
     if (unit.keyframe) {
+      // Record what the keyframe displaces before clearing: a keyframe overflow
+      // is still diagnosed from the deltas it threw away.
+      val queuedDeltas = queue.size - if (queue.firstOrNull()?.unit?.keyframe == true) 1 else 0
+      val queuedDeltaBytes = deltaBytes
       clearLocked()
       if (bytes > keyframeBudget) {
+        overflow = Overflow(
+          queuedDeltas,
+          queuedDeltaBytes,
+          bytes,
+          countLimit = false,
+          byteLimit = true,
+          waitNanos = if (waitedForRoom) waitedNanos else -1L,
+        )
         dropped += 1
         needKeyframe = true
         return Offer.OVERFLOW
@@ -1221,6 +1282,16 @@ internal class FeedQueue(
     // count against [capacity], exactly like [byteBudget]. Evicting the
     // keyframe here would freeze the picture until recovery asks again.
     if (!deltaFits(bytes)) {
+      val queuedDeltas = queue.size - if (queue.firstOrNull()?.unit?.keyframe == true) 1 else 0
+      overflow = Overflow(
+        deltaCount = queuedDeltas,
+        deltaBytes = deltaBytes,
+        unitBytes = bytes,
+        countLimit = queuedDeltas >= capacity,
+        byteLimit = deltaBytes + bytes > byteBudget,
+        // A wait whose burst already drained is not this overflow's wait.
+        waitNanos = if (waitedForRoom) waitedNanos else -1L,
+      )
       dropped += queue.size + 1
       clearLocked()
       needKeyframe = true
@@ -1231,6 +1302,30 @@ internal class FeedQueue(
     deltaBytes += bytes
     monitor.notifyAll()
     return Offer.QUEUED
+  }
+
+  /**
+   * One line of numbers describing the last overflow, or null when none has
+   * happened. [dequeueUs] is how long the feeder has been inside its current
+   * codec input dequeue, or -1 when it is not in one. Allocates only on a
+   * loss, never per frame.
+   */
+  fun overflowDetail(dequeueUs: Long): String? = synchronized(monitor) {
+    val o = overflow ?: return null
+    val limit = when {
+      o.countLimit && o.byteLimit -> "count+bytes"
+      o.countLimit -> "count"
+      o.byteLimit -> "bytes"
+      else -> "none"
+    }
+    buildString {
+      append("queued=").append(o.deltaCount)
+      append(" queuedB=").append(o.deltaBytes)
+      append(" unitB=").append(o.unitBytes)
+      append(" limit=").append(limit)
+      append(" waitUs=").append(if (o.waitNanos < 0) "none" else o.waitNanos / 1_000)
+      append(" dequeueUs=").append(if (dequeueUs < 0) "none" else dequeueUs)
+    }
   }
 
   fun take(timeoutMs: Long): Take = synchronized(monitor) {
@@ -1249,7 +1344,10 @@ internal class FeedQueue(
     queuedBytes -= item.unit.data.size
     if (!item.unit.keyframe) deltaBytes -= item.unit.data.size
     if (waitedForRoom) {
-      if (queue.isEmpty()) waitedForRoom = false
+      if (queue.isEmpty()) {
+        waitedForRoom = false
+        waitedNanos = -1L
+      }
       monitor.notifyAll()
     }
     if (needKeyframe && !item.unit.keyframe) {
@@ -1345,9 +1443,9 @@ internal enum class DecoderLossReason(private val label: String) {
   FEEDER_REJECTION("FEEDER_REJECTION"),
   CODEC_ERROR("CODEC_ERROR");
 
-  fun log() {
+  fun log(detail: String? = null) {
     try {
-      Log.i("AppShareHevc", "sync loss $label")
+      Log.i("AppShareHevc", if (detail == null) "sync loss $label" else "sync loss $label $detail")
     } catch (_: RuntimeException) {
       // Local JVM tests have no Android log service.
     }
