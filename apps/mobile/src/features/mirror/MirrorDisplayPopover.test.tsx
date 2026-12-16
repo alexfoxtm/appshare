@@ -13,6 +13,7 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import { MIRROR_KEEP_AWAKE_IDLE_MS, MIRROR_KEEP_AWAKE_TAG } from "./mirrorKeepAwake";
 import { helpPanelMinimums } from "./MirrorChromeSurface";
 import { deriveMirrorLayout, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
 
@@ -101,6 +102,16 @@ const domStyles = vi.hoisted(() => {
   };
 });
 
+const keepAwake = vi.hoisted(() => ({
+  activate: vi.fn(async (_tag: string) => {}),
+  deactivate: vi.fn(async (_tag: string) => {}),
+}));
+
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: keepAwake.activate,
+  deactivateKeepAwake: keepAwake.deactivate,
+}));
+
 const native = vi.hoisted(() => ({
   setMirrorAudio: vi.fn(async () => {}),
   getConnectionState: vi.fn(),
@@ -165,6 +176,8 @@ const captured = vi.hoisted(() => ({
   focusStarts: 0,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
+  /** The stage root's touch capture, the stage's one activity notifier. */
+  touchCapture: null as (() => void) | null,
 }));
 
 /**
@@ -372,6 +385,7 @@ vi.mock("react-native", () => {
     onResponderGrant,
     onResponderMove,
     onResponderRelease,
+    onTouchStartCapture,
   }: {
     children?: ReactNode;
     style?: unknown;
@@ -387,32 +401,36 @@ vi.mock("react-native", () => {
     onResponderGrant?: Responder;
     onResponderMove?: Responder;
     onResponderRelease?: Responder;
-  }) => (
-    <div
-      role={accessibilityRole}
-      data-pointer-events={pointerEvents}
-      aria-label={accessibilityLabel}
-      aria-hidden={
-        accessibilityElementsHidden ||
-        importantForAccessibility === "no-hide-descendants" ||
-        undefined
-      }
-      aria-modal={accessibilityViewIsModal || undefined}
-      data-testid={testID}
-      data-class={className}
-      data-important={importantForAccessibility}
-      onMouseDown={(event) => onResponderGrant?.(touch(event))}
-      onMouseMove={(event) => onResponderMove?.(touch(event))}
-      onMouseUp={(event) => onResponderGrant && onResponderRelease?.(touch(event))}
-      onClick={(event) => !onResponderGrant && onResponderRelease?.(touch(event))}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onAccessibilityEscape?.();
-      }}
-      style={domStyles.toDom(style) as CSSProperties | undefined}
-    >
-      {children}
-    </div>
-  );
+    onTouchStartCapture?: () => void;
+  }) => {
+    if (onTouchStartCapture) captured.touchCapture = onTouchStartCapture;
+    return (
+      <div
+        role={accessibilityRole}
+        data-pointer-events={pointerEvents}
+        aria-label={accessibilityLabel}
+        aria-hidden={
+          accessibilityElementsHidden ||
+          importantForAccessibility === "no-hide-descendants" ||
+          undefined
+        }
+        aria-modal={accessibilityViewIsModal || undefined}
+        data-testid={testID}
+        data-class={className}
+        data-important={importantForAccessibility}
+        onMouseDown={(event) => onResponderGrant?.(touch(event))}
+        onMouseMove={(event) => onResponderMove?.(touch(event))}
+        onMouseUp={(event) => onResponderGrant && onResponderRelease?.(touch(event))}
+        onClick={(event) => !onResponderGrant && onResponderRelease?.(touch(event))}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onAccessibilityEscape?.();
+        }}
+        style={domStyles.toDom(style) as CSSProperties | undefined}
+      >
+        {children}
+      </div>
+    );
+  };
   // The stage's floating controls wrapper: the one rect the mounted checks read.
   const AnimatedView = ({ children, style }: { children?: ReactNode; style?: unknown }) => (
     <div data-animated-view style={domStyles.toDom(style) as CSSProperties | undefined}>
@@ -740,6 +758,9 @@ async function openPopover(options: PopoverEnvironment = {}) {
   captured.viewCommands.length = 0;
   captured.viewAccessibilityAction = null;
   captured.focusStarts = 0;
+  captured.touchCapture = null;
+  keepAwake.activate.mockClear();
+  keepAwake.deactivate.mockClear();
   environment.keyboardLift = 0;
   environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
@@ -914,6 +935,8 @@ async function openPopover(options: PopoverEnvironment = {}) {
     emitViewport(viewport: Viewport) {
       captured.viewport?.(viewport);
     },
+    /** A touch anywhere on the stage: observed by the capture, never claimed. */
+    touch: () => act(async () => captured.touchCapture?.()),
     toolbars: () => [...container.querySelectorAll<HTMLElement>('[role="toolbar"]')],
     async closeConnection(reason: CloseReason, macId = "fixture-mac") {
       if (macId === "fixture-mac") live = false;
@@ -1471,6 +1494,53 @@ it("keeps the native picture mounted through a foreground interruption", async (
   } finally {
     environment.active = true;
     environment.foreground = true;
+  }
+});
+
+/**
+ * The screen stays on only for a live, in-front Mirror, and only for ten
+ * minutes past the last touch: the stage holds its own tag, drops it at the
+ * limit, re-holds on the next touch, and lets go when the share or the front
+ * goes away.
+ */
+it("holds the screen awake for a live in-front Mirror, re-armed by a touch", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    // A mounted route that is still connecting holds nothing.
+    expect(keepAwake.activate).not.toHaveBeenCalled();
+
+    await showPicture(ui);
+    expect(keepAwake.activate).toHaveBeenCalledTimes(1);
+    expect(keepAwake.activate).toHaveBeenLastCalledWith(MIRROR_KEEP_AWAKE_TAG);
+
+    // Ten idle minutes let the phone sleep; the touch surface stays mounted.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MIRROR_KEEP_AWAKE_IDLE_MS);
+    });
+    expect(keepAwake.deactivate).toHaveBeenCalledTimes(1);
+    expect(keepAwake.deactivate).toHaveBeenLastCalledWith(MIRROR_KEEP_AWAKE_TAG);
+
+    // The next touch holds it awake again, one timer re-armed, no new hold yet.
+    await ui.touch();
+    expect(keepAwake.activate).toHaveBeenCalledTimes(2);
+    await ui.touch();
+    expect(keepAwake.activate).toHaveBeenCalledTimes(2);
+
+    // Losing the front releases at once...
+    environment.active = false;
+    await ui.rerender();
+    expect(keepAwake.deactivate).toHaveBeenCalledTimes(2);
+    environment.active = true;
+    await ui.rerender();
+    expect(keepAwake.activate).toHaveBeenCalledTimes(3);
+
+    // ...and so does the share ending.
+    await act(async () => ui.share({ phase: "ended", reason: "stopped" }));
+    expect(keepAwake.deactivate).toHaveBeenCalledTimes(3);
+    expect(keepAwake.deactivate).toHaveBeenLastCalledWith(MIRROR_KEEP_AWAKE_TAG);
+  } finally {
+    vi.useRealTimers();
   }
 });
 

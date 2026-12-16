@@ -129,6 +129,10 @@ vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
 vi.mock("./useMirrorDisconnectName", () => ({
   useMirrorDisconnectName: () => ({ name: "Studio", owner: "attempt-a", isCurrent: () => true }),
 }));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: async () => {},
+  deactivateKeepAwake: async () => {},
+}));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./MirrorOverflowMenu", () => ({ MirrorOverflowMenu: () => null }));
 vi.mock("./MirrorDisplayPopover", () => ({ MirrorDisplayPopover: () => null }));
