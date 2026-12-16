@@ -859,6 +859,180 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A full-display Mirror share driven to an armed, shown control lease in
+   * Touchpad mode. Shared by the focus-loss tests below.
+   */
+  private class DesktopControl(
+    val viewer: WindowViewer,
+    val packets: WindowPackets,
+    val lease: MirrorControlLease,
+    val presentation: MirrorPresentation,
+  ) {
+    val session get() = viewer.session
+  }
+
+  private suspend fun armedDesktopControl(peer: Peer): DesktopControl = coroutineScope {
+    val packets = windowPackets.first()
+    val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+    val session = viewer.session
+    val sink = viewer.sink
+    val display = "22222222-2222-4222-8222-222222222222"
+    fun catalog(phase: String, generation: String) {
+      val consent = JSONObject().put("version", 1).put("phase", phase)
+      if (phase != "offered") consent.put("request", packets.waitingId)
+      val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+      peer.send(2, """
+        {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+         "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
+         "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
+         "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+      """.toByteArray())
+    }
+    suspend fun render(width: Double) {
+      peer.send(1, byteArrayOf(1))
+      sink.submitted.receive()
+      val observer = requireNotNull(sink.onRendered)
+      observer.deliver(MirrorRendered(
+        requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+        observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+      ) { true })
+    }
+    suspend fun confirm() {
+      val notice = viewer.notice.await()
+      val surface = notice.presentation
+      surface.visible = true
+      surface.focused = true
+      surface.displayedFrameId = notice.frameId
+      surface.displayedReadiness = notice.readiness
+      session.pictureDisplayed(surface, notice.frameId)
+      settle()
+    }
+    viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+    val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("offered", packets.waitingId)
+    render(1280.0)
+    start.await()
+    confirm()
+    session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("pending", packets.generation)
+    catalog("granted", packets.fresh)
+    render(1280.0)
+    settle()
+    val lease = requireNotNull(session.controlLease)
+    session.setInputModeRoute(
+      viewer.owner, viewer.focus, MirrorInputMode.TOUCHPAD,
+      requireNotNull(session.sources.controlRevision),
+    )
+    assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
+    DesktopControl(viewer, packets, lease, requireNotNull(viewer.binding.presentation))
+  }
+
+  /**
+   * A short window-focus loss (shade, dialog, split screen, call banner) is not
+   * a control loss. The grant, the lease and the chosen Touchpad mode stay, a
+   * held key is released exactly once, new input is dropped instead of queued,
+   * the mode survives the keyboard's pane changes, and a real hide during the
+   * loss still withdraws with its Stop.
+   */
+  @Test
+  fun focusLossKeepsTheGrantReleasesHeldKeysAndDropsInput() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer)
+      val session = control.session
+      val lease = control.lease
+      val presentation = control.presentation
+      suspend fun key(usage: Int, down: Boolean): JSONObject {
+        session.sendControlKey(usage, down, 0L, lease)
+        return withContext(Dispatchers.IO) { peer.read(8) }.getJSONObject("key")
+      }
+      try {
+        // A key is held when the window loses focus to the shade.
+        assertTrue(key(0x04, down = true).getBoolean("down"))
+        session.focusLost(presentation)
+        settle()
+        // Nothing is sent by the loss itself: no Stop, no new ask.
+        peer.expectQuiet()
+        assertSame("the grant and its lease are kept", lease, session.controlLease)
+        // The held key is released under its own lease.
+        assertFalse(key(0x04, down = false).getBoolean("down"))
+
+        // The keyboard's pane change keeps the chosen mode.
+        session.paneDidChange(MirrorGeometry.Size(1280.0, 420.0), stream, localCursor = true)
+        withContext(Dispatchers.IO) { peer.read(9) }
+        assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
+
+        // A new input during the loss is dropped at its commit, not queued.
+        session.sendControlKey(0x05, true, 0L, lease)
+        settle()
+
+        session.focusRegained(presentation)
+        settle()
+        assertEquals("active", session.sources.controlState)
+        assertSame("the same lease re-arms", lease, session.controlLease)
+        assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
+        // Closing the keyboard keeps it too.
+        session.paneDidChange(MirrorGeometry.Size(1280.0, 720.0), stream, localCursor = true)
+        withContext(Dispatchers.IO) { peer.read(9) }
+        assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
+
+        // The dropped key never reached the wire: the first key after the
+        // regain is the new one, not the queued 0x05.
+        val after = key(0x06, down = true)
+        assertEquals(0x06, after.getInt("hidUsage"))
+        assertFalse(key(0x06, down = false).getBoolean("down"))
+
+        // A real hide during a later loss still retires control at once: the
+        // suspension never blocks the ordinary withdrawal or its Stop.
+        session.focusLost(presentation)
+        settle()
+        presentation.visible = false
+        presentation.displayedFrameId = null
+        presentation.displayedReadiness = 0
+        session.withdrawControlForSurface(presentation, ControlStopReason.VIEW_HIDDEN)
+        val stop = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(ControlStopReason.VIEW_HIDDEN, session.lastControlStopReason)
+        assertEquals(control.packets.fresh, stop.getString("generation"))
+        assertFalse(stop.getBoolean("control"))
+        assertNull(session.controlLease)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * The suspension never outlives the foreground: a pause during the loss
+   * retires the lease through the ordinary hide path instead of keeping an
+   * armed grant alive.
+   */
+  @Test
+  fun pauseDuringAFocusLossStillEndsControl() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer)
+      val session = control.session
+      val presentation = control.presentation
+      try {
+        session.focusLost(presentation)
+        settle()
+        assertSame(control.lease, session.controlLease)
+        // The person leaves the app from the shade: the suspension must not
+        // keep authority alive.
+        control.viewer.lifetime.pause(control.viewer.module)
+        presentation.visible = false
+        presentation.displayedFrameId = null
+        presentation.displayedReadiness = 0
+        session.withdrawControlForSurface(presentation, ControlStopReason.VIEW_HIDDEN)
+        settle()
+        assertNull("the pause ends the suspended lease", session.controlLease)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A withdrawal posted from the view's hide while a rehost resize still holds
    * the session lock must not retire the control decision a later accepted
    * render re-arms. The withdrawal captures the ready epoch, waits on the

@@ -415,18 +415,32 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /**
-   * Window focus is part of the visible presentation: a lease is usable only
-   * while the exact mount is focused. Losing it never keeps authority.
+   * A short focus loss (shade, dialog, split screen, call banner) ends this
+   * view's input but not its control: the session keeps the grant and its
+   * picture, what is held is released exactly once, and the same presentation
+   * re-arms when focus returns. A real hide, pause or surface loss still
+   * withdraws through [markPictureHidden].
    */
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
     val presentation = controlPresentation() ?: return
-    presentation.focused = hasWindowFocus
     if (!hasWindowFocus) {
-      markPictureHidden(ControlStopReason.WINDOW_FOCUS_LOSS)
+      session.focusLost(presentation)
+      releaseInputForFocusLoss()
     } else {
-      session.presentationStateChanged(presentation)
+      session.focusRegained(presentation)
     }
+  }
+
+  /** Lets go of held keys, buttons, strokes and repeats without losing the picture. */
+  private fun releaseInputForFocusLoss() {
+    cancelLiftAsk()
+    discardTrackpad()
+    feedback.clear()
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    hardware.cancel()
+    balanceHeldKeys()
+    invalidateEditor()
   }
 
   override fun onVisibilityChanged(changedView: View, visibility: Int) {
