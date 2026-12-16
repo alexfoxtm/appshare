@@ -2916,14 +2916,19 @@ class MirrorSession internal constructor(
       controlWrites -= 1
       if (move != null && pendingControlMove === move) pendingControlMove = null
     }
+    fun releaseSkipped() {
+      if (!release || publishedLease !== lease) return
+      // A clean resize can fence both edges before the down commits.
+      // Resumption already requires that no key or button is held.
+      if (controlGrant?.let(::canResumeDesktopLocked) == true) return
+      closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+    }
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (!leaseCurrentLocked(lease) || link == null) {
           finishWrite()
-          if (release && publishedLease === lease) {
-            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
-          }
+          releaseSkipped()
           return@withLock
         }
         if (gated && !current()) {
@@ -2955,19 +2960,13 @@ class MirrorSession internal constructor(
             }
           },
           onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
-          onSkipped = {
-            if (!fenceRefused && release && publishedLease === lease) {
-              closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
-            }
-          },
+          onSkipped = { if (!fenceRefused) releaseSkipped() },
           onFinished = ::finishWrite,
           move = move,
         )
         if (!queued) {
           finishWrite()
-          if (release && publishedLease === lease) {
-            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
-          }
+          releaseSkipped()
         }
       }
     }

@@ -1531,9 +1531,20 @@ class MirrorHomeBindingTest {
         assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
         val retiredTap = tap(initial)
         viewer.notice = CompletableDeferred()
-        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
+        // The key has reached the wire queue, the tap only Main. Neither
+        // down commits before the decoder advances ahead of its callback.
+        session.sendControlKey(0x04, true, 0L, initial)
+        session.sendControlKey(0x04, false, 0L, initial)
+        yield()
+        val point = MirrorGeometry.Point(0.4, 0.5)
+        session.sendControlPointer("leftDown", point, initial)
+        session.sendControlPointer("leftUp", point, initial, tap = true)
+        val displaced = sink.readinessGeneration++
+        settle()
+        sink.onSyncLoss!!.invoke(displaced)
         assertNull(session.controlLease)
         settle()
+        assertEquals("an unsent tap owes no release", "pending", session.sources.controlState)
         assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
         session.sendControlText("stale", initial)
         catalog("granted", packets.fresh)
