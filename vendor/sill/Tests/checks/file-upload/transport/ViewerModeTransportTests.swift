@@ -21,9 +21,9 @@ extension FileUploadTransportTests {
         let pending = a.offer([.windows], at: 3)
         XCTAssertNil(pending.active)
         XCTAssertEqual(pending.singleWindow?.request, offer.generation)
-        XCTAssertFalse(a.approve(selected, windowID: 71, at: 3, sourceCurrent: { true }))
+        XCTAssertFalse(a.approve(selected, windowID: 71, at: 3, sourceCurrent: { .live }))
         a.sentPending(pending)
-        XCTAssertTrue(a.approve(selected, windowID: 71, at: 3, sourceCurrent: { true }))
+        XCTAssertTrue(a.approve(selected, windowID: 71, at: 3, sourceCurrent: { .live }))
         let granted = a.offer([.windows], at: 3)
         let scope = selected.id.uuidString.lowercased()
         XCTAssertEqual(granted.singleWindow, .init(phase: .granted, request: offer.generation, windowId: 71, pictureScope: scope))
@@ -101,12 +101,12 @@ extension FileUploadTransportTests {
         let listed = modes.offer([.windows], at: 4)
         modes.sentPending(listed)
         XCTAssertEqual(listed.singleWindow?.choices, [choice])
-        XCTAssertFalse(modes.approve(selected, windowID: 71, at: 4, control: true, sourceCurrent: { true }))
+        XCTAssertFalse(modes.approve(selected, windowID: 71, at: 4, control: true, sourceCurrent: { .live }))
         XCTAssertNil(modes.chooseWindow(choice.id, offer: request.generation, at: 4, foreground: false))
         XCTAssertNotNil(modes.chooseWindow(choice.id, offer: request.generation, at: 4, foreground: true))
         XCTAssertNil(modes.chooseWindow(choice.id, offer: request.generation, at: 4, foreground: true),
                      "One list takes one choose")
-        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 4, control: true, sourceCurrent: { true }))
+        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 4, control: true, sourceCurrent: { .live }))
         let granted = modes.offer([.windows], at: 4)
         XCTAssertEqual(granted.singleWindow?.version, 2)
         XCTAssertEqual(granted.singleWindow?.control, true)
@@ -114,6 +114,48 @@ extension FileUploadTransportTests {
         XCTAssertEqual(granted.singleWindow?.pictureScope, choice.id)
         XCTAssertEqual(modes.windowInputScope(71, generation: selected.id, at: 4), choice.id)
         XCTAssertNil(modes.windowInputScope(72, generation: selected.id, at: 4))
+    }
+
+    func testSingleWindowSourceWaitKeepsTheGrantAndOnlyAnEndClearsIt() throws {
+        /// The source check is captured at approval: the test moves it between states.
+        final class Source: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = HostViewerModeSession.SourceState.live
+            var state: HostViewerModeSession.SourceState {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+        let source = Source()
+        let modes = HostViewerModeSession(singleWindow: 2)
+        let offer = modes.offer([.mirror, .windows], at: 4)
+        let request = ViewerModeRequest(generation: offer.generation, mode: .windows, singleWindow: 2)
+        let selected = try XCTUnwrap(modes.begin(request, at: 4))
+        modes.sentPending(modes.offer([.windows], at: 4))
+        let choice = ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: "Fixture",
+                                               title: "Sample window")
+        XCTAssertTrue(modes.publishChoices([choice]))
+        modes.sentPending(modes.offer([.windows], at: 4))
+        XCTAssertNotNil(modes.chooseWindow(choice.id, offer: request.generation, at: 4, foreground: true))
+        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 4, control: true, sourceCurrent: { source.state }))
+        let granted = modes.offer([.windows], at: 4)
+        XCTAssertTrue(modes.publishes(granted))
+        XCTAssertTrue(modes.admitsWindow(71, generation: selected.id, at: 4))
+        XCTAssertEqual(modes.windowInputScope(71, generation: selected.id, at: 4), choice.id)
+
+        // Waiting is temporary: no picture passes, but the grant and the selection stay.
+        source.state = .waiting
+        XCTAssertEqual(modes.sourceStillLive(for: selected.id), .waiting)
+        XCTAssertTrue(modes.publishes(granted))
+        XCTAssertTrue(modes.admitsWindow(71, generation: selected.id, at: 4))
+        XCTAssertEqual(modes.windowInputScope(71, generation: selected.id, at: 4), choice.id)
+
+        // A confirmed end clears them, and only then.
+        source.state = .ended
+        XCTAssertEqual(modes.sourceStillLive(for: selected.id), .ended)
+        XCTAssertFalse(modes.publishes(granted))
+        XCTAssertFalse(modes.admitsWindow(71, generation: selected.id, at: 4))
+        XCTAssertNil(modes.windowInputScope(71, generation: selected.id, at: 4))
     }
 
     func testSingleWindowExitFencesReplayAndPreservesOrdinaryMirror() throws {
@@ -126,14 +168,14 @@ extension FileUploadTransportTests {
         """.utf8)))
         let selected = try XCTUnwrap(modes.begin(request, at: 9))
         modes.sentPending(modes.offer([.windows], at: 9))
-        XCTAssertFalse(modes.approve(selected, windowID: 71, at: 10, sourceCurrent: { true }))
-        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 9, sourceCurrent: { true }))
+        XCTAssertFalse(modes.approve(selected, windowID: 71, at: 10, sourceCurrent: { .live }))
+        XCTAssertTrue(modes.approve(selected, windowID: 71, at: 9, sourceCurrent: { .live }))
         let old = modes.offer([.windows], at: 9)
         XCTAssertTrue(modes.admitsWindow(71, generation: selected.id, at: 9))
         XCTAssertFalse(modes.admitsWindow(72, generation: selected.id, at: 9))
         XCTAssertFalse(modes.admitsWindow(71, generation: selected.id, at: 10))
         modes.reset()
-        XCTAssertFalse(modes.sourceStillLive(for: selected.id))
+        XCTAssertEqual(modes.sourceStillLive(for: selected.id), .ended)
         XCTAssertFalse(modes.publishes(old))
         XCTAssertFalse(modes.admitsWindow(71, generation: selected.id, at: 9))
         let fresh = HostViewerModeSession(singleWindow: 1)
@@ -141,7 +183,7 @@ extension FileUploadTransportTests {
         XCTAssertNil(fresh.begin(request, at: 9))
         XCTAssertFalse(fresh.publishes(old))
         XCTAssertFalse(fresh.admitsWindow(71, generation: selected.id, at: 9))
-        XCTAssertFalse(fresh.approve(selected, windowID: 71, at: 9, sourceCurrent: { true }))
+        XCTAssertFalse(fresh.approve(selected, windowID: 71, at: 9, sourceCurrent: { .live }))
         let screen = try XCTUnwrap(fresh.begin(.init(generation: next.generation, mode: .mirror), at: 9))
         XCTAssertTrue(fresh.activate(screen))
         let ordinary = fresh.offer([.mirror, .windows], at: 9)

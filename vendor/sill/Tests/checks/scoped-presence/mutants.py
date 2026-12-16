@@ -1,0 +1,87 @@
+"""Mutants of the source-bound paths in scoped-presence: each changes one file the check reads and must make it fail.
+usage: mutants.py WORKTREE"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import module
+
+WT = sys.argv[1]
+CHECK = "scoped-presence"
+# The files the check reads as text at run time; the compiled module is CatalogWindows.swift.
+READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/StreamCoordinator.swift",
+        "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift"]
+MUTANTS = [
+    ("waiting cancels the connection", "Sources/SillHost/StreamServer.swift",
+     """                case .waiting:
+                    // Kept, not cancelled: no picture passes while the window is off screen or
+                    // not yet judged, and the recovery asks for a fresh one when it returns.
+                    return false""",
+     """                case .waiting:
+                    client.connection.cancel()
+                    return false"""),
+    ("ended treated as waiting", "Sources/SillHost/StreamServer.swift",
+     """                case .ended:
+                    client.connection.cancel()
+                    return false""",
+     """                case .ended:
+                    return false"""),
+    ("the list is refused while waiting", "Sources/SillHost/StreamServer.swift",
+     "(client.viewerModes?.sourceStillLive(for: generation) ?? .ended) != .ended",
+     "(client.viewerModes?.sourceStillLive(for: generation) ?? .ended) == .live"),
+    ("waiting clears the session", "Sources/SillHost/HostViewerModeSession.swift",
+     "if state == .ended {", "if state != .live {"),
+    ("input stops the share while waiting", "Sources/SillHost/StreamCoordinator.swift",
+     "if !CatalogWindows.keepsSelectedWindow(presence), !share.switchingSibling,",
+     "if !share.switchingSibling,"),
+    ("a dropped keyframe is counted as sent", "Sources/SillHost/StreamServer.swift",
+     """            guard send(frame.bytes, to: client, isKeyframe: frame.format != nil,
+                       frameAt: frame.encodedAt, indivisible: keyframeAllowance) else {
+                requireFreshPicture(client)
+                return
+            }
+            client.sentThisSecond += 1""",
+     """            client.sentThisSecond += 1
+            guard send(frame.bytes, to: client, isKeyframe: frame.format != nil,
+                       frameAt: frame.encodedAt, indivisible: keyframeAllowance) else {
+                requireFreshPicture(client)
+                return
+            }"""),
+]
+
+
+def main():
+    with tempfile.TemporaryDirectory() as t:
+        exe = os.path.join(t, "check")
+        ok, log = module.build(CHECK, WT, exe)
+        if not ok:
+            print(log)
+            return 2
+        caught = 0
+        for name, rel, old, new in MUTANTS:
+            root = os.path.join(t, "root")
+            shutil.rmtree(root, ignore_errors=True)
+            for f in READ:
+                os.makedirs(os.path.join(root, os.path.dirname(f)), exist_ok=True)
+                shutil.copy(os.path.join(WT, f), os.path.join(root, f))
+            path = os.path.join(root, rel)
+            src = open(path).read()
+            if src.count(old) != 1:
+                print(f"NOT APPLIED {name}: pattern found {src.count(old)} times", flush=True)
+                continue
+            open(path, "w").write(src.replace(old, new))
+            r = subprocess.run([exe], cwd=root, capture_output=True, text=True, timeout=300)
+            failed = [l[5:] for l in r.stdout.splitlines() if l.startswith("FAIL")]
+            hit = r.returncode != 0
+            caught += hit
+            print(f"{'caught' if hit else 'MISSED'} {name}: {len(failed)} failing"
+                  f"{', e.g. ' + failed[0][:110] if failed else ''}", flush=True)
+        print(f"{caught} of {len(MUTANTS)} mutants caught")
+        return 0 if caught == len(MUTANTS) else 1
+
+
+sys.exit(main())

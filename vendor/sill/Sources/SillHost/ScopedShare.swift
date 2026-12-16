@@ -45,6 +45,11 @@ final class ScopedWindowShare {
     var fullFrameRate = false
     var appliedAwayVideoTarget: AwayVideoQuality.Target?
     var captureEpoch: UUID?
+    /// A capture the exact window outlived: the epoch that was lost, if one was installed. Set when a
+    /// loss (or a background return) finds the window off screen or unknown, and taken by the
+    /// liveness watch once the window is back, which restarts capture then, never against stale bounds.
+    struct CaptureResume: Equatable { var lostEpoch: UUID? }
+    var captureResumePending: CaptureResume?
 
     let audioDisplay: SCDisplay?
     var usesPanelPointer = false
@@ -116,13 +121,39 @@ final class ScopedWindowShare {
     }
 
     nonisolated static func liveBounds(windowID: UInt32, pid: pid_t, launch: WindowOwnerLaunch) -> CGRect? {
-        guard let running = NSRunningApplication(processIdentifier: pid), launch.matches(running),
-              let values = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
-              let info = values.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }),
-              (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
-              (info[kCGWindowIsOnscreen as String] as? Bool) == true,
-              let bounds = info[kCGWindowBounds as String] as? [String: Any] else { return nil }
-        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+        presence(windowID: windowID, pid: pid, launch: launch).liveBounds
+    }
+
+    /// This share's window now, for the paths that keep, rebind or end it.
+    func windowPresence() -> CatalogWindows.ScopedPresence {
+        guard !process.isTerminated else { return .closed }
+        return Self.presence(windowID: window.windowID, pid: process.processIdentifier, launch: launched)
+    }
+
+    /// The selected window's row, by its exact id and owner process: on screen, off it (minimized,
+    /// another Space, a hidden app), closed, or unknown when the window server cannot be read. A
+    /// launcher's window is never another window of the app: the id, the owner and the process
+    /// launch all have to match. This is the one judge every caller uses, the send queue too.
+    nonisolated static func presence(windowID: UInt32, pid: pid_t,
+                                     launch: WindowOwnerLaunch) -> CatalogWindows.ScopedPresence {
+        guard let running = NSRunningApplication(processIdentifier: pid) else { return .unknown }
+        guard launch.matches(running) else { return .closed }
+        guard let values = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]] else {
+            return .unknown
+        }
+        guard let info = values.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }) else {
+            return .closed
+        }
+        guard let owner = info[kCGWindowOwnerPID as String] as? pid_t else { return .unknown }
+        guard owner == pid else { return .closed }
+        let bounds = (info[kCGWindowBounds as String] as? [String: Any])
+            .flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+        let presence = CatalogWindows.scopedPresence(listed: true,
+                                                     onScreen: (info[kCGWindowIsOnscreen as String] as? Bool) == true,
+                                                     bounds: bounds)
+        // A hidden app's window is off screen even if the window server still claims it is on screen.
+        guard running.isHidden, case .live(let live) = presence else { return presence }
+        return .offscreen(live)
     }
 }
 

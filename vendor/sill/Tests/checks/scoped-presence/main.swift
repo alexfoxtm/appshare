@@ -1,0 +1,401 @@
+import CoreGraphics
+import Foundation
+
+var cases = 0, failures = 0
+func check(_ ok: Bool, _ what: String) {
+    cases += 1
+    if !ok { failures += 1; print("FAIL \(what)") }
+}
+
+typealias Presence = CatalogWindows.ScopedPresence
+let frame = CGRect(x: 20, y: 40, width: 800, height: 600)
+let moved = frame.offsetBy(dx: 40, dy: 0)
+
+// MARK: The rule on its own
+
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: frame) == .live(frame),
+      "an on-screen row is live at its bounds")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: false, bounds: frame) == .offscreen(frame),
+      "a minimized (off-screen but listed) row is offscreen, not closed")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: false, bounds: nil) == .offscreen(nil),
+      "a listed window with no bounds is offscreen, not closed")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: nil) == .offscreen(nil),
+      "an on-screen claim without bounds is not live")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: .zero) == .offscreen(.zero),
+      "an on-screen row with empty bounds is not live")
+check(CatalogWindows.scopedPresence(listed: false, onScreen: true, bounds: frame) == .closed,
+      "a missing row is closed even if a stale flag says on screen")
+check(CatalogWindows.scopedPresence(listed: nil, onScreen: true, bounds: frame) == .unknown,
+      "a failed enumeration is unknown, never closed")
+for p in [Presence.live(frame), .offscreen(frame), .offscreen(nil), .unknown] {
+    check(CatalogWindows.keepsSelectedWindow(p), "\(p) keeps the selected window")
+}
+check(!CatalogWindows.keepsSelectedWindow(.closed), "closed ends the selected window")
+check(Presence.live(frame).liveBounds == frame && Presence.offscreen(frame).liveBounds == nil
+        && Presence.unknown.liveBounds == nil && Presence.closed.liveBounds == nil,
+      "only a live look gives bounds: off screen or unknown is never input's or capture's")
+
+// MARK: The paths, as the coordinator reads them
+
+/// What one path does with one look. `keep`: the share, its exact window and its grant stay.
+/// `wait`: the same, with capture suspended until the window is back. `resume`: capture starts again
+/// for the same window. `rebind`: the bound frame follows the exact window. `end`: the existing close
+/// policy runs (a proved sibling switch or a stop). `reset`: a frozen single-window choice ends and
+/// the device picks again.
+enum Outcome: Equatable, CustomStringConvertible {
+    case keep, wait, resume, rebind(CGRect), end, reset
+    var description: String {
+        switch self {
+        case .keep: return "keep"
+        case .wait: return "wait"
+        case .resume: return "resume"
+        case .rebind(let b): return "rebind \(b)"
+        case .end: return "end"
+        case .reset: return "reset"
+        }
+    }
+}
+
+/// The liveness watch: off screen or unknown keeps the selected window; a closed one runs the
+/// existing switch-or-stop. A pending resume is taken only at the bound frame.
+func watchOutcome(_ p: Presence, frame: CGRect, pending: Bool, switching: Bool) -> Outcome {
+    if let b = p.liveBounds, b.width >= 1, b.height >= 1 {
+        if pending { return b == frame ? .resume : .rebind(b) }
+        return b == frame ? .keep : .rebind(b)
+    }
+    if switching { return .keep }
+    return CatalogWindows.keepsSelectedWindow(p) ? .keep : .end
+}
+
+/// The capture-loss callback of a scoped share (path B; a single window cannot recover and ends at
+/// once): a recoverable loss keeps a window that is off screen or unknown, and restarts only on
+/// screen; a loss that cannot restart follows the existing end policy.
+func lossOutcome(_ p: Presence, canRestart: Bool) -> Outcome {
+    guard canRestart, CatalogWindows.keepsSelectedWindow(p) else { return .end }
+    return p.liveBounds == nil ? .wait : .resume
+}
+
+/// A background return: a closed window ends it; any other look keeps the grant, and only a live one
+/// restarts capture.
+func returnOutcome(_ p: Presence) -> Outcome {
+    if p == .closed { return .end }
+    return p.liveBounds == nil ? .wait : .resume
+}
+
+/// A viewport refit: only from the bound frame. A failed fit stops a live window as before; off
+/// screen or unknown keeps it.
+func refitOutcome(_ p: Presence, frame: CGRect, fitFailed: Bool) -> Outcome {
+    guard let b = p.liveBounds else { return p == .closed ? .end : .keep }
+    guard b == frame else { return .keep }
+    return fitFailed ? .end : .keep
+}
+
+/// A bounds rebind: the exact window's new frame, or a confirmed close; off screen or unknown keeps
+/// the share as it is.
+func rebindOutcome(_ p: Presence) -> Outcome {
+    guard let b = p.liveBounds else { return p == .closed ? .end : .keep }
+    return .rebind(b)
+}
+
+/// Either exact-window generation watch: the frozen choice survives off screen and unknown; only a
+/// close or the same window at another frame ends it.
+func generationOutcome(_ p: Presence, frame: CGRect) -> Outcome {
+    switch p {
+    case .live(let b): return b == frame ? .keep : .reset
+    case .closed: return .reset
+    case .offscreen, .unknown: return .keep
+    }
+}
+
+typealias Row = (name: String, p: Presence, watch: Outcome, loss: Outcome, resume: Outcome,
+                 refit: Outcome, rebind: Outcome, generation: Outcome)
+let rows: [Row] = [
+    ("on screen at its frame", .live(frame), .keep, .resume, .resume, .keep, .rebind(frame), .keep),
+    ("on screen, moved", .live(moved), .rebind(moved), .resume, .resume, .keep, .rebind(moved), .reset),
+    ("minimized, still listed with bounds", .offscreen(frame), .keep, .wait, .wait, .keep, .keep, .keep),
+    ("minimized, no bounds", .offscreen(nil), .keep, .wait, .wait, .keep, .keep, .keep),
+    ("its app hidden", .offscreen(frame), .keep, .wait, .wait, .keep, .keep, .keep),
+    ("a failed enumeration", .unknown, .keep, .wait, .wait, .keep, .keep, .keep),
+    ("closed", .closed, .end, .end, .end, .end, .end, .reset),
+]
+for r in rows {
+    let got = (watchOutcome(r.p, frame: frame, pending: false, switching: false), lossOutcome(r.p, canRestart: true),
+               returnOutcome(r.p), refitOutcome(r.p, frame: frame, fitFailed: false), rebindOutcome(r.p),
+               generationOutcome(r.p, frame: frame))
+    check(got.0 == r.watch, "the watch, \(r.name): \(got.0)")
+    check(got.1 == r.loss, "the capture loss, \(r.name): \(got.1)")
+    check(got.2 == r.resume, "the background return, \(r.name): \(got.2)")
+    check(got.3 == r.refit, "the refit, \(r.name): \(got.3)")
+    check(got.4 == r.rebind, "the bounds rebind, \(r.name): \(got.4)")
+    check(got.5 == r.generation, "the generation watch, \(r.name): \(got.5)")
+}
+check(watchOutcome(.live(frame), frame: frame, pending: true, switching: false) == .resume,
+      "a pending resume is taken at the bound frame")
+check(watchOutcome(.offscreen(frame), frame: frame, pending: true, switching: false) == .keep
+        && watchOutcome(.unknown, frame: frame, pending: true, switching: false) == .keep,
+      "a pending resume waits while the window is off screen or unknown")
+check(watchOutcome(.live(moved), frame: frame, pending: true, switching: false) == .rebind(moved),
+      "a pending resume rebinds a moved window first")
+check(watchOutcome(.closed, frame: frame, pending: true, switching: false) == .end,
+      "a pending resume ends with a closed window")
+check(watchOutcome(.closed, frame: frame, pending: false, switching: true) == .keep,
+      "a switch in flight is left to finish, even with a closed look")
+check(refitOutcome(.live(frame), frame: frame, fitFailed: true) == .end,
+      "a failed refit of a live window still stops the share")
+check(refitOutcome(.offscreen(nil), frame: frame, fitFailed: true) == .keep
+        && refitOutcome(.unknown, frame: frame, fitFailed: true) == .keep,
+      "a failed refit off screen or unknown keeps the share")
+check(lossOutcome(.live(frame), canRestart: false) == .end && lossOutcome(.offscreen(nil), canRestart: false) == .end,
+      "a loss that cannot restart follows the existing end policy")
+
+// MARK: Main and failure paths, one after another
+
+/// The share as the paths leave it. The exact window never changes; input is on only while that
+/// window is live at the bound frame with a running capture, and media only while capture runs.
+struct Session {
+    let window: UInt32 = 7
+    var frame: CGRect
+    var presence: Presence
+    var capture = true
+    var pending = false
+    var ended = false
+    var input: Bool { !ended && capture && !pending && presence.liveBounds == frame }
+
+    mutating func apply(_ o: Outcome) {
+        switch o {
+        case .keep: break
+        case .wait: pending = true; capture = false
+        case .resume: capture = true; pending = false
+        case .rebind(let b): frame = b; capture = true; pending = false
+        case .end: ended = true; capture = false; pending = false
+        case .reset: break
+        }
+    }
+    mutating func look(_ p: Presence) {
+        presence = p
+        apply(watchOutcome(p, frame: frame, pending: pending, switching: false))
+    }
+    mutating func lose(_ p: Presence, canRestart: Bool = true) {
+        presence = p
+        apply(lossOutcome(p, canRestart: canRestart))
+    }
+    mutating func cameBack(_ p: Presence) {
+        presence = p
+        apply(returnOutcome(p))
+    }
+}
+
+var s = Session(frame: frame, presence: .live(frame))
+s.look(.offscreen(nil))
+check(!s.ended && !s.input && s.window == 7, "a minimized window keeps the share and its identity, with input off")
+s.look(.unknown)
+check(!s.ended && s.window == 7, "a failed enumeration never closes it")
+s.lose(.unknown)
+check(!s.ended && s.pending && !s.input && !s.capture, "a recoverable loss with no enumeration waits, with no input or media")
+s.look(.live(frame))
+check(!s.ended && !s.pending && s.capture && s.input, "on return the same window resumes and input comes back")
+s.look(.closed)
+check(s.ended && s.window == 7, "only the confirmed close ends it")
+
+var f = Session(frame: frame, presence: .live(frame))
+f.cameBack(.offscreen(nil))
+check(!f.ended && f.pending && !f.input && !f.capture, "a background return off screen keeps the grant and waits")
+f.look(.live(moved))
+check(!f.ended && f.frame == moved && f.input, "it rebinds to the exact window when that returns moved")
+f.lose(.closed)
+check(f.ended, "a confirmed close still ends a loss")
+
+// MARK: Delivery, the granted list and input
+
+/// The picture source check: live only at the granted frame; off screen or unknown waits; a close,
+/// a move or a lost selection ends it.
+enum Source: Equatable, CustomStringConvertible {
+    case live, waiting, ended
+    var description: String {
+        switch self {
+        case .live: return "live"
+        case .waiting: return "waiting"
+        case .ended: return "ended"
+        }
+    }
+}
+func sourceState(_ p: Presence, frame: CGRect, selected: Bool = true) -> Source {
+    guard selected else { return .ended }
+    switch p {
+    case .live(let b): return b == frame ? .live : .ended
+    case .offscreen, .unknown: return .waiting
+    case .closed: return .ended
+    }
+}
+
+/// What the send queue does with one queued picture: handed over only when live; dropped but kept
+/// while waiting, never stored for later; dropped and the connection cancelled when ended.
+func delivery(_ s: Source) -> (sent: Bool, cancelled: Bool) {
+    switch s {
+    case .live: return (true, false)
+    case .waiting: return (false, false)
+    case .ended: return (false, true)
+    }
+}
+
+/// The granted list carries no picture and names only this device's window: only an end refuses it,
+/// so a waiting device is never stranded in pending.
+func publishesList(_ s: Source) -> Bool { s != .ended }
+
+/// Input: delivered only live at the bound frame; a stroke in progress is ended whenever it is not;
+/// the share stops only on a confirmed close.
+func input(_ p: Presence, frame: CGRect) -> (delivered: Bool, strokeEnded: Bool, stopped: Bool) {
+    guard let b = p.liveBounds, b.width >= 1, b.height >= 1 else {
+        return (false, true, !CatalogWindows.keepsSelectedWindow(p))
+    }
+    return (b == frame, false, false)
+}
+
+let sourceRows: [(String, Presence, CGRect, Source)] = [
+    ("on screen at its frame", .live(frame), frame, .live),
+    ("on screen, moved", .live(moved), frame, .ended),
+    ("minimized, still listed", .offscreen(frame), frame, .waiting),
+    ("minimized, no bounds", .offscreen(nil), frame, .waiting),
+    ("a failed enumeration", .unknown, frame, .waiting),
+    ("closed", .closed, frame, .ended),
+]
+for (name, p, bound, want) in sourceRows {
+    let got = sourceState(p, frame: bound)
+    check(got == want, "the picture source, \(name): \(got)")
+    check(delivery(got) == (sent: want == .live, cancelled: want == .ended), "the send queue, \(name)")
+    check(publishesList(got) == (want != .ended), "the granted list, \(name)")
+    let i = input(p, frame: bound)
+    check(i.delivered == (want == .live), "input only while live at the frame, \(name)")
+    check(i.strokeEnded == (p.liveBounds == nil), "a stroke is ended only when the live bounds are gone, \(name)")
+    check(i.stopped == (p == .closed), "only a confirmed close stops the share from input, \(name)")
+}
+check(sourceState(.live(frame), frame: frame, selected: false) == .ended,
+      "a picture with no matching active selection is ended")
+
+// MARK: The source, bound to the model
+
+func body(_ source: String, from start: String, to end: String) -> String? {
+    guard let s = source.range(of: start), let e = source.range(of: end, range: s.upperBound..<source.endIndex) else { return nil }
+    return String(source[s.lowerBound..<e.lowerBound])
+}
+
+let shareSource = try! String(contentsOfFile: "Sources/SillHost/ScopedShare.swift", encoding: .utf8)
+let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+let server = try! String(contentsOfFile: "Sources/SillHost/StreamServer.swift", encoding: .utf8)
+let modesSource = try! String(contentsOfFile: "Sources/SillHost/HostViewerModeSession.swift", encoding: .utf8)
+func section(_ source: String?, from start: String, to end: String) -> String? { source.flatMap { body($0, from: start, to: end) } }
+
+let presenceSource = body(shareSource, from: "nonisolated static func presence(", to: "let bounds = (info[kCGWindowBounds")
+check(presenceSource?.contains("as? [[String: Any]] else {\n            return .unknown") == true,
+      "a nil enumeration is unknown in ScopedShare.presence")
+check(presenceSource?.contains("guard launch.matches(running) else { return .closed }") == true,
+      "the launch check still ends a replaced owner")
+check(presenceSource?.contains("guard owner == pid else { return .closed }") == true,
+      "the owner check still ends a reused window id")
+
+let watchSource = body(coordinator, from: "scopedWatch = Task { @MainActor [weak self, weak share] in",
+                       to: "// A viewport that came while the grant ran")
+check(watchSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == true
+        && watchSource?.contains("share.captureResumePending") == true
+        && watchSource?.contains("rebindScopedBounds(share)") == true,
+      "the liveness watch keeps an off-screen or unknown window, resumes at its frame and rebinds a moved one")
+
+let lossSource = body(coordinator, from: "let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map",
+                      to: "let streamStart = ProcessInfo.processInfo.systemUptime")
+check(lossSource?.contains("CatalogWindows.keepsSelectedWindow(presence)") == true
+        && lossSource?.contains("share.captureResumePending = .init(lostEpoch: captureEpoch)") == true,
+      "the capture loss keeps an off-screen or unknown window and resumes it later")
+check(lossSource?.contains("resetViewerMode(share.publication.recipient)") == true,
+      "a single-window capture loss still ends the frozen choice at once")
+let singleLoss = section(lossSource, from: "if share.publication.singleWindowID != nil {", to: "// The active retry loop")
+check(singleLoss?.contains("keepsSelectedWindow") == false,
+      "the single-window loss branch judges no presence: a lost capture cannot recover")
+
+let returnSource = body(coordinator, from: "private func resumeScopedShareFromBackground(",
+                        to: "private func cancelBackgroundHold(")
+check(returnSource?.components(separatedBy: "share.windowPresence() == .closed").count == 3,
+      "both background returns end only a confirmed close")
+check(returnSource?.components(separatedBy: "share.captureResumePending = .init(lostEpoch: share.captureEpoch)").count == 3,
+      "both background returns keep the exact choice and resume it later")
+
+let refitSource = body(coordinator, from: "private func refitOnce(", to: "private func installScopedAdapter(")
+check(refitSource?.contains("if presence == .closed { await scopedWindowDisappeared(share) }") == true
+        && refitSource?.contains("else if now.liveBounds != nil { stopScopedShare(reason: \"refit.failed\"") == true,
+      "the refit ends only a confirmed close, and still stops a live window whose fit failed")
+
+let rebindSource = body(coordinator, from: "private func rebindBoundsOnce(", to: "private func startScopedHardwareReturn(")
+check(rebindSource?.components(separatedBy: "if share.windowPresence() == .closed { await scopedWindowDisappeared(share) }").count == 3,
+      "the bounds rebind ends only a confirmed close")
+
+let generation1 = body(coordinator, from: "private func awaitSingleWindow(", to: "private func awaitSingleWindowV2(")
+let generation2 = body(coordinator, from: "private func awaitSingleWindowV2(", to: "/// One bounded look at the exact sharable windows")
+for (name, source) in [("generation 1", generation1), ("generation 2", generation2)] {
+    check(source?.contains("CatalogWindows.windowStillChosen(share.windowPresence(), bound: share.frame)") == false,
+          "\(name)'s watch judges presence once, not inline")
+    check(source?.contains("CatalogWindows.windowStillChosen(presence, bound: share.frame)") == true,
+          "\(name)'s watch keeps an off-screen or unknown exact window")
+    check(source?.contains("share.liveBounds() == share.frame") == false,
+          "\(name)'s watch no longer reads an off-screen window as gone")
+    check(source?.contains("if presence.liveBounds == nil {") == true
+            && source?.contains("sawWaiting = true") == true
+            && source?.contains("} else if sawWaiting {") == true
+            && source?.contains("self.capture.recoverKeyframe(using: encoder)") == true,
+          "\(name)'s watch asks once for a fresh picture after a waiting look")
+}
+
+// MARK: The send queue, the granted list and input, bound to the source
+
+let pictureSource = section(server, from: "case .frame, .parameterSets:", to: "case .terminalSession where")
+let waitingSend = section(pictureSource, from: "case .waiting:", to: "case .live:")
+check(waitingSend?.contains("return false") == true && waitingSend?.contains("connection.cancel()") == false,
+      "a waiting picture is dropped and the connection kept")
+let endedSend = section(pictureSource, from: "case .ended:", to: "case .waiting:")
+check(endedSend?.contains("client.connection.cancel()") == true,
+      "an ended picture cancels the connection")
+check(server.contains("(client.viewerModes?.sourceStillLive(for: generation) ?? .ended) != .ended"),
+      "the granted list is refused only on an end, never while waiting")
+
+let stillLive = section(modesSource, from: "func sourceStillLive(for scope: UUID) -> SourceState {", to: "func admitsWindow(")
+check(modesSource.contains("private var sourceCurrent: (@Sendable () -> SourceState)?"),
+      "the source check carries the three states, not a Bool")
+check(stillLive?.contains("if state == .ended {") == true && stillLive?.contains("window = nil") == true
+        && stillLive?.contains("sourceCurrent = nil") == true,
+      "only an end clears the session's grant fields; a wait keeps them")
+
+let inputGuard = section(coordinator, from: "let presence = share.windowPresence()\n        guard let bounds = presence.liveBounds",
+                         to: "if bounds != share.frame {")
+check(inputGuard?.contains("share.actions?.endStroke()") == true,
+      "input ends a stroke in progress before dropping")
+check(inputGuard?.contains("if !CatalogWindows.keepsSelectedWindow(presence), !share.switchingSibling,") == true
+        && inputGuard?.contains("stopScopedShare(reason: \"message.windowBounds\"") == true,
+      "input stops the share only on a confirmed close")
+if let inputGuard, let stroke = inputGuard.range(of: "endStroke"), let stop = inputGuard.range(of: "stopScopedShare") {
+    check(stroke.lowerBound < stop.lowerBound, "the stroke ends before the share could")
+}
+
+let drain = body(server, from: "private func drainCreditFrames(", to: "private func creditBitrate(")
+check(drain?.contains("if let format = frame.format, !send(format, to: client)") == true
+        && drain?.contains("guard send(frame.bytes, to: client") == true,
+      "a picture the send queue does not hand over stops the drain")
+if let drain, let bytes = drain.range(of: "send(frame.bytes") {
+    let before = String(drain[..<bytes.lowerBound]), after = String(drain[bytes.lowerBound...])
+    check(!before.contains("sentThisSecond"), "a picture is counted sent only after it is handed over")
+    check(after.contains("admittedKeyframe()"), "a keyframe is recorded as admitted only after it is sent")
+    check(before.contains("if let format = frame.format, !send(format, to: client)"),
+          "its format is handed over first, or neither is")
+}
+
+let pacedSend = body(server, from: "case .send(let format):", to: "case .wait(let counted):")
+check(pacedSend?.contains("guard send(data, to: client") == true
+        && pacedSend?.contains("requireFreshPicture(client)") == true,
+      "the paced picture is only counted when handed over")
+
+let stopSource = body(coordinator, from: "private func stopScopedShare(", to: "private func finishScopedCapture(")
+check(stopSource?.contains("publication.revoke(share.publication.generation)") == true,
+      "Stop still revokes the grant")
+let closeSource = body(coordinator, from: "private func scopedWindowDisappeared(", to: "private func stopClosedScopedShare(")
+check(closeSource?.contains("publication.revoke(share.publication.generation)") == true,
+      "a confirmed close still revokes before switching or stopping")
+
+print("scoped-presence: \(cases) checks, \(failures) failed")
+if failures > 0 { exit(1) }

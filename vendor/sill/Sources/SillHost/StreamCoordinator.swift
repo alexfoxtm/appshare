@@ -4797,7 +4797,11 @@ package final class StreamCoordinator {
                         // Initial capture failure is handled by the grant's abort path.
                         guard let self, let share = self.scopedShare,
                               share.publication.generation == generation, self.scopedStarting != generation else { return }
+                        let presence = share.windowPresence()
                         if share.publication.singleWindowID != nil {
+                            // A single window cannot recover a lost capture: end it at once, whatever
+                            // the presence. Presence is judged by the liveness watch, which keeps a
+                            // window that is only off screen.
                             self.resetViewerMode(share.publication.recipient)
                             return
                         }
@@ -4809,8 +4813,16 @@ package final class StreamCoordinator {
                             }
                             return
                         }
-                        if loss.canRestart, !share.refitting, !share.switchingSibling, share.liveBounds() != nil {
-                            self.restartInterruptedScopedCapture(share)
+                        if loss.canRestart, !share.refitting, !share.switchingSibling,
+                           CatalogWindows.keepsSelectedWindow(presence) {
+                            if presence.liveBounds != nil {
+                                self.restartInterruptedScopedCapture(share)
+                            } else {
+                                // No input, no media and no restart against stale bounds: the watch
+                                // resumes the exact window when it is back.
+                                share.captureResumePending = .init(lostEpoch: captureEpoch)
+                                self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+                            }
                         } else {
                             await self.scopedWindowDisappeared(share, trigger: loss.logReason)
                         }
@@ -9069,6 +9081,7 @@ extension StreamCoordinator {
         if let encoder { capture.recoverKeyframe(using: encoder) }
         scopedWatch = Task { @MainActor [weak self, weak share] in
             var nextWindowLook: TimeInterval = 0
+            var reportedWaiting = false
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self, let share, self.scopedShare === share else { return }
@@ -9161,11 +9174,39 @@ extension StreamCoordinator {
                     }
                     continue
                 }
-                guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-                    if share.switchingSibling { continue }
-                    await self.scopedWindowDisappeared(share)
-                    return
+                let presence = share.windowPresence()
+                if !share.switchingSibling, let resume = share.captureResumePending, let pending = presence.liveBounds,
+                   pending.width >= 1, pending.height >= 1 {
+                    share.captureResumePending = nil
+                    if share.captureEpoch == resume.lostEpoch {
+                        if pending != share.frame {
+                            self.rebindScopedBounds(share)
+                        } else {
+                            // The window is back where the share is bound: give the interrupted
+                            // capture a fresh budget rather than the one it spent out off screen.
+                            self.scopedCaptureRetryPolicy[share.publication.generation] = ScopedCaptureRecovery()
+                            _ = self.restartInterruptedScopedCapture(share)
+                        }
+                        continue
+                    }
                 }
+                guard let bounds = presence.liveBounds, bounds.width >= 1, bounds.height >= 1 else {
+                    if share.switchingSibling { continue }
+                    // Only a confirmed close ends or switches the selection. A window that is
+                    // minimized, on another Space, in a hidden app or not yet judged keeps the
+                    // share, its exact window, grant and connection; input stays gated by the
+                    // exact live bounds and no media or restart runs against a stale frame.
+                    guard CatalogWindows.keepsSelectedWindow(presence) else {
+                        await self.scopedWindowDisappeared(share)
+                        return
+                    }
+                    if !reportedWaiting {
+                        reportedWaiting = true
+                        self.sessionLog.notice("share.windowWaiting win=\(share.window.windowID, privacy: .public)")
+                    }
+                    continue
+                }
+                reportedWaiting = false
                 if share.switchingSibling { continue }
                 if bounds != share.frame {
                     self.rebindScopedBounds(share)
@@ -9399,7 +9440,14 @@ extension StreamCoordinator {
                     return
                 }
                 guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-                    self.stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+                    // A confirmed close ends the resume as before; a window that is only off screen
+                    // or not yet judged keeps the reserved grant and the exact choice, and the
+                    // watch resumes it when it is back.
+                    if share.windowPresence() == .closed {
+                        self.stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+                    } else {
+                        share.captureResumePending = .init(lostEpoch: share.captureEpoch)
+                    }
                     return
                 }
                 self.applyPlacedFrame(bounds, to: share)
@@ -9427,7 +9475,11 @@ extension StreamCoordinator {
             break
         }
         guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+            if share.windowPresence() == .closed {
+                stopScopedShare(reason: "resume.windowBounds", windowSwitch: false)
+            } else {
+                share.captureResumePending = .init(lostEpoch: share.captureEpoch)
+            }
             return
         }
         share.frame = bounds
@@ -11441,8 +11493,11 @@ extension StreamCoordinator {
         }
         // Only from the bounds the share is bound to: a window moved or resized at the Mac is the watch's to judge.
         guard current() else { return false }
-        guard let live = share.liveBounds() else {
-            await scopedWindowDisappeared(share)
+        let presence = share.windowPresence()
+        guard let live = presence.liveBounds else {
+            // Off screen or unknown: keep the exact window. Input and capture stay on the bound
+            // frame, and the watch rebinds when it returns. Only a confirmed close ends it.
+            if presence == .closed { await scopedWindowDisappeared(share) }
             return false
         }
         guard live == share.frame else { return false }
@@ -11452,8 +11507,9 @@ extension StreamCoordinator {
             : await fitScopedWindow(share, element: element, allowed: current)
         guard let bounds = fitted else {
             if current() {
-                if share.liveBounds() == nil { await scopedWindowDisappeared(share) }
-                else { stopScopedShare(reason: "refit.failed", windowSwitch: false) }
+                let now = share.windowPresence()
+                if now == .closed { await scopedWindowDisappeared(share) }
+                else if now.liveBounds != nil { stopScopedShare(reason: "refit.failed", windowSwitch: false) }
             }
             return false
         }
@@ -11584,7 +11640,7 @@ extension StreamCoordinator {
             try? await Task.sleep(for: .milliseconds(60))
             guard current() else { return false }
             guard let now = share.liveBounds(), now.width >= 1, now.height >= 1 else {
-                await scopedWindowDisappeared(share)
+                if share.windowPresence() == .closed { await scopedWindowDisappeared(share) }
                 return false
             }
             if now == last,
@@ -11596,7 +11652,7 @@ extension StreamCoordinator {
         }
         guard current() else { return false }
         guard let bounds = settled ?? share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            await scopedWindowDisappeared(share)
+            if share.windowPresence() == .closed { await scopedWindowDisappeared(share) }
             return false
         }
         if let element = share.fitElement {
@@ -12506,8 +12562,14 @@ extension StreamCoordinator {
             return
         }
         guard captureAllowed() else { stopScopedShare(reason: "message.captureAccess", windowSwitch: false); return }
-        guard let bounds = share.liveBounds(), bounds.width >= 1, bounds.height >= 1 else {
-            if !share.switchingSibling, scopedSwitchMode(share) != .live {
+        let presence = share.windowPresence()
+        guard let bounds = presence.liveBounds, bounds.width >= 1, bounds.height >= 1 else {
+            // A stroke in progress may have lost its own end message among those dropped.
+            share.actions?.endStroke()
+            // Only a confirmed close ends the share here. A window that is merely off screen or
+            // not yet judged keeps it: input and keyframe requests are dropped, never replayed.
+            if !CatalogWindows.keepsSelectedWindow(presence), !share.switchingSibling,
+               scopedSwitchMode(share) != .live {
                 stopScopedShare(reason: "message.windowBounds", windowSwitch: false)
             }
             return
@@ -12895,13 +12957,27 @@ extension StreamCoordinator {
         publishPicker(id)
         singleWindowWatch = Task { @MainActor [weak self] in
             var presented = false
+            var sawWaiting = false
             while !Task.isCancelled, let self, session.selected == selection {
                 guard current() else { self.resetViewerMode(id); return }
                 if session.activeMode == .windows {
                     guard let share = self.publishedScopedShare, share.publication.generation == selection.id,
-                          self.scopedCaptureStillAllowed(), share.liveBounds() == share.frame else {
+                          self.scopedCaptureStillAllowed() else {
                         self.resetViewerMode(id)
                         return
+                    }
+                    let presence = share.windowPresence()
+                    guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
+                        self.resetViewerMode(id)
+                        return
+                    }
+                    // A keyframe request made while the window was off screen was dropped: on the
+                    // first live look at the same frame, ask for one fresh picture exactly once.
+                    if presence.liveBounds == nil {
+                        sawWaiting = true
+                    } else if sawWaiting {
+                        sawWaiting = false
+                        if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     }
                 } else if presented, !session.awaitingConsent(selection) {
                     self.resetViewerMode(id)
@@ -12999,6 +13075,7 @@ extension StreamCoordinator {
         singleWindowWatch?.cancel()
         singleWindowWatch = Task { @MainActor [weak self] in
             var enumerated = false
+            var sawWaiting = false
             while !Task.isCancelled, let self, session.selected == selection {
                 guard current(), session.hasSingleWindow(selection) else {
                     self.resetViewerMode(id)
@@ -13006,9 +13083,22 @@ extension StreamCoordinator {
                 }
                 if session.activeMode == .windows {
                     guard let share = self.publishedScopedShare, share.publication.generation == selection.id,
-                          self.scopedCaptureStillAllowed(), share.liveBounds() == share.frame else {
+                          self.scopedCaptureStillAllowed() else {
                         self.resetViewerMode(id)
                         return
+                    }
+                    let presence = share.windowPresence()
+                    guard CatalogWindows.windowStillChosen(presence, bound: share.frame) else {
+                        self.resetViewerMode(id)
+                        return
+                    }
+                    // A keyframe request made while the window was off screen was dropped: on the
+                    // first live look at the same frame, ask for one fresh picture exactly once.
+                    if presence.liveBounds == nil {
+                        sawWaiting = true
+                    } else if sawWaiting {
+                        sawWaiting = false
+                        if let encoder = self.encoder { self.capture.recoverKeyframe(using: encoder) }
                     }
                 } else if !enumerated, session.singleWindowPendingPublished {
                     enumerated = true
@@ -13185,8 +13275,12 @@ extension StreamCoordinator {
         }
         let pid = share.process.processIdentifier, launch = share.launched
         let windowID = choice.id, frame = share.frame
-        let sourceCurrent: @Sendable () -> Bool = {
-            ScopedWindowShare.liveBounds(windowID: windowID, pid: pid, launch: launch) == frame
+        let sourceCurrent: @Sendable () -> HostViewerModeSession.SourceState = {
+            switch ScopedWindowShare.presence(windowID: windowID, pid: pid, launch: launch) {
+            case .live(let bounds): return bounds == frame ? .live : .ended
+            case .offscreen, .unknown: return .waiting
+            case .closed: return .ended
+            }
         }
         guard current(), !Task.isCancelled, scopedShare === share, active == share.source,
               captureAllowed(), share.liveBounds() == share.frame, let epoch = share.captureEpoch,

@@ -31,6 +31,15 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    /// What the granted picture's source is right now. `waiting` is temporary: the window is off
+    /// screen or the window server cannot be read, so no new picture or input passes, but the
+    /// grant, the selection and the connection stay. Only `ended` clears them.
+    enum SourceState: Equatable {
+        case live
+        case waiting
+        case ended
+    }
+
     static func negotiates(version: Int?, encrypted: Bool, paired: Bool, local: Bool) -> Bool {
         version == ViewerModeState.version && encrypted && paired && local
     }
@@ -114,7 +123,7 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// The exact generation of the pending list actually committed to this socket. Approval
     /// needs it to still be both the current and the minted generation.
     private var mirrorControlCommitted: String?
-    private var sourceCurrent: (@Sendable () -> Bool)?
+    private var sourceCurrent: (@Sendable () -> SourceState)?
     // A socket used for this flow is never recycled, even between reset and NWConnection cancellation.
     private var dedicated = false
 
@@ -281,7 +290,7 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     func approve(_ candidate: Selection, windowID: UInt32, at revision: UInt64, control: Bool = false,
-                 sourceCurrent: @escaping @Sendable () -> Bool) -> Bool {
+                 sourceCurrent: @escaping @Sendable () -> SourceState) -> Bool {
         lock.withLock {
             guard selection == candidate, let request = candidate.singleRequest, windowID > 0,
                   candidate.lockRevision == revision, self.revision == revision,
@@ -456,19 +465,20 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     /// Recheck on the sending queue, including after credit backpressure. Never call
-    /// the window server while holding the mode lock. A missed identity is terminal.
-    func sourceStillLive(for scope: UUID) -> Bool {
+    /// the window server while holding the mode lock. A missed identity is terminal, and so is a
+    /// confirmed close or a move: only a temporary wait leaves the grant's fields in place.
+    func sourceStillLive(for scope: UUID) -> SourceState {
         let check = lock.withLock { selection?.id == scope ? sourceCurrent : nil }
-        guard let check else { return false }
-        let live = check()
+        guard let check else { return .ended }
+        let state = check()
         return lock.withLock {
-            guard selection?.id == scope, active == .windows else { return false }
-            if !live {
+            guard selection?.id == scope, active == .windows else { return .ended }
+            if state == .ended {
                 active = nil
                 window = nil
                 sourceCurrent = nil
             }
-            return live
+            return state
         }
     }
 

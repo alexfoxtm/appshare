@@ -166,6 +166,37 @@ check(!CatalogWindows.countsAsOpen(win("Doc", app: nil, bundle: "com.apple.Notes
 check(!CatalogWindows.countsAsOpen(win("Doc", app: "", bundle: "com.apple.Notes")),
       "a window with an empty owner name is not open")
 
+// A shared window's presence, by its own row: minimized is still selected, closed is closed, and a
+// failed enumeration decides nothing.
+let sharedFrame = CGRect(x: 20, y: 40, width: 800, height: 600)
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: sharedFrame) == .live(sharedFrame),
+      "an on-screen row is live at its bounds")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: false, bounds: sharedFrame) == .offscreen(sharedFrame),
+      "a minimized (off-screen but listed) row is offscreen, not closed")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: false, bounds: nil) == .offscreen(nil),
+      "a listed window with no bounds is offscreen, not closed")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: nil) == .offscreen(nil),
+      "an on-screen claim without bounds is not live")
+check(CatalogWindows.scopedPresence(listed: true, onScreen: true, bounds: .zero) == .offscreen(.zero),
+      "an on-screen row with empty bounds is not live")
+check(CatalogWindows.scopedPresence(listed: false, onScreen: true, bounds: sharedFrame) == .closed,
+      "a missing row is closed even if a stale flag says on screen")
+check(CatalogWindows.scopedPresence(listed: nil, onScreen: true, bounds: sharedFrame) == .unknown,
+      "a failed enumeration is unknown, never closed")
+check(CatalogWindows.scopedPresence(listed: nil, onScreen: false, bounds: nil) == .unknown,
+      "a failed enumeration with nothing else known is still unknown")
+for presence in [CatalogWindows.ScopedPresence.live(sharedFrame), .offscreen(sharedFrame), .offscreen(nil), .unknown] {
+    check(CatalogWindows.keepsSelectedWindow(presence), "\(presence) keeps the selected window")
+}
+check(!CatalogWindows.keepsSelectedWindow(.closed), "closed ends the selected window")
+check(CatalogWindows.windowStillChosen(.live(sharedFrame), bound: sharedFrame)
+        && CatalogWindows.windowStillChosen(.offscreen(nil), bound: sharedFrame)
+        && CatalogWindows.windowStillChosen(.unknown, bound: sharedFrame),
+      "a frozen choice agrees at its frame, and survives a look that is off screen or unknown")
+check(!CatalogWindows.windowStillChosen(.live(sharedFrame.offsetBy(dx: 3, dy: 0)), bound: sharedFrame),
+      "the same window at another frame ends a frozen choice")
+check(!CatalogWindows.windowStillChosen(.closed, bound: sharedFrame), "a closed window ends a frozen choice")
+
 check(lists(win("", app: "Terminal", bundle: "com.apple.Terminal")), "an untitled window of an app with a bundle is listed")
 check(lists(win(nil, app: "Slack", bundle: "com.tinyspeck.slackmacgap")), "an Electron app's untitled window is listed")
 check(lists(win("", app: "Finder", bundle: "com.apple.finder")), "an untitled Finder window on layer 0 is listed")

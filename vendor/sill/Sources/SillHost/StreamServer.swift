@@ -2551,9 +2551,11 @@ final class StreamServer {
                 if modeState.terminalConsent != nil, !client.route.admitsNewViewerProfile { return }
                 if let single = modeState.singleWindow {
                     if single.phase == .granted {
+                        // Waiting still publishes: the list carries no picture, names only this
+                        // device's window, and is what sets its picture generation. Only an end refuses.
                         guard let generation, let window = single.windowId,
                               scopedPublication.grant?.singleWindowID == window,
-                              client.viewerModes?.sourceStillLive(for: generation) == true,
+                              (client.viewerModes?.sourceStillLive(for: generation) ?? .ended) != .ended,
                               client.viewerModes?.admitsWindow(window, generation: generation, at: currentLock.revision) == true
                         else { return }
                     } else if generation != nil { return }
@@ -4080,14 +4082,23 @@ final class StreamServer {
                                                                  reservingAudio: isDelta && now - client.lastAudioSentAt < 1) else { return }
             client.waitingFrames.removeFirst()
             sendPiPOwner(frame.cropOwner, to: client)
-            if let format = frame.format { send(format, to: client) }
+            // Format and frame form one packet: if either is not handed over, nothing is counted
+            // as sent and the next picture must be a fresh keyframe with its format.
+            if let format = frame.format, !send(format, to: client) {
+                requireFreshPicture(client)
+                return
+            }
             client.pacing.awaitingFirst = false
-            client.sentThisSecond += 1
-            Stats.shared.bump("net.sent")
             // A drain-first key can consume most of a thin link's window even when it fits.
             // Give it the same accounting as a separate keyframe so its deltas can follow.
             let keyframeAllowance = separateKeyframe || (indivisible && packetBytes > credit.budget(bitrate: bitrate) / 2)
-            send(frame.bytes, to: client, isKeyframe: frame.format != nil, frameAt: frame.encodedAt, indivisible: keyframeAllowance)
+            guard send(frame.bytes, to: client, isKeyframe: frame.format != nil,
+                       frameAt: frame.encodedAt, indivisible: keyframeAllowance) else {
+                requireFreshPicture(client)
+                return
+            }
+            client.sentThisSecond += 1
+            Stats.shared.bump("net.sent")
             if frame.format != nil { client.pacing.admittedKeyframe() }
         }
     }
@@ -4306,10 +4317,16 @@ final class StreamServer {
                 return false
             }
             sendPiPOwner(cropOwner, to: client)
-            if format, let sets = parameterSets { send(sets, to: client) }
+            if format, let sets = parameterSets, !send(sets, to: client) {
+                requireFreshPicture(client)
+                return false
+            }
+            guard send(data, to: client, isKeyframe: message.isKeyframe, frameAt: message.timestamp) else {
+                requireFreshPicture(client)
+                return false
+            }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1
-            send(data, to: client, isKeyframe: message.isKeyframe, frameAt: message.timestamp)
             return false
         case .wait(let counted):
             if counted { client.withheldThisSecond += 1 }
@@ -4502,23 +4519,37 @@ final class StreamServer {
         }
     }
 
+    /// Hands one message to a client. The Bool is whether it was handed over: a picture for a
+    /// window that is temporarily off screen is not, and neither is one pacing refuses. Only a
+    /// confirmed end cancels the connection.
+    @discardableResult
     private func send(_ data: Data, to client: Client, isKeyframe: Bool = false, frameAt: TimeInterval? = nil,
-                      indivisible: Bool = false) {
+                      indivisible: Bool = false) -> Bool {
         if let modes = client.viewerModes, modes.isDedicated || modes.supportsTerminalConsent {
-            guard let kind = data.first.flatMap(StreamMessageKind.init(rawValue:)) else { return }
+            guard let kind = data.first.flatMap(StreamMessageKind.init(rawValue:)) else { return false }
             switch kind {
             case .frame, .parameterSets:
-                guard let scope = client.scopedPictureGeneration,
-                      client.viewerModes?.sourceStillLive(for: scope) == true else {
+                guard let scope = client.scopedPictureGeneration else {
                     client.connection.cancel()
-                    return
+                    return false
+                }
+                switch modes.sourceStillLive(for: scope) {
+                case .ended:
+                    client.connection.cancel()
+                    return false
+                case .waiting:
+                    // Kept, not cancelled: no picture passes while the window is off screen or
+                    // not yet judged, and the recovery asks for a fresh one when it returns.
+                    return false
+                case .live:
+                    break
                 }
                 guard admitsSingleWindow(client, generation: client.scopedPictureGeneration,
-                                         epoch: scopedCaptureEpoch, picture: .window) else { return }
+                                         epoch: scopedCaptureEpoch, picture: .window) else { return false }
             case .terminalSession where client.viewerModes?.supportsTerminalConsent == true:
                 break
             case .windowList, .pong, .tick: break
-            default: return
+            default: return false
             }
         }
         let isFrame = frameAt != nil
@@ -4526,7 +4557,7 @@ final class StreamServer {
         let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
         let legacyHome = !remote && client.credit == nil
-        guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
+        guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return false }
         client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil,
                               keyframe: isKeyframe)
         if isFrame, isKeyframe, let credit = client.credit {
@@ -4581,6 +4612,7 @@ final class StreamServer {
             // message's bytes and keyframe are off the books.
             if client.pendingImage != nil { self?.pumpImage(client) }
         })
+        return true
     }
 }
 

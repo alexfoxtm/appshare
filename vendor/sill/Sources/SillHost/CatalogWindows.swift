@@ -189,6 +189,60 @@ enum CatalogWindows {
         return w.layer >= 0
     }
 
+    // MARK: A shared window's presence
+
+    /// What one look at a shared window's own window-server row says. The row is found by the
+    /// selected window's id and owner process, never by app name or another window of the app, so
+    /// a sibling can never stand in for the selection.
+    enum ScopedPresence: Equatable {
+        /// Open, on screen, at this frame.
+        case live(CGRect)
+        /// Open but off screen: minimized, on another Space, or its app is hidden. The bounds are
+        /// what the window server still reports, when it reports any. The window is not closed:
+        /// the share keeps its exact selection and waits for it to return.
+        case offscreen(CGRect?)
+        /// Enumerated, and no row for that id and owner: closed, or its app quit.
+        case closed
+        /// The window server could not be read this time (a nil enumeration). Says nothing about
+        /// the window, so it is never a reason to end the selection.
+        case unknown
+
+        /// The frame only while the window is on screen: stale bounds are never input's or capture's.
+        var liveBounds: CGRect? {
+            guard case .live(let bounds) = self else { return nil }
+            return bounds
+        }
+    }
+
+    /// A row that exists is open, whether or not it is on screen; only a missing row is closed, and
+    /// a failed enumeration is unknown. An on-screen claim with no (or empty) bounds is not live.
+    static func scopedPresence(listed: Bool?, onScreen: Bool, bounds: CGRect?) -> ScopedPresence {
+        guard let listed else { return .unknown }
+        guard listed else { return .closed }
+        guard onScreen, let bounds, !bounds.isEmpty else { return .offscreen(bounds) }
+        return .live(bounds)
+    }
+
+    /// Whether the selected window is still the one to keep: open off screen as well as live, and
+    /// not decided by an enumeration that failed. Only a confirmed close ends it.
+    static func keepsSelectedWindow(_ presence: ScopedPresence) -> Bool {
+        switch presence {
+        case .live, .offscreen, .unknown: return true
+        case .closed: return false
+        }
+    }
+
+    /// Whether a look still agrees with the frame a frozen single-window choice is bound to. Off
+    /// screen or unknown keeps the choice (it is not another window); only a confirmed close, or
+    /// the same window at another frame, ends it.
+    static func windowStillChosen(_ presence: ScopedPresence, bound frame: CGRect) -> Bool {
+        switch presence {
+        case .live(let bounds): return bounds == frame
+        case .offscreen, .unknown: return true
+        case .closed: return false
+        }
+    }
+
     /// A rollback has already disclosed this exact window and need not match its former title.
     static func matchesPick(_ window: Window, ownPID: Int32, pid: Int32, title: String?) -> Bool {
         window.pid == pid && (title == nil || (window.title ?? "") == title) && lists(window, ownPID: ownPID)

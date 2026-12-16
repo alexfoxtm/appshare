@@ -48,6 +48,17 @@ MUTANTS = [
     ("a line for windows that were never tiles",
      "for w in windows where isAppWindow(w, ownPID: ownPID) {", "for w in windows {"),
     ("the two lines' words swapped", "lines.append(kind == .systemInterface", "lines.append(kind != .systemInterface"),
+    # A shared window's presence: off screen is not closed, and a failed enumeration decides nothing.
+    ("a failed enumeration treated as closed", "guard let listed else { return .unknown }",
+     "guard let listed else { return .closed }"),
+    ("a listed but off-screen window treated as closed", "guard listed else { return .closed }",
+     "guard listed && onScreen else { return .closed }"),
+    ("a window with empty bounds treated as live", "guard onScreen, let bounds, !bounds.isEmpty else",
+     "guard onScreen, let bounds, true else"),
+    ("closed still keeps the selected window", "case .live, .offscreen, .unknown: return true\n        case .closed: return false",
+     "case .live, .offscreen, .unknown: return true\n        case .closed: return true"),
+    ("unknown ends a frozen choice", "case .offscreen, .unknown: return true", "case .offscreen: return true"),
+    ("a frozen choice survives the window moving", "case .live(let bounds): return bounds == frame", "case .live: return true"),
     # Native tab switches (#366).
     ("another app's window at the same frame taken for a tab (#366)", "$0.pid == old.pid && $0.sameFrame(as: old)", "$0.sameFrame(as: old)"),
     ("any new window of the app taken for a tab regardless of frame", "$0.pid == old.pid && $0.sameFrame(as: old)", "$0.pid == old.pid"),
