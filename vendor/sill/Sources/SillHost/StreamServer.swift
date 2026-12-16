@@ -1910,7 +1910,14 @@ final class StreamServer {
     /// with the floor at "0" every other device is served, and above it the gate has judged it
     /// already. On `queue`.
     private func took(_ hello: Hello, from client: Client) {
-        guard hello.filesOnly == nil else { client.revoked = true; client.connection.cancel(); return }
+        guard hello.filesOnly == nil else {
+            // Too late for a files link: this connection was already served as a viewer. Say so
+            // with a reason a phone already knows (the Mac cannot serve this link now; reconnect)
+            // rather than an EOF it can only read as a lost connection.
+            client.revoked = true
+            goodbye(Goodbye(reason: Goodbye.busy), to: client.connection)
+            return
+        }
         let exactPairedMirror = hello.isExactMirrorControlHome || hello.isExactMirrorControlHomeV2
         if hello.mirrorControlConsent != nil || hello.singleWindow == 2 {
             // A marked control Hello is exactly the Home shape or it is refused here, before any

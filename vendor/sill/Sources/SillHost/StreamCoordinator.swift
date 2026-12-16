@@ -2017,9 +2017,7 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in
                 guard let self, self.connections[id] === connection, !self.revoked.contains(id) else { return }
-                if modes?.supportsSingleWindow != true && modes?.supportsTerminalConsent != true {
-                    self.inputHellos.insert(id)
-                }
+                self.noteInputHello(id, modes: modes)
                 guard self.scopedWindowMode else { return }
                 if let modes {
                     self.viewerModes[id] = modes
@@ -3450,6 +3448,19 @@ package final class StreamCoordinator {
     /// switch Show this account while another user is on the screen (LockPolicy.allowed; docs/off-console-plan.md).
     private var lockAllowed: LockPolicy.Allowed { lockGate.allowed }
 
+    /// A lock change reaches the files links: a lock, or a change to locked, revokes the upload
+    /// grant and cuts a transfer in flight; every link hears the new status.
+    private func filesLockChanged(_ now: LockPolicy.Reading, changedToLocked: Bool) {
+        for link in fileLinks.values {
+            if now.locked || changedToLocked {
+                let id = ObjectIdentifier(link.connection)
+                server.revokeUploadGrant(for: id)
+                fileReceiver.interrupt(id)
+            }
+            sendFilesList(link.connection)
+        }
+    }
+
     /// The gate changed (SessionLock.onChange, hopped here): what the devices are shown follows the reading
     /// as it is now, once per change however many came meanwhile. SessionLock printed its line already.
     /// Locked: the window list without windows, no thumbnail, icon or installed app, no menus' app, no
@@ -3466,14 +3477,7 @@ package final class StreamCoordinator {
         darken.readingChanged()
         let now = lockReading
         guard lockGate.established else { return }
-        for link in fileLinks.values {
-            if now.locked || change?.to.locked == true {
-                let id = ObjectIdentifier(link.connection)
-                server.revokeUploadGrant(for: id)
-                fileReceiver.interrupt(id)
-            }
-            sendFilesList(link.connection)
-        }
+        filesLockChanged(now, changedToLocked: change?.to.locked == true)
         // A device's microphone is refused at any lock (LockPolicy); the receiver hears every reading.
         microphone?.setUnlocked(now == .unlocked)
         if scopedWindowMode {
@@ -5273,7 +5277,7 @@ package final class StreamCoordinator {
     /// admitted while the Mac was saving the change) is marked as it registers, before any message of it
     /// (RemoteAccess.stillServes, `onClientConnected`).
     private func cutOff(_ matching: (ClientRoute) -> Bool) {
-        for link in fileLinks.values where matching(link.route) { endFileLink(link.connection) }
+        endFileLinks(matching: matching)
         // A handoff, a pick in flight or an offer of a key whose route is cut off ends, also when no session
         // of it is connected now (the handoff's own route is judged as well).
         var keys = Set(routes.values.filter(matching).compactMap(\.fingerprint))
@@ -5281,6 +5285,11 @@ package final class StreamCoordinator {
         if let hold = backgroundHold, matching(hold.route) { cancelBackgroundHold() }
         for (id, route) in routes where matching(route) { markRevoked(id) }
         revokePickerKeys(keys)
+    }
+
+    /// A removal or revocation ends the files links its matching route names.
+    private func endFileLinks(matching: (ClientRoute) -> Bool) {
+        for link in fileLinks.values where matching(link.route) { endFileLink(link.connection) }
     }
 
     private func markRevoked(_ id: ObjectIdentifier) {
@@ -5319,6 +5328,13 @@ package final class StreamCoordinator {
             print("Test input: \(device?.name ?? device?.endpoint ?? "a device") is no longer served: only the up of a key or a button it holds down goes from here on.")
         }
         darkenSessions()
+    }
+
+    /// A Hello's link may carry pointer or key input, so a held drag may move to it: every viewer
+    /// but the dedicated Terminal-consent one, which has no pointer input and, beside a viewer,
+    /// would make the successor ambiguous. A files link never reaches `onClientHello`.
+    private func noteInputHello(_ id: ObjectIdentifier, modes: HostViewerModeSession?) {
+        if modes?.supportsTerminalConsent != true { inputHellos.insert(id) }
     }
 
     /// Let queued ups go first. Only the departing connection's remaining input is released.
