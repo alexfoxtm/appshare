@@ -47,7 +47,6 @@ const sourcesA = {
   screen: { offered: true, canControl: false, displays: [] },
   // Both native publishers send offered:false beside a ready window.offer.
   window: { offered: false, offer: offerA },
-  siblings: [],
 };
 
 function session(overrides: Record<string, unknown> = {}) {
@@ -448,7 +447,6 @@ it("keeps the search and the app filter across a Refresh", async () => {
     sources: {
       screen: { offered: true, canControl: false, displays: [] },
       window: { offered: false },
-      siblings: [],
     },
   });
   await ui.rerender();
@@ -509,12 +507,10 @@ it("offers Try again after the shared window closed", async () => {
     sources: {
       screen: { offered: false, canControl: false, displays: [] },
       window: { offered: false },
-      siblings: [],
     },
     sourcePublication: {
       screen: { offered: false, canControl: false, displays: [] },
       window: { offered: false },
-      siblings: [],
     },
   });
   await using ui = await renderStage();

@@ -25,7 +25,6 @@ const connected: ConnectionState = {
 const emptyCatalog: Sources = {
   screen: { offered: false, displays: [], canControl: false },
   window: { offered: false },
-  siblings: [],
 };
 
 const base: MirrorStatusInput = {

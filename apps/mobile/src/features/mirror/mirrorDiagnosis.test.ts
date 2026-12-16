@@ -40,7 +40,6 @@ const base: MirrorProblemInput = {
       canControl: true,
     },
     window: { offered: true },
-    siblings: [],
   },
   share: { phase: "sharing", target: "screen", picture: { width: 100, height: 100 } },
   control: "active",
@@ -188,7 +187,6 @@ describe("one vector per failure class", () => {
           canControl: false,
         },
         window: { offered: false },
-        siblings: [],
       },
     });
     expect(result.kind).toBe("controlNotGranted");
@@ -285,7 +283,6 @@ describe("precedence when several apply", () => {
       sources: {
         screen: { offered: false, displays: [], canControl: false },
         window: { offered: false },
-        siblings: [],
         unavailable: "macLocked",
       },
       share: { phase: "ended", reason: "windowClosed" },
@@ -354,7 +351,6 @@ describe("the window list names its own state", () => {
         })),
       },
     },
-    siblings: [],
   });
   const onWindow: Partial<MirrorProblemInput> = { share: sharingWindow };
 

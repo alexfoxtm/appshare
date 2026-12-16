@@ -689,7 +689,6 @@ vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.postu
 const available: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
   window: { offered: true },
-  siblings: [{ windowId: 12, app: "Editor", title: "Stale entry" }],
 };
 type PopoverEnvironment = {
   directScreen?: boolean;
@@ -1381,7 +1380,6 @@ it("keeps the key row off a live window share even with an armed control grant",
       controlKeyboard: false,
     },
     window: { offered: false },
-    siblings: [],
   };
   await act(async () => ui.emit(windowControl));
   await ui.press("Open display options");
@@ -1664,12 +1662,10 @@ const waiting = "Loading windows…";
 const macOffer: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
   window: { offered: false, devicePicker: true },
-  siblings: [],
 };
 const pending: Sources = {
   screen: { offered: false, canControl: false, displays: [] },
   window: { offered: false },
-  siblings: [],
 };
 const choiceOffer: Sources = {
   ...pending,
@@ -1987,7 +1983,6 @@ const viewport: Viewport = {
 const activeControl: Sources = {
   ...screens,
   window: { offered: false },
-  siblings: [],
   screen: {
     ...screens.screen,
     controlState: "active",
@@ -4175,7 +4170,6 @@ it("never offers a Control or View choice on the Display picker", async () => {
     ui.emit({
       ...screens,
       window: { offered: false },
-      siblings: [],
       screen: {
         ...screens.screen,
         canControl: true,

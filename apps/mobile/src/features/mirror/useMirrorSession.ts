@@ -76,7 +76,6 @@ const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },
   window: { offered: false },
-  siblings: [],
 };
 
 type MirrorActionResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -491,8 +490,7 @@ function hasWindowPicker(sources: Sources): boolean {
   return (
     sources.window.offered === false &&
     sources.window.offer === undefined &&
-    sources.window.devicePicker === true &&
-    sources.siblings.length === 0
+    sources.window.devicePicker === true
   );
 }
 
@@ -1036,7 +1034,7 @@ export function useMirrorSession(
      * carries none.
      */
     const pictureLive = (candidate: Sources): boolean => {
-      if (candidate.window.offered || candidate.siblings.length !== 0) return false;
+      if (candidate.window.offered) return false;
       if (candidate.unavailable !== undefined) return false;
       // A window projection and a display offer never describe one consent.
       if (candidate.window.devicePicker !== undefined || candidate.window.offer !== undefined) {
@@ -1139,10 +1137,9 @@ export function useMirrorSession(
         sources.window.devicePicker !== undefined &&
         (sources.window.devicePicker !== true ||
           sources.window.offered !== false ||
-          sources.window.offer !== undefined ||
-          sources.siblings.length !== 0)
+          sources.window.offer !== undefined)
       ) {
-        sources = { ...sources, window: { offered: false }, siblings: [] };
+        sources = { ...sources, window: { offered: false } };
       }
       const previous = sourcesRef.current;
       // A content-equal catalog is not a change: reuse the held object so
@@ -1861,14 +1858,6 @@ export function useMirrorSession(
               snapshot.sources?.screen.displays.find((display) => display.id === displayId)?.name ||
               null
             );
-          }
-          if (selection.target === "windowId") {
-            const sibling = snapshot.sources?.siblings.find(
-              (entry) => entry.windowId === selection.windowId,
-            );
-            return sibling === undefined
-              ? null
-              : [sibling.app, sibling.title].filter(Boolean).join(" — ") || null;
           }
           if (selection.target === "windowChoice") {
             const choice = snapshot.sources?.window.offer?.choices.find(

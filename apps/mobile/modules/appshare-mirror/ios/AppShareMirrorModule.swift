@@ -916,7 +916,6 @@ public final class AppShareMirrorModule: Module {
     var payload: [String: Any] = [
       "screen": screen,
       "window": window,
-      "siblings": [[String: Any]](),
     ]
     // Only a real advertised version crosses; absence stays absent.
     if let permission = sources.deniedPermission { payload["deniedPermission"] = permission }
