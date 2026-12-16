@@ -363,6 +363,9 @@ test("a held navigation key repeats with its latched modifier until release", as
     expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
     await advance(2000);
     expect(onPress).toHaveBeenCalledTimes(3);
+    // A key outside the repeating row still works after a hold.
+    await act(async () => screen.button("Function key").click());
+    expect(onPress).toHaveBeenCalledTimes(4);
   } finally {
     await screen.dispose();
     vi.useRealTimers();
@@ -397,18 +400,44 @@ test("waits for a slow send before the next repeat instead of queueing", async (
   }
 });
 
-test("a failed send ends the repeat", async () => {
+test("a late answer to the last hold leaves the next hold running", async () => {
   vi.useFakeTimers();
-  const onPress = vi.fn(async () => "The Mac refused the key");
+  const pending: Array<(value: string | null) => void> = [];
+  const onPress = vi.fn(
+    (_usage: number) => new Promise<string | null>((resolve) => pending.push(resolve)),
+  );
   const screen = setup();
   try {
     await screen.mount({ onPress });
     const left = screen.button("Arrow left key");
     await pressIn(left);
     await advance(400);
+    await release(left);
+    await pressIn(screen.button("Arrow right key"));
+    await act(async () => pending[0]?.(null));
+    await advance(400);
+    expect(onPress.mock.calls.map(([usage]) => usage)).toEqual([80, 79]);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("a failed send ends the repeat", async () => {
+  vi.useFakeTimers();
+  const onPress = vi.fn(async () => "The Mac refused the key");
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    act(() => screen.button("Command key").click());
+    const left = screen.button("Arrow left key");
+    await pressIn(left);
+    await advance(400);
     expect(onPress).toHaveBeenCalledTimes(1);
     await advance(1000);
     expect(onPress).toHaveBeenCalledTimes(1);
+    await release(left);
+    expect(screen.button("Command key").getAttribute("aria-selected")).toBe("false");
   } finally {
     await screen.dispose();
     vi.useRealTimers();

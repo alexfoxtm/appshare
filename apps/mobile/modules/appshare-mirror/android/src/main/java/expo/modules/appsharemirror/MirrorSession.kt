@@ -2815,6 +2815,8 @@ class MirrorSession internal constructor(
   }
 
   internal fun sendControlScroll(x: Double, y: Double, dx: Double, dy: Double, lease: MirrorControlLease) {
+    // Scrolling away retires the tap: its late answer must not open the keyboard.
+    lease.pendingFieldTap = null
     submitControlEvent(MirrorControlEvent.Scroll(x, y, dx, dy), lease)
   }
 

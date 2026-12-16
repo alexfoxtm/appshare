@@ -204,9 +204,10 @@ export function MirrorCommandStrip(props: {
         hold.wake = null;
         hold.timer = null;
       }
-      stopHold();
+      // A late answer must not end the hold that replaced this one.
+      if (holdRef.current === hold) endHold();
     },
-    [stopHold],
+    [endHold],
   );
 
   const beginHold = useCallback(
@@ -284,12 +285,17 @@ export function MirrorCommandStrip(props: {
 
   const pressKey = (usage: number) => {
     if (props.disabled) return;
-    // A hold that already repeated owns the gesture: its release is not a tap.
-    if (repeatDispatchedRef.current) return;
     // The event carries the latch and the latch clears: one modifier, one key.
     const { modifiers } = takeMirrorModifiers(latchedRef.current);
     if (latchedRef.current !== MIRROR_NO_MODIFIERS) commitLatch(MIRROR_NO_MODIFIERS);
     void props.onPress(usage, modifiers);
+  };
+
+  const releaseKey = (usage: number) => {
+    // A hold that already repeated owns the gesture: its release is not a tap.
+    const repeated = repeatDispatchedRef.current;
+    repeatDispatchedRef.current = false;
+    if (!repeated) pressKey(usage);
   };
 
   const paste = () => {
@@ -364,7 +370,7 @@ export function MirrorCommandStrip(props: {
             disabled={props.disabled}
             onPressIn={() => pressIn(entry)}
             onPressOut={entry.repeat ? endHold : undefined}
-            onPress={() => pressKey(entry.usage)}
+            onPress={() => releaseKey(entry.usage)}
           />
         ))}
         <StripDivider />
