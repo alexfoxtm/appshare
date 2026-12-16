@@ -40,7 +40,12 @@ function offer(overrides: Partial<Spaces> = {}): Spaces {
 describe("validSpaces", () => {
   test("accepts the current offer and keeps Mission Control's order", () => {
     const parsed = validSpaces(offer({ ids: ["3", "1", "2"] }));
-    expect(parsed).toEqual({ revision: REVISION, current: "2", ids: ["3", "1", "2"], consentSwitch: 1 });
+    expect(parsed).toEqual({
+      revision: REVISION,
+      current: "2",
+      ids: ["3", "1", "2"],
+      consentSwitch: 1,
+    });
   });
 
   test("is absent when the host sends nothing", () => {
@@ -165,7 +170,15 @@ describe("spacesMenuModel", () => {
   test("shows the Mac's offer with no width input at all", () => {
     expect(spacesMenuModel(base)).toEqual({ current: 2, count: 3 });
     // The capsule shortcut can be width-starved; the menu row never is.
-    expect(capsuleSpacesModel({ ...base, availableWidth: 200, labels: true, fontScale: 1, zoomSwitch: true })).toBeNull();
+    expect(
+      capsuleSpacesModel({
+        ...base,
+        availableWidth: 200,
+        labels: true,
+        fontScale: 1,
+        zoomSwitch: true,
+      }),
+    ).toBeNull();
   });
 
   test("hides without a receiver, ownership or a valid marked offer", () => {
