@@ -1581,6 +1581,31 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [pickerOpen, props.isRouteActive]);
 
+  // The menu was the one anchored surface that dropped focus on close: its
+  // Close, escape and scrim all just unmounted it. When it closes and no
+  // other anchored surface took over, hand focus back to the More trigger.
+  const overflowWasOpen = useRef(false);
+  useEffect(() => {
+    const wasOpen = overflowWasOpen.current;
+    overflowWasOpen.current = overflowOpen;
+    if (!wasOpen || overflowOpen || pickerOpen || helpOpen) return;
+    const frame = requestAnimationFrame(() => {
+      let tag: number | null = null;
+      try {
+        tag = findNodeHandle(overflowRef.current) ?? null;
+      } catch {
+        tag = null;
+      }
+      if (tag === null) return;
+      try {
+        AccessibilityInfo.setAccessibilityFocus(tag);
+      } catch {
+        // Best effort: no focus API, no trap.
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [overflowOpen, pickerOpen, helpOpen]);
+
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
   // must not swallow Back, so consumption is decided at delivery against the
