@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Barre en bas ou sur le côté selon la place disponible.",
+  "880e1f742ea30572": "Limite le nombre d’images par seconde sur cet appareil lors de la recopie d’un écran. Les fenêtres individuelles ne sont pas concernées.",
   "459d39ab12d0fca1": "Déconnectez-vous, puis reconnectez-vous. Vos Mac enregistrés seront conservés.",
   "5f31e61d0a8578f5": "Aucune connexion à un Mac signalée",
   "c42ba87b8f9c9784": "Ouvrez un Mac enregistré pour vérifier la connexion.",
@@ -353,7 +355,6 @@
   "1ca703499cf01b7f": ["Ordinateur (", ["device"], ")"],
   "fde4e843d123ffe2": "Fermer l’onglet",
   "8c3395dd66ff7d44": "Ouvrir sur cet appareil",
-  "6e5333e2ae0c75fd": "Apparence",
   "944620dbb6250b1b": "Impossible d’enregistrer les réglages.",
   "2c5f31c3a2dd56d9": "Impossible de charger les réglages.",
   "638238d01af161bb": "Recharger les réglages",
@@ -13687,7 +13688,6 @@
   "303cd42c8d9bc7e3": "Ajouter un worktree d’un dépôt suivi",
   "562eeedc0de805fe": "Aucun autre dépôt",
   "e290137d462c8040": "Portez ce vieux whisky au juge blond qui fume.",
-  "db6e935f737ae3c0": "Les messages, libellés et titres s’adaptent à cette taille.",
   "742e09370bcf1022": "Afficher les formules",
   "fc81bc22e1922b68": ["Apparence ", ["mode"]],
   "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
@@ -14260,7 +14260,6 @@
     ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
   ],
   "e6ffd7d9b1cb0fbd": "La connexion de recopie d’écran a été fermée.",
-  "9545bd69c26fd62b": "Réglages d’apparence",
   "05b5d3b82d2b0f78": "Impossible de confirmer la déconnexion. Vérifiez l’état du compte.",
   "089781abb82d22e3": "Échec de la déconnexion. Réessayez.",
   "0973ae0055493982": "Se déconnecter d’AppShare Network",
@@ -14952,9 +14951,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Une barre de navigation flottante, comme sur les téléphones Galaxy.",
-  "7efcf257c73685dd": "La barre de navigation Android standard.",
   "41fb6d331128569f": "Fréquence d’images de la recopie d’écran",
-  "75f91f463e201a35": "La fréquence d’images que ce téléphone demande à un écran Mac recopié. Les partages de fenêtres n’envoient pas de viewport, ils l’ignorent donc.",
   "7eaf660f7f0c7d2c": "Laisser l’appareil choisir.",
   "6070273f221ed710": [
     [

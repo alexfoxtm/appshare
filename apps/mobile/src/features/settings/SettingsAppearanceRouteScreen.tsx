@@ -49,14 +49,17 @@ export function SettingsAppearanceRouteScreen() {
     rowHover !== undefined && rowHover === groupedCard ? "bg-card" : undefined;
 
   return (
-    <SettingsScreen title={gt`Appearance`}>
+    <SettingsScreen title={gt`Settings`}>
       <AppearanceScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         stickyHeaderIndices={failure ? [0] : undefined}
         className="flex-1"
-        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerClassName="gap-6 pt-4"
         contentContainerStyle={{
+          // The iOS scroll wrapper already excludes both horizontal safe areas.
+          paddingLeft: Platform.OS === "android" ? Math.max(20, insets.left) : 20,
+          paddingRight: Platform.OS === "android" ? Math.max(20, insets.right) : 20,
           // The floating chrome owns the bottom edge on Android; elsewhere the
           // screen keeps its safe-area padding.
           paddingBottom:
@@ -89,11 +92,6 @@ export function SettingsAppearanceRouteScreen() {
             <ListRowLayout label={gt`Loading settings…`} labelAccessibilityLiveRegion="polite" />
           </SettingsSection>
         ) : null}
-        <ThemeAppearanceSection />
-        {Platform.OS === "android" ? <AndroidNavigationAppearanceSection /> : null}
-        <TextAppearanceSection />
-        <TerminalAppearanceSection />
-        <MirrorAppearanceSection />
         <SettingsSection>
           <SettingsRow
             icon="point.3.connected.trianglepath.dotted"
@@ -102,7 +100,12 @@ export function SettingsAppearanceRouteScreen() {
             interactionClassName={destinationHover}
           />
         </SettingsSection>
-        <SettingsSection title={gt`About`}>
+        <ThemeAppearanceSection />
+        {Platform.OS === "android" ? <AndroidNavigationAppearanceSection /> : null}
+        <TextAppearanceSection />
+        <TerminalAppearanceSection />
+        <MirrorAppearanceSection />
+        <SettingsSection titleAccessibilityRole="header" title={gt`About`}>
           <ListRowLayout
             label={gt`App version`}
             detail={nativeApplicationVersion ?? gt`Unavailable`}

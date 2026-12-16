@@ -1,4 +1,5 @@
 import { useGT } from "gt-react-native";
+import { MonospaceFontRow } from "./TextAppearanceSection";
 import { useFormattingLocale } from "../../../../i18n/formattingLocale";
 import {
   MAX_TERMINAL_FONT_SIZE,
@@ -32,9 +33,10 @@ export function TerminalAppearanceSection() {
   };
 
   return (
-    <SettingsSection title={title}>
+    <SettingsSection titleAccessibilityRole="header" title={title}>
       <TerminalAppearancePreview fontSize={appearance.terminalFontSize} />
       <AppearancePreviewSeparator />
+      <MonospaceFontRow />
       <SettingsSwitchRow
         disabled={!isReady}
         icon="terminal"

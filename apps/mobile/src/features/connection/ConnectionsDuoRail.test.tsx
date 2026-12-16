@@ -1,6 +1,6 @@
 /**
  * Home on the iPhone Duo: Back, the three tabs, the screen's actions and
- * Appearance settings all on the right-edge rail, in that order.
+ * Settings all on the right-edge rail, in that order.
  */
 
 import { act, type ReactNode } from "react";
@@ -150,13 +150,11 @@ test("puts Back, the tabs, the actions and Appearance on the rail in order", asy
       "Show list view",
       "Add Mac",
       "AppShare Network",
-      "Appearance settings",
+      "Settings",
     ]);
-    // Appearance settings is pinned to the rail's foot, with its avatar glyph.
+    // Settings is pinned to the rail's foot, with its avatar glyph.
     const bottom = ui.rail.querySelector('[data-testid="duo-edge-rail-bottom"]')!;
-    expect(
-      bottom.querySelector('button[aria-label="Appearance settings"] [data-glyph]'),
-    ).not.toBeNull();
+    expect(bottom.querySelector('button[aria-label="Settings"] [data-glyph]')).not.toBeNull();
     // The tabs are one tab list, with the current tab selected.
     const tabs = ui.rail.querySelectorAll('[role="tablist"] button[role="tab"]');
     expect(tabs).toHaveLength(3);
@@ -217,7 +215,7 @@ test("each rail control does what the old top row and tab bar did", async () => 
     act(() => ui.button("Show list view")!.click());
     act(() => ui.button("Add Mac")!.click());
     act(() => ui.button("AppShare Network")!.click());
-    act(() => ui.button("Appearance settings")!.click());
+    act(() => ui.button("Settings")!.click());
     expect(ui.handlers.onBack).toHaveBeenCalledTimes(1);
     expect(ui.handlers.onChangeTab).toHaveBeenCalledWith("windows");
     expect(ui.handlers.onToggleSearch).toHaveBeenCalledTimes(1);
@@ -245,7 +243,7 @@ test("drops Back at the root and Add Mac without pairing, and flips its toggles"
       "Clear search",
       "Show grid view",
       "AppShare Network",
-      "Appearance settings",
+      "Settings",
     ]);
   } finally {
     await ui.dispose();

@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Pasek u dołu lub z boku, zależnie od dostępnego miejsca.",
+  "880e1f742ea30572": "Ogranicza liczbę klatek na sekundę na tym urządzeniu podczas klonowania ekranu. Nie dotyczy pojedynczych okien.",
   "459d39ab12d0fca1": "Wyloguj się i zaloguj ponownie. Zapisane Maki pozostaną na tym urządzeniu.",
   "5f31e61d0a8578f5": "Brak informacji o połączeniu z Makiem",
   "c42ba87b8f9c9784": "Otwórz zapisanego Maca, aby sprawdzić połączenie.",
@@ -361,7 +363,6 @@
   "1ca703499cf01b7f": ["Desktop (", ["device"], ")"],
   "fde4e843d123ffe2": "Zamknij kartę",
   "8c3395dd66ff7d44": "Otwórz na tym urządzeniu",
-  "6e5333e2ae0c75fd": "Wygląd",
   "944620dbb6250b1b": "Nie udało się zapisać ustawień.",
   "2c5f31c3a2dd56d9": "Nie udało się wczytać ustawień.",
   "638238d01af161bb": "Wczytaj ustawienia ponownie",
@@ -14695,7 +14696,6 @@
   "303cd42c8d9bc7e3": "Dodaj worktree śledzonego repozytorium",
   "562eeedc0de805fe": "Brak innych repozytoriów",
   "e290137d462c8040": "Pchnąć w tę łódź jeża lub ośm skrzyń fig.",
-  "db6e935f737ae3c0": "Wiadomości, etykiety i nagłówki skalują się z tym rozmiarem.",
   "742e09370bcf1022": "Renderowanie matematyki",
   "fc81bc22e1922b68": ["Wygląd ", ["mode"]],
   "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
@@ -15311,7 +15311,6 @@
     ]
   ],
   "e6ffd7d9b1cb0fbd": "Połączenie do klonowania ekranu zostało zamknięte.",
-  "9545bd69c26fd62b": "Ustawienia wyglądu",
   "05b5d3b82d2b0f78": "Nie udało się potwierdzić wylogowania. Sprawdź stan konta.",
   "089781abb82d22e3": "Nie udało się wylogować. Spróbuj ponownie.",
   "0973ae0055493982": "Wyloguj się z AppShare Network",
@@ -16007,9 +16006,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Pływający pasek nawigacji, jak w telefonach Galaxy.",
-  "7efcf257c73685dd": "Standardowy pasek nawigacji Androida.",
   "41fb6d331128569f": "Liczba klatek klonowania ekranu",
-  "75f91f463e201a35": "Liczba klatek, o którą ten telefon prosi lustrzany ekran Maca. Udostępnianie okien nie wysyła viewportu, więc je ignoruje.",
   "7eaf660f7f0c7d2c": "Pozwól urządzeniu wybrać.",
   "6070273f221ed710": [
     [

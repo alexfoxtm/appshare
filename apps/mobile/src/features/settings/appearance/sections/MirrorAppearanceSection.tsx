@@ -15,8 +15,9 @@ export function MirrorAppearanceSection() {
   const { isReady, mirrorFrameRate, setMirrorFrameRate } = useAppearancePreferences();
   return (
     <SettingsSection
+      titleAccessibilityRole="header"
       title={gt`Mirror frame rate`}
-      footer={gt`The frame rate this phone asks a mirrored Mac screen for. Window shares don't send a viewport, so they ignore it.`}
+      footer={gt`Limits the frame rate on this device when you mirror a screen. Individual windows are unaffected.`}
     >
       <View accessibilityRole="radiogroup">
         {MIRROR_FRAME_RATE_CHOICES.map((choice, index) => (

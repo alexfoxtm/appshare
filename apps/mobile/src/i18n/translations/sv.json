@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Ett fält längst ned eller på sidan beroende på tillgängligt utrymme.",
+  "880e1f742ea30572": "Begränsar bildfrekvensen på den här enheten när du speglar en skärm. Enskilda fönster påverkas inte.",
   "459d39ab12d0fca1": "Logga ut och logga sedan in igen. Dina sparade Mac-datorer finns kvar.",
   "5f31e61d0a8578f5": "Ingen anslutning till en Mac har rapporterats",
   "c42ba87b8f9c9784": "Öppna en sparad Mac för att kontrollera anslutningen.",
@@ -349,7 +351,6 @@
   "1ca703499cf01b7f": ["Dator (", ["device"], ")"],
   "fde4e843d123ffe2": "Stäng flik",
   "8c3395dd66ff7d44": "Öppna på den här enheten",
-  "6e5333e2ae0c75fd": "Utseende",
   "944620dbb6250b1b": "Det gick inte att spara inställningarna.",
   "2c5f31c3a2dd56d9": "Det gick inte att läsa in inställningarna.",
   "638238d01af161bb": "Läs in inställningarna igen",
@@ -13500,7 +13501,6 @@
   "303cd42c8d9bc7e3": "Lägg till en worktree av ett spårat repo",
   "562eeedc0de805fe": "Inga andra repon",
   "e290137d462c8040": "Flygande bäckasiner söka hwila på mjuka tuvor.",
-  "db6e935f737ae3c0": "Meddelanden, etiketter och rubriker skalas med den här storleken.",
   "742e09370bcf1022": "Rendera matematik",
   "fc81bc22e1922b68": ["Utseende ", ["mode"]],
   "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
@@ -14061,7 +14061,6 @@
     ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
   ],
   "e6ffd7d9b1cb0fbd": "Anslutningen för skärmdubblering stängdes.",
-  "9545bd69c26fd62b": "Inställningar för utseende",
   "05b5d3b82d2b0f78": "Det gick inte att bekräfta utloggningen. Kontrollera kontots status.",
   "089781abb82d22e3": "Det gick inte att logga ut. Försök igen.",
   "0973ae0055493982": "Logga ut från AppShare Network",
@@ -14754,9 +14753,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Ett flytande navigeringsfält, som på Galaxy-telefoner.",
-  "7efcf257c73685dd": "Androids standardnavigeringsfält.",
   "41fb6d331128569f": "Bildfrekvens för skärmdubblering",
-  "75f91f463e201a35": "Den bildfrekvens som telefonen begär av en dubblad Mac-skärm. Fönsterdelning skickar ingen viewport och ignorerar den därför.",
   "7eaf660f7f0c7d2c": "Låt enheten välja.",
   "6070273f221ed710": [
     [

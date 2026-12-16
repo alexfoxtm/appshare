@@ -35,10 +35,12 @@ export function SliderRow(props: SliderRowProps) {
 
   return (
     <View className={props.disabled ? "gap-1 p-4 opacity-[0.45]" : "gap-1 p-4"}>
-      <View className="flex-row items-center gap-4">
-        <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
-        <AppText className="flex-1 text-lg text-foreground">{props.label}</AppText>
-        <AppText className="text-base font-t3-medium text-foreground-muted">
+      <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+        <View className="max-w-full grow flex-row items-center gap-4">
+          <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon" />
+          <AppText className="shrink text-lg text-foreground">{props.label}</AppText>
+        </View>
+        <AppText className="max-w-full text-base font-t3-medium text-foreground-muted">
           {props.formatValue(props.value)}
         </AppText>
       </View>

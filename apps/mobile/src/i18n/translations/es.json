@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Barra inferior o lateral según el espacio disponible.",
+  "880e1f742ea30572": "Limita la frecuencia de fotogramas en este dispositivo al duplicar una pantalla. No afecta a las ventanas individuales.",
   "459d39ab12d0fca1": "Cierra la sesión y vuelve a iniciarla. Se conservarán tus Macs guardados.",
   "5f31e61d0a8578f5": "No se ha detectado conexión con un Mac",
   "c42ba87b8f9c9784": "Abre un Mac guardado para comprobar la conexión.",
@@ -349,7 +351,6 @@
   "1ca703499cf01b7f": ["Escritorio (", ["device"], ")"],
   "fde4e843d123ffe2": "Cerrar pestaña",
   "8c3395dd66ff7d44": "Abrir en este dispositivo",
-  "6e5333e2ae0c75fd": "Apariencia",
   "944620dbb6250b1b": "No se pudieron guardar los ajustes.",
   "2c5f31c3a2dd56d9": "No se pudieron cargar los ajustes.",
   "638238d01af161bb": "Volver a cargar los ajustes",
@@ -13642,7 +13643,6 @@
   "303cd42c8d9bc7e3": "Añadir un worktree de un repositorio seguido",
   "562eeedc0de805fe": "No hay otros repositorios",
   "e290137d462c8040": "El veloz murciélago hindú comía feliz cardillo y kiwi.",
-  "db6e935f737ae3c0": "Los mensajes, etiquetas y encabezados se ajustan a este tamaño.",
   "742e09370bcf1022": "Renderizar matemáticas",
   "fc81bc22e1922b68": ["Apariencia ", ["mode"]],
   "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
@@ -14223,7 +14223,6 @@
     ]
   ],
   "e6ffd7d9b1cb0fbd": "Se cerró la conexión de duplicación de pantalla.",
-  "9545bd69c26fd62b": "Ajustes de apariencia",
   "05b5d3b82d2b0f78": "No se pudo confirmar el cierre de sesión. Comprueba el estado de la cuenta.",
   "089781abb82d22e3": "No se pudo cerrar la sesión. Vuelve a intentarlo.",
   "0973ae0055493982": "Cerrar sesión en AppShare Network",
@@ -14919,9 +14918,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Una barra de navegación flotante, como en los teléfonos Galaxy.",
-  "7efcf257c73685dd": "La barra de navegación estándar de Android.",
   "41fb6d331128569f": "Velocidad de fotogramas de la duplicación de pantalla",
-  "75f91f463e201a35": "La velocidad de fotogramas que este teléfono solicita a una pantalla de Mac duplicada. Las ventanas compartidas no envían un viewport, así que la ignoran.",
   "7eaf660f7f0c7d2c": "Dejar que lo elija el dispositivo.",
   "6070273f221ed710": [
     [

@@ -1,4 +1,6 @@
 {
+  "26b441e7d104b4b1": "Je nach Platz unten oder an der Seite.",
+  "880e1f742ea30572": "Begrenzt die Bildrate auf diesem Gerät beim Spiegeln eines Bildschirms. Für einzelne Fenster gilt das Limit nicht.",
   "459d39ab12d0fca1": "Melde dich ab und wieder an. Deine gespeicherten Macs bleiben erhalten.",
   "5f31e61d0a8578f5": "Keine Verbindung zu einem Mac gemeldet",
   "c42ba87b8f9c9784": "Öffne einen gespeicherten Mac, um die Verbindung zu prüfen.",
@@ -356,7 +358,6 @@
   "1ca703499cf01b7f": ["Desktop (", ["device"], ")"],
   "fde4e843d123ffe2": "Tab schließen",
   "8c3395dd66ff7d44": "Auf diesem Gerät öffnen",
-  "6e5333e2ae0c75fd": "Darstellung",
   "944620dbb6250b1b": "Einstellungen konnten nicht gespeichert werden.",
   "2c5f31c3a2dd56d9": "Einstellungen konnten nicht geladen werden.",
   "638238d01af161bb": "Einstellungen neu laden",
@@ -13676,7 +13677,6 @@
   "303cd42c8d9bc7e3": "Einen Worktree eines verfolgten Repositorys hinzufügen",
   "562eeedc0de805fe": "Keine weiteren Repositorys",
   "e290137d462c8040": "Victor jagt zwölf Boxkämpfer quer über den großen Sylter Deich.",
-  "db6e935f737ae3c0": "Nachrichten, Labels und Überschriften skalieren mit dieser Größe.",
   "742e09370bcf1022": "Formeln darstellen",
   "fc81bc22e1922b68": ["Darstellung ", ["mode"]],
   "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
@@ -14253,7 +14253,6 @@
     ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
   ],
   "e6ffd7d9b1cb0fbd": "Die Verbindung zur Bildschirmspiegelung wurde geschlossen.",
-  "9545bd69c26fd62b": "Darstellungseinstellungen",
   "05b5d3b82d2b0f78": "Die Abmeldung konnte nicht bestätigt werden. Prüfe den Kontostatus.",
   "089781abb82d22e3": "Abmeldung fehlgeschlagen. Versuche es erneut.",
   "0973ae0055493982": "Von AppShare Network abmelden",
@@ -14947,9 +14946,7 @@
   "a9d1d4cba322551e": "TCP",
   "90b68817d91099cf": "UDP",
   "9676324123481fe2": "Eine schwebende Navigationsleiste wie auf Galaxy-Telefonen.",
-  "7efcf257c73685dd": "Die standardmäßige Android-Navigationsleiste.",
   "41fb6d331128569f": "Bildrate der Bildschirmspiegelung",
-  "75f91f463e201a35": "Die Bildrate, die dieses Telefon für einen gespiegelten Mac-Bildschirm anfordert. Fensterfreigaben senden keinen Viewport und ignorieren sie daher.",
   "7eaf660f7f0c7d2c": "Das Gerät entscheiden lassen.",
   "6070273f221ed710": [
     [
