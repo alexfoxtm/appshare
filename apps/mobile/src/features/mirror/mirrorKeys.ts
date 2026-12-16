@@ -27,22 +27,28 @@ export type MirrorKey = {
   readonly name: MirrorKeyName;
   /** USB HID usage: the Mac translates it; this device never sends a key code. */
   readonly usage: number;
+  /**
+   * A hold repeats this key (each repeat is a complete tap). Only the
+   * navigation keys that benefit from it; Esc, Tab, Return, Home and End stay
+   * one press, so a hold can never trigger something destructive.
+   */
+  readonly repeat: boolean;
 };
 
 /** Reading order; each usage matches the native HID table. */
 export const MIRROR_KEY_ROW: readonly MirrorKey[] = [
-  { name: "escape", usage: 41 },
-  { name: "tab", usage: 43 },
-  { name: "left", usage: 80 },
-  { name: "down", usage: 81 },
-  { name: "up", usage: 82 },
-  { name: "right", usage: 79 },
-  { name: "return", usage: 40 },
-  { name: "forwardDelete", usage: 76 },
-  { name: "home", usage: 74 },
-  { name: "end", usage: 77 },
-  { name: "pageUp", usage: 75 },
-  { name: "pageDown", usage: 78 },
+  { name: "escape", usage: 41, repeat: false },
+  { name: "tab", usage: 43, repeat: false },
+  { name: "left", usage: 80, repeat: true },
+  { name: "down", usage: 81, repeat: true },
+  { name: "up", usage: 82, repeat: true },
+  { name: "right", usage: 79, repeat: true },
+  { name: "return", usage: 40, repeat: false },
+  { name: "forwardDelete", usage: 76, repeat: true },
+  { name: "home", usage: 74, repeat: false },
+  { name: "end", usage: 77, repeat: false },
+  { name: "pageUp", usage: 75, repeat: true },
+  { name: "pageDown", usage: 78, repeat: true },
 ];
 
 /** Whether one usage is in the row's fixed set; native checks the same set. */

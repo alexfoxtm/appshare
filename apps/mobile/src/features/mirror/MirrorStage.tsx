@@ -611,10 +611,13 @@ export function MirrorStage(props: {
       ? undefined
       : {
           disabled: keyControl.disabled,
+          // The promise is the strip's no-queue signal: the next repeat starts
+          // only after this send settled, and a failure message ends the hold.
           onPress: (usage: number, modifiers: MirrorModifierBits) => {
             if (!props.isRouteActive()) return;
-            void keyControl.send(usage, modifiers).then((message) => {
+            return keyControl.send(usage, modifiers).then((message) => {
               if (message !== null) setNotice(message);
+              return message;
             });
           },
         };
@@ -1991,6 +1994,7 @@ export function MirrorStage(props: {
               rect={railChrome.keysStrip}
               disabled={keyRow?.disabled ?? true}
               onPress={keyRow?.onPress ?? (() => {})}
+              screenReader={screenReader}
               {...(railChrome.vertical
                 ? {}
                 : {

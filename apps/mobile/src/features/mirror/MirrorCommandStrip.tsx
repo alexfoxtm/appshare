@@ -1,16 +1,13 @@
 /**
- * The Mirror command strip: sticky modifiers, the compact key row, the
- * function row and clipboard paste on one horizontally scrolling line. While a
- * modifier is latched, the shortcut letters (C, V, X, Z ... and space) appear
- * right after the modifiers, where the thumb already is. Each
- * press is refused while disabled - no key without a live control grant -
- * and paste is drawn disabled when no text sender exists.
+ * The Mirror command strip on one scrolling line. Held navigation keys repeat
+ * as complete taps through the same send path, never a held-down Mac key, and
+ * every exit cancels the hold; presses are refused while disabled.
  */
 
 import * as Clipboard from "expo-clipboard";
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import {
@@ -23,10 +20,28 @@ import {
   type MirrorModifierBits,
   type MirrorModifierName,
 } from "./mirrorCommandKeys.ts";
-import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
+import { MIRROR_KEY_ROW, type MirrorKey, type MirrorKeyName } from "./mirrorKeys.ts";
 
 /** The same target rule as the capsule's chips: 44 pt iOS, 48 dp Android. */
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
+
+/** A hold repeats after this long, then about twelve times a second. */
+const HOLD_DELAY_MS = 400;
+const REPEAT_INTERVAL_MS = 83;
+
+/** One finger's hold on one repeatable key. */
+type KeyHold = {
+  readonly usage: number;
+  /** The latch the hold carries: fixed for every repeat of this hold. */
+  readonly modifiers: MirrorModifierBits;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Wakes the loop's pause on a stop; a cleared timer alone would leak it. */
+  wake: (() => void) | null;
+  /** Every stop rule sets this; a late timer or send does nothing after it. */
+  cancelled: boolean;
+  /** At least one repeat went out: the release is not also a tap. */
+  dispatched: boolean;
+};
 
 /** The short face of each key; the accessible name stays the full word. */
 const KEY_GLYPHS: Record<MirrorKeyName, string> = {
@@ -61,6 +76,10 @@ function KeyButton(props: {
   /** A sticky modifier currently armed for the next key. */
   readonly selected?: boolean;
   readonly onPress: () => void;
+  /** A repeatable key's hold starts here; absent on every other key. */
+  readonly onPressIn?: () => void;
+  /** The finger lifted or left: the hold ends. */
+  readonly onPressOut?: () => void;
 }) {
   return (
     <Pressable
@@ -75,6 +94,8 @@ function KeyButton(props: {
       }}
       disabled={props.disabled}
       onPress={props.onPress}
+      onPressIn={props.onPressIn}
+      onPressOut={props.onPressOut}
       className={[
         "shrink-0 items-center justify-center rounded-full px-3",
         HIT_TARGET,
@@ -110,7 +131,10 @@ export function MirrorCommandStrip(props: {
   /** No live control grant, or an action is in flight: every press refuses. */
   readonly disabled: boolean;
   /** One HID key with the sticky modifier bits the key event schema carries. */
-  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => void;
+  readonly onPress: (
+    usage: number,
+    modifiers: MirrorModifierBits,
+  ) => Promise<string | null> | void;
   /**
    * Sends committed clipboard text to the Mac and re-validates the live grant
    * at delivery. Absent when this build has no text path; paste is then drawn
@@ -118,16 +142,111 @@ export function MirrorCommandStrip(props: {
    * dropping it.
    */
   readonly onPasteText?: ((text: string) => void) | undefined;
+  /** A screen reader keeps the strip one press at a time: no hold repeats. */
+  readonly screenReader?: boolean;
 }) {
   const gt = useGT();
   const [latched, setLatched] = useState<MirrorModifierBits>(MIRROR_NO_MODIFIERS);
   // The ref is the press-time truth: two presses in one tick must not both
   // read a stale latch.
   const latchedRef = useRef<MirrorModifierBits>(MIRROR_NO_MODIFIERS);
-  const commitLatch = (next: MirrorModifierBits) => {
+  const commitLatch = useCallback((next: MirrorModifierBits) => {
     latchedRef.current = next;
     setLatched(next);
-  };
+  }, []);
+
+  const holdRef = useRef<KeyHold | null>(null);
+  /** A hold that repeated owns its release; a new touch retires it. */
+  const repeatDispatchedRef = useRef(false);
+  const disabledRef = useRef(props.disabled);
+  const onPressRef = useRef(props.onPress);
+
+  const stopHold = useCallback(() => {
+    const hold = holdRef.current;
+    if (hold === null) return;
+    hold.cancelled = true;
+    if (hold.timer !== null) clearTimeout(hold.timer);
+    hold.timer = null;
+    holdRef.current = null;
+    const wake = hold.wake;
+    hold.wake = null;
+    wake?.();
+  }, []);
+
+  /** The hold ends like one press: a latch it consumed clears once. */
+  const endHold = useCallback(() => {
+    const hold = holdRef.current;
+    if (hold !== null && hold.dispatched && latchedRef.current === hold.modifiers) {
+      commitLatch(MIRROR_NO_MODIFIERS);
+    }
+    stopHold();
+  }, [commitLatch, stopHold]);
+
+  const sendRepeat = useCallback(
+    async (hold: KeyHold) => {
+      while (!hold.cancelled && !disabledRef.current) {
+        hold.dispatched = true;
+        repeatDispatchedRef.current = true;
+        let failed = false;
+        try {
+          const outcome = await onPressRef.current(hold.usage, hold.modifiers);
+          failed = typeof outcome === "string";
+        } catch {
+          failed = true;
+        }
+        if (failed || hold.cancelled || disabledRef.current) break;
+        // The next repeat starts only after this one settled and its pause
+        // elapsed: a slow Mac stretches the cadence instead of queueing.
+        await new Promise<void>((resolve) => {
+          hold.wake = resolve;
+          hold.timer = setTimeout(resolve, REPEAT_INTERVAL_MS);
+        });
+        hold.wake = null;
+        hold.timer = null;
+      }
+      stopHold();
+    },
+    [stopHold],
+  );
+
+  const beginHold = useCallback(
+    (usage: number) => {
+      if (disabledRef.current || props.screenReader === true) return;
+      // One hold at a time: an older one ends (and its spent latch clears)
+      // before this one reads the latch.
+      endHold();
+      const hold: KeyHold = {
+        usage,
+        modifiers: latchedRef.current,
+        timer: null,
+        wake: null,
+        cancelled: false,
+        dispatched: false,
+      };
+      holdRef.current = hold;
+      hold.timer = setTimeout(() => void sendRepeat(hold), HOLD_DELAY_MS);
+    },
+    [endHold, props.screenReader, sendRepeat],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the running hold reads these refs; a disabled row must cancel it now, not next render
+  useEffect(() => {
+    disabledRef.current = props.disabled;
+    onPressRef.current = props.onPress;
+    // Losing the grant, stopping the share or an action in flight ends a hold.
+    if (props.disabled) endHold();
+  }, [endHold, props.disabled, props.onPress]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- AppState is outside React; leaving the foreground must cancel the hold
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") endHold();
+    });
+    return () => subscription.remove();
+  }, [endHold]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hold's timer outlives React unless the strip's unmount clears it
+  useEffect(() => () => stopHold(), [stopHold]);
 
   const modifierLabels: Record<MirrorModifierName, string> = {
     command: gt`Command key`,
@@ -156,12 +275,21 @@ export function MirrorCommandStrip(props: {
     commitLatch(toggleMirrorModifier(latchedRef.current, name));
   };
 
+  const pressIn = (entry: MirrorKey) => {
+    // A new touch retires the last hold's suppression, even on a key that
+    // never repeats, so a cancelled hold can't swallow the next tap.
+    repeatDispatchedRef.current = false;
+    if (entry.repeat) beginHold(entry.usage);
+  };
+
   const pressKey = (usage: number) => {
     if (props.disabled) return;
+    // A hold that already repeated owns the gesture: its release is not a tap.
+    if (repeatDispatchedRef.current) return;
     // The event carries the latch and the latch clears: one modifier, one key.
     const { modifiers } = takeMirrorModifiers(latchedRef.current);
     if (latchedRef.current !== MIRROR_NO_MODIFIERS) commitLatch(MIRROR_NO_MODIFIERS);
-    props.onPress(usage, modifiers);
+    void props.onPress(usage, modifiers);
   };
 
   const paste = () => {
@@ -187,6 +315,8 @@ export function MirrorCommandStrip(props: {
         bounces={false}
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="always"
+        // A sideways drag takes the row away from the key: the hold ends.
+        onScrollBeginDrag={endHold}
         contentContainerStyle={{ alignItems: "center", gap: 6 }}
       >
         {MIRROR_MODIFIER_KEYS.map((entry) => (
@@ -232,6 +362,8 @@ export function MirrorCommandStrip(props: {
             label={keyLabels[entry.name]}
             glyph={KEY_GLYPHS[entry.name]}
             disabled={props.disabled}
+            onPressIn={() => pressIn(entry)}
+            onPressOut={entry.repeat ? endHold : undefined}
             onPress={() => pressKey(entry.usage)}
           />
         ))}

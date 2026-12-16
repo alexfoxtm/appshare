@@ -40,6 +40,10 @@ const press = vi.hoisted(() => {
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
+  AppState: {
+    currentState: "active",
+    addEventListener: () => ({ remove: () => {} }),
+  },
   Animated: {
     createAnimatedComponent: <T,>(component: T) => component,
     Value: press.Value,

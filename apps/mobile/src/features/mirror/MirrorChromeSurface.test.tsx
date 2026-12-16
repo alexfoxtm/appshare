@@ -121,6 +121,10 @@ vi.mock("react-native", () => {
   };
   return {
     Platform: native,
+    AppState: {
+      currentState: "active",
+      addEventListener: () => ({ remove: () => {} }),
+    },
     View: ({
       children,
       style,
