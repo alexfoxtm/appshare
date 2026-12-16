@@ -15472,5 +15472,12 @@
   "6179e9a1c61314ec": "Klawisz Home",
   "26b6e40e9aee99e0": "Klawisz End",
   "cb947396ee5dfd5b": "Klawisz Page Up",
-  "a369475ddc48cd6f": "Klawisz Page Down"
+  "a369475ddc48cd6f": "Klawisz Page Down",
+  "bc296413d8b8662f": [
+    "Powiąkszenie ",
+    [
+      "factor"
+    ],
+    "×, dotknij, aby dopasować"
+  ]
 }

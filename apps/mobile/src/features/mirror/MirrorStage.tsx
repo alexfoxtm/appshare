@@ -147,6 +147,8 @@ import {
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
+import { MirrorZoomChip } from "./MirrorZoomChip";
+import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -1094,6 +1096,16 @@ export function MirrorStage(props: {
   // compact before the picture does.
   const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
   const controlsColumn = railChrome.vertical;
+  // The chip rides the picture slot's first free corner: the slot already
+  // clears the rail, bars and key row, and the planner adds the deck and fold.
+  const zoomChipRect =
+    showPicture && zoom.scale > 1
+      ? deriveZoomChipRect({
+          picture: pictureRect,
+          hinge,
+          avoid: trackpadDeck === null ? [] : [trackpadDeck],
+        })
+      : null;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -1921,6 +1933,14 @@ export function MirrorStage(props: {
               }
               clipboardRect={railChrome.clipboardButton}
               keyboard={keyboardControl ?? null}
+            />
+          ) : null}
+
+          {zoomChipRect !== null ? (
+            <MirrorZoomChip
+              rect={zoomChipRect}
+              scale={zoom.scale}
+              onFit={() => selectZoomMode("fit")}
             />
           ) : null}
 

@@ -13595,5 +13595,12 @@
   "6179e9a1c61314ec": "Home キー",
   "26b6e40e9aee99e0": "End キー",
   "cb947396ee5dfd5b": "Page Up キー",
-  "a369475ddc48cd6f": "Page Down キー"
+  "a369475ddc48cd6f": "Page Down キー",
+  "bc296413d8b8662f": [
+    "ズーム ",
+    [
+      "factor"
+    ],
+    "×、タップで全体表示"
+  ]
 }

@@ -14384,5 +14384,12 @@
   "6179e9a1c61314ec": "Tecla Inicio",
   "26b6e40e9aee99e0": "Tecla Fin",
   "cb947396ee5dfd5b": "Tecla Re Pág",
-  "a369475ddc48cd6f": "Tecla Av Pág"
+  "a369475ddc48cd6f": "Tecla Av Pág",
+  "bc296413d8b8662f": [
+    "Zoom ",
+    [
+      "factor"
+    ],
+    "×, toca para ajustar"
+  ]
 }

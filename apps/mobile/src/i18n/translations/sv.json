@@ -14218,5 +14218,12 @@
   "6179e9a1c61314ec": "Home-tangenten",
   "26b6e40e9aee99e0": "End-tangenten",
   "cb947396ee5dfd5b": "Page Up-tangenten",
-  "a369475ddc48cd6f": "Page Down-tangenten"
+  "a369475ddc48cd6f": "Page Down-tangenten",
+  "bc296413d8b8662f": [
+    "Zoom ",
+    [
+      "factor"
+    ],
+    "×, tryck för att anpassa"
+  ]
 }

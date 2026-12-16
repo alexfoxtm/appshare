@@ -13514,5 +13514,12 @@
   "6179e9a1c61314ec": "Home 키",
   "26b6e40e9aee99e0": "End 키",
   "cb947396ee5dfd5b": "Page Up 키",
-  "a369475ddc48cd6f": "Page Down 키"
+  "a369475ddc48cd6f": "Page Down 키",
+  "bc296413d8b8662f": [
+    "확대 ",
+    [
+      "factor"
+    ],
+    "×, 탭하여 화면에 맞추기"
+  ]
 }

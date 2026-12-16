@@ -14417,5 +14417,12 @@
   "6179e9a1c61314ec": "Touche Début",
   "26b6e40e9aee99e0": "Touche Fin",
   "cb947396ee5dfd5b": "Touche Page précédente",
-  "a369475ddc48cd6f": "Touche Page suivante"
+  "a369475ddc48cd6f": "Touche Page suivante",
+  "bc296413d8b8662f": [
+    "Zoom ",
+    [
+      "factor"
+    ],
+    "×, touchez pour ajuster"
+  ]
 }

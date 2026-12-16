@@ -13210,5 +13210,12 @@
   "6179e9a1c61314ec": "Home 键",
   "26b6e40e9aee99e0": "End 键",
   "cb947396ee5dfd5b": "Page Up 键",
-  "a369475ddc48cd6f": "Page Down 键"
+  "a369475ddc48cd6f": "Page Down 键",
+  "bc296413d8b8662f": [
+    "缩放 ",
+    [
+      "factor"
+    ],
+    "×，点按以适配画面"
+  ]
 }

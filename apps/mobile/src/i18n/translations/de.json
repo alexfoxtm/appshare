@@ -14410,5 +14410,12 @@
   "6179e9a1c61314ec": "Home-Taste",
   "26b6e40e9aee99e0": "Ende-Taste",
   "cb947396ee5dfd5b": "Bild-auf-Taste",
-  "a369475ddc48cd6f": "Bild-ab-Taste"
+  "a369475ddc48cd6f": "Bild-ab-Taste",
+  "bc296413d8b8662f": [
+    "Zoom ",
+    [
+      "factor"
+    ],
+    "×, zum Einpassen tippen"
+  ]
 }

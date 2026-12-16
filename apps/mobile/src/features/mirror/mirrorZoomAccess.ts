@@ -66,6 +66,12 @@ export function useMirrorZoomAccess({
   /** Last settled switch choice: a transient null viewport must not flicker it. */
   const [zoomSwitch, setZoomSwitch] = useState(initialZoomSwitchState);
   const latest = useRef<Viewport | null>(null);
+  /**
+   * Last settled magnification. A pinch reports frames while `viewport` is
+   * held null, so the chip keeps this factor through the gesture and only the
+   * settle re-renders it: no per-frame state, no flicker.
+   */
+  const [settledScale, setSettledScale] = useState(1);
   /** The last reported picture size; a transient null during a gesture must not erase the letterbox geometry. */
   const lastPicture = useRef<{ width: number; height: number } | null>(null);
   const request = useRef(0);
@@ -77,6 +83,7 @@ export function useMirrorZoomAccess({
       const next = view && { view, token: captureToken() };
       live.current = next;
       latest.current = null;
+      setSettledScale(1);
       setMount(next);
       setViewport(null);
       // A new native view is a new base: nothing is held from the old one.
@@ -112,6 +119,7 @@ export function useMirrorZoomAccess({
   function record(next: Viewport) {
     if (!current()) return;
     if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
+    if (next.pictureReady && next.gesture === "idle") setSettledScale(next.zoom);
     setZoomSwitch((state) => readZoomSwitch(state, next));
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
@@ -196,7 +204,7 @@ export function useMirrorZoomAccess({
     // The native picture size, for the controls rail's letterbox bands.
     picture: lastPicture.current,
     /** Current magnification; above 1 the picture covers the pane. */
-    scale: viewport?.zoom ?? 1,
+    scale: viewport?.zoom ?? settledScale,
     available,
     fitAvailable,
     fitLabel,
