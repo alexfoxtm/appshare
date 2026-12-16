@@ -72,24 +72,26 @@ function WindowIconSlot(props: {
   const [paintedStillUri, setPaintedStillUri] = useState(() =>
     still !== undefined && artwork.painted.has(still) ? still : undefined,
   );
-  const [stillFailed, setStillFailed] = useState(false);
+  // The one still that failed, by URI: a newer picture is not it, so no reset.
+  const [failedStillUri, setFailedStillUri] = useState<string | null>(null);
   const iconPainted = icon !== undefined && paintedIconUri === icon;
+  const stillFailed = still !== undefined && failedStillUri === still;
   const stillPainted = still !== undefined && !stillFailed && paintedStillUri === still;
   const painted = iconPainted || stillPainted;
   // One still ask for the row this slot draws: the native side re-checks the
   // live offer and ignores a repeat, and an older build has no such call.
   const askedRef = useRef<string | null>(null);
+  const choiceId = choice.id;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the Mac once for the drawn row's still while the row is drawn
   useEffect(() => {
     if (offerId === null) return;
-    const key = `${offerId}/${choice.id}`;
+    const key = `${offerId}/${choiceId}`;
     if (askedRef.current === key) return;
     askedRef.current = key;
-    setStillFailed(false);
     void getAppShareMirror()
-      .requestWindowStill?.({ offerId, choiceId: choice.id })
+      .requestWindowStill?.({ offerId, choiceId })
       ?.catch(() => {});
-  }, [offerId, choice.id]);
+  }, [offerId, choiceId]);
   return (
     <View
       accessibilityElementsHidden
@@ -126,7 +128,7 @@ function WindowIconSlot(props: {
             artwork.painted.add(still);
             setPaintedStillUri(still);
           }}
-          onError={() => setStillFailed(true)}
+          onError={() => setFailedStillUri(still)}
           source={{ uri: still }}
           style={{ position: "absolute", width: 40, height: 40 }}
         />
