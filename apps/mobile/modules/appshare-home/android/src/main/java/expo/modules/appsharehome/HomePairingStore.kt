@@ -57,14 +57,19 @@ internal data class HomeRecord(
 internal interface HomeDevice {
   val file: File
   val unlocked: Boolean
-  fun identity(createIfAbsent: Boolean = false): DeviceIdentity?
+  /**
+   * This phone's key. Creating it is allowed only while [allowed] says the attempt still runs;
+   * the check runs under the same lock that creates the key.
+   */
+  fun identity(createIfAbsent: Boolean = false, allowed: () -> Boolean = { true }): DeviceIdentity?
 }
 
 private class AndroidHomeDevice(private val context: Context) : HomeDevice {
   private val keys by lazy { DeviceKeyStore(context) }
   override val file by lazy { File(context.noBackupFilesDir, "appshare-home/paired-macs-v1.json") }
   override val unlocked get() = context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
-  override fun identity(createIfAbsent: Boolean) = keys.checkedHomeIdentity(createIfAbsent)
+  override fun identity(createIfAbsent: Boolean, allowed: () -> Boolean) =
+    keys.checkedHomeIdentity(createIfAbsent, allowed)
 }
 
 /** Why this Mac can't be added to [rows], or null. [device] is this phone's key, if it has one. */
@@ -201,7 +206,11 @@ internal class HomePairingStore(private val phone: HomeDevice) : WifiHomeOwners 
     val device = identity?.fingerprint?.let(B64u::encode)
     admissionRefusal(rows.map { it.record }, macID, B64u.encode(pin), node, device)?.let { throw HomeFailure(it) }
     if (!current()) throw HomeFailure("route-lost")
-    return Admission(identity ?: checkNotNull(phone.identity(createIfAbsent = true)), generation)
+    // A cancel or Forget may land between the check above and the key: ask again under the lock
+    // that would create it, so an ended attempt makes no key.
+    val admitted = identity ?: phone.identity(createIfAbsent = true, allowed = current)
+      ?: throw HomeFailure("route-lost")
+    return Admission(admitted, generation)
   }
 
   @Synchronized fun save(admission: Admission, record: HomeRecord, admit: () -> Boolean) {

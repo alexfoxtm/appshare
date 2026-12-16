@@ -33,9 +33,12 @@ class HomeNetworkPairingTest {
     override var unlocked = true
     var key: DeviceIdentity? = null
     var created = 0
+    var beforeCreate: () -> Unit = {}
 
-    override fun identity(createIfAbsent: Boolean): DeviceIdentity? {
+    override fun identity(createIfAbsent: Boolean, allowed: () -> Boolean): DeviceIdentity? {
       if (key == null && createIfAbsent) {
+        beforeCreate()
+        if (!allowed()) return null
         created++
         key = DeviceIdentity.generate()
       }
@@ -125,6 +128,17 @@ class HomeNetworkPairingTest {
   @Test fun anEndedAttemptMakesNoKey() {
     assertEquals("unavailable", refusal { home.admit(id(1), pin(1), "node-1", Gate().apply { isOpen = false }) })
     assertEquals(0, phone.created)
+  }
+
+  @Test fun anAttemptThatEndsDuringTheKeyStepMakesNoKey() {
+    val gate = Gate()
+    // The cancel lands after prepare's first check, just before the key would be created.
+    phone.beforeCreate = { gate.isOpen = false }
+
+    assertEquals("unavailable", refusal { home.admit(id(1), pin(1), "node-1", gate) })
+
+    assertEquals(0, phone.created)
+    assertNull(phone.key)
   }
 
   @Test fun theGateIsAskedLastAndARefusalLeavesTheCommittedList() {

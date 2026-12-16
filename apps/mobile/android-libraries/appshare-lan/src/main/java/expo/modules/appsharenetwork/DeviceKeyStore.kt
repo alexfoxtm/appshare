@@ -28,13 +28,14 @@ class DeviceKeyStore(context: Context) {
   private val alias: String = DeviceIdentityPolicy.aliasFor(app.packageName, signer)
 
   // Only confirmed absence can return null. An unreadable existing alias never permits generation.
+  // Creating the key asks [allowed] first, under this same lock: an ended attempt makes no key.
   @Synchronized
-  fun checkedHomeIdentity(createIfAbsent: Boolean = false): DeviceIdentity? {
+  fun checkedHomeIdentity(createIfAbsent: Boolean = false, allowed: () -> Boolean = { true }): DeviceIdentity? {
     check(app.packageName == DeviceIdentityPolicy.NATIVE_DEBUG_PACKAGE &&
       signer == DeviceIdentityPolicy.SIGNER_318 && signerSha256() == signer)
     val store = keyStore()
     if (!store.containsAlias(alias)) {
-      if (!createIfAbsent) return null
+      if (!createIfAbsent || !allowed()) return null
       generate()
     }
     val key = checkNotNull(store.getKey(alias, null) as? PrivateKey)

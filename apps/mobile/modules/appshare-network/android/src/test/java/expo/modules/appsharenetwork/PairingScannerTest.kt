@@ -475,6 +475,24 @@ class PairingScannerTest {
   }
 
   @Test
+  fun aPausedWindowKeepsThePairingGoing() {
+    val f = Fixture()
+    val scan = f.start()
+    // A shade or another window pauses us and takes focus; only leaving the screen ends pairing.
+    scan.session.pauseCamera()
+    assertEquals(0, scan.dismissed)
+    f.votes = {
+      scan.drain()
+      scan.session.answer(1, true)
+      f.actions.drain()
+    }
+    f.exchanges.drain()
+    scan.drain()
+    assertEquals(1, f.home.rows.size)
+    assertEquals(1, scan.updates.filterIsInstance<PairingScanUpdate.Saved>().size)
+  }
+
+  @Test
   fun aBuildThatSavesToHomeNeverDeletesTheSharedKey() {
     val f = Fixture()
     val scan = f.open()

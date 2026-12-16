@@ -233,6 +233,7 @@ object Pairing {
                      persist: ((PairedMac) -> Unit)? = null,
                      beforeSend: (() -> Unit)? = null,
                      onGrant: (() -> Unit)? = null,
+                     answer: ((() -> PairResult) -> PairResult)? = null,
                      onRawSocket: ((java.net.Socket) -> Unit)? = null,
                      handshakeTimeoutMs: Int = Tls.EMBEDDED_HANDSHAKE_MS): Pair<PairedMac?, PairResult> {
         return redeeming(link.secret, persist) {
@@ -245,7 +246,7 @@ object Pairing {
                 conn.socket.use { s ->
                     val macFp = conn.macFingerprint ?: throw Failed("no Mac key")
                     if (!Crypto.equal(macFp, link.fingerprint)) throw Failed("The Mac's key does not match the code.")
-                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare, beforeSend, onGrant)
+                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare, beforeSend, onGrant, answer)
                 }
             } catch (e: Exception) {
                 try { raw.close() } catch (_: Exception) {}
@@ -306,12 +307,14 @@ object Pairing {
     /**
      * Sends proof_D. With [compare], the request asks for the comparison, [compare] gets the six
      * digits from the proof_M this phone expects and the line to answer on, and the Mac's answer
-     * may take up to a minute. Don't Match ends in [Declined], never in a saved Mac.
+     * may take up to a minute. Don't Match ends in [Declined], never in a saved Mac. When given,
+     * [answer] runs the read of the Mac's answer as one step with the trust it carries.
      */
     internal fun prove(s: java.net.Socket, method: String, key: ByteArray, macFp: ByteArray, identity: DeviceIdentity,
                       deviceName: String, model: String?, compare: ((PairComparison) -> Unit)?,
                       beforeSend: (() -> Unit)? = null,
-                      onGrant: (() -> Unit)? = null): Pair<PairedMac?, PairResult> {
+                      onGrant: (() -> Unit)? = null,
+                      answer: ((() -> PairResult) -> PairResult)? = null): Pair<PairedMac?, PairResult> {
         val out = s.getOutputStream()
         val proof = PairingProof.deviceProof(key, identity.fingerprint, macFp)
         try {
@@ -325,14 +328,18 @@ object Pairing {
         val line = compare?.let {
             PairComparison(PairingCompareCode.code(PairingProof.macProof(key, macFp, identity.fingerprint)), out, s).also(it)
         }
-        val r = try {
-            readResult(s, if (line != null) COMPARE_REPLY_MS else REPLY_MS)
-        } catch (e: IOException) {
-            if (line?.declined == true) throw Declined()
-            throw e
+        val read = {
+            val r = try {
+                readResult(s, if (line != null) COMPARE_REPLY_MS else REPLY_MS)
+            } catch (e: IOException) {
+                if (line?.declined == true) throw Declined()
+                throw e
+            }
+            // Before any check can refuse the answer: the Mac says it trusts this device.
+            if (r.ok) onGrant?.invoke()
+            r
         }
-        // Before any check can refuse the answer: the Mac says it trusts this device.
-        if (r.ok) onGrant?.invoke()
+        val r = if (answer != null) answer(read) else read()
         return settle(r, line, method) { finish(r, key, macFp, identity) } to r
     }
 
