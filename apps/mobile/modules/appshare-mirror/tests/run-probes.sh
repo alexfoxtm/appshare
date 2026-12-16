@@ -153,6 +153,7 @@ session_sources() {
     MirrorHostSettings.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
+    MirrorSpaces.swift \
     MirrorFocusPolicy.swift \
     MirrorFocusKeyboard.swift \
     MirrorReconnectPolicy.swift \
@@ -183,18 +184,18 @@ probe_sources() {
       printf '%s\n' HomeTerminalWire.swift
       ;;
     MirrorControlConsentProbe|MirrorPictureIdentityProbe)
-      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
+      printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;
     MirrorMatchRequestProbe)
-      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
+      printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;
     MirrorFocusKeyboardProbe)
       printf '%s\n' MirrorFocusPolicy.swift MirrorFocusKeyboard.swift
       ;;
     MirrorKeyboardPressesProbe)
-      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
+      printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift MirrorKeyboardPresses.swift
       ;;
     MirrorGeometryProbe)
@@ -214,6 +215,9 @@ probe_sources() {
       ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
+      ;;
+    MirrorSpacesProbe)
+      printf '%s\n' MirrorSpaces.swift
       ;;
     MirrorTouchFeedbackProbe)
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift

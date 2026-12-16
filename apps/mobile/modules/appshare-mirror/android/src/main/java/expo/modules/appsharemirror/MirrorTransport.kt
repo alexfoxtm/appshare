@@ -30,6 +30,8 @@ enum class MirrorWireKind(val value: Int) {
   GOODBYE(22), // in: why the host is closing this session
   HELLO(23), // out, first: who this device is
   MAC_POINTER(26), // in: where the Mac's pointer is
+  /** Out: one exact Space gesture, the Mac's `TrackpadGesture` (kind 28). */
+  TRACKPAD_GESTURE(28),
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
   SCOPED_FIELD_FOCUS(207), // in: Mac reply to a tagged desktop tap
@@ -192,6 +194,8 @@ data class MirrorMirrorGrant(
   val onlyDisplay: Boolean? = null,
   /** Why this viewer has no control offer: "taken", "stopped" or a newer Mac's code. Never an offer. */
   val controlHold: String? = null,
+  /** The Mac's Spaces offer for the shown display; a malformed one is no offer. */
+  val spaces: MirrorSpacesOffer? = null,
 ) {
   data class Display(val id: String, val name: String, val role: String?)
 
@@ -554,6 +558,8 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
     controlConsent = if (obj.has(MirrorControlConsent.KEY)) {
       requireNotNull(MirrorControlConsent.parse(obj.opt(MirrorControlConsent.KEY)))
     } else null,
+    // A bad Spaces offer is no offer, never a rejected list.
+    spaces = MirrorSpacesOffer.parse(obj.optJSONObject("spaces")),
   )
 }
 
