@@ -105,16 +105,24 @@ internal class HomeTerminalSession(
     scope.launch(Dispatchers.Main) { run() }
   }
 
-  /** Bytes from the native renderer, already bounded and transient. */
-  fun input(bytes: ByteArray) {
+  /**
+   * Bytes from the native renderer, already bounded and transient. A
+   * [gesture] step (scroll-derived keys or wheel reports) may be dropped under
+   * backpressure, because the user can swipe again; a typed key may not be
+   * lost silently, so a full queue still ends the session for it.
+   */
+  fun input(bytes: ByteArray, gesture: Boolean = false) {
     val input = inputFence.snapshot()
     if (bytes.isEmpty() || ended.get() || !ready || !input.active || !interactive()) return
     // The budget is checked before the entry is admitted: a queued IME commit
     // is only chunked after dequeue, so an unbounded one would be retained whole.
-    if (!pendingInput.tryReserve(bytes.size)) return finish("failed")
+    if (!pendingInput.tryReserve(bytes.size)) {
+      if (!gesture) finish("failed")
+      return
+    }
     if (outbound.trySend(Outbound.Input(bytes, input.generation)).isFailure) {
       pendingInput.release(bytes.size)
-      if (inputFence.allows(input.generation)) finish("failed")
+      if (!gesture && inputFence.allows(input.generation)) finish("failed")
     }
   }
 
@@ -503,10 +511,12 @@ internal class HomeTerminalSession(
             // needs at most one more frame for the final grid. A folded size
             // equal to the committed one is a duplicate and is skipped.
             val target = resizes.consume(HomeTerminalProtocol.Size(item.columns, item.rows))
-            if (target != null &&
-              writeFenced(owned, token, HomeTerminalProtocol.resize(token, target))
-            ) {
-              resizes.settle(target)
+            if (target != null) {
+              if (writeFenced(owned, token, HomeTerminalProtocol.resize(token, target))) {
+                resizes.settle(target)
+              } else {
+                resizes.abandon()
+              }
             }
           }
         }

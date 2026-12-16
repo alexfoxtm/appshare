@@ -77,6 +77,35 @@ class HomeTerminalViewerInputTest {
   }
 
   @Test
+  fun gestureScrollBytesNeverConsumeTheOneShotModifier() {
+    val gesture = body(source(androidView), "override fun onGestureInput(")
+    assertTrue(
+      "gesture bytes go straight to the session",
+      gesture.contains("active?.input("),
+    )
+    assertFalse(
+      "a one-shot modifier must never rewrite or clear a scroll's bytes",
+      gesture.contains("resolveInput"),
+    )
+  }
+
+  @Test
+  fun aGestureStepIsDroppedNotFatalWhenTheQueueIsFull() {
+    val session = body(
+      source("android/src/main/java/expo/modules/appsharemirror/HomeTerminalSession.kt"),
+      "fun input(bytes: ByteArray",
+    )
+    assertTrue(
+      "a full byte budget must not end the session for a gesture step",
+      session.contains("if (!gesture) finish(\"failed\")"),
+    )
+    assertTrue(
+      "a full channel must not end the session for a gesture step",
+      session.contains("if (!gesture && inputFence.allows(input.generation)) finish(\"failed\")"),
+    )
+  }
+
+  @Test
   fun aCoveredViewerRetiresTheInputGenerationWithoutEndingTheSession() {
     val covered = elseArm(body(source(androidView), "private fun applyViewerActive("))
     assertTrue(

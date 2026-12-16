@@ -69,6 +69,28 @@ class T3TerminalViewReplyTest {
   }
 
   @Test
+  fun scrollInputUsesTheGesturePath() {
+    val type = body(viewSource(), "private fun typeScrollInput(")
+    assertTrue(
+      "scroll-derived keys and wheel reports are not key input",
+      type.contains("onGestureInput("),
+    )
+  }
+
+  @Test
+  fun aStaleNativeLibraryFallsBackToHistory() {
+    val source = viewSource()
+    val probe = body(source, "private val scrollBridgeAvailable")
+    assertTrue(
+      "an old library must not crash the first swipe",
+      probe.contains("catch (_: UnsatisfiedLinkError)"),
+    )
+    val route = body(source, "private fun routeScroll(")
+    assertTrue(route.contains("if (!scrollBridgeAvailable)"))
+    assertTrue(route.contains("nativeScroll(terminalHandle, rows)"))
+  }
+
+  @Test
   fun keyboardPathsStayGatedWhileTheKeyboardIsSuspended() {
     val source = viewSource()
     // Toolbar text still refuses while suspension disabled the keyboard.

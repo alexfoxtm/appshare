@@ -203,6 +203,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     cursorOn = true
     scrollRemainder = 0f
     scroller.forceFinished(true)
+    lastScrollReachedProgram = false
     removeCallbacks(cursorBlink)
     removeCallbacks(flingRunnable)
     resetSelectionState()
@@ -285,11 +286,16 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     ) {
       parent?.requestDisallowInterceptTouchEvent(false)
     }
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      // A new gesture is judged on its own steps, never on the last one's.
+      lastScrollReachedProgram = false
+    }
     if (event.actionMasked == MotionEvent.ACTION_DOWN ||
       event.actionMasked == MotionEvent.ACTION_MOVE
     ) {
-      lastTouchX = event.x
-      lastTouchY = event.y
+      // Grid-relative, so a fling frame reports the same position as a drag.
+      lastTouchX = event.x - contentPadding
+      lastTouchY = event.y - contentPadding
     }
     return when {
       dragSelecting -> {

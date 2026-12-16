@@ -108,6 +108,19 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var nativeReportedCell: Pair<Int, Int>? = null
   private var nativeCreateFailed = false
 
+  // The scroll entry points ship in the same library build as this code. A
+  // stale libt3terminal.so (a dev cache, a partial rebuild) lacks them, and a
+  // swipe must fall back to history instead of crashing. The probe runs once:
+  // a zero handle makes the real function return without touching a terminal.
+  private val scrollBridgeAvailable: Boolean by lazy {
+    try {
+      GhosttyBridge.nativeScrollModes(0L)
+      true
+    } catch (_: UnsatisfiedLinkError) {
+      false
+    }
+  }
+
   var terminalKey: String = ""
     set(value) {
       if (field == value) return
@@ -452,6 +465,13 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
    */
   private fun routeScroll(rows: Int, x: Float, y: Float): Boolean {
     if (terminalHandle == 0L || rows == 0) return false
+    if (!scrollBridgeAvailable) {
+      // An old libt3terminal.so has no mode query: keep the history scroll
+      // instead of throwing UnsatisfiedLinkError on the main thread.
+      GhosttyBridge.nativeScroll(terminalHandle, rows)
+      renderSnapshot()
+      return false
+    }
     val modes = TerminalScrollModes.fromMask(GhosttyBridge.nativeScrollModes(terminalHandle))
     return performScroll(TerminalScrollRouter.route(rows, modes), rows, x, y, modes)
   }
@@ -500,7 +520,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     GhosttyBridge.nativeScrollToBottom(terminalHandle)
     renderSnapshot()
     if (nativeMode) {
-      if (nativeInputEnabled) nativeSink?.onInput(text.toByteArray(Charsets.UTF_8))
+      if (nativeInputEnabled) nativeSink?.onGestureInput(text.toByteArray(Charsets.UTF_8))
       return
     }
     if (!readOnly) onInput(mapOf("data" to text))
