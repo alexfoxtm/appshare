@@ -141,7 +141,31 @@ struct MirrorControlOffer: Equatable {
   let offersMirror: Bool
 }
 
+/// `ViewerMirrorState.controlHold`: why a live picture has no control offer.
+enum MirrorControlHold: String {
+  /// Another paired device has control; this device's own touch may claim it.
+  case taken
+  /// The person at the Mac stopped control for this connection.
+  case stopped
+}
+
 enum MirrorControlWire {
+  /// The hold this list carries. It means something only on the full desktop
+  /// this connection could control, and only without a decision; an unknown
+  /// code is no hold.
+  static func hold(_ list: MirrorWindowList) -> MirrorControlHold? {
+    guard list.locked != true, list.offConsole != true, list.scopedWindow == true,
+      list.isDesktopActive, list.windows.isEmpty,
+      let modes = list.viewerModes, modes.active == "mirror", modes.offersMirror,
+      modes.terminalConsent == nil, modes.singleWindow == nil, !modes.offered.contains("terminal"),
+      MirrorMirrorGrant.isNonzeroUUID(modes.generation), let mirror = modes.mirror,
+      mirror.valid, mirror.controlScope == nil, mirror.controlConsent == nil,
+      mirror.automaticControl != true, let picture = mirror.pictureScope,
+      modes.generation != mirror.display, modes.generation != picture
+    else { return nil }
+    return mirror.controlHold.flatMap(MirrorControlHold.init(rawValue:))
+  }
+
   /// The offer this list carries, or nil when the list is not one this
   /// connection may control: locked or off-console, unscoped or windowed,
   /// no Mirror activation, an invalid grant, or no consent object at all.

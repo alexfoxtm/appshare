@@ -70,6 +70,9 @@ export type MirrorSessionSnapshot = {
   readonly unavailableNotice: string | null;
 };
 
+/** The shortest time between two claims, and how long a hold stands before it is named. */
+const CONTROL_HOLD_MS = 1_000;
+
 const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 
 /** The empty snapshot matches the contract shape (§4.3, incl. canControl). */
@@ -104,6 +107,13 @@ export type MirrorControlPhase =
 export type MirrorControlSnapshot = {
   readonly presentationKey: string;
   readonly phase: MirrorControlPhase;
+  /**
+   * Why the live picture has no control, once it has stood for a second: a
+   * claim or an ordinary ask in flight never flashes it.
+   */
+  readonly hold: "taken" | "stopped" | null;
+  /** The person used this device: take control back from another one. */
+  readonly take: () => Promise<void>;
   readonly keyboardVisible: boolean;
   readonly canToggleKeyboard: boolean;
   /**
@@ -636,6 +646,8 @@ export function useMirrorSession(
     due: false,
   });
   const [autoControlTick, setAutoControlTick] = useState(0);
+  const lastClaimRef = useRef(-CONTROL_HOLD_MS);
+  const [namedHold, setNamedHold] = useState<"taken" | "stopped" | null>(null);
   const displayStart = useRef<{
     token: MirrorActionToken;
     focus: string;
@@ -2674,6 +2686,15 @@ export function useMirrorSession(
     getOptionalAppShareMirrorView() !== null;
   const viewerEligible = pictureEligible && isRouteControlAvailable();
   const controlEligible = viewerEligible && controlPresentation !== null;
+  const sourceHold = shownSources?.screen.controlHold;
+  const controlHold =
+    viewerEligible &&
+    controlPresentation === null &&
+    snapshot.share?.phase === "sharing" &&
+    snapshot.share.target === "screen" &&
+    (sourceHold === "taken" || sourceHold === "stopped")
+      ? sourceHold
+      : null;
   const controlPhase: MirrorControlPhase = !controlEligible
     ? "unavailable"
     : localControl === "stop"
@@ -2895,6 +2916,41 @@ export function useMirrorSession(
     return shareRoute({ target: "screen", displayId }, label);
   };
 
+  /**
+   * Take control from another device. Only a person's act calls this: a touch,
+   * a key or a Mirror opened by hand. The Mac answers with its ordinary offer,
+   * which the automatic ask below takes; a refusal leaves the hold on screen.
+   */
+  const takeControl = useCallback(async (): Promise<void> => {
+    if (controlHold !== "taken" || renderedOwner === undefined || !renderedFocus) return;
+    if (!mayAct() || teardownRef.current || shareRef.current !== null) return;
+    if (attemptRef.current !== renderedOwner || routeFocusRef.current !== renderedFocus) return;
+    if (sourcesRef.current?.screen.controlHold !== "taken") return;
+    const now = Date.now();
+    if (now - lastClaimRef.current < CONTROL_HOLD_MS) return;
+    lastClaimRef.current = now;
+    // The offer this earns is the person's, not a retry of an older ask.
+    const auto = autoControlRef.current;
+    if (auto.timer !== null) clearTimeout(auto.timer);
+    autoControlRef.current = { ...auto, target: null, timer: null };
+    try {
+      await getAppShareMirror().takeRouteControl(renderedOwner, renderedFocus);
+    } catch {
+      // The list moved first. The next touch answers the new one at once.
+      lastClaimRef.current = -CONTROL_HOLD_MS;
+    }
+  }, [controlHold, mayAct, renderedFocus, renderedOwner]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a hold is named only after it has stood for a second
+  useEffect(() => {
+    if (controlHold === null) {
+      setNamedHold(null);
+      return;
+    }
+    const timer = setTimeout(() => setNamedHold(controlHold), CONTROL_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [controlHold]);
+
   // Spend one explicit open or switch on its first delivered display. A later
   // offer after a host Stop must never ask again on its own.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the one-shot display start with native frame readiness
@@ -2902,15 +2958,21 @@ export function useMirrorSession(
     const start = displayStart.current;
     if (
       !start ||
-      !controlEligible ||
-      !controlPresentation ||
       snapshot.share?.phase !== "sharing" ||
       snapshot.share.target !== "screen" ||
       !isActionCurrent(start.token) ||
-      start.focus !== controlPresentation.focus ||
       (start.displayId !== undefined &&
-        start.displayId !== (controlPresentation.displayId ?? snapshot.share.displayId))
+        start.displayId !== (snapshot.sources?.screen.currentDisplayId ?? snapshot.share.displayId))
     )
+      return;
+    // Opening a Mirror by hand counts as touching it.
+    // It is spent on the first answer, so a later takeover never claims by itself.
+    if (controlHold !== null && start.focus === renderedFocus) {
+      displayStart.current = null;
+      void takeControl();
+      return;
+    }
+    if (!controlEligible || !controlPresentation || start.focus !== controlPresentation.focus)
       return;
     displayStart.current = null;
     if (controlPhase !== "available") return;
@@ -2926,11 +2988,15 @@ export function useMirrorSession(
     });
   }, [
     controlEligible,
+    controlHold,
     controlPresentation,
     controlPhase,
+    renderedFocus,
     snapshot.share,
+    snapshot.sources,
     isActionCurrent,
     requestControl,
+    takeControl,
   ]);
 
   // A paired client controls by default: every `available` offer on this live
@@ -3106,6 +3172,8 @@ export function useMirrorSession(
         controlRevision,
       ]),
       phase: controlPhase,
+      hold: controlHold !== null && namedHold === controlHold ? controlHold : null,
+      take: takeControl,
       keyboardVisible: controlPhase === "active" && shownSources?.screen.controlKeyboard === true,
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
       // The stage names the intent from the same drawn visibility the label

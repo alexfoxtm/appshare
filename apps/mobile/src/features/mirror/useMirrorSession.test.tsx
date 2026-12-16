@@ -222,6 +222,7 @@ function makeApi() {
       if (focus.current !== focusId) throw { code: "cancelled" };
     },
     requestRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
+    takeRouteControl: vi.fn(async (_owner: string, _focus: string) => {}),
     stopRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
     setRouteKeyboard: vi.fn(
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
@@ -1083,6 +1084,127 @@ it("asks again when an ask fails and leaves the same offer standing", async () =
     vi.useRealTimers();
   }
 });
+
+function heldSources(controlHold: "taken" | "stopped"): Sources {
+  const held = screenSources({ currentDisplayId: "d1" });
+  return { ...held, screen: { ...held.screen, canControl: false, controlHold } };
+}
+
+it("leaves control with the other device until its own person touches, then takes it once", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    const advance = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+    const emit = (sources: Sources) =>
+      act(async () => harness.api.emit("onSourcesChanged", sources));
+    await emit(heldSources("taken"));
+    expect(harness.latest().control.hold).toBeNull();
+    await advance(999);
+    expect(harness.latest().control.hold).toBeNull();
+    await advance(1);
+    expect(harness.latest().control.hold).toBe("taken");
+
+    // A minute of republished lists and a background reconnect are not a touch.
+    for (let second = 0; second < 60; second += 1) {
+      if (second === 30) {
+        await act(async () => {
+          harness.api.emit("onShareStateChanged", { phase: "reconnecting", target: "screen" });
+        });
+        await act(async () => harness.api.emit("onShareStateChanged", sharingD1));
+      }
+      await emit(heldSources("taken"));
+      await advance(1_000);
+    }
+    expect(harness.api.takeRouteControl).not.toHaveBeenCalled();
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+
+    // A burst of touches is one claim; the next is allowed a second later.
+    await act(async () => {
+      void harness.latest().control.take();
+      void harness.latest().control.take();
+    });
+    await advance(999);
+    await act(async () => void harness.latest().control.take());
+    expect(harness.api.takeRouteControl).toHaveBeenCalledExactlyOnceWith("attempt-a", "focus-1");
+    await advance(1);
+    await act(async () => void harness.latest().control.take());
+    expect(harness.api.takeRouteControl).toHaveBeenCalledTimes(2);
+
+    // The offer a claim earns is asked for at once, and the line goes.
+    await emit(screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }));
+    expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(2),
+    );
+    expect(harness.latest().control.hold).toBeNull();
+    await act(async () => void harness.latest().control.take());
+    expect(harness.api.takeRouteControl).toHaveBeenCalledTimes(2);
+
+    // Losing that grant within a second does not slow the next touch down.
+    await advance(400);
+    await emit(screenSources({ controlState: "active", controlRevision: controlRevisionOf(2) }));
+    await advance(700);
+    await emit(heldSources("taken"));
+    await act(async () => void harness.latest().control.take());
+    expect(harness.api.takeRouteControl).toHaveBeenCalledTimes(3);
+    await emit(screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }));
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(2);
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never takes control back after the Mac stopped it", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    await act(async () => harness.api.emit("onSourcesChanged", heldSources("stopped")));
+    await act(async () => void vi.advanceTimersByTime(1_000));
+    expect(harness.latest().control.hold).toBe("stopped");
+    await act(async () => void harness.latest().control.take());
+    expect(harness.api.takeRouteControl).not.toHaveBeenCalled();
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["taken", "stopped"] as const)(
+  "spends a Mirror opened by hand on the first answer: %s",
+  async (first) => {
+    vi.useFakeTimers();
+    try {
+      const harness = setup();
+      await harness.ready();
+      await harness.render();
+      await resolveSnapshot({ api: harness.api });
+      harness.api.live.connection = connectedA;
+      await act(async () => {
+        void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+      });
+      // The list and the picture both arrive before the open settles.
+      await act(async () => {
+        harness.api.emit("onSourcesChanged", heldSources(first));
+        harness.api.emit("onShareStateChanged", sharingD1);
+      });
+      await act(async () => harness.api.gates.shareScreen.resolve());
+      const claims = first === "taken" ? 1 : 0;
+      expect(harness.api.takeRouteControl).toHaveBeenCalledTimes(claims);
+      await act(async () => void vi.advanceTimersByTime(5_000));
+      await act(async () => harness.api.emit("onSourcesChanged", heldSources("taken")));
+      await act(async () => void vi.advanceTimersByTime(5_000));
+      expect(harness.api.takeRouteControl).toHaveBeenCalledTimes(claims);
+      await harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("sends no input without a control grant, even when a picture is shared", async () => {
   const harness = setup();

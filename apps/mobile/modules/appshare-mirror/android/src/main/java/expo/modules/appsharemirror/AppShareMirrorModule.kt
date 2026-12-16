@@ -199,6 +199,12 @@ class AppShareMirrorModule : Module() {
       session.requestControlRoute(token, focus, revision)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("takeRouteControl").Coroutine { token: String, focusId: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.takeControlRoute(token, focus)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("stopRouteControl").Coroutine { token: String, focusId: String, revision: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
@@ -410,7 +416,7 @@ class AppShareMirrorModule : Module() {
       // JavaScript requests the view as `Mirror`, as on iOS.
       Name("Mirror")
 
-      Events("onViewportChange", "onPictureReady")
+      Events("onViewportChange", "onPictureReady", "onTakeControl")
 
       Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
         view.startAt = startAt ?: "fit"
@@ -704,6 +710,7 @@ class AppShareMirrorModule : Module() {
         sources.controlRevision?.let { revision -> put("controlRevision", revision) }
       }
       put("controlKeyboard", sources.controlKeyboard)
+      sources.controlHold?.let { put("controlHold", it) }
       sources.onlyDisplay?.let { put("onlyDisplay", it) }
       sources.mirrorAudio?.let { audio ->
         put("mirrorAudio", mapOf("revision" to audio.revision, "sound" to audio.sound, "mic" to audio.mic))

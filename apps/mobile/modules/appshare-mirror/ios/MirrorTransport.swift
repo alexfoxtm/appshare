@@ -318,6 +318,9 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   /// Mac 331: the approval state for input on this display. Absent from an
   /// older Mac, which therefore never offers control.
   var controlConsent: MirrorControlConsent?
+  /// Why this viewer has no control offer: "taken", "stopped" or a newer
+  /// Mac's code. Never an offer.
+  var controlHold: String?
 
   static let maxDisplays = 32
   static let virtualDisplayID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"

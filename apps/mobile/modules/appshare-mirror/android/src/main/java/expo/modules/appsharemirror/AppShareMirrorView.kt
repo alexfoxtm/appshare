@@ -49,6 +49,7 @@ import kotlin.math.hypot
 class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onViewportChange by EventDispatcher()
   private val onPictureReady by EventDispatcher()
+  private val onTakeControl by EventDispatcher()
 
   var startAt: String = "fit"
     set(value) {
@@ -1085,6 +1086,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       if (controlStroke?.let { it.mouse != mouse } == true) return true
     }
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      takeControlIfHeld()
       hardware.cancel()
       // Android also wraps a secondary button press in a touch down/up.
       secondaryTouch = event.isHardwarePointer() &&
@@ -2133,8 +2135,25 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           return true
         }
       }
+    } else if (
+      // A repeat is the key held when another device took control, not a new touch.
+      event.repeatCount == 0 &&
+      (hidUsage(keyCode) != null || MirrorHardwareKey.chordUsage(keyCode) != 0) && takeControlIfHeld()
+    ) {
+      // This key only takes control: the person could not know it would type.
+      return true
     }
     return super.onKeyDown(keyCode, event)
+  }
+
+  /**
+   * Reports that the person used this device while another one has control.
+   * The input itself goes nowhere: a stroke keeps the lease it landed with.
+   */
+  private fun takeControlIfHeld(): Boolean {
+    if (session.sources.controlHold != MirrorControlHold.TAKEN || !presentationCurrent()) return false
+    onTakeControl(emptyMap<String, Any>())
+    return true
   }
 
   override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {

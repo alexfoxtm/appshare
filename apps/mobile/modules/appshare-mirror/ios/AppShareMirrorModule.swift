@@ -368,6 +368,25 @@ public final class AppShareMirrorModule: Module {
 
     // MARK: - Mac-approved control (331 control; merge block)
 
+    AsyncFunction("takeRouteControl") { (owner: String, focusId: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try self.session.takeControl(
+            owner: owner, focus: focus,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("notOffered", MirrorModuleError.notOffered.message)
+        }
+      }
+    }
+
     AsyncFunction("requestRouteControl") {
       (owner: String, focusId: String, revision: String, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
@@ -541,7 +560,7 @@ public final class AppShareMirrorModule: Module {
 
     View(AppShareMirrorView.self) {
       ViewName("Mirror")
-      Events("onViewportChange", "onPictureReady")
+      Events("onViewportChange", "onPictureReady", "onTakeControl")
       Prop("startAt") { (view: AppShareMirrorView, value: String?) in
         view.startAt = value ?? "fit"
       }
@@ -909,6 +928,7 @@ public final class AppShareMirrorModule: Module {
       if let revision = sources.controlRevision { screen["controlRevision"] = revision }
       screen["controlKeyboard"] = sources.controlKeyboard
     }
+    if let hold = sources.controlHold { screen["controlHold"] = hold }
     var window: [String: Any] = ["offered": false]
     if let offer = sources.windowOffer {
       // The dedicated v2 request's exact choices, in the shape JS already

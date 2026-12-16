@@ -1956,6 +1956,97 @@ class MirrorHomeBindingTest {
     }
   }
 
+  /**
+   * While another device has control the list only names the hold: no offer, so
+   * nothing asks by itself. The person's own touch answers that one list once,
+   * with no ask left behind, and losing control to a device keeps the link.
+   */
+  @Test
+  fun aTakenHoldIsClaimedOnceAndNeverBecomesAnOffer() = onMain {
+    Peer().use { peer ->
+      val packets = windowPackets.first()
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      val sink = viewer.sink
+      val display = "22222222-2222-4222-8222-2222222222aa"
+      fun generation(index: Int) = "11111111-1111-4111-8111-1111111111a$index"
+      fun catalog(index: Int, state: String) = peer.send(2, """
+        {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+         "viewerModes":{"generation":"${generation(index)}","offered":["mirror"],"active":"mirror",
+         "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
+         "pictureScope":"${packets.scope}",$state}}}
+      """.toByteArray())
+      fun held(code: String) = """"canControl":false,"controlHold":"$code" """
+      fun consent(phase: String, request: Int) =
+        """"canControl":true,"controlConsent":{"version":1,"phase":"$phase","request":"${generation(request)}"}"""
+      suspend fun frame(): Unit { peer.send(1, byteArrayOf(1)); sink.submitted.receive(); settle() }
+      suspend fun claim() = session.takeControlRoute(viewer.owner, viewer.focus)
+      try {
+        viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+        val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null, stream) }
+        withContext(Dispatchers.IO) { peer.read(216) }
+        catalog(1, held("taken"))
+        peer.send(1, byteArrayOf(1))
+        sink.submitted.receive()
+        val observer = requireNotNull(sink.onRendered)
+        observer.deliver(MirrorRendered(
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+        ) { true })
+        start.await()
+        val notice = viewer.notice.await()
+        notice.presentation.visible = true
+        notice.presentation.focused = true
+        notice.presentation.displayedFrameId = notice.frameId
+        notice.presentation.displayedReadiness = notice.readiness
+        session.pictureDisplayed(notice.presentation, notice.frameId)
+        settle()
+        assertEquals("taken", session.sources.controlHold)
+        assertNull("a hold is never an offer", session.sources.controlState)
+
+        claim()
+        assertPacket(
+          """{"generation":"${generation(1)}","mode":"mirror","display":"$display","control":false,"mirrorControlConsent":1}""",
+          withContext(Dispatchers.IO) { peer.read(216) },
+        )
+        expectError("notOffered") { claim() }
+        assertNull("a claim leaves no ask behind", session.sources.controlState)
+        // The same list may come again before the Mac answers.
+        catalog(1, held("taken"))
+        frame()
+        assertTrue(session.connection is MirrorSession.Connection.Connected)
+
+        catalog(2, held("stopped"))
+        frame()
+        assertEquals("stopped", session.sources.controlHold)
+        expectError("notOffered") { claim() }
+        catalog(3, held("later"))
+        frame()
+        assertNull("an unknown code is no hold", session.sources.controlHold)
+        expectError("notOffered") { claim() }
+
+        catalog(4, """"canControl":true,"controlConsent":{"version":1,"phase":"offered"}""")
+        frame()
+        assertEquals("available", session.sources.controlState)
+        assertNull(session.sources.controlHold)
+        session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+        withContext(Dispatchers.IO) { peer.read(216) }
+        catalog(5, consent("pending", 4))
+        catalog(6, """"controlScope":"44444444-4444-4444-8444-4444444444aa",${consent("granted", 4)}""")
+        frame()
+        assertEquals("pending", session.sources.controlState)
+        assertNull(session.sources.controlHold)
+        catalog(7, held("taken"))
+        frame()
+        assertTrue("another device's turn keeps the link", session.connection is MirrorSession.Connection.Connected)
+        assertEquals("taken", session.sources.controlHold)
+        assertNull(session.sources.controlState)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
   @Test
   fun primaryAudioNeedsItsOwnGrantAndMicWaitsForInUse() = onMain {
     Peer().use { peer ->

@@ -146,6 +146,12 @@ export type AppShareMirrorModule = {
    */
   requestRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
   /**
+   * The person used this device while `Sources.screen.controlHold` is "taken".
+   * One-shot: it answers the list on screen once and grants nothing. The Mac
+   * then publishes an ordinary offer, or the hold again.
+   */
+  takeRouteControl: (owner: string, focus: string) => Promise<void>;
+  /**
    * Withdraw a pending ask or stop an active grant for this exact owner,
    * focus and ask revision. Blocks further input on the native side before it
    * returns; a stale revision is rejected instead of stopping a successor.
@@ -351,6 +357,7 @@ export function getAppShareMirror(): AppShareMirrorModule {
     disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
     requestRouteControl: (owner, focus, revision) =>
       invoke("requestRouteControl", [owner, focus, revision]),
+    takeRouteControl: (owner, focus) => invoke("takeRouteControl", [owner, focus]),
     stopRouteControl: (owner, focus, revision) =>
       invoke("stopRouteControl", [owner, focus, revision]),
     setOnlyDisplay: (owner, focusID, revision, enabled) =>
@@ -544,6 +551,8 @@ export type AppShareMirrorViewProps = ViewProps & {
    */
   matchRequestSize?: Size;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
+  /** The picture was touched, or a key typed, while another device has control. */
+  onTakeControl?: () => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
 };

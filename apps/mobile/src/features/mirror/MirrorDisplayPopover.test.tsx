@@ -115,6 +115,7 @@ const native = vi.hoisted(() => ({
   shareRoute:
     vi.fn<(owner: string, focus: string, selection: RouteShareSelection) => Promise<void>>(),
   requestRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
+  takeRouteControl: vi.fn<(owner: string, focus: string) => Promise<void>>(),
   stopRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
   setOnlyDisplay:
     vi.fn<(owner: string, focus: string, revision: string, enabled: boolean) => Promise<void>>(),
@@ -213,6 +214,8 @@ let gatherOnMatch = true;
 let loadState: "loading" | "failed" | "ready" = "ready";
 const retryLoad = vi.fn();
 let viewStream: {
+  accessibilityActions?: readonly { name: string; label?: string }[];
+  onTakeControl?: () => void;
   maxFrameRate?: number;
   maxStreamLongEdge?: number;
   matchRequestSize?: { width: number; height: number };
@@ -272,6 +275,7 @@ vi.mock("expo", () => {
         matchRequestSize?: { width: number; height: number };
         onViewportChange?: (event: { nativeEvent: Viewport }) => void;
         onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
+        onTakeControl?: () => void;
         ref?: RefObject<unknown> | ((node: unknown) => void);
       }) => {
         viewStream = props;
@@ -1767,17 +1771,67 @@ it("ends the window wait on a Screen Recording refusal and clears it on disconne
   expect(ui.button("Retry")).not.toBeNull();
 });
 
-it("explains Accessibility in Display without covering the picture or requesting control", async () => {
+it("says once that another device has control, and takes it from the picture only", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    const held = (controlHold: "taken" | "stopped"): Sources => ({
+      ...screens,
+      screen: { ...screens.screen, canControl: false, controlHold },
+    });
+    const line = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    const actionNames = () => viewStream.accessibilityActions?.map((entry) => entry.name) ?? [];
+    const taken = "Another device is using this Mac. Tap to take control.";
+    const stopped = "Control is off on your Mac. Choose Allow Control there.";
+    await startSharedControl(ui);
+    await act(async () => ui.emit(held("taken")));
+    expect(line()).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(line()?.textContent).toBe(taken);
+    expect(line()?.dataset.pointerEvents).toBe("none");
+    expect(actionNames()).toContain("takeControl");
+
+    // A touch that only closes an open panel is not a claim.
+    await ui.press("Open display options");
+    await act(async () => viewStream.onTakeControl!());
+    expect(native.takeRouteControl).not.toHaveBeenCalled();
+    await ui.press("Open display options");
+    await act(async () => viewStream.onTakeControl!());
+    expect(native.takeRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "fixture-owner",
+      "fixture-focus",
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    await act(async () => captured.viewAccessibilityAction!("takeControl"));
+    expect(native.takeRouteControl).toHaveBeenCalledTimes(2);
+
+    await act(async () => ui.emit(held("stopped")));
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(line()?.textContent).toBe(stopped);
+    expect(actionNames()).not.toContain("takeControl");
+    await act(async () => ui.emit(screens));
+    expect(line()).toBeNull();
+    for (const text of [taken, stopped])
+      expect(captured.announce.mock.calls.filter(([said]) => said === text)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("names Accessibility on the picture and in Display without requesting control", async () => {
   await using ui = await openPopover({ openDisplay: false });
   await act(async () => {
     ui.share(sharing);
     ui.emit({ ...screens, deniedPermission: "accessibility" });
   });
   expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
-  expect(ui.container.textContent).not.toContain("Allow Accessibility");
+  const line = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+  expect(line()?.textContent).toContain("Allow Accessibility on your Mac");
+  expect(line()?.dataset.pointerEvents).toBe("none");
   await ui.press("Open display options");
   expect(ui.card()?.textContent).toContain("Allow Accessibility on your Mac");
   await act(async () => ui.emit(screens));
+  expect(line()).toBeNull();
   expect(ui.card()?.textContent).not.toContain("Allow Accessibility");
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });

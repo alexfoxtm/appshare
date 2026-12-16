@@ -189,6 +189,8 @@ data class MirrorMirrorGrant(
   val controlConsent: MirrorControlConsent? = null,
   val fieldTap: Boolean = false,
   val onlyDisplay: Boolean? = null,
+  /** Why this viewer has no control offer: "taken", "stopped" or a newer Mac's code. Never an offer. */
+  val controlHold: String? = null,
 ) {
   data class Display(val id: String, val name: String, val role: String?)
 
@@ -546,6 +548,7 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
     automaticControl = obj.strictBooleanOrNull("automaticControl"),
     fieldTap = obj.opt("fieldTap") == 1,
     onlyDisplay = obj.strictBooleanOrNull("onlyDisplay"),
+    controlHold = obj.strictStringOrNull("controlHold"),
     // A malformed decision cannot confirm a pending withdrawal.
     controlConsent = if (obj.has(MirrorControlConsent.KEY)) {
       requireNotNull(MirrorControlConsent.parse(obj.opt(MirrorControlConsent.KEY)))
