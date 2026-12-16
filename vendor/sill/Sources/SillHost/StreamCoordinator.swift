@@ -289,6 +289,32 @@ package final class StreamCoordinator {
         let topology: [ViewerMirrorState.WorkspaceDisplay]
     }
     private var mirrorSpaceSwitch: Task<Void, Never>?
+    /// The one approved phone's Space switch under its Mirror control grant. While it runs the
+    /// grant is suspended: its scope is cleared, the consent is published pending with the same
+    /// request, and only this record's own proven success resumes it (MirrorSpaceSwitchPolicy).
+    private struct MirrorConsentSwitch {
+        let id: UUID
+        let recipient: ObjectIdentifier
+        let session: HostViewerModeSession
+        let connection: NWConnection
+        let lock: LockGate.Snapshot
+        let foreground: @Sendable () -> Bool
+        /// The request the grant was approved for (`R`), kept across the suspension.
+        let request: String
+        /// The input scope that asked (`C`), dead while the switch runs.
+        let scope: String
+        let picture: UUID
+        let epoch: UUID
+        let display: String
+        let bounds: CGRect
+        /// The desktops as they were when the switch started.
+        let snapshot: MirrorSpaces.Snapshot
+        let target: String
+        /// The Space transition count when it started: exactly one more may be its own.
+        let transitions: Int
+        let deadline: ContinuousClock.Instant
+    }
+    private var mirrorConsentSwitch: MirrorConsentSwitch?
     private var mirrorWindowFocus: (id: UUID, task: Task<Void, Never>)?
     private var mirrorFocusedKeyboard: ScopedFocusedKeyboard?
     private struct MirrorKeyboardWindow: Equatable {
@@ -10439,7 +10465,7 @@ extension StreamCoordinator {
                 let canControl = otherwiseEligible && trusted
                 let liveScope = publication.mirrorInputScope(for: id, generation: capture.generation)
                 var consent = session.mirrorControlState
-                if consent?.phase == .granted, !canControl || liveScope == nil {
+                if consent?.phase == .granted, session.mirrorControlSuspended == nil, !canControl || liveScope == nil {
                     // The scope goes first everywhere; this only heals a lost race. No stale grant.
                     _ = publication.setMirrorInput(false, generation: capture.generation, epoch: capture.epoch)
                     injector.stopRepeating()
@@ -10466,8 +10492,14 @@ extension StreamCoordinator {
                         accessibilityMissing = true
                     }
                 }
+                // The desktop-switch marker goes only to this viewer, and only while its grant is
+                // live: a suspended switch (pending consent) must not offer the row.
+                let spaces = mirrorSpaces.map { current in
+                    consent?.phase == .granted && controlScope != nil
+                        ? current.offer.withConsentSwitch(1) : current.offer
+                }
                 var state = ViewerMirrorState(displays: choices, display: capture.displayUUID,
-                                         canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
+                                         canControl: canControl, controlScope: controlScope, spaces: spaces,
                                          inputPaused: mirrorInputPaused ? true : nil,
                                          pictureScope: capture.generation.uuidString.lowercased(),
                                          workspaces: mirrorWorkspaceHellos[id] === connection ? mirrorWorkspaces : nil,
@@ -13506,6 +13538,15 @@ extension StreamCoordinator {
                 if let encoder { capture.recoverKeyframe(using: encoder) }
                 return
             }
+            // Stop always wins, also during a Space switch, whatever list generation the phone saw
+            // last: the running switch and its suspended control end together.
+            if mirrorConsentSwitch != nil {
+                retireMirrorControl(capture: mirror)
+                print("Mirror Control stopped during a Space switch.")
+                publishPicker(id)
+                if let encoder { capture.recoverKeyframe(using: encoder) }
+                return
+            }
             // Stop: the exact offer is judged first, then local input and the scope go before the
             // list. A stale stop never clears a newer grant.
             guard session.regrantMirrorControl(request, at: lock.revision) else {
@@ -13612,10 +13653,16 @@ extension StreamCoordinator {
     }
 
     package var mirrorStopTarget: MirrorStopTarget? {
-        guard let mirror = mirrorCapture,
-              let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation)
-        else { return nil }
-        return MirrorStopTarget(picture: mirror.generation, scope: scope)
+        guard let mirror = mirrorCapture else { return nil }
+        if let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) {
+            return MirrorStopTarget(picture: mirror.generation, scope: scope)
+        }
+        // The running Space switch suspended the scope, not the control: Stop Control stays
+        // available (and the indicator on) and ends the switch with it.
+        if let running = mirrorConsentSwitch, running.recipient == mirror.recipient, running.picture == mirror.generation {
+            return MirrorStopTarget(picture: mirror.generation, scope: running.scope)
+        }
+        return nil
     }
 
     package var mirrorControlActive: Bool { mirrorStopTarget != nil }
@@ -13655,6 +13702,8 @@ extension StreamCoordinator {
     /// is dropped (rotating the offer), and focus and scroll are reset. The caller republishes.
     private func retireMirrorControl(capture mirror: MirrorCapture, keepDesktop: Bool = false) {
         cancelMirrorControl(for: mirror.recipient)
+        // A Space switch suspended this grant: its task ends with it, before the consent is dropped.
+        endMirrorConsentSwitch()
         // C goes first: nothing held may still be authorized by the scope we are ending.
         _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)
         injector.stopRepeating()
@@ -14319,7 +14368,9 @@ extension StreamCoordinator {
     private func mirrorSpaceChanged(epoch: UUID) {
         guard let mirror = mirrorCapture, mirror.epoch == epoch else { return }
         mirrorSpaceTransitions &+= 1
-        let retired = retireMirrorControlIfNeeded(capture: mirror)
+        // The running, approved switch owns its own transition: its resume decision reads the
+        // count and ends everything else. Only outside one does a Space change retire control.
+        let retired = mirrorConsentSwitch == nil ? retireMirrorControlIfNeeded(capture: mirror) : false
         viewerModes[mirror.recipient]?.retireIdleControlOffer()
         if mirrorSpaceSwitch == nil { refreshMirrorSpaces(on: mirror.display) }
         guard let live = mirrorCapture, live.epoch == epoch else { return }
@@ -14350,8 +14401,10 @@ extension StreamCoordinator {
             } else {
                 mirrorWorkspaces = nil
             }
-            // Losing the Space snapshot is uncertainty about what is focused: retire like a pause.
-            if let live = mirrorCapture, retireMirrorControlIfNeeded(capture: live) { republishPickers() }
+            // Losing the Space snapshot is uncertainty about what is focused: retire like a pause,
+            // unless the running switch owns the question (its own decision ends that).
+            if let live = mirrorCapture, mirrorConsentSwitch == nil,
+               retireMirrorControlIfNeeded(capture: live) { republishPickers() }
             return
         }
         if mirrorSpaces?.snapshot != snapshot {
@@ -14360,8 +14413,9 @@ extension StreamCoordinator {
                                                  ids: snapshot.selected.ids)
             mirrorSpaces = offer.valid ? (snapshot, offer) : nil
                 // A different Space is a different thing to authorize: the question and any grant end,
-            // and a fresh ask is required.
-            if let live = mirrorCapture, retireMirrorControlIfNeeded(capture: live) { republishPickers() }
+            // and a fresh ask is required. The running switch's own change is judged by its task.
+            if let live = mirrorCapture, mirrorConsentSwitch == nil,
+               retireMirrorControlIfNeeded(capture: live) { republishPickers() }
         }
         let desks = [snapshot.selected] + snapshot.others
         let activeDisplays = capture.displays.filter { $0.id != ViewerModeRequest.matchingDisplay || $0.id == capture.displayUUID }
@@ -14469,6 +14523,196 @@ extension StreamCoordinator {
         }
     }
 
+    // MARK: Approved Space switch under Mirror control (MirrorSpaceSwitchPolicy)
+    //
+    // The one phone whose Mirror control was approved may ask to switch the Mac's desktop. C dies
+    // first and the consent is suspended, not ended: it is published pending with the same request
+    // and no scope, so nothing is injected and no one else is asked or granted. Only this Mac's
+    // own proven switch resumes it with a new scope on the new desktop; anything else ends control
+    // as a Space change did before.
+
+    /// Starts the switch the request names, if the live grant, the current offer and the desktop
+    /// list admit it. A refusal leaves control exactly as it is.
+    private func beginMirrorConsentSwitch(_ request: MirrorSpaceSwitchPolicy.Request, scope: String,
+                                          capture mirror: MirrorCapture, session: HostViewerModeSession,
+                                          connection: NWConnection, lock: LockGate.Snapshot,
+                                          foreground: @escaping @Sendable () -> Bool,
+                                          authorized: @escaping @MainActor () -> Bool) {
+        var start = MirrorSpaceSwitchPolicy.Start()
+        start.authorized = authorized()
+        start.offerRevision = mirrorSpaces?.offer.revision
+        start.spaceRevision = request.spaceRevision
+        start.listed = mirrorSpaces?.offer.ids.contains(request.space) ?? false
+        start.current = mirrorSpaces?.offer.current == request.space
+        start.running = mirrorConsentSwitch != nil || mirrorSpaceSwitch != nil
+        if let refusal = MirrorSpaceSwitchPolicy.refusal(start) {
+            print("Mirror Space switch declined: \(refusal.rawValue).")
+            return
+        }
+        guard let spaces = mirrorSpaces, let granted = session.mirrorControlState, granted.phase == .granted,
+              let requestToken = granted.request else { return }
+        // C dies first: the scope is cleared before anything held is let go.
+        guard publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch) else {
+            retireMirrorControl(capture: mirror)
+            publishPicker(mirror.recipient)
+            return
+        }
+        injector.stopRepeating()
+        injector.releaseKeys(of: mirror.recipient, revoked: true)
+        mirrorFocusedKeyboard = nil
+        mirrorKeyboardWindow = nil
+        mirrorFieldFocusAttempt = nil
+        // Suspended, not granted: the list says pending with the same request and no scope.
+        guard session.suspendMirrorControlForSwitch() == requestToken else {
+            retireMirrorControl(capture: mirror)
+            publishPicker(mirror.recipient)
+            return
+        }
+        let record = MirrorConsentSwitch(
+            id: UUID(), recipient: mirror.recipient, session: session, connection: connection,
+            lock: lock, foreground: foreground, request: requestToken, scope: scope,
+            picture: mirror.generation, epoch: mirror.epoch, display: mirror.displayUUID,
+            bounds: mirror.bounds, snapshot: spaces.snapshot, target: request.space,
+            transitions: mirrorSpaceTransitions,
+            deadline: MirrorSpaceSwitchPolicy.deadline(startedAt: ContinuousClock.now))
+        mirrorConsentSwitch = record
+        publishPicker(mirror.recipient)
+        mirrorSpaceSwitch = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let suspended = { [weak self] in self?.mirrorSwitchAuthorized(record) ?? false }
+            let selected = await MirrorSpaces.select(request.space, from: record.snapshot, authorized: suspended, openOverview: {
+                guard case .chord(_, _, let key, let flags) = GestureChords.chord(for: .missionControl, table: self.hotKeyTable()) else { return false }
+                self.injector.chord(keyCode: key, flags: flags)
+                return true
+            }, dismissOverview: { self.injector.chord(keyCode: 53, flags: 0) })
+            await self.finishMirrorConsentSwitch(record, switched: selected)
+        }
+    }
+
+    /// What a suspended consent still requires while its switch runs: everything the live grant
+    /// check needs except the scope (dead on purpose) and the old Space pin (the switch moves it).
+    private func mirrorSwitchAuthorized(_ record: MirrorConsentSwitch) -> Bool {
+        guard !Task.isCancelled, mirrorConsentSwitch?.id == record.id, let mirror = mirrorCapture,
+              mirror.recipient == record.recipient, mirror.epoch == record.epoch,
+              mirror.displayUUID == record.display, mirror.bounds == record.bounds,
+              connections[record.recipient] === record.connection, record.connection.state == .ready,
+              record.foreground(), lockGate.snapshot == record.lock, record.lock.reading == .unlocked,
+              !revoked.contains(record.recipient), routes[record.recipient]?.encrypted == true,
+              routes[record.recipient]?.admitsNewViewerProfile == true, sessionPaired(record.recipient),
+              viewerModes[record.recipient] === record.session, viewerModeOwner == record.recipient,
+              record.session.mirrorControlSuspended == record.request,
+              offeredViewerModes(to: record.connection).contains(.mirror),
+              !localPromptShowing, AXIsProcessTrusted(), captureAllowed(),
+              publication.allowsMirror(display: mirror.display, generation: mirror.generation,
+                                       epoch: mirror.epoch, to: record.recipient),
+              CGDisplayIsOnline(mirror.display) > 0, CGDisplayIsActive(mirror.display) > 0,
+              mirrorDisplayLive(mirror), ContinuousClock.now < record.deadline else { return false }
+        return true
+    }
+
+    /// One outcome for one running switch: resume the same request with a new scope on the new
+    /// desktop, or end control as a Space change did before. A late result after an end does
+    /// nothing, because the record is gone by then.
+    private func finishMirrorConsentSwitch(_ record: MirrorConsentSwitch, switched: Bool) async {
+        guard mirrorConsentSwitch?.id == record.id else { return }
+        // The switch's own Space notification may still be on its way: wait for it, bounded, so
+        // the count proves whether anyone at the Mac moved too.
+        if switched, mirrorSpaceTransitions == record.transitions {
+            let waitUntil = min(record.deadline, ContinuousClock.now + .seconds(1))
+            while mirrorSpaceTransitions == record.transitions, !Task.isCancelled,
+                  ContinuousClock.now < waitUntil {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        guard mirrorConsentSwitch?.id == record.id, !Task.isCancelled, let mirror = mirrorCapture,
+              mirror.epoch == record.epoch else { return }
+        let fresh = MirrorSpaces.snapshot(display: mirror.display)
+        var resume = MirrorSpaceSwitchPolicy.Resume()
+        resume.switched = switched
+        resume.wanted = record.target
+        resume.fresh = fresh?.selected.current
+        resume.desktopsBefore = ([record.snapshot.selected] + record.snapshot.others).flatMap(\.ids)
+        resume.desktopsAfter = fresh.map { [$0.selected] + $0.others }?.flatMap(\.ids) ?? []
+        resume.transitionsSinceStart = mirrorSpaceTransitions - record.transitions
+        resume.sameConnection = connections[record.recipient] === record.connection
+        resume.sameEpoch = mirror.epoch == record.epoch
+        resume.sameDisplay = mirror.displayUUID == record.display
+        resume.sameBounds = mirror.bounds == record.bounds
+        resume.sameLock = lockGate.snapshot == record.lock && record.lock.reading == .unlocked
+        resume.foreground = record.foreground()
+        resume.paired = sessionPaired(record.recipient)
+        resume.accessibility = AXIsProcessTrusted()
+        resume.captureAllowed = captureAllowed()
+        resume.ownerCurrent = viewerModeOwner == record.recipient && viewerModes[record.recipient] === record.session
+        resume.noLocalPrompt = !localPromptShowing
+        resume.requestStillSuspended = record.session.mirrorControlSuspended == record.request
+        resume.scopeGone = publication.mirrorInputScope(for: record.recipient, generation: record.picture) == nil
+        resume.withinDeadline = ContinuousClock.now < record.deadline
+        // Ends as a Space change did before, unless a replacement already owns this session.
+        @MainActor func end() {
+            mirrorConsentSwitch = nil
+            mirrorSpaceSwitch = nil
+            closeMirrorSpaceOverview()
+            if record.session.mirrorControlSuspended == record.request {
+                retireMirrorControl(capture: mirror)
+            } else {
+                _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)
+                injector.stopRepeating()
+                injector.releaseKeys(of: record.recipient, revoked: true)
+                restoreDesktop(for: record.recipient)
+            }
+            refreshMirrorSpaces(on: mirror.display)
+            publishPicker(record.recipient)
+            if let encoder { capture.recoverKeyframe(using: encoder) }
+        }
+        if let refusal = MirrorSpaceSwitchPolicy.refusal(resume) {
+            print("Mirror Space switch ended: \(refusal.rawValue).")
+            end()
+            return
+        }
+        // Success: the offer is read again while the switch still owns the change (so this
+        // refresh never retires what it is about to resume), then control is pinned to the new
+        // desktop, C2 minted and the same request granted again. No new question to the person.
+        refreshMirrorSpaces(on: mirror.display)
+        guard mirrorSpaces?.offer.current == record.target else {
+            print("Mirror Space switch ended: the new desktop was not read back.")
+            end()
+            return
+        }
+        mirrorControlSpace = record.target
+        mirrorControlSpaceTransitions = mirrorSpaceTransitions
+        guard publication.setMirrorInput(true, generation: mirror.generation, epoch: mirror.epoch),
+              record.session.resumeMirrorControlForSwitch(request: record.request) else {
+            _ = publication.setMirrorInput(false, generation: mirror.generation, epoch: mirror.epoch)
+            print("Mirror Space switch ended: control could not be granted again.")
+            end()
+            return
+        }
+        mirrorConsentSwitch = nil
+        mirrorSpaceSwitch = nil
+        print("Mirror Space switch resumed control on the new desktop.")
+        publishPicker(record.recipient)
+        if let encoder { capture.recoverKeyframe(using: encoder) }
+    }
+
+    /// Ends a running switch without a result (stop, share end, replacement). The consent itself
+    /// is dropped by the caller's retirement; this only stops the task owning it.
+    private func endMirrorConsentSwitch() {
+        guard mirrorConsentSwitch != nil else { return }
+        mirrorConsentSwitch = nil
+        mirrorSpaceSwitch?.cancel()
+        mirrorSpaceSwitch = nil
+        closeMirrorSpaceOverview()
+    }
+
+    /// Closes a Mission Control overview a switch opened and could not dismiss itself: its own
+    /// dismissal needs the switch still authorized, which a stop has already made false. Only a
+    /// visible overview is closed, and the switch opens one only when none was shown.
+    private func closeMirrorSpaceOverview() {
+        guard MirrorSpaces.overviewVisible else { return }
+        injector.chord(keyCode: 53, flags: 0)
+    }
+
     private func handleMirrorMessage(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
                                      lock: LockGate.Snapshot, foreground: @escaping @Sendable () -> Bool) {
         let id = ObjectIdentifier(connection)
@@ -14523,16 +14767,24 @@ extension StreamCoordinator {
         let input = message.kind == .input ? Wire.decode(InputEvent.self, from: message.payload) : nil
         guard authorized() else {
             // A live grant whose live predicate just failed is a loss, not a pause: retire it.
-            if viewerModes[id]?.mirrorControlGranted == true {
+            // A running Space switch owns its own suspension, so it is judged by its task.
+            if viewerModes[id]?.mirrorControlGranted == true, mirrorConsentSwitch == nil {
                 retireMirrorControl(capture: mirror)
                 publishPicker(id)
             }
             return
         }
+        if message.kind == .gesture {
+            // One exact kind 28 may ask to switch desktops under this consent, and only while
+            // its scope is the live one. Every other gesture stays what it was here: nothing.
+            guard let session = viewerModes[id],
+                  let request = MirrorSpaceSwitchPolicy.request(message.payload, scope: scope) else { return }
+            beginMirrorConsentSwitch(request, scope: scope, capture: mirror, session: session,
+                                     connection: connection, lock: lock, foreground: foreground,
+                                     authorized: authorized)
+            return
+        }
         // This Mac-approved control covers one stamped kind 8 pointer, scroll, text or key event.
-        // Auxiliary Mirror gestures (window focus, Space/workspace switching, chords) are a
-        // different authority, which this consent never mints.
-        guard message.kind != .gesture else { return }
         guard !mirrorInputPaused, let event = input else { return }
         if injector.releasesWhatItHolds(event, from: id) {
             // Balance the held press even if the optional tap token or hit test fails.

@@ -121,6 +121,10 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// The Mac's one-time Mirror control decision, pending or granted (`MirrorControlConsent`).
     /// `offered` is the coordinator's to add: it alone knows the display, pause and Accessibility.
     private var mirrorControl: MirrorControlConsent?
+    /// The request of the approved Space switch running now: while it runs the grant is published
+    /// as a pending consent with the same request and no scope, and only the switch's own success
+    /// resumes it. A stop, a new selection or any other retirement clears it with the consent.
+    private var mirrorControlSuspend: String?
     /// The pending Mirror list reached this socket: the Mac never asks before the viewer can see it.
     private var mirrorControlSent = false
     /// The pending generation minted when the ask was consumed (`N`).
@@ -538,8 +542,9 @@ final class HostViewerModeSession: @unchecked Sendable {
             // A cached Mirror list carrying a pending or granted consent never outlives the
             // consent here. An offered one carries no authority and may be republished while this
             // session holds none.
-            let consentMatches = state.mirror?.controlConsent == mirrorControl
-                || (mirrorControl == nil && state.mirror?.controlConsent?.phase == .offered)
+            let consent = publishedMirrorControlLocked
+            let consentMatches = state.mirror?.controlConsent == consent
+                || (consent == nil && state.mirror?.controlConsent?.phase == .offered)
             return state.generation == generation.uuidString.lowercased() && state.active == active
                 && state.mirror == mirror && state.note == note && state.offered == offered
                 && state.singleWindow == window && state.terminalConsent == terminal
@@ -694,16 +699,50 @@ final class HostViewerModeSession: @unchecked Sendable {
 
     /// The current offer generation, for a pending consent's stop correlation.
     var offerGeneration: String { lock.withLock { generation.uuidString.lowercased() } }
-    /// The Mac's pending or granted Mirror control, if any.
-    var mirrorControlState: MirrorControlConsent? { lock.withLock { mirrorControl } }
+    /// The Mac's pending or granted Mirror control as the viewer is told it: a running Space
+    /// switch suspends a grant into a pending list with the same request, never another question.
+    var mirrorControlState: MirrorControlConsent? { lock.withLock { publishedMirrorControlLocked } }
     var mirrorControlGranted: Bool { lock.withLock { mirrorControl?.phase == .granted } }
+    /// The request of the running Space switch, while the consent is suspended for it.
+    var mirrorControlSuspended: String? { lock.withLock { mirrorControlSuspend } }
     var hasPendingControls: Bool { lock.withLock { mirrorControl != nil || window?.phase == .pending } }
+
+    /// The consent as published. Call with the lock held.
+    private var publishedMirrorControlLocked: MirrorControlConsent? {
+        mirrorControlSuspend.map { MirrorControlConsent(phase: .pending, request: $0) } ?? mirrorControl
+    }
+
+    /// Suspends a granted consent for the approved viewer's Space switch: the list is published
+    /// as pending with the same request and no scope, so nothing is injected meanwhile and no one
+    /// else may be asked or granted. Returns the request, or nil when there is no grant to suspend.
+    func suspendMirrorControlForSwitch() -> String? {
+        lock.withLock {
+            guard let current = mirrorControl, current.phase == .granted,
+                  let request = current.request, mirrorControlSuspend == nil else { return nil }
+            mirrorControlSuspend = request
+            generation = UUID()
+            return request
+        }
+    }
+
+    /// The switch reached the asked desktop: the same request is granted again under a new list
+    /// generation. The input scope is the coordinator's to mint first. False when anything else
+    /// moved (a stop, a replacement selection, another suspension), so a late result grants nothing.
+    func resumeMirrorControlForSwitch(request: String) -> Bool {
+        lock.withLock {
+            guard mirrorControlSuspend == request, mirrorControl?.phase == .granted else { return false }
+            mirrorControlSuspend = nil
+            generation = UUID()
+            return true
+        }
+    }
 
     /// Drops the Mirror control decision and every send correlation attached to it. The caller
     /// rotates the offer generation when the old decision must stop being approvable.
     /// Call with the lock held.
     private func clearMirrorControlLocked() {
         mirrorControl = nil
+        mirrorControlSuspend = nil
         mirrorControlSent = false
         mirrorControlSuccessor = nil
         mirrorControlCommitted = nil

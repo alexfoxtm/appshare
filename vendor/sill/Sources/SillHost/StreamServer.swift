@@ -3151,6 +3151,12 @@ final class StreamServer {
                         && payload.count <= 65_536
                         && publication.mirrorInputScope(for: id, generation: grant.generation).map({
                             Self.admitsMirrorInput(payload, scope: $0)
+                        }) == true) ||
+                       // The approved phone's Space switch is one kind 28 stamped with the live
+                       // Mirror input scope; the coordinator parses its exact keys.
+                       (grant.mirrorDisplay != nil && header.kind == .gesture && payload.count <= 512
+                        && publication.mirrorInputScope(for: id, generation: grant.generation).map({
+                            ScopedWindowSwitch.matches(payload, scope: $0)
                         }) == true) {
                         let message = StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                     isKeyframe: header.isKeyframe, payload: payload)
@@ -3165,7 +3171,7 @@ final class StreamServer {
                             return
                         }
                         if let display = grant.mirrorDisplay,
-                           header.kind == .input || header.kind == .scopedAudioListen || header.kind == .mirrorAudio {
+                           header.kind == .input || header.kind == .gesture || header.kind == .scopedAudioListen || header.kind == .mirrorAudio {
                             if payload.count <= 65_536, client.scopedPictureGeneration == grant.generation,
                                CGDisplayIsOnline(display) > 0, CGDisplayIsActive(display) > 0,
                                client.viewerModes?.admitsMirror(generation: grant.generation, at: lockAtArrival.revision) == true,

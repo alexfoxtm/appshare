@@ -239,16 +239,27 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         public let current: String
         /// Ordered exactly as Mission Control presents the display's Spaces.
         public let ids: [String]
+        /// 1 when this viewer may switch desktops: sent only to the one viewer whose Mirror
+        /// control grant is live, and only while it is. Older clients ignore the key; an older
+        /// Mac never sends it, so a viewer keeps its desktops read-only.
+        public let consentSwitch: Int?
 
-        public init(revision: String, current: String, ids: [String]) {
+        public init(revision: String, current: String, ids: [String], consentSwitch: Int? = nil) {
             self.revision = revision
             self.current = current
             self.ids = ids
+            self.consentSwitch = consentSwitch
+        }
+
+        /// The same offer, with the consent marker set or left out for this recipient.
+        public func withConsentSwitch(_ value: Int?) -> Spaces {
+            Spaces(revision: revision, current: current, ids: ids, consentSwitch: value)
         }
 
         public var valid: Bool {
             WindowPickerMessage.isLowercaseUUID(revision) && ids.count <= Self.maxCount
                 && Set(ids).count == ids.count && ids.contains(current)
+                && (consentSwitch == nil || consentSwitch == 1)
                 && ids.allSatisfy { id in UInt64(id).map { $0 > 0 && String($0) == id } ?? false }
         }
     }
@@ -345,6 +356,9 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
             && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
             && (pictureScope.map { Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0) } ?? true)
             && (workspaces.map { $0.valid && $0.displays.allSatisfy { ids.contains($0.display) } } ?? true)
+            // The desktop-switch marker rides only a live grant: it is sent to one viewer whose
+            // Mirror control is granted with its scope, never beside a pending or absent consent.
+            && (spaces?.consentSwitch == nil || (controlConsent?.phase == .granted && controlScope != nil))
             && (controlConsent.map { consent in
                 consent.valid && (consent.phase == .granted ? controlScope != nil : controlScope == nil)
             } ?? true)
