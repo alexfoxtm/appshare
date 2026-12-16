@@ -749,14 +749,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         item.title = entry.title
         item.isEnabled = entry.enabled
         item.state = entry.checked ? .on : .off
-        if let subtitle = entry.subtitle {
-            if #available(macOS 14.4, *) { item.subtitle = subtitle } else { item.toolTip = subtitle }
-        } else {
-            if #available(macOS 14.4, *) { item.subtitle = "" }
+        if #available(macOS 14.4, *) {
+            item.subtitle = entry.subtitle ?? ""
             item.toolTip = nil
+        } else {
+            item.toolTip = entry.subtitle
+            item.setAccessibilityLabel(Self.spokenTitle(entry.title, subtitle: entry.subtitle))
         }
         if let help = entry.help { item.toolTip = help }
         item.image = entry.attention ? Self.attentionImage : nil
+    }
+
+    /// The name VoiceOver reads below macOS 14.4, which has no menu item subtitles: AppKit speaks a
+    /// subtitle as part of the item's name ("Title, explanation") and never reads its tooltip, so
+    /// the explanation joins the label instead.
+    static func spokenTitle(_ title: String, subtitle: String?) -> String? {
+        subtitle.map { "\(title), \($0)" }
     }
 
     private func makeItem(_ e: MenuEntry) -> NSMenuItem {
@@ -777,8 +785,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menuItem.representedObject = e.action
             menuItem.state = e.checked ? NSControl.StateValue.on : .off
             menuItem.isEnabled = e.enabled
-            if let subtitle = e.subtitle {
-                if #available(macOS 14.4, *) { menuItem.subtitle = subtitle } else { menuItem.toolTip = subtitle }
+            if #available(macOS 14.4, *) {
+                menuItem.subtitle = e.subtitle ?? ""
+            } else {
+                menuItem.toolTip = e.subtitle
+                menuItem.setAccessibilityLabel(Self.spokenTitle(e.title, subtitle: e.subtitle))
             }
             if let help = e.help { menuItem.toolTip = help }
             if e.attention { menuItem.image = Self.attentionImage }

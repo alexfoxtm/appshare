@@ -59,6 +59,16 @@ final class MenuLiveRefreshTests: XCTestCase {
         XCTAssertEqual(MenuLiveRefresh.steps(old: old, new: new), [.remove(0), .insert(0)])
     }
 
+    /// Below macOS 14.4 a menu item has no subtitle. AppKit speaks a subtitle as part of the item's
+    /// name on 14.4+, and VoiceOver never reads a tooltip, so the explanation joins the name there.
+    @MainActor
+    func testTheExplanationJoinsTheNameWhereThereIsNoSubtitle() {
+        XCTAssertEqual(StatusItemController.spokenTitle("Send File", subtitle: "Sends the selected file"),
+                       "Send File, Sends the selected file")
+        XCTAssertNil(StatusItemController.spokenTitle("Quit", subtitle: nil),
+                     "no subtitle leaves the item’s own title")
+    }
+
     func testRandomMenusApplyExactly() {
         var seed: UInt64 = 0x5EED_1234
         func next(_ n: Int) -> Int {
