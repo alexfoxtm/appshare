@@ -625,7 +625,9 @@ private class MirrorLiveSocket(
     if (goodbye.opt("reason") !is String || (message != null && message !is String) ||
       (reconnect != null && reconnect !is Boolean)
     ) return neutral
-    return MirrorGoodbye(message as? String, reconnect == true, goodbye.opt("reason") == "removed")
+    val reason = goodbye.opt("reason")
+    return MirrorGoodbye(message as? String, reconnect == true && reason != "windowClosed",
+      removed = reason == "removed", windowClosed = reason == "windowClosed")
   }
 
   private companion object {

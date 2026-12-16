@@ -603,7 +603,9 @@ class AppShareMirrorModule : Module() {
         "reason" to current.reason,
         "message" to current.message,
         "willRetry" to current.willRetry,
-      )
+      ) + if (current.reason == "windowClosed") {
+        mapOf("endedOwner" to (currentSession.share as? MirrorSession.Share.Ended)?.endedOwner)
+      } else emptyMap()
     }
     return currentSession.ownerToken?.let { payload + ("owner" to it) } ?: payload
   }
@@ -663,7 +665,7 @@ class AppShareMirrorModule : Module() {
       "picture" to mapOf("width" to current.picture.width, "height" to current.picture.height),
     )
     is MirrorSession.Share.Switching -> mapOf("phase" to "switching")
-    is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason)
+    is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason, "endedOwner" to current.endedOwner)
   }
 
   private fun sourcesPayload(): Map<String, Any?> {

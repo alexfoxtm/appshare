@@ -17,7 +17,7 @@ final class MirrorSession {
     case sharingScreen(displayId: String?, picture: MirrorGeometry.Size)
     case sharingWindow(app: String, title: String, picture: MirrorGeometry.Size)
     case switching
-    case ended(reason: String)
+    case ended(reason: String, endedOwner: String)
   }
 
   /// The exact choices a pending v2 window request published, as JavaScript
@@ -509,11 +509,14 @@ final class MirrorSession {
         self.receive(inbound)
       }
       let onClose: @MainActor (MirrorGoodbye) -> Void = { [weak self] goodbye in
-        guard let self, self.openGeneration == generation else { return }
+        guard let self, self.openGeneration == generation, self.connectEpoch == owner else { return }
         if let failure = admission?.failure {
           self.closeConnection(
             expectedEpoch: owner, reason: failure.connectionReason, message: failure.message, error: failure)
-        } else if self.shouldRetry(goodbye) {
+        } else if goodbye.windowClosed, !self.stopRequested, self.ownerToken != nil,
+          (self.pendingShare?.grant ?? self.runningPicture)?.windowId != nil {
+          self.closeConnection(expectedEpoch: owner, reason: "windowClosed")
+        } else if !goodbye.windowClosed && self.shouldRetry(goodbye) {
           self.closeForRetry(
             expectedEpoch: owner, macId: macId, macName: macName, routeRequired: goodbye.transportLost)
         } else {
@@ -640,6 +643,7 @@ final class MirrorSession {
     case .idle, .closed: return nil
     }
     let retiring = connectionOwner.withLock { $0 }
+    let ended = reason == "windowClosed" ? ownerToken.map { Share.ended(reason: reason, endedOwner: $0) } : nil
     releaseRouteGate(retiring.routeAttempt)
     let owner = advanceEpoch()
     if let startOutcome, let attempt = retiring.routeAttempt, let admission = retiring.admission,
@@ -649,7 +653,7 @@ final class MirrorSession {
         epoch: owner, admission: admission, macId: macId, attempt: attempt, code: startOutcome.rawValue)
     }
     closing = true
-    let close = retireConnection(error: error)
+    let close = retireConnection(error: error, ended: ended)
     return Task { @MainActor in
       await close?.value
       guard self.connectEpoch == owner else { return }
@@ -665,7 +669,7 @@ final class MirrorSession {
 
   /// Claim the old link and invalidate its writes in the same actor turn.
   /// The unstructured close outlives a cancelled caller or deadline task.
-  private func retireConnection(error: MirrorModuleError) -> Task<Void, Never>? {
+  private func retireConnection(error: MirrorModuleError, ended: Share? = nil) -> Task<Void, Never>? {
     // The stable window belongs to the link that was up: once it retires, a
     // late reset must never rewind the attempt sequence of the next one.
     stableCancel?()
@@ -698,7 +702,7 @@ final class MirrorSession {
     pictureSequence = nil
     picturePresentation = nil
     committedViewport = nil
-    share = .none
+    share = ended ?? .none
     sources = Sources()
     settleShare(error)
     settleRegrant(error)

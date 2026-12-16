@@ -53,7 +53,7 @@ class MirrorSession internal constructor(
     data class SharingScreen(val displayId: String?, val picture: MirrorGeometry.Size) : Share
     data class SharingWindow(val app: String, val title: String, val picture: MirrorGeometry.Size) : Share
     data object Switching : Share
-    data class Ended(val reason: String) : Share
+    data class Ended(val reason: String, val endedOwner: String) : Share
   }
 
   enum class ShareTarget { SCREEN, WINDOW }
@@ -638,12 +638,15 @@ class MirrorSession internal constructor(
               // A host goodbye carries its own permission; a path that died
               // before the host spoke may retry only while the Home route
               // still admits one.
-              val mayRetry = !goodbye.removed && !stopRequested && if (goodbye.transportLost) {
+              val mayRetry = !goodbye.windowClosed && !goodbye.removed && !stopRequested && if (goodbye.transportLost) {
                 canReconnectTo(macId)
               } else {
                 goodbye.mayReconnect
               }
-              if (mayRetry) {
+              if (goodbye.windowClosed && !stopRequested && ownerToken != null &&
+                (pendingShare?.grant ?: runningPicture)?.window != null) {
+                closeConnectionLocked(owner, "windowClosed")
+              } else if (mayRetry) {
                 closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
               } else {
                 closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
@@ -781,11 +784,12 @@ class MirrorSession internal constructor(
     }
     if (closing || (expectedEpoch != null && connectEpoch != expectedEpoch)) return null
     val macId = (connection as? Connection.Live)?.macId ?: return null
+    val ended = if (reason == "windowClosed") ownerToken?.let { Share.Ended(reason, it) } else null
     cancelRetryLocked()
     advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
-    val close = retireConnectionLocked(failure)
+    val close = retireConnectionLocked(failure, ended = ended)
     return scope.launch(Dispatchers.Main) {
       close?.join()
       shareMutex.withLock {
@@ -798,7 +802,9 @@ class MirrorSession internal constructor(
   }
 
   /** Invalidate writes and claim their exact link before any suspension. */
-  private fun retireConnectionLocked(failure: MirrorModuleError, keepOwner: Boolean = false): Job? {
+  private fun retireConnectionLocked(
+    failure: MirrorModuleError, keepOwner: Boolean = false, ended: Share.Ended? = null,
+  ): Job? {
     // The stable window belongs to the link that was up: once it retires, a
     // late reset must never rewind the attempt sequence of the next one.
     stableJob?.cancel()
@@ -842,7 +848,7 @@ class MirrorSession internal constructor(
     lastFrame = null
     pictureSequence = null
     committedViewport = null
-    share = Share.None
+    share = ended ?: Share.None
     sources = Sources()
     settleShareLocked(failure)
     settleRegrantLocked(failure)

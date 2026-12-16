@@ -980,6 +980,32 @@ it("reports a failed preference load and never replays the failed press", async 
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
+it("keeps the window close line until Retry and ignores both old callbacks afterward", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const ended = { phase: "ended", reason: "windowClosed", endedOwner: owner } as const;
+  const finish = () => {
+    ui.share(ended);
+    emitNative("onConnectionStateChanged", {
+      ...ended,
+      phase: "closed",
+      macId: "fixture-mac",
+      willRetry: false,
+    });
+  };
+  live = false;
+  await act(async () => finish());
+  expect(ui.container.textContent).toContain("The shared window closed.");
+  expect(ui.button("Retry")).not.toBeNull();
+  await ui.retryConnection("replacement");
+  await act(async () => {
+    ui.share({ phase: "sharing", target: "screen", picture: { width: 800, height: 600 } });
+    finish();
+    ui.share({ phase: "ended", reason: "windowClosed" });
+  });
+  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+  expect(ui.container.textContent).not.toContain("The shared window closed.");
+});
+
 it("hides the old Mirror surface at lock and reconnects only on an explicit retry", async () => {
   await using ui = await openPopover();
   const oldPicture: ShareState = {
@@ -1793,7 +1819,7 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(ui.container.textContent).toContain("Fixture — Approved sample");
   expect(ui.button(requestWindow)).toBeNull();
   expect(ui.button("Start screen mirror")).toBeNull();
-  await act(async () => ui.share({ phase: "ended", reason: "windowClosed" }));
+  await act(async () => ui.share({ phase: "ended", reason: "windowClosed", endedOwner: owner }));
   expect(ui.container.innerHTML).not.toContain("Approved sample");
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(ui.container.textContent).toContain("No window to share");

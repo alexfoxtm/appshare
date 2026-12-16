@@ -1113,6 +1113,15 @@ export function useMirrorSession(
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive || !mayObserve()) return;
+        const windowClosed = connection.phase === "closed" && connection.reason === "windowClosed";
+        if (
+          windowClosed &&
+          (connection.macId !== macId ||
+            !connection.endedOwner ||
+            connection.endedOwner !== attemptRef.current ||
+            connection.endedOwner !== ownerOf(connectionRef.current))
+        )
+          return;
         // The new recovery reasons require a close for this Mac; leave generic
         // close handling as it was for older bridges without those reasons.
         if (
@@ -1146,7 +1155,12 @@ export function useMirrorSession(
           if (leftConnected) {
             retireShare();
             sourcesRef.current = null;
-            setSnapshot((prev) => ({ ...prev, sources: null, share: null, hostSettings: null }));
+            setSnapshot((prev) => ({
+              ...prev,
+              sources: null,
+              share: windowClosed ? { phase: "ended", reason: "windowClosed" } : null,
+              hostSettings: null,
+            }));
           } else {
             setSnapshot((prev) => ({ ...prev, hostSettings: null }));
           }
@@ -1208,6 +1222,13 @@ export function useMirrorSession(
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayObserve() || !attemptRef.current) return;
+        if (
+          share.phase === "ended" &&
+          share.reason === "windowClosed" &&
+          (share.endedOwner !== attemptRef.current ||
+            share.endedOwner !== ownerOf(connectionRef.current))
+        )
+          return;
         if (
           share.phase !== "none" &&
           share.phase !== "ended" &&

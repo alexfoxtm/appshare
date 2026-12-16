@@ -188,6 +188,9 @@ class MirrorPictureBindingSessionTest {
       assertEquals(0, rig.sink.submissions)
       rig.sink.render(size)
       reopening.await()
+      first.onClose(MirrorGoodbye(null, false, windowClosed = true))
+      runCurrent()
+      assertTrue(rig.session.share is MirrorSession.Share.SharingScreen)
       rig.sink.onKeyframeRequest!!.invoke()
       runCurrent()
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.KEYFRAME_REQUEST), second.writes)
@@ -610,7 +613,7 @@ class MirrorPictureBindingSessionTest {
           owner: Int,
           onMessage: suspend (MirrorInbound) -> Unit,
           onClose: suspend (MirrorGoodbye) -> Unit,
-        ): MirrorLink = FakeLink(owner, onMessage, clock).also { link = it }
+        ): MirrorLink = FakeLink(owner, onMessage, clock, onClose).also { link = it }
       }
     }
 
@@ -668,6 +671,7 @@ class MirrorPictureBindingSessionTest {
     val owner: Int,
     private val receive: suspend (MirrorInbound) -> Unit,
     private val clock: () -> Long,
+    val onClose: suspend (MirrorGoodbye) -> Unit,
   ) : MirrorLink {
     var hold: CompletableDeferred<Unit>? = null
     val attempts = mutableListOf<MirrorWireKind>()

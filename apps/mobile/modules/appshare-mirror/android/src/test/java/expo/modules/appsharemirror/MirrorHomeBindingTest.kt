@@ -599,6 +599,28 @@ class MirrorHomeBindingTest {
   }
 
   @Test
+  fun windowGoodbyeRetiresOnlyItsOwnPictureWithoutRetry() = onMain {
+    val viewer = WindowViewer()
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      try {
+        viewer.open(peer, packets)
+        val start = requestWindow(viewer, peer, packets)
+        viewer.sink.onRendered!!.deliver(viewer.approve(peer, packets))
+        start.await().getOrThrow()
+        peer.send(22, """{"reason":"windowClosed","reconnect":true}""".toByteArray())
+        viewer.closed.await()
+        assertEquals(MirrorSession.Share.Ended("windowClosed", viewer.owner), viewer.session.share)
+        assertFalse((viewer.session.connection as MirrorSession.Connection.Closed).willRetry)
+        assertNull(viewer.session.pictureAccess.display)
+        assertFalse(viewer.shown)
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  @Test
   fun cancelledOrStaleWindowCannotRestorePixelsAfterReconnect() = onMain {
     for (packets in windowPackets) {
       val approved = packets.approved

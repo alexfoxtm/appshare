@@ -420,6 +420,8 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
 
   const connection = input.connection;
   const closed = connection?.phase === "closed" ? connection : null;
+  // A retired window link needs the close title and manual Retry, not a live picker.
+  if (closed?.reason === "windowClosed") return null;
   if (closed !== null && ENGINE_STOP_REASONS.has(closed.reason)) return engineProblem(closed);
 
   if (

@@ -743,6 +743,7 @@ struct MirrorGoodbye {
   /// True when this link died before the host said anything (read failure,
   /// EOF, protocol error). A host goodbye is always false.
   var transportLost: Bool = false
+  var windowClosed: Bool = false
 }
 
 /// The HEVC decoder seam. The native HEVC decoder is not in this repo: the

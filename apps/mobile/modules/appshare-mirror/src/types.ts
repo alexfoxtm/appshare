@@ -37,7 +37,14 @@ export type ConnectionState =
       route: "nearby" | "network" | "address";
     }
   | { phase: "reconnecting"; macId: MacId; owner?: string; attempt: number }
-  | { phase: "closed"; macId: MacId; reason: CloseReason; message?: string; willRetry: boolean };
+  | {
+      phase: "closed";
+      macId: MacId;
+      reason: CloseReason;
+      message?: string;
+      willRetry: boolean;
+      endedOwner?: string;
+    };
 
 export type CloseReason =
   | "userDisconnected"
@@ -49,6 +56,7 @@ export type CloseReason =
   | "updateRequired"
   | "busy"
   | "networkLost"
+  | "windowClosed"
   | "refused"
   | "timeout"
   | "macLocked"
@@ -186,6 +194,7 @@ export type ShareState =
   | { phase: "switching" }
   | {
       phase: "ended";
+      endedOwner?: string;
       reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed";
     };
 

@@ -18,6 +18,8 @@ export function disconnectConfirmation(identity: DisconnectName | null, owner: s
   };
 }
 
+const windowClosed = () => m(msg("The shared window closed."));
+
 const closeReasonCopy: Record<CloseReason, () => string> = {
   userDisconnected: () => m(msg("You disconnected.")),
   macQuit: () => m(msg("The Mac stopped sharing.")),
@@ -28,6 +30,7 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
   busy: () => m(msg("The Mac is busy.")),
   networkLost: () => m(msg("Lost the connection to the Mac.")),
+  windowClosed,
   refused: () => m(msg("The mirror connection closed.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   macLocked: () => m(msg("Unlock your Mac to continue")),
@@ -135,7 +138,7 @@ export const mirrorStatusCopy = {
 
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),
-  windowClosed: () => m(msg("The shared window closed.")),
+  windowClosed,
   macLocked: () => m(msg("The Mac locked.")),
   revoked: () => m(msg("The Mac stopped sharing.")),
   connectionClosed: () => m(msg("The connection closed.")),

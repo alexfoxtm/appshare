@@ -573,8 +573,10 @@ private final class MirrorLiveSocket: MirrorLink {
     if kind == .goodbye {
       let goodbye = try? JSONDecoder().decode(Goodbye.self, from: payload)
       if goodbye?.reason == "removed" { authenticated.removed() }
+      let windowClosed = goodbye?.reason == "windowClosed"
       fail(goodbye: MirrorGoodbye(
-        message: goodbye?.message, mayReconnect: goodbye?.reconnect ?? false, transportLost: false))
+        message: goodbye?.message, mayReconnect: !windowClosed && goodbye?.reconnect == true,
+        windowClosed: windowClosed && authenticated.isCurrent()))
       return
     }
     guard authenticated.isCurrent() else { fail(MirrorLiveTransportError.unauthorized); return }

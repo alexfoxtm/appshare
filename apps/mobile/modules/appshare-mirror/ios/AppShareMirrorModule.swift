@@ -734,6 +734,7 @@ public final class AppShareMirrorModule: Module {
     case let .closed(macId, reason, message, willRetry):
       payload = ["phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry]
       if let message { payload["message"] = message }
+      if reason == "windowClosed", case let .ended(_, owner) = session.share { payload["endedOwner"] = owner }
       return payload
     }
     if let token = session.ownerToken { payload["owner"] = token }
@@ -757,7 +758,7 @@ public final class AppShareMirrorModule: Module {
         "picture": ["width": picture.width, "height": picture.height],
       ]
     case .switching: return ["phase": "switching"]
-    case let .ended(reason): return ["phase": "ended", "reason": reason]
+    case let .ended(reason, owner): return ["phase": "ended", "reason": reason, "endedOwner": owner]
     }
   }
 

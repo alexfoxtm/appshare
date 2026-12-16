@@ -110,6 +110,8 @@ class MirrorLiveTransportTest {
     }
 
     for ((json, expected) in listOf(
+      """{"reason":"windowClosed","message":"closed","reconnect":true}""" to MirrorGoodbye("closed", false, windowClosed = true),
+      """{"reason":"future","message":"later","reconnect":true}""" to MirrorGoodbye("later", true),
       """{"message":"ignore","reconnect":true}""" to MirrorGoodbye(null, false),
       """{"reason":"busy","message":123,"reconnect":true}""" to MirrorGoodbye(null, false),
       """{"reason":"busy","message":"ignore","reconnect":"true"}""" to MirrorGoodbye(null, false),

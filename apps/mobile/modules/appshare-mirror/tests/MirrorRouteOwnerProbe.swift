@@ -28,6 +28,7 @@ private final class RouteLink: MirrorLink {
   var lastChoice: Data?
   let owner: Int
   let receive: (MirrorInbound) -> Void
+  var goodbye: ((MirrorGoodbye) -> Void)?
   var holdClose: RouteSignal?
   var closes = 0
 
@@ -90,6 +91,7 @@ private final class RouteTransport: MirrorTransport {
   ) async throws -> any MirrorLink {
     revisions.append(selection?.revision)
     let link = RouteLink(owner: owner, receive: onMessage)
+    link.goodbye = onClose
     links.append(link)
     opening.fire()
     await holdOpen?.wait()
@@ -581,7 +583,21 @@ struct MirrorRouteOwnerProbe {
       viewer.session.share == .sharingWindow(
         app: "Fixture", title: "Approved sample", picture: ack.size),
       "The original macWindow operation finishes on the exact picture")
-    await viewer.session.disconnectRoute(owner)
+    let closed = RouteSignal()
+    viewer.session.onConnection = {
+      if case .closed = $0 { closed.fire() }
+    }
+    let notice = MirrorGoodbye(message: nil, mayReconnect: true, windowClosed: true)
+    link.goodbye?(notice)
+    await closed.wait()
+    check(viewer.session.share == .ended(reason: "windowClosed", endedOwner: owner)
+      && viewer.session.lastFrame == nil, "The ended window belongs to the retired link")
+    _ = try await viewer.open(V2Packets.offer)
+    let replacement = viewer.session.ownerToken!
+    link.goodbye?(notice)
+    check(viewer.session.ownerToken == replacement && viewer.session.share == .none,
+      "A late goodbye cannot retire the fresh picker")
+    await viewer.session.disconnectRoute(replacement)
   }
 
   /// One v2 rejection: an ownerless, unknown or mismatched choice is refused

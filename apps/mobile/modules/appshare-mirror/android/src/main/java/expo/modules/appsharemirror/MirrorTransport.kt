@@ -826,6 +826,7 @@ data class MirrorGoodbye(
    * EOF, protocol error). A host goodbye is always false.
    */
   val transportLost: Boolean = false,
+  val windowClosed: Boolean = false,
 )
 
 /**
