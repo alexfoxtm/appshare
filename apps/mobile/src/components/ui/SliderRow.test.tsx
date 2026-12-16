@@ -8,6 +8,8 @@ import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const textScale = vi.hoisted(() => ({ fontScale: 1 }));
+
 const sliders = vi.hoisted(() => ({
   android: undefined as
     | {
@@ -26,6 +28,7 @@ const sliders = vi.hoisted(() => ({
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
+    useWindowDimensions: () => ({ fontScale: textScale.fontScale }),
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
   };
@@ -41,7 +44,9 @@ vi.mock("./AppText", async () => {
   };
 });
 
-vi.mock("./AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("./AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
 
 vi.mock("./useControlTheme", () => ({
   useControlTheme: () => ({
@@ -124,9 +129,34 @@ function setup(element: ReactElement) {
         container.querySelector(`[data-testid="${testId}"]`)?.getAttribute("data-modifiers") ??
           "[]",
       ) as Array<Record<string, unknown>>,
+    symbols: () =>
+      Array.from(container.querySelectorAll("[data-symbol]"), (element) =>
+        element.getAttribute("data-symbol"),
+      ),
     [Symbol.dispose]: () => act(() => root.unmount()),
   };
 }
+
+it("drops the label icon at 2x text but keeps the slider's own icons", () => {
+  const row = {
+    ...props,
+    minimumIcon: "textformat.size.smaller",
+    maximumIcon: "textformat.size.larger",
+  } as const;
+  using regular = setup(<IosSliderRow {...row} />);
+  expect(regular.symbols()).toEqual([
+    "textformat.size",
+    "textformat.size.smaller",
+    "textformat.size.larger",
+  ]);
+  textScale.fontScale = 2;
+  try {
+    using large = setup(<IosSliderRow {...row} />);
+    expect(large.symbols()).toEqual(["textformat.size.smaller", "textformat.size.larger"]);
+  } finally {
+    textScale.fontScale = 1;
+  }
+});
 
 it("announces the formatted value on both platforms", () => {
   using ios = setup(<IosSliderRow {...props} />);
