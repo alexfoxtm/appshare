@@ -1177,7 +1177,11 @@ export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
   /** One HID key with the latched modifier bits the key event schema carries. */
-  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => Promise<string | null> | void;
+  readonly onPress: (
+    usage: number,
+    modifiers: MirrorModifierBits,
+    repeat?: AbortSignal,
+  ) => Promise<string | null> | void;
   /** Absent on the Duo, where the rail's own Keyboard closes the row. */
   readonly onHide?: (() => void) | undefined;
   readonly hideLabel?: string;

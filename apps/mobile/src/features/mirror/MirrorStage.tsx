@@ -605,9 +605,9 @@ export function MirrorStage(props: {
           disabled: keyControl.disabled,
           // The promise is the strip's no-queue signal: the next repeat starts
           // only after this send settled, and a failure message ends the hold.
-          onPress: (usage: number, modifiers: MirrorModifierBits) => {
+          onPress: (usage: number, modifiers: MirrorModifierBits, repeat?: AbortSignal) => {
             if (!props.isRouteActive()) return;
-            return keyControl.send(usage, modifiers).then((message) => {
+            return keyControl.send(usage, modifiers, repeat).then((message) => {
               if (message !== null) setNotice(message);
               return message;
             });

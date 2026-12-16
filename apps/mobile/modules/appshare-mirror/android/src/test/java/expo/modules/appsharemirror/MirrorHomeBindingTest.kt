@@ -1425,6 +1425,36 @@ class MirrorHomeBindingTest {
   }
 
   @Test
+  fun releasedRepeatCannotFollowTheNextTapOntoTheWire() = onMain {
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = viewer.armWindowControl(peer, windowPackets.first())
+        session.controlKeyLease = { lease }
+        val revision = requireNotNull(session.sources.controlRevision)
+        var held = true
+        // Hold Main until after release: the pair was admitted but cannot commit yet.
+        val repeat = async(start = CoroutineStart.UNDISPATCHED) {
+          runCatching { session.sendControlKeyRoute(viewer.owner, viewer.focus, 76, 0, revision) { held } }
+        }
+        assertFalse("enqueue is not delivery", repeat.isCompleted)
+        held = false
+        assertTrue(repeat.await().isFailure)
+        session.sendControlKeyRoute(viewer.owner, viewer.focus, 80, 0, revision) { true }
+        session.sendControlPointer("move", MirrorGeometry.Point(0.5, 0.5), lease)
+        suspend fun next() = withContext(Dispatchers.IO) { peer.read(8) }
+        assertTrue(next().getJSONObject("key").getBoolean("down"))
+        assertFalse(next().getJSONObject("key").getBoolean("down"))
+        assertTrue(next().has("pointer"))
+        assertFalse(lease.owesRelease)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  @Test
   fun queuedMotionKeepsTheLatestPositionOnEachSideOfEveryButtonEdge() = onMain {
     Peer().use { peer ->
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)

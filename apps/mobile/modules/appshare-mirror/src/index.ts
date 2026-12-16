@@ -188,6 +188,7 @@ export type AppShareMirrorModule = {
     hidUsage: number,
     modifiers: number,
     revision: string,
+    repeat?: AbortSignal,
   ) => Promise<void>;
   /**
    * Select the input mode for this exact owner, focus and revision. Never
@@ -243,16 +244,20 @@ export type AppShareMirrorModule = {
   ) => { remove: () => void };
 };
 
-let cachedNativeModule: AppShareMirrorModule | null | undefined;
+type NativeMirror = AppShareMirrorModule & {
+  beginKeyRepeat?: () => string;
+  endKeyRepeat?: (id: string) => void;
+};
+let cachedNativeModule: NativeMirror | null | undefined;
 
 /**
  * The Expo module, resolved at most once. Null when this build did not link
  * it, so importing this file never throws and every call stays inert.
  */
-function optionalNativeModule(): AppShareMirrorModule | null {
+function optionalNativeModule(): NativeMirror | null {
   if (cachedNativeModule === undefined) {
     cachedNativeModule =
-      requireOptionalNativeModule<AppShareMirrorModule>("AppShareMirror") ?? null;
+      requireOptionalNativeModule<NativeMirror>("AppShareMirror") ?? null;
   }
   return cachedNativeModule;
 }
@@ -364,8 +369,25 @@ export function getAppShareMirror(): AppShareMirrorModule {
       typeof optionalNativeModule()?.dismissKeyboard === "function"
         ? invoke("dismissKeyboard")
         : Promise.resolve(),
-    sendRouteKey: (owner, focus, hidUsage, modifiers, revision) =>
-      invoke("sendRouteKey", [owner, focus, hidUsage, modifiers, revision]),
+    sendRouteKey: async (owner, focus, hidUsage, modifiers, revision, repeat) => {
+      const native = optionalNativeModule();
+      const args = [owner, focus, hidUsage, modifiers, revision];
+      if (!native?.beginKeyRepeat || !native.endKeyRepeat) {
+        if (!repeat) await invoke("sendRouteKey", args);
+        return;
+      }
+      if (!repeat) return invoke<void>("sendRouteKey", [...args, ""]);
+      if (repeat.aborted) return;
+      const id = native.beginKeyRepeat();
+      const cancel = () => native.endKeyRepeat?.(id);
+      repeat.addEventListener("abort", cancel);
+      try {
+        await invoke("sendRouteKey", [...args, id]);
+      } finally {
+        repeat.removeEventListener("abort", cancel);
+        cancel();
+      }
+    },
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),

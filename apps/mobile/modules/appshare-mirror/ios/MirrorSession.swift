@@ -1860,6 +1860,7 @@ final class MirrorSession {
     isAppActive: @escaping @MainActor () -> Bool = { true },
     balancesCommittedHold: Bool = false,
     move: PendingControlMove? = nil,
+    onSent: (() -> Void)? = nil,
     authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
     onRejected: ((MirrorSession) -> Void)? = nil,
     onFailure: ((MirrorSession) -> Void)? = nil
@@ -1911,6 +1912,7 @@ final class MirrorSession {
           if let admission = current.admission { return admission.whileActive { commit() } }
           return commit()
         })
+        onSent?()
       } catch {
         onFailure?(self)
       }
@@ -2817,8 +2819,9 @@ final class MirrorSession {
   /// for control or changes keyboard state, and the view re-checks its own
   /// lease before writing the pair.
   func sendKey(
-    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, modifiers: UInt32, revision: String
-  ) throws {
+    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, modifiers: UInt32, revision: String,
+    repeating: (() -> Bool)? = nil
+  ) async throws {
     guard ownerToken == owner, focus?.isActive != false else {
       throw MirrorModuleError.notOffered
     }
@@ -2832,11 +2835,27 @@ final class MirrorSession {
     }
     guard MirrorHID.admitsKey(hidUsage, modifiers: modifiers)
     else { throw MirrorModuleError.notOffered }
-    guard controlInputArmed, let host = liveViewHost,
-      host.tapHIDKey(hidUsage, modifiers: modifiers)
-    else {
-      throw MirrorModuleError.notOffered
+    guard controlInputArmed, let host = liveViewHost else { throw MirrorModuleError.notOffered }
+    guard let repeating else {
+      guard host.tapHIDKey(hidUsage, modifiers: modifiers) else { throw MirrorModuleError.notOffered }
+      return
     }
+    guard repeating(), let lease = currentPointerLease(from: host, registration: viewCallbackOwner)
+    else { throw MirrorModuleError.notOffered }
+    let tap = RepeatingTap(current: repeating)
+    for down in [true, false] {
+      writeControl(.key(hidUsage: hidUsage, down: down, modifiers: modifiers),
+        lease: lease, keyboardEpoch: keyboardEpoch, repeatTap: tap)
+    }
+    await wireTurn?.value
+    guard tap.sent else { throw MirrorModuleError.notOffered }
+  }
+
+  private final class RepeatingTap {
+    let current: () -> Bool
+    var committed = false
+    var sent = false
+    init(current: @escaping () -> Bool) { self.current = current }
   }
 
   func currentPointerLease(from host: AppShareMirrorView, registration: UUID?) -> MirrorControlLease? {
@@ -2971,7 +2990,8 @@ final class MirrorSession {
   }
 
   private func writeControl(
-    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false
+    _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false,
+    repeatTap: RepeatingTap? = nil
   ) {
     let key: (usage: UInt32, down: Bool, modifiers: UInt32)? = {
       if case let .key(hidUsage, down, modifiers) = event { return (hidUsage, down, modifiers) }
@@ -3071,7 +3091,12 @@ final class MirrorSession {
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       balancesCommittedHold: balancesCommittedHold,
       move: move,
+      onSent: { if key?.down == false { repeatTap?.sent = true } },
       authorize: { session, committing in
+        if let repeatTap, let key, !(key.down ? repeatTap.current() : repeatTap.committed) {
+          retiredKey = true
+          return false
+        }
         guard session.inputFence.admits(fenceTicket) else {
           fenceRefused = true
           return false
@@ -3107,6 +3132,7 @@ final class MirrorSession {
           return false
         }
         if committing {
+          if key?.down == true { repeatTap?.committed = true }
           if let fieldTap { session.hostFocus.bridge?.commitTap(fieldTap) }
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
           session.inputFence.delivered(fenceTicket)
@@ -3119,7 +3145,7 @@ final class MirrorSession {
       },
       onRejected: { session in
         ticket.once { session.controlWritesPending -= 1 }
-        if fenceRefused { return }
+        if fenceRefused || retiredKey { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
       },

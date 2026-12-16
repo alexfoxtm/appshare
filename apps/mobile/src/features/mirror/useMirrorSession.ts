@@ -127,7 +127,7 @@ export type MirrorControlSnapshot = {
    */
   readonly keys: {
     readonly disabled: boolean;
-    send: (usage: number, modifiers?: MirrorModifierBits) => Promise<string | null>;
+    send: (usage: number, modifiers?: MirrorModifierBits, repeat?: AbortSignal) => Promise<string | null>;
   } | null;
 };
 
@@ -2332,6 +2332,7 @@ export function useMirrorSession(
       presentation: ControlPresentation,
       usage: number,
       modifiers: MirrorModifierBits = MIRROR_NO_MODIFIERS,
+      repeat?: AbortSignal,
     ): Promise<string | null> => {
       if (controlAttemptRef.current?.kind === "stop") return null;
       if (presentation.consent !== "active") return null;
@@ -2345,10 +2346,11 @@ export function useMirrorSession(
           usage,
           modifiers,
           presentation.revision,
+          ...(repeat ? [repeat] as const : []),
         );
         return null;
       } catch (value) {
-        return toMessage(value);
+        return repeat?.aborted ? null : toMessage(value);
       }
     },
     [isControlTargetCurrent],
@@ -2765,8 +2767,8 @@ export function useMirrorSession(
           ? null
           : {
               disabled: keyRow.disabled,
-              send: (usage: number, modifiers?: MirrorModifierBits) =>
-                sendControlKey(controlPresentation, usage, modifiers),
+              send: (usage: number, modifiers?: MirrorModifierBits, repeat?: AbortSignal) =>
+                sendControlKey(controlPresentation, usage, modifiers, repeat),
             },
     } satisfies MirrorControlSnapshot,
     quality: {

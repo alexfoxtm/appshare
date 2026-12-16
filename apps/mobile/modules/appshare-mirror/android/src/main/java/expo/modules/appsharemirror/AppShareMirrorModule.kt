@@ -24,6 +24,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class AppShareMirrorModule : Module() {
   private val owner = Any()
+  private val keyRepeat = java.util.concurrent.atomic.AtomicReference<String?>()
   private val terminalDecorFocus = HomeTerminalDecorFocus(owner)
   private var terminalFocusContext: ReactContext? = null
   // RN's forwarded focus value may be delayed. It is only a chance to discover
@@ -220,10 +221,18 @@ class AppShareMirrorModule : Module() {
       session.dismissLocalKeyboard()
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String ->
+    Function("beginKeyRepeat") {
+      java.util.UUID.randomUUID().toString().also { keyRepeat.set(it) }
+    }
+    Function("endKeyRepeat") { id: String ->
+      keyRepeat.updateAndGet { if (it == id) null else it }
+      Unit
+    }
+    AsyncFunction("sendRouteKey").Coroutine { token: String, focusId: String, usage: Int, modifiers: Long, revision: String, repeatId: String ->
       val focus = lifetime.routeFocus(owner, focusId)
       ensureObservers()
-      session.sendControlKeyRoute(token, focus, usage, modifiers, revision)
+      val repeating = repeatId.takeIf { it.isNotEmpty() }?.let { id -> { keyRepeat.get() == id } }
+      session.sendControlKeyRoute(token, focus, usage, modifiers, revision, repeating)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("setRouteInputMode").Coroutine { token: String, focusId: String, mode: String, revision: String ->

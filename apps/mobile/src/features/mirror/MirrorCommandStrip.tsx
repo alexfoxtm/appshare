@@ -38,7 +38,7 @@ type KeyHold = {
   /** Wakes the loop's pause on a stop; a cleared timer alone would leak it. */
   wake: (() => void) | null;
   /** Every stop rule sets this; a late timer or send does nothing after it. */
-  cancelled: boolean;
+  readonly controller: AbortController;
   /** At least one repeat went out: the release is not also a tap. */
   dispatched: boolean;
 };
@@ -134,6 +134,7 @@ export function MirrorCommandStrip(props: {
   readonly onPress: (
     usage: number,
     modifiers: MirrorModifierBits,
+    repeat?: AbortSignal,
   ) => Promise<string | null> | void;
   /**
    * Sends committed clipboard text to the Mac and re-validates the live grant
@@ -164,7 +165,7 @@ export function MirrorCommandStrip(props: {
   const stopHold = useCallback(() => {
     const hold = holdRef.current;
     if (hold === null) return;
-    hold.cancelled = true;
+    hold.controller.abort();
     if (hold.timer !== null) clearTimeout(hold.timer);
     hold.timer = null;
     holdRef.current = null;
@@ -184,17 +185,18 @@ export function MirrorCommandStrip(props: {
 
   const sendRepeat = useCallback(
     async (hold: KeyHold) => {
-      while (!hold.cancelled && !disabledRef.current) {
+      const { signal } = hold.controller;
+      while (!signal.aborted && !disabledRef.current) {
         hold.dispatched = true;
         repeatDispatchedRef.current = true;
         let failed = false;
         try {
-          const outcome = await onPressRef.current(hold.usage, hold.modifiers);
+          const outcome = await onPressRef.current(hold.usage, hold.modifiers, signal);
           failed = typeof outcome === "string";
         } catch {
           failed = true;
         }
-        if (failed || hold.cancelled || disabledRef.current) break;
+        if (failed || signal.aborted || disabledRef.current) break;
         // The next repeat starts only after this one settled and its pause
         // elapsed: a slow Mac stretches the cadence instead of queueing.
         await new Promise<void>((resolve) => {
@@ -221,7 +223,7 @@ export function MirrorCommandStrip(props: {
         modifiers: latchedRef.current,
         timer: null,
         wake: null,
-        cancelled: false,
+        controller: new AbortController(),
         dispatched: false,
       };
       holdRef.current = hold;

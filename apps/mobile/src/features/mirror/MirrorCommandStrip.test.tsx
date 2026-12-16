@@ -346,16 +346,17 @@ test("a held navigation key repeats with its latched modifier until release", as
     await advance(399);
     expect(onPress).not.toHaveBeenCalled();
     await advance(1);
-    expect(onPress.mock.calls).toEqual([[80, COMMAND]]);
+    const signal = expect.any(AbortSignal);
+    expect(onPress.mock.calls).toEqual([[80, COMMAND, signal]]);
     await advance(82);
     expect(onPress).toHaveBeenCalledTimes(1);
     await advance(1);
     await advance(83);
     // Every repeat is a complete tap carrying the same latch.
     expect(onPress.mock.calls).toEqual([
-      [80, COMMAND],
-      [80, COMMAND],
-      [80, COMMAND],
+      [80, COMMAND, signal],
+      [80, COMMAND, signal],
+      [80, COMMAND, signal],
     ]);
     await release(left);
     // The release is not a second tap, and the hold spent the latch once.
@@ -394,6 +395,38 @@ test("waits for a slow send before the next repeat instead of queueing", async (
     await act(async () => pending[0]?.(null));
     await advance(83);
     expect(onPress).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("release drops a stalled repeat down but completes an owed up", async () => {
+  vi.useFakeTimers();
+  const screen = setup();
+  try {
+    for (const stallDown of [true, false]) {
+      const edges: string[] = [];
+      const gate = Promise.withResolvers<void>();
+      const onPress = vi.fn(async (_usage: number, _modifiers: number, signal?: AbortSignal) => {
+        if (stallDown) await gate.promise;
+        if (signal?.aborted) return null;
+        edges.push("down");
+        if (!stallDown) await gate.promise;
+        edges.push("up");
+        return null;
+      });
+      await screen.mount({ onPress });
+      const key = screen.button("Forward delete key");
+      await pressIn(key);
+      await advance(1000);
+      expect(onPress).toHaveBeenCalledTimes(1);
+      await release(key);
+      gate.resolve();
+      await advance(500);
+      expect(edges).toEqual(stallDown ? [] : ["down", "up"]);
+      expect(onPress).toHaveBeenCalledTimes(1);
+    }
   } finally {
     await screen.dispose();
     vi.useRealTimers();

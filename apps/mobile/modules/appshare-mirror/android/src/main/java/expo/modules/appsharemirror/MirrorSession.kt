@@ -456,7 +456,7 @@ class MirrorSession internal constructor(
   private val hostFocus = MirrorHostFocusGate { connectEpoch }
   var onControlKeyboard: ((Boolean) -> Unit)? = null
   /** One HID key tap admitted for the live grant; the view resolves its lease. */
-  var onControlKey: ((Int, Long) -> Unit)? = null
+  internal var controlKeyLease: (() -> MirrorControlLease?)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
    * The view applies it on the main thread and cancels any stroke it owns.
@@ -2484,9 +2484,11 @@ class MirrorSession internal constructor(
    */
   internal suspend fun sendControlKeyRoute(
     owner: String, focus: MirrorModuleLifetime.RouteFocus, usage: Int, modifiers: Long, revision: String,
+    repeating: (() -> Boolean)? = null,
   ) {
     if (!MirrorHid.admitsModifiers(modifiers)) throw error("notOffered")
-    val send = shareMutex.withLock {
+    val sent = repeating?.let { CompletableDeferred<Boolean>() }
+    shareMutex.withLock {
       requireRouteShareLocked(RouteShare(owner, focus))
       requireSelectedHomeLocked()
       requireControlRevisionLocked(revision)
@@ -2494,9 +2496,10 @@ class MirrorSession internal constructor(
       val lease = publishedLease ?: throw error("notOffered")
       if (!leaseCurrentLocked(lease)) throw error("notOffered")
       if (!MirrorHid.admitsKey(usage, modifiers)) throw error("notOffered")
-      onControlKey ?: throw error("notOffered")
+      if (controlKeyLease?.invoke() !== lease) throw error("notOffered")
+      sendControlKeyTaps(listOf(usage), lease, repeating ?: { true }, modifiers, sent)
     }
-    send(usage, modifiers)
+    if (sent?.await() == false) throw error("notOffered")
   }
 
   /**
@@ -2874,9 +2877,13 @@ class MirrorSession internal constructor(
 
   private fun sendControlKeyTaps(
     usages: List<Int>, lease: MirrorControlLease, current: () -> Boolean, modifiers: Long = 0L,
+    sent: CompletableDeferred<Boolean>? = null,
   ) {
     val count = usages.size
-    if (count == 0 || controlRetiring || !current()) return
+    if (count == 0 || controlRetiring || !current()) {
+      sent?.complete(false)
+      return
+    }
     val downs = ArrayList<ByteArray>(count)
     val ups = ArrayList<ByteArray>(count)
     try {
@@ -2885,10 +2892,12 @@ class MirrorSession internal constructor(
         ups += MirrorControlEvent.Key(usage, false, modifiers).payload(lease.scope)
       }
     } catch (_: IllegalArgumentException) {
+      sent?.complete(false)
       revokeControl(lease, ControlStopReason.INVALID_INPUT)
       return
     }
     if (controlWrites + count > MAX_CONTROL_WRITES) {
+      sent?.complete(false)
       // Bound admission per action, never per edge: one retirement.
       revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
       return
@@ -2898,6 +2907,7 @@ class MirrorSession internal constructor(
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (!current() || !leaseCurrentLocked(lease) || link == null) {
+          sent?.complete(false)
           controlWrites -= count
           return@withLock
         }
@@ -2938,14 +2948,24 @@ class MirrorSession internal constructor(
               allowed
             },
             onSkipped = {
+              sent?.complete(false)
               if (committed > pairIndex && publishedLease === lease) {
                 closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
               }
             },
-            onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
-            onFinished = { finishOne() },
+            onFailure = {
+              sent?.complete(false)
+              closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+            },
+            onFinished = {
+              finishOne()
+              sent?.complete(true)
+            },
           )
-          if (!upQueued) finishOne()
+          if (!upQueued) {
+            sent?.complete(false)
+            finishOne()
+          }
         }
       }
     }

@@ -22,6 +22,7 @@ public final class AppShareMirrorModule: Module {
   private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
+  private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
   @MainActor private var displayFPS: Int {
@@ -481,9 +482,17 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    Function("beginKeyRepeat") { () -> String in
+      let id = UUID().uuidString
+      self.keyRepeat.withLock { $0 = id }
+      return id
+    }
+    Function("endKeyRepeat") { (id: String) in
+      self.keyRepeat.withLock { if $0 == id { $0 = nil } }
+    }
     AsyncFunction("sendRouteKey") {
       (owner: String, focusId: String, hidUsage: Double, modifiers: Double, revision: String,
-        promise: Promise) in
+        repeatID: String, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
@@ -497,9 +506,12 @@ public final class AppShareMirrorModule: Module {
           else {
             throw MirrorModuleError.notOffered
           }
-          try self.session.sendKey(
+          let repeating: (() -> Bool)? = repeatID.isEmpty ? nil : {
+            self.keyRepeat.withLock { $0 == repeatID }
+          }
+          try await self.session.sendKey(
             owner: owner, focus: focus, hidUsage: UInt32(hidUsage),
-            modifiers: UInt32(modifiers), revision: revision)
+            modifiers: UInt32(modifiers), revision: revision, repeating: repeating)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)

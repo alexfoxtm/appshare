@@ -608,6 +608,36 @@ struct MirrorOwnedLinkProbe {
       keyboardView.keyboardRequests == [true, false] && !session.sources.controlKeyboard,
       "A Hide after a Show in flight ends hidden")
 
+    for stallDown in [true, false] {
+      let gate = Signal()
+      link.heldWriteEntered = Signal()
+      link.holdWrites = stallDown ? gate : nil
+      let start = link.writes.count
+      link.didWrite = { kind in if kind == .input { link.holdWrites = gate } }
+      var held = true
+      var finished = false
+      let tap = Task {
+        defer { finished = true }
+        try await session.sendKey(owner: owner, focus: focus, hidUsage: 76, modifiers: 0,
+          revision: showRevision, repeating: { held })
+      }
+      await link.heldWriteEntered.wait()
+      check(!finished, "No repeat acknowledgement ahead of the stalled write")
+      held = false
+      gate.fire()
+      let failure = await errorCode(tap)
+      let edges = link.writes.dropFirst(start).compactMap { kind, payload -> Bool? in
+        guard kind == .input, let payload,
+          let event = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary
+        else { return nil }
+        return (event["key"] as? NSDictionary)?["down"] as? Bool
+      }
+      check(edges == (stallDown ? [] : [true, false]), "Release drops only uncommitted pairs")
+      check((failure != nil) == stallDown, "Only a complete pair succeeds")
+      link.holdWrites = nil
+      link.didWrite = nil
+    }
+
     session.streamPreferencesDidChange(nil, owner: link.owner)
     let stopped = nextWrite()
     let stop = Task {
