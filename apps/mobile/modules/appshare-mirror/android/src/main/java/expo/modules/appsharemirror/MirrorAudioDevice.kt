@@ -1,7 +1,10 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -81,6 +84,16 @@ internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDev
   }
 
   override suspend fun play(scope: String, id: String, data: ReceiveChannel<ByteArray>, current: () -> Boolean) {
+    // A route that goes away (headphones unplugged, Bluetooth lost) would otherwise
+    // move the Mac's sound to the speaker. The system says so with
+    // ACTION_AUDIO_BECOMING_NOISY, and a media app's answer is to end playback:
+    // cancelling the channel retires this exact subscription in the worker below.
+    val routeGone = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) data.cancel()
+      }
+    }
+    context.registerReceiver(routeGone, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
     var format: MirrorAudioWire.SoundFormat? = null
     var decoder: EldPlayback? = null
     var next = 0
@@ -108,6 +121,7 @@ internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDev
         next = packets.sequence + packets.packets.size
       }
     } finally {
+      runCatching { context.unregisterReceiver(routeGone) }
       decoder?.close()
     }
   }
