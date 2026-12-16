@@ -2852,7 +2852,7 @@ final class MirrorSession {
     guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
       issuingFocus.isActive
     else { throw MirrorModuleError.cancelled }
-    guard case let .connected(macId, _, _) = connection, macId == issuingFocus.macId else {
+    guard case let .connected(macId, _) = connection, macId == issuingFocus.macId else {
       throw MirrorModuleError.superseded
     }
     guard link != nil else { throw MirrorModuleError.notConnected }
