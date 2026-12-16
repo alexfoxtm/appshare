@@ -14,6 +14,7 @@ internal interface MirrorSink {
 
   fun beginShare(share: Any)
   fun endShare(share: Any): Boolean
+  fun awaitDeltaRoom(share: Any, bytes: Int) {}
   fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean
   /** Carries the packet's frozen admission; sinks without revisions keep the plain form. */
   fun submit(
@@ -170,6 +171,9 @@ internal class MirrorSinkBridge<G : Any>(
       if (closed || this.grant != grant || currentGrant() != grant) return false
       share ?: return false
     }
+    // Only the serial reader may wait. Recheck ingress, foreground and deadline
+    // after the wait, without holding any of their revocation locks across it.
+    if (kind == MirrorWireKind.FRAME && !isKeyframe) sink.awaitDeltaRoom(identity, payload.size)
     return submitIfCurrent { sink.submit(identity, kind, payload, isKeyframe, admission) }
   }
 

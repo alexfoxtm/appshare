@@ -310,6 +310,14 @@ internal class MirrorHevcDecoder(
     }
   }
 
+  override fun awaitDeltaRoom(share: Any, bytes: Int) {
+    val feed = synchronized(lock) {
+      if (!tokens.isShare(share)) return
+      owner?.feed ?: return
+    }
+    feed.awaitDeltaRoom(bytes)
+  }
+
   private fun submitAccessUnit(
     share: Any, payload: ByteArray, keyframe: Boolean?, admission: MirrorAdmission,
   ): Boolean {
@@ -1103,6 +1111,7 @@ internal class FeedQueue(
   private val capacity: Int,
   private val byteBudget: Int,
   private val keyframeBudget: Int = byteBudget,
+  private val waitForRoom: (Any, Long) -> Unit = TimeUnit.NANOSECONDS::timedWait,
 ) {
   sealed interface Take {
     /** [chain] is the loss chain the unit was offered in. */
@@ -1122,6 +1131,7 @@ internal class FeedQueue(
 
   /** Bytes of queued deltas; a keyframe at the head does not count against [byteBudget]. */
   private var deltaBytes = 0
+  private var waitedForRoom = false
 
   /** Guarded by [monitor]; volatile so the feeder and tests can read it. */
   @Volatile
@@ -1140,6 +1150,7 @@ internal class FeedQueue(
    */
   fun onParameterSets(): Int = synchronized(monitor) {
     chain += 1
+    waitedForRoom = false
     clearLocked()
     needKeyframe = true
     monitor.notifyAll()
@@ -1150,6 +1161,30 @@ internal class FeedQueue(
     queue.clear()
     queuedBytes = 0
     deltaBytes = 0
+  }
+
+  private fun deltaFits(bytes: Int): Boolean {
+    val queuedDeltas = queue.size - if (queue.firstOrNull()?.unit?.keyframe == true) 1 else 0
+    return queuedDeltas < capacity && deltaBytes + bytes <= byteBudget
+  }
+
+  // One pause per burst, never per frame on a slow codec. 8 ms stays under one
+  // 120 Hz interval, so the serial reader keeps up. Wire size is a lower bound;
+  // offer still enforces the exact converted size under lock.
+  fun awaitDeltaRoom(bytes: Int) = synchronized(monitor) {
+    if (closed || waitedForRoom || bytes > byteBudget || deltaFits(bytes)) return
+    waitedForRoom = true
+    var remaining = TimeUnit.MILLISECONDS.toNanos(8)
+    val deadline = System.nanoTime() + remaining
+    while (remaining > 0 && !closed && !deltaFits(bytes)) {
+      try {
+        waitForRoom(monitor, remaining)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        return
+      }
+      remaining = deadline - System.nanoTime()
+    }
   }
 
   /**
@@ -1185,8 +1220,7 @@ internal class FeedQueue(
     // The keyframe at the head has its own slot: only the deltas behind it
     // count against [capacity], exactly like [byteBudget]. Evicting the
     // keyframe here would freeze the picture until recovery asks again.
-    val queuedDeltas = queue.size - if (queue.firstOrNull()?.unit?.keyframe == true) 1 else 0
-    if (queuedDeltas >= capacity || deltaBytes + bytes > byteBudget) {
+    if (!deltaFits(bytes)) {
       dropped += queue.size + 1
       clearLocked()
       needKeyframe = true
@@ -1214,6 +1248,10 @@ internal class FeedQueue(
     val item = queue.removeFirst()
     queuedBytes -= item.unit.data.size
     if (!item.unit.keyframe) deltaBytes -= item.unit.data.size
+    if (waitedForRoom) {
+      if (queue.isEmpty()) waitedForRoom = false
+      monitor.notifyAll()
+    }
     if (needKeyframe && !item.unit.keyframe) {
       // Waiting for a keyframe: this reference has no current chain. The
       // loss that set the wait owns recovery; the feeder never feeds it.

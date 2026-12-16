@@ -190,6 +190,36 @@ class MirrorHevcDecoderTest {
   }
 
   @Test
+  fun fullFeedGivesTheFeederOneChanceToCatchUpUntilDrained() {
+    lateinit var feed: FeedQueue
+    val taken = mutableListOf<Long>()
+    fun take() {
+      taken += (feed.take(0) as FeedQueue.Take.Frame).unit.presentationUs
+    }
+    feed = FeedQueue(capacity = 3, byteBudget = 10) { _, _ -> take() }
+    fun burst(start: Long) {
+      for (pts in start..start + 3) {
+        feed.awaitDeltaRoom(1)
+        assertEquals(FeedQueue.Offer.QUEUED, feed.offer(AccessUnit(byteArrayOf(1), false, pts)))
+      }
+      assertEquals(3, feed.queuedBytes)
+      assertEquals(0, feed.dropped)
+    }
+
+    feed.offer(AccessUnit(byteArrayOf(1), true, 0))
+    take()
+    burst(1)
+    repeat(3) { take() }
+    assertEquals((0L..4L).toList(), taken)
+    burst(5)
+    // A still-full feed cannot buy another wait for each incoming delta.
+    feed.awaitDeltaRoom(1)
+    assertEquals(FeedQueue.Offer.OVERFLOW, feed.offer(AccessUnit(byteArrayOf(1), false, 9)))
+    assertEquals(4, feed.dropped)
+    assertTrue(feed.needKeyframe)
+  }
+
+  @Test
   fun waitingBurstIsRefusedInsteadOfOverflowingIntoAnotherLoss() {
     // A codec waits for a keyframe and the feeder refuses every delta
     // meanwhile. Queuing them only fills the bound until the next offer is an
@@ -503,10 +533,12 @@ class MirrorHevcDecoderTest {
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(1), isKeyframe = true))
     val identity = sink.lastSubmit!!.first
     assertEquals(true, sink.lastSubmit!!.third)
+    assertTrue("a recovery keyframe never waits for room", sink.roomAsks.isEmpty())
 
     current = String("g1".toCharArray())
     bridge.reconcile { current }
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(2), isKeyframe = false))
+    assertEquals(listOf(identity to 1), sink.roomAsks)
     assertSame(identity, sink.lastSubmit!!.first)
 
     current = "g2"
@@ -698,6 +730,7 @@ class MirrorHevcDecoderTest {
   private open class FakeMirrorSink : MirrorSink {
     val events = mutableListOf<String>()
     var lastSubmit: Triple<Any, MirrorWireKind, Boolean?>? = null
+    val roomAsks = mutableListOf<Pair<Any, Int>>()
     var share: Any? = null
     var shutdownCompletion: ((Boolean) -> Unit)? = null
     override val attachmentLedger = MirrorAttachmentLedger()
@@ -712,6 +745,10 @@ class MirrorHevcDecoderTest {
       this.share = null
       events += "end"
       return true
+    }
+
+    override fun awaitDeltaRoom(share: Any, bytes: Int) {
+      roomAsks += share to bytes
     }
 
     override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean {
