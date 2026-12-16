@@ -266,6 +266,8 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     else { fatalError("exact grant did not save the original bytes") }
     sender.receive(.complete(receipt), on: socket)
     sender.clear()
+    let savedDrop = routing.fileReceiver.status
+    guard case .saved = savedDrop else { fatalError("the picture drop left no saved row") }
     print("PASS negotiated picture drop reclaims abandoned staging and saves the original bytes after active confirmation")
 
     let link = NSItemProvider()
@@ -307,7 +309,7 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     let replyCount = server.replies.count
     await dispatch(staleFrame, admitting: nextGrant)    // The old frame's header arrived after host rotation.
     let files = try fm.contentsOfDirectory(atPath: replacement.path)
-    require(server.replies.count == replyCount && routing.fileReceiver.status == .idle && files.isEmpty,
+    require(server.replies.count == replyCount && routing.fileReceiver.status == savedDrop && files.isEmpty,
             "stale offer reached the replacement folder")
 
     let delayedList = routing.listMessages(for: socket).plain
@@ -327,7 +329,7 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
     let preLockOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "pre-lock.txt", size: 1,
                                          sha256: String(repeating: "a", count: 64), uploadGrant: nextGrant)
     await dispatch(.offer(preLockOffer), admitting: nextGrant)
-    require(server.replies.count == replyCount && routing.fileReceiver.status == .idle && viewer.uploadOwner()?.hostGrant == nextGrant,
+    require(server.replies.count == replyCount && routing.fileReceiver.status == savedDrop && viewer.uploadOwner()?.hostGrant == nextGrant,
             "main admitted the last advertised grant in a different lock epoch")
     print("PASS coalesced lock rejects the old drop at main admission before any host or viewer refresh")
 }

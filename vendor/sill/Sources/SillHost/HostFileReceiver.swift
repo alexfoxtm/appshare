@@ -82,7 +82,11 @@ final class HostFileReceiver {
     init(server: StreamServer, gate: LockGate) { self.server = server; self.gate = gate }
 
     func interrupt(_ connection: ObjectIdentifier? = nil, foreground: UUID? = nil, reason: String = "cancelled") {
-        if (connection == nil || statusOwner == connection), foreground == nil || statusForeground == foreground {
+        // A running transfer's row ends with it. A saved or failed result is the Mac's receipt,
+        // like the outgoing side's outcome: it stays (hidden while locked) until Dismiss or the
+        // next transfer, whichever connection ended.
+        if case .receiving = status, (connection == nil || statusOwner == connection),
+           foreground == nil || statusForeground == foreground {
             if let sentence = FileTransfer.CancelReason.pathFailureSentence(reason) {
                 status = .failed(UUID(), message: sentence)
             } else {
