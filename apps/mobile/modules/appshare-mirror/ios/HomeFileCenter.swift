@@ -39,8 +39,9 @@ final class HomeFileCenter {
       }
       // The same owner now means another Mac or pairing revision: end the old
       // link and its admission, keep the picks, and reserve for the new target.
+      // The owner is released, not retired: it must be able to reserve again.
       entry.session.close()
-      HomeFilesAdmission.shared.retire(owner: token)
+      HomeFilesAdmission.shared.release(owner: token)
       entries[token] = nil
       let replacement = HomeFilesAdmission.shared.reserve(
         owner: token, macId: macId, revision: revision, admission: lifecycle)
@@ -85,17 +86,24 @@ final class HomeFileCenter {
       session.start(macId: macId, revision: revision)
     case .blockedByMirror:
       parked[String(owner)] = picks
-      emit?(owner, HomeFilesSnapshot(link: .blockedByMirror))
+      emit?(owner, Self.snapshot(.blockedByMirror, picks: picks))
     case .blockedByTerminal:
       parked[String(owner)] = picks
-      emit?(owner, HomeFilesSnapshot(link: .blockedByTerminal))
+      emit?(owner, Self.snapshot(.blockedByTerminal, picks: picks))
     case .blocked:
       parked[String(owner)] = picks
-      emit?(owner, HomeFilesSnapshot(link: .closed))
+      emit?(owner, Self.snapshot(.closed, picks: picks))
     case .unavailable:
       parked[String(owner)] = picks
-      emit?(owner, HomeFilesSnapshot(link: .unreachable))
+      emit?(owner, Self.snapshot(.unreachable, picks: picks))
     }
+  }
+
+  /// The picks the person already has, shown even when no link could start.
+  private static func snapshot(_ link: HomeFilesLink, picks: HomeFilePickStore) -> HomeFilesSnapshot {
+    var snapshot = HomeFilesSnapshot(link: link)
+    snapshot.items = picks.records().map(HomeFilesItem.init(record:))
+    return snapshot
   }
 
   /// Returns whether a picker was presented. The completion runs once.
@@ -127,6 +135,7 @@ final class HomeFileCenter {
 
   func close(owner: Int) {
     let token = String(owner)
+    picker.cancel(owner: token)
     if let entry = entries.removeValue(forKey: token) {
       entry.session.close()
       entry.picks.close()

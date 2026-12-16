@@ -297,6 +297,9 @@ private struct HomeFileProbe {
     await keep("f12-stop-stops-queued-send", stopStopsQueuedSend)
     await keep("f13-stop-then-send-in-gap", stopThenSendInGap)
     await keep("f14-empty-file-without-receipt", emptyFileWithoutReceipt)
+    await keep("f15-adopt-after-close", adoptAfterClose)
+    await keep("f16-old-copies-swept-at-start", oldCopiesSweptAtStart)
+    await keep("f17-remove-after-failed-connect", removeAfterFailedConnect)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1350,6 +1353,61 @@ private struct HomeFileProbe {
     let state = recorder.last?.items.first?.state
     try expect(
       state == .unconfirmed, "an empty file without a receipt must be unconfirmed, got \(state?.rawValue ?? "none")")
+    session.close()
+  }
+
+  static func folders(_ root: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: root.path)
+      .filter { $0.hasPrefix(HomeFilePickStore.folderPrefix) }
+  }
+
+  /// Finding 13: a copy that starts after close is refused and leaves no folder.
+  static func adoptAfterClose() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let url = try makeFile(root, "late.bin", bytes: 10)
+    _ = try adopt(store, url)
+    store.close()
+    guard await waitFor(2, { (try? self.folders(root))?.isEmpty == true })
+    else { throw ProbeError.unexpected }
+    if case .success = store.adopt(source: url, suggestedName: "late.bin", cancel: { false }) {
+      throw ProbeFault(description: "a closed store must refuse a pick")
+    }
+    try? await Task.sleep(for: .milliseconds(100))
+    try expect(try folders(root).isEmpty, "no copy folder may be made after close")
+  }
+
+  /// Finding 13: copies left by a crash go when the screen starts, not on the
+  /// next pick.
+  static func oldCopiesSweptAtStart() async throws {
+    let tmp = FileManager.default.temporaryDirectory
+    let old = tmp.appendingPathComponent(
+      HomeFilePickStore.folderPrefix + UUID().uuidString.lowercased())
+    try FileManager.default.createDirectory(at: old, withIntermediateDirectories: false)
+    try Data([1]).write(to: old.appendingPathComponent("x.bin"))
+    let store = HomeFilePickStore(owner: "9")
+    _ = store.count
+    guard await waitFor(2, { !FileManager.default.fileExists(atPath: old.path) }) else {
+      throw ProbeFault(description: "last run's copy is still there after the screen opened")
+    }
+  }
+
+  /// Finding 16: Remove works after a failed connect, when the run has ended.
+  static func removeAfterFailedConnect() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "gone.bin", bytes: 10))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac, available: { false })
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(2, { recorder.last?.link == .unreachable })
+    else { throw ProbeError.unexpected }
+    session.remove(record.id)
+    try expect(
+      recorder.last?.items.isEmpty == true, "Remove must work after a failed connect")
     session.close()
   }
 
