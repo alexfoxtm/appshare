@@ -62,6 +62,12 @@ private final class Probe {
     shiftAndOptionStayWithUIKit()
     capsLockIsTypingNotAChord()
     duplicateChordDownIsNotASecondEdge()
+    markedBeganLeavesEveryPressToUIKit()
+    markedUpStaysWithUIKit()
+    markedRepeatStaysWithUIKit()
+    markedEndsBeforeReleaseStillForwardsTheUp()
+    macHeldKeyStillReleasesWhileMarked()
+    releaseDoesNotBalanceForwardedKeys()
     onlyANewPressTakesControl()
     aCancelIsNotALift()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
@@ -369,6 +375,69 @@ private final class Probe {
     check(downs.isEmpty, "the held chord repeats nothing")
     let (ups, _) = partition.ended([key(0x06)])
     check(ups == [.init(usage: 6, modifiers: command)])
+  }
+
+  /// While the IME owns marked text, every press is UIKit's: Return commits,
+  /// arrows pick a candidate and Backspace edits the composition, so the Mac
+  /// must see none of them, not even the ordinary keys (which UIKit keeps).
+  private func markedBeganLeavesEveryPressToUIKit() {
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began(
+      [key(40), ordinary(), key(80)], marked: true)
+    check(downs.isEmpty, "the IME owns the keyboard: \(downs)")
+    check(forward == [0, 1, 2], "UIKit keeps the whole marked set: \(forward)")
+  }
+
+  /// The up of a press UIKit took is UIKit's too: the Mac never saw the down,
+  /// so it must never see the up.
+  private func markedUpStaysWithUIKit() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(80)], marked: true)
+    let (ups, forward) = partition.ended([key(80)])
+    check(ups.isEmpty, "no down on the Mac means no up: \(ups)")
+    check(forward == [0], "UIKit gets the release of the press it got: \(forward)")
+    check(partition.releaseHeldKeys().isEmpty)
+  }
+
+  /// A hardware auto-repeat of a press UIKit took stays with UIKit, and the
+  /// single release still balances there.
+  private func markedRepeatStaysWithUIKit() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(79)], marked: true)
+    let (downs, forward) = partition.began([key(79)], marked: true)
+    check(downs.isEmpty)
+    check(forward == [0])
+    let (ups, endForward) = partition.ended([key(79)])
+    check(ups.isEmpty)
+    check(endForward == [0])
+  }
+
+  /// The composition may commit while the key is still held: the release is
+  /// still the up of the press UIKit took, not a new Mac edge.
+  private func markedEndsBeforeReleaseStillForwardsTheUp() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(41)], marked: true)
+    let (ups, forward) = partition.ended([key(41)])
+    check(ups.isEmpty)
+    check(forward == [0], "the forwarded press is remembered past the composition: \(forward)")
+  }
+
+  /// A key the Mac already holds stays the Mac's to release even if marked
+  /// text starts before the release.
+  private func macHeldKeyStillReleasesWhileMarked() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(43)])
+    let (ups, forward) = partition.ended([key(43)])
+    check(ups == [.init(usage: 43, modifiers: 0)], "the Mac up is balanced: \(ups)")
+    check(forward.isEmpty)
+  }
+
+  private func releaseDoesNotBalanceForwardedKeys() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(40), key(82)], marked: true)
+    check(
+      partition.releaseHeldKeys().isEmpty,
+      "UIKit's keys are not the Mac's to release")
   }
 }
 

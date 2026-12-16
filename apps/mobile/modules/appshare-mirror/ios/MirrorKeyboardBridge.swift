@@ -90,53 +90,29 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     replacementString string: String
   ) -> Bool {
     guard !isDiscarding else { return false }
-    // While the IME owns marked text, UIKit edits it locally; the commit is
-    // read in textFieldDidChangeSelection and sent once.
-    if textField.markedTextRange != nil { return true }
-    if string.isEmpty, range.length > 0 {
-      sendCommitted([
-        .key(hidUsage: MirrorHID.backspace, down: true, modifiers: 0),
-        .key(hidUsage: MirrorHID.backspace, down: false, modifiers: 0),
-      ])
-      return false
-    }
-    guard !string.isEmpty else { return false }
-    sendText(string)
-    return false
+    let plan = MirrorKeyboardText.edit(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil,
+      range: range, replacement: string)
+    if plan.clearField { textField.text = "" }
+    sendCommitted(plan.events)
+    return plan.acceptEdit
   }
 
   func textFieldDidChangeSelection(_ textField: UITextField) {
     guard !isDiscarding else { return }
-    guard textField.markedTextRange == nil else { return }
-    let text = textField.text ?? ""
-    guard !text.isEmpty else { return }
-    textField.text = ""
-    sendText(text)
-  }
-
-  /// One committed string as the ordered events the Mac accepts: long runs
-  /// split at its text bound, never inside a grapheme, and a string over the
-  /// phone's own bound sends nothing.
-  private func sendText(_ text: String) {
-    let events = MirrorCommittedText.events(text)
-    guard !events.isEmpty else {
-      // Over the phone's own bound nothing can be sent; say so instead of
-      // dropping the paste in silence.
-      if text.utf8.count > MirrorCommittedText.maxEventBytes {
-        onNotice?("That paste is too long to send.")
-      }
-      return
-    }
-    sendCommitted(events)
+    let plan = MirrorKeyboardText.selection(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
+    if plan.clearField { textField.text = "" }
+    sendCommitted(plan.events)
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     guard !isDiscarding else { return false }
-    sendCommitted([
-      .key(hidUsage: MirrorHID.returnKey, down: true, modifiers: 0),
-      .key(hidUsage: MirrorHID.returnKey, down: false, modifiers: 0),
-    ])
-    return false
+    let plan = MirrorKeyboardText.returnKey(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
+    if plan.clearField { textField.text = "" }
+    sendCommitted(plan.events)
+    return plan.acceptEdit
   }
 
   /// The responder ended for a reason other than `discard()`: the system
@@ -191,7 +167,8 @@ final class MirrorKeyboardField: UITextField {
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     pressesHandler?(presses, .began)
     let ordered = Array(presses)
-    let (downs, forward) = partition.began(ordered.map(describe))
+    let (downs, forward) = partition.began(
+      ordered.map(describe), marked: markedTextRange != nil)
     for down in downs {
       keyHandler?(down.usage, down.modifiers, true)
     }
