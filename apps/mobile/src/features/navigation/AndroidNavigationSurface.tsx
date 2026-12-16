@@ -1,7 +1,11 @@
 import { msg, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
-import { useSafeAreaInsets, type EdgeInsets } from "react-native-safe-area-context";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+  type EdgeInsets,
+} from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -421,7 +425,13 @@ export function AndroidNavigationSurface(
         />
       ) : null}
       <View style={{ flex: 1 }}>
-        <LabelledHomeTabContext value={labelledTab}>{props.children}</LabelledHomeTabContext>
+        {/* The rail already pads itself by the left cutout, so the page beside it
+            must not charge the same inset again. Always provide the context so
+            turning the rail on or off re-renders consumers instead of remounting
+            the screens below. */}
+        <SafeAreaInsetsContext value={rail ? { ...insets, left: 0 } : insets}>
+          <LabelledHomeTabContext value={labelledTab}>{props.children}</LabelledHomeTabContext>
+        </SafeAreaInsetsContext>
         {fab ? (
           <MaterialExtendedFab
             size={bar ? material.fabSize : fabSize}

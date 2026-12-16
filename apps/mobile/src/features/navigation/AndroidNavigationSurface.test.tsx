@@ -78,9 +78,19 @@ vi.mock("react-native", () => ({
   ),
 }));
 
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ ...insets }),
-}));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  const SafeAreaInsetsContext = React.createContext<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } | null>(null);
+  return {
+    SafeAreaInsetsContext,
+    useSafeAreaInsets: () => React.useContext(SafeAreaInsetsContext) ?? { ...insets },
+  };
+});
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAndroidFloatingTabs: () => device.floating,
@@ -101,8 +111,15 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
 import { AndroidNavigationSurface } from "./AndroidNavigationSurface";
 import { materialNavigationMetrics } from "./floatingNavigationMetrics";
+
+/** Reads the inset the wrapped screen would see, through the same context. */
+function InsetProbe() {
+  return <span data-testid="inset-probe" data-left={useSafeAreaInsets().left} />;
+}
 
 async function mount(element: ReactNode) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -130,6 +147,7 @@ function surface(visible = true, canCompose = true) {
       onCompose={() => {}}
     >
       <div data-testid="route-content" />
+      <InsetProbe />
     </AndroidNavigationSurface>
   );
 }
@@ -313,6 +331,8 @@ it("renders the Material bottom bar and extended FAB on a phone", async () => {
   expect(query(screen.container, "material-navigation-rail")).toBeNull();
   expect(query(screen.container, "one-ui-pill")).toBeNull();
   expect(query(screen.container, "navigation-compose")).toBeNull();
+  // No rail: the page keeps the whole left cutout.
+  expect(query(screen.container, "inset-probe")?.getAttribute("data-left")).toBe("6");
 
   const fab = styleOf(screen.container, "material-extended-fab");
   expect(fab.right).toBe(20);
@@ -332,6 +352,8 @@ it("renders the Material side rail instead of the bar on a wide screen", async (
   const rail = styleOf(screen.container, "material-navigation-rail");
   expect(rail.minWidth).toBe(78);
   expect(rail.maxWidth).toBe(126);
+  // The rail owns the left edge, cutout included: the page beside it reads 0.
+  expect(query(screen.container, "inset-probe")?.getAttribute("data-left")).toBe("0");
   const fab = styleOf(screen.container, "material-extended-fab");
   // No bottom bar: the FAB clears the gesture inset itself.
   expect(fab.bottom).toBe(28);

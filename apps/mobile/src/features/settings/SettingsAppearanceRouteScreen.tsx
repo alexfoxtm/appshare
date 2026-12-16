@@ -55,11 +55,8 @@ export function SettingsAppearanceRouteScreen() {
         showsVerticalScrollIndicator={false}
         stickyHeaderIndices={failure ? [0] : undefined}
         className="flex-1"
-        contentContainerClassName="gap-6 pt-4"
+        contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{
-          // The iOS scroll wrapper already excludes both horizontal safe areas.
-          paddingLeft: Platform.OS === "android" ? Math.max(20, insets.left) : 20,
-          paddingRight: Platform.OS === "android" ? Math.max(20, insets.right) : 20,
           // The floating chrome owns the bottom edge on Android; elsewhere the
           // screen keeps its safe-area padding.
           paddingBottom:
