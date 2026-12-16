@@ -324,10 +324,9 @@ function unreachableProblem(
 function windowListProblemState(input: MirrorProblemInput): WindowListState | null {
   const shareEnded = input.share?.phase === "ended" ? input.share.reason : null;
   const closed = shareEnded === "windowClosed";
-  const failed = shareEnded === "revoked";
   const target = input.share !== null && "target" in input.share && input.share.target === "window";
-  if (!target && !closed && !failed) return null;
-  const state = windowListState(input.sources?.window.offer, { closed, failed });
+  if (!target && !closed) return null;
+  const state = windowListState(input.sources?.window.offer, { closed });
   return state === "pending" || state === "choices" ? null : state;
 }
 
@@ -351,15 +350,6 @@ function windowProblem(input: MirrorProblemInput, state: WindowListState): Mirro
       title: m(msg("No windows to share")),
       detail: m(msg("Open a window on the Mac, then try again.")),
       steps: [pictureStep, { label: m(msg("The Mac offers a window")), state: "blocked" }],
-      action: "openDisplay",
-    };
-  }
-  if (state === "failed") {
-    return {
-      kind: "windowNotOffered",
-      title: m(msg("Window sharing ended")),
-      detail: m(msg("The Mac stopped sharing. Try again.")),
-      steps: [pictureStep, { label: m(msg("The Mac keeps sharing")), state: "blocked" }],
       action: "openDisplay",
     };
   }
@@ -413,9 +403,7 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
   // A live picture proves the pair works; an old host is a problem only while
   // the session has nothing to show.
   const livePicture =
-    input.share?.phase === "sharing" ||
-    input.share?.phase === "starting" ||
-    input.share?.phase === "switching";
+    input.share?.phase === "sharing" || input.share?.phase === "starting";
   if (!livePicture) {
     const outdated = outdatedVersions(input);
     if (outdated !== null) return outdatedProblem(outdated.mac, outdated.client);
@@ -429,8 +417,7 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
 
   if (
     input.sources?.unavailable !== undefined ||
-    (closed !== null && UNREACHABLE_REASONS.has(closed.reason)) ||
-    (input.share?.phase === "ended" && input.share.reason === "connectionClosed")
+    (closed !== null && UNREACHABLE_REASONS.has(closed.reason))
   ) {
     return unreachableProblem(input, closed);
   }

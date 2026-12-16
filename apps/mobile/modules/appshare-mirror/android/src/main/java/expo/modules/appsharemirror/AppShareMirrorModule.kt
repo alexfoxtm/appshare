@@ -674,7 +674,6 @@ class AppShareMirrorModule : Module() {
       "title" to current.title,
       "picture" to mapOf("width" to current.picture.width, "height" to current.picture.height),
     )
-    is MirrorSession.Share.Switching -> mapOf("phase" to "switching")
     is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason, "endedOwner" to current.endedOwner)
   }
 

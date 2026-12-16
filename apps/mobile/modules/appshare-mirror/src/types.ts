@@ -178,11 +178,10 @@ export type ShareState =
   | { phase: "starting"; target: "screen" | "window" }
   | { phase: "sharing"; target: "screen"; displayId?: string; picture: Size }
   | { phase: "sharing"; target: "window"; app: string; title: string; picture: Size }
-  | { phase: "switching" }
   | {
       phase: "ended";
       endedOwner?: string;
-      reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed";
+      reason: "stopped" | "windowClosed";
     };
 
 export type Viewport = {

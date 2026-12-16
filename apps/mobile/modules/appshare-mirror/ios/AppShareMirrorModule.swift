@@ -826,7 +826,6 @@ public final class AppShareMirrorModule: Module {
         "phase": "sharing", "target": "window", "app": app, "title": title,
         "picture": ["width": picture.width, "height": picture.height],
       ]
-    case .switching: return ["phase": "switching"]
     case let .ended(reason, owner): return ["phase": "ended", "reason": reason, "endedOwner": owner]
     }
   }

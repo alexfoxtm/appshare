@@ -381,12 +381,6 @@ describe("the window list names its own state", () => {
     const result = problem({ share: { phase: "ended", reason: "windowClosed" } });
     expect(result.title).toBe("No window to share");
   });
-
-  test("a Mac-ended share is a failure, not a close", () => {
-    const result = problem({ share: { phase: "ended", reason: "revoked" } });
-    expect(result.title).toBe("Window sharing ended");
-    expect(result.detail).toBe("The Mac stopped sharing. Try again.");
-  });
 });
 
 describe("steps stay compact and honest", () => {

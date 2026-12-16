@@ -445,7 +445,6 @@ export function MirrorStage(props: {
     session.connection?.phase === "closed" && !retrying
       ? (session.connection.reason ?? "closed")
       : null;
-  const shareReason = session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
   // The publication the session actually holds: a waiting line may name a
   // reason only from this, never from the substituted empty catalog.
   const waitingSources = session.sourcePublication;
@@ -457,7 +456,7 @@ export function MirrorStage(props: {
   const recovery =
     !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ??
-        (shareReason === "macLocked" || waitingSources?.unavailable === "macLocked"
+        (waitingSources?.unavailable === "macLocked"
           ? "macLocked"
           : waitingSources?.unavailable === "otherUserOnScreen"
             ? "macSessionUnavailable"
@@ -473,9 +472,7 @@ export function MirrorStage(props: {
   // a reconnect that cleared it) waits generically; a start already
   // admitted keeps its generic line in the model.
   const shareActive =
-    session.share?.phase === "starting" ||
-    session.share?.phase === "sharing" ||
-    session.share?.phase === "switching";
+    session.share?.phase === "starting" || session.share?.phase === "sharing";
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const chromeInput: MirrorChromeInput = {
     window: { width, height },

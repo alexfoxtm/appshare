@@ -51,7 +51,6 @@ class MirrorSession internal constructor(
     data class Starting(val target: String) : Share
     data class SharingScreen(val displayId: String?, val picture: MirrorGeometry.Size) : Share
     data class SharingWindow(val app: String, val title: String, val picture: MirrorGeometry.Size) : Share
-    data object Switching : Share
     data class Ended(val reason: String, val endedOwner: String) : Share
   }
 
