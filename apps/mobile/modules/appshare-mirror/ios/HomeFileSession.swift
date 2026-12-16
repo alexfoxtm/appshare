@@ -131,7 +131,10 @@ final class HomeFileSession {
   private let dial: MirrorLocalDialer
   private let helloValues: () throws -> (version: String, build: String, device: String)
   private let available: () -> Bool
+  /// False only in the background: an inactive app (Control Centre, a call
+  /// banner) may still write.
   private let isAppActive: () -> Bool
+  private let setIdleTimerDisabled: (Bool) -> Void
   private let now: () -> TimeInterval
   private let timing: HomeFilesTiming
   private let authority: HomeFilesAuthority
@@ -140,6 +143,9 @@ final class HomeFileSession {
   private var epoch = 0
   private var task: Task<Void, Never>?
   private var link: (any MirrorLink)?
+  private var target: (macId: String, revision: String)?
+  private var closedByOwner = false
+  private var idleTimerDisabled = false
   private var unwatch: (@Sendable () -> Void)?
   private var finished = false
   private var snapshot = HomeFilesSnapshot()
@@ -171,8 +177,12 @@ final class HomeFileSession {
     select: @escaping (String, String) async throws -> MirrorHomeSelection,
     dial: @escaping MirrorLocalDialer,
     helloValues: @escaping () throws -> (version: String, build: String, device: String),
-    available: @escaping () -> Bool, isAppActive: @escaping () -> Bool = {
-      UIApplication.shared.applicationState == .active
+    available: @escaping () -> Bool,
+    isAppActive: @escaping () -> Bool = {
+      UIApplication.shared.applicationState != .background
+    },
+    setIdleTimerDisabled: @escaping (Bool) -> Void = {
+      UIApplication.shared.isIdleTimerDisabled = $0
     },
     now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     timing: HomeFilesTiming = HomeFilesTiming(),
@@ -187,6 +197,7 @@ final class HomeFileSession {
     self.helloValues = helloValues
     self.available = available
     self.isAppActive = isAppActive
+    self.setIdleTimerDisabled = setIdleTimerDisabled
     self.now = now
     self.timing = timing
     self.onSnapshot = onSnapshot
@@ -201,6 +212,7 @@ final class HomeFileSession {
   /// Starts one link. A second call while one is live is refused.
   func start(macId: String, revision: String) {
     guard !isLive else { return }
+    target = (macId, revision)
     finished = false
     linkLost = false
     grantEnded = false
@@ -213,7 +225,7 @@ final class HomeFileSession {
     listRecheck = nil
     snapshot.link = .connecting
     snapshot.stop = nil
-    snapshot.sending = false
+    setSending(false)
     syncItems()
     publish(force: true)
     epoch = owner.begin()
@@ -230,6 +242,9 @@ final class HomeFileSession {
 
   /// Reconnects after a lost link with the same owner, list and picks.
   func reopen(macId: String, revision: String) {
+    // Always answer the tap: while a hash or a retry still holds the old run,
+    // the screen must see something rather than stay silent.
+    publish(force: true)
     guard !isLive else { return }
     start(macId: macId, revision: revision)
   }
@@ -237,6 +252,7 @@ final class HomeFileSession {
   /// Stops the batch but keeps the link and the list.
   func stop() {
     guard !finished else { return }
+    setIdle(false)
     stopRequested = (batch, .cancelled)
     hashCancelled?.withLock { $0 = true }
     writeTask?.cancel()
@@ -246,6 +262,7 @@ final class HomeFileSession {
   /// Backgrounding stops sending; the list stays for a return.
   func background() {
     guard !finished else { return }
+    setIdle(false)
     stopRequested = (batch, .background)
     hashCancelled?.withLock { $0 = true }
     writeTask?.cancel()
@@ -255,6 +272,8 @@ final class HomeFileSession {
   func close() {
     guard !finished else { return }
     finished = true
+    closedByOwner = true
+    setIdle(false)
     owner.finish()
     unwatch?()
     unwatch = nil
@@ -270,7 +289,7 @@ final class HomeFileSession {
     publishTask = nil
     hashCancelled?.withLock { $0 = true }
     signal()
-    snapshot.sending = false
+    setSending(false)
     snapshot.link = .closed
     publish(force: true)
     let owned = link
@@ -282,7 +301,7 @@ final class HomeFileSession {
   /// A new tap re-opens a batch stopped by Stop or a refusal. One id appears
   /// once, and an id already in flight or queued is not added again.
   func send(_ ids: [String]) {
-    guard !finished else { return }
+    guard !closedByOwner else { return }
     let known = Set(picks.records().map(\.id))
     var seen = Set(queued)
     if let activeItem { seen.insert(activeItem) }
@@ -292,11 +311,18 @@ final class HomeFileSession {
     snapshot.stop = nil
     grantEnded = false
     queued.append(contentsOf: fresh)
-    signal()
+    // No live link (lost, left, or a failed connect): this tap reconnects
+    // once by itself, and the queued picks go out when a grant arrives. A
+    // dial that fails is not retried until the person taps again.
+    if !isLive, let target {
+      reopen(macId: target.macId, revision: target.revision)
+    } else {
+      signal()
+    }
   }
 
   func remove(_ id: String) {
-    guard !finished, activeItem != id else { return }
+    guard activeItem != id else { return }
     picks.remove(id)
     snapshot.items.removeAll { $0.id == id }
     publish(force: true)
@@ -319,7 +345,7 @@ final class HomeFileSession {
       guard selection.savedWiFi() else { throw Failure.unavailable }
       owner.setSelection(selection)
       guard let unwatch = selection.observe({ [weak self] in
-        Task { @MainActor in self?.linkEnded() }
+        Task { @MainActor in self?.linkEnded(epoch: epoch) }
       }) else { throw Failure.unavailable }
       self.unwatch = unwatch
       let identity = try helloValues()
@@ -344,7 +370,7 @@ final class HomeFileSession {
           return self.handoff(epoch: epoch) { write() }
         },
         onMessage: { [weak self] inbound in self?.receive(inbound, epoch: epoch) },
-        onClose: { [weak self] _ in self?.linkEnded() })
+        onClose: { [weak self] _ in self?.linkEnded(epoch: epoch) })
       try check(epoch)
       self.link = link
       await drain(epoch: epoch)
@@ -372,21 +398,31 @@ final class HomeFileSession {
     task = nil
     watchdog?.cancel()
     watchdog = nil
+    setIdle(false)
+    // The run is over, so its link must be too: an ended admission may not
+    // leave a socket pinging behind the next link.
+    unwatch?()
+    unwatch = nil
     if !finished, snapshot.link != .closed {
       snapshot.link = .closed
       publish(force: true)
     }
+    let owned = link
+    link = nil
+    guard let owned else { return }
+    Task { @MainActor in await owned.close() }
   }
 
   private func finish(_ failure: Failure) {
     guard !finished else { return }
     finished = true
     owner.finish()
+    setIdle(false)
     unwatch?()
     unwatch = nil
     watchdog?.cancel()
     watchdog = nil
-    snapshot.sending = false
+    setSending(false)
     switch failure {
     case .unavailable: snapshot.link = .unreachable
     case .closed, .failed: snapshot.link = .closed
@@ -405,7 +441,9 @@ final class HomeFileSession {
   }
 
   private func handoff(epoch: Int, write: () -> Void) -> Bool {
-    guard self.epoch == epoch, !finished, isAppActive() else { return false }
+    // No app-state check here: an inactive app may still write, and a real
+    // background ends the module admission, which the authority below refuses.
+    guard self.epoch == epoch, !finished else { return false }
     return authority.whileActive {
       guard !self.finished, self.owner.isCurrentWithoutAdmission(epoch) else { return false }
       write()
@@ -527,9 +565,12 @@ final class HomeFileSession {
     signal()
   }
 
-  private func linkEnded() {
-    guard !finished else { return }
+  private func linkEnded(epoch: Int) {
+    // The callback of an old socket can arrive after a new run began: only
+    // the current link may end the current run.
+    guard !finished, epoch == self.epoch else { return }
     linkLost = true
+    hashCancelled?.withLock { $0 = true }
     snapshot.link = .closed
     publish(force: true)
     signal()
@@ -545,18 +586,20 @@ final class HomeFileSession {
       }
       if let pending = stopRequested {
         stopRequested = nil
-        if pending.batch == batch {
-          queued.removeAll()
-          sender = nil
-          activeItem = nil
-          snapshot.sending = false
-          snapshot.stop = pending.reason
-          publish(force: true)
-        }
+        // A Stop belongs to the batch that was current when it was pressed.
+        // An older one never clears the queue a newer Send started.
+        guard pending.batch == batch else { continue }
+        queued.removeAll()
+        sender = nil
+        activeItem = nil
+        setSending(false)
+        snapshot.stop = pending.reason
+        publish(force: true)
         await waitForChange()
         continue
       }
       guard !queued.isEmpty else {
+        if snapshot.sending { setSending(false); publish(force: true) }
         await waitForChange()
         continue
       }
@@ -566,7 +609,7 @@ final class HomeFileSession {
         await waitForChange()
         continue
       }
-      snapshot.sending = true
+      setSending(true)
       publish(force: true)
       let currentBatch = batch
       let outcome = await sendOne(id, epoch: epoch)
@@ -579,7 +622,7 @@ final class HomeFileSession {
         continue
       case .stop(let reason):
         queued.removeAll()
-        snapshot.sending = false
+        setSending(false)
         snapshot.stop = reason
         publish(force: true)
         if reason == .lost { return }
@@ -588,17 +631,22 @@ final class HomeFileSession {
   }
 
   private func finishBatch(_ reason: HomeFilesStop) {
-    if let id = activeItem, let sender {
-      if sender.lastPieceMayHaveLeft {
-        update(id) { $0.state = .unconfirmed; $0.reason = nil }
+    if let id = activeItem {
+      if let sender {
+        if sender.lastPieceMayHaveLeft {
+          update(id) { $0.state = .unconfirmed; $0.reason = nil }
+        } else {
+          update(id) { $0.state = .failed; $0.reason = .noAnswer }
+        }
       } else {
-        update(id) { $0.state = .failed; $0.reason = .noAnswer }
+        // Nothing was offered for it yet (a hash or a retry wait): it can be sent again.
+        update(id) { $0.state = .ready; $0.sentBytes = 0 }
       }
     }
     sender = nil
     activeItem = nil
     queued.removeAll()
-    snapshot.sending = false
+    setSending(false)
     snapshot.stop = reason
     publish(force: true)
   }
@@ -615,6 +663,9 @@ final class HomeFileSession {
       $0.sentBytes = 0
     }
     publish(force: true)
+    // The item in hand even before an offer exists: a lost link while it is
+    // hashed or waiting to retry must return it to ready, not strand the row.
+    activeItem = id
     let picks = self.picks
     let cancelled = OSAllocatedUnfairLock(initialState: false)
     hashCancelled = cancelled
@@ -625,32 +676,38 @@ final class HomeFileSession {
     guard !finished, stopRequested == nil else {
       update(id) { $0.state = .ready }
       publish(force: true)
+      activeItem = nil
       return .next
     }
     guard let hashed else {
       update(id) { $0.state = .ready }
       publish(force: true)
+      activeItem = nil
       return .next
     }
     switch hashed {
     case .failure(let reason):
       update(id) { $0.state = .failed; $0.reason = reason }
       publish(force: true)
+      activeItem = nil
       return .next
     case .success(let digest):
       var attempt = 0
       offerLoop: while true {
         attempt += 1
+        activeItem = id
         if finished || linkLost {
           finishBatch(.lost)
           return .stop(.lost)
         }
         if grantEnded {
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
+          activeItem = nil
           return .stop(snapshot.link == .locked ? .locked : .notAllowed)
         }
         guard stopRequested == nil, let grant, snapshot.link == .ready else {
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
+          activeItem = nil
           return .next
         }
         let mime = HomeFilesWire.sanitizeMimeType(
@@ -660,10 +717,10 @@ final class HomeFileSession {
           sha256: digest, mimeType: mime, uploadGrant: grant)
         guard let next = HomeFilesSender(offer: offer, now: now()) else {
           update(id) { $0.state = .failed; $0.reason = .refused }
+          activeItem = nil
           return .next
         }
         sender = next
-        activeItem = id
         update(id) { $0.state = .sending; $0.sentBytes = 0 }
         publish(force: true)
         let wait = max(0, timing.offerSpacing - (now() - lastOfferAt))
@@ -677,21 +734,32 @@ final class HomeFileSession {
           return .next
         }
         lastOfferAt = now()
+        // An empty file is complete when its offer is written: a Stop or a
+        // failed write after this leaves it unconfirmed, never ready to resend.
+        if offer.size == 0 { markUnconfirmed(id) }
         do {
           try await write(kind: .fileTransfer, payload: payload, epoch: epoch)
         } catch {
           if finished { return .stop(.cancelled) }
           if let pending = stopRequested {
             stopRequested = nil
-            update(id) { $0.state = .ready; $0.sentBytes = 0 }
+            update(id) { item in
+              if self.sender?.lastPieceMayHaveLeft == true {
+                item.state = .unconfirmed
+                item.reason = nil
+              } else {
+                item.state = .ready
+                item.sentBytes = 0
+              }
+            }
             sender = nil
             activeItem = nil
+            if pending.batch == batch { queued.removeAll() }
             return .stop(pending.reason)
           }
           finishBatch(.lost)
           return .stop(.lost)
         }
-        if offer.size == 0 { markUnconfirmed(id) }
 
         while true {
           if finished || linkLost {
@@ -712,6 +780,8 @@ final class HomeFileSession {
             }
             sender = nil
             activeItem = nil
+            // A Stop for the current batch also ends the files queued after it.
+            if pending.batch == batch { queued.removeAll() }
             return .stop(pending.reason)
           }
           if grantEnded {
@@ -733,7 +803,9 @@ final class HomeFileSession {
           if timedOut {
             timedOut = false
             let timedSender = self.sender
-            if timedSender?.sentOffset ?? 0 == 0 {
+            // A receipt is the only proof for an item whose last piece may
+            // have left; for size 0 the offer itself was everything.
+            if timedSender?.lastPieceMayHaveLeft != true {
               // No piece left: the item ends and the next one may start.
               await cancelActive(reason: "timeout", epoch: epoch)
               update(id) { $0.state = .failed; $0.reason = .noAnswer }
@@ -743,13 +815,8 @@ final class HomeFileSession {
             }
             await cancelActive(reason: "timeout", epoch: epoch)
             update(id) { item in
-              if timedSender?.lastPieceMayHaveLeft == true {
-                item.state = .unconfirmed
-                item.reason = nil
-              } else {
-                item.state = .failed
-                item.reason = .noAnswer
-              }
+              item.state = .unconfirmed
+              item.reason = nil
             }
             self.sender = nil
             activeItem = nil
@@ -766,11 +833,12 @@ final class HomeFileSession {
             switch effect {
             case .retryOffer:
               sender = nil
-              activeItem = nil
               guard attempt < 3 else {
                 update(id) { $0.state = .failed; $0.reason = .refused }
+                activeItem = nil
                 return .next
               }
+              // activeItem stays: a lost link during this wait returns it to ready.
               try? await Task.sleep(for: .seconds(1))
               continue offerLoop
             case .item(let why):
@@ -829,6 +897,17 @@ final class HomeFileSession {
                 activeItem = nil
                 return .next
               }
+              // The piece counts as sent before its write: the bytes can leave
+              // even when the write is later cancelled or fails, and a fast
+              // ack or receipt may arrive before the write returns. The item
+              // stays unconfirmed until the Mac's receipt.
+              guard self.sender?.noteChunkSent(endOffset: range.upperBound, now: now()) == true else {
+                update(id) { $0.state = .failed; $0.reason = .changed }
+                sender = nil
+                activeItem = nil
+                return .next
+              }
+              if self.sender?.lastPieceMayHaveLeft == true { markUnconfirmed(id) }
               do {
                 try await write(kind: .fileTransfer, payload: payload, epoch: epoch)
               } catch {
@@ -836,7 +915,7 @@ final class HomeFileSession {
                 if let pending = stopRequested {
                   stopRequested = nil
                   update(id) { item in
-                    if current.lastPieceMayHaveLeft {
+                    if self.sender?.lastPieceMayHaveLeft == true {
                       item.state = .unconfirmed
                       item.reason = nil
                     } else {
@@ -846,18 +925,12 @@ final class HomeFileSession {
                   }
                   sender = nil
                   activeItem = nil
+                  if pending.batch == batch { queued.removeAll() }
                   return .stop(pending.reason)
                 }
                 finishBatch(.lost)
                 return .stop(.lost)
               }
-              guard self.sender?.noteChunkSent(endOffset: range.upperBound, now: now()) == true else {
-                update(id) { $0.state = .failed; $0.reason = .changed }
-                sender = nil
-                activeItem = nil
-                return .next
-              }
-              if self.sender?.lastPieceMayHaveLeft == true { markUnconfirmed(id) }
               continue
             }
             await waitForChange()
@@ -904,7 +977,7 @@ final class HomeFileSession {
         try? await Task.sleep(for: .seconds(tick))
         guard !Task.isCancelled, !self.finished else { return }
         if !self.authority.isCurrent() {
-          self.linkEnded()
+          self.linkEnded(epoch: self.epoch)
         }
         if let sender = self.sender {
           let at = self.now()
@@ -930,6 +1003,19 @@ final class HomeFileSession {
     guard let waiter = changeWaiter else { return }
     changeWaiter = nil
     waiter.resume()
+  }
+
+  /// The one place the sending state changes: the screen sees it, and the
+  /// screen is kept awake only while a file is actually going out.
+  private func setSending(_ value: Bool) {
+    snapshot.sending = value
+    setIdle(value)
+  }
+
+  private func setIdle(_ disabled: Bool) {
+    guard idleTimerDisabled != disabled else { return }
+    idleTimerDisabled = disabled
+    setIdleTimerDisabled(disabled)
   }
 
   private func syncItems() {
