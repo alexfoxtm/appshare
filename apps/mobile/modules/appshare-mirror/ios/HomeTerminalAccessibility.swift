@@ -34,7 +34,12 @@ enum HomeTerminalAccessibility {
     let new = current.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     var common = 0
     while common < old.count, common < new.count, old[common] == new[common] { common += 1 }
-    var fresh = new[common...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    // A line already on the previous screen is not new output: a one-line
+    // scroll or a redraw would otherwise re-read visible lines every window.
+    let known = Set(old)
+    var fresh = new[common...].filter {
+      !$0.trimmingCharacters(in: .whitespaces).isEmpty && !known.contains($0)
+    }
     if fresh.isEmpty {
       guard let last = new.last, last != old.last,
         !last.trimmingCharacters(in: .whitespaces).isEmpty
