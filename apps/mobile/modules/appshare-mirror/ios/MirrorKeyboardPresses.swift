@@ -58,6 +58,28 @@ enum MirrorHardwareKeys {
   }
 }
 
+/// Tells a key just pressed from one a finger never lifted, so a key held
+/// through a handover cannot take control back. UIKit may repeat the began of a
+/// held key, and may lose its end when the first responder changes, so a key
+/// with no end counts as held only while its repeats keep coming.
+struct MirrorKeyEdges {
+  /// Longer than the longest delay before a key starts to repeat.
+  static let repeatWindow: TimeInterval = 2.5
+
+  private var lastBegan: [UInt16: TimeInterval] = [:]
+
+  /// Whether this is a new press of a key that is not a modifier.
+  mutating func began(_ rawUsage: UInt16, at time: TimeInterval) -> Bool {
+    guard rawUsage != 0, !MirrorHardwareKeys.isModifierKey(rawUsage) else { return false }
+    let last = lastBegan.updateValue(time, forKey: rawUsage)
+    return last.map { time - $0 > Self.repeatWindow } ?? true
+  }
+
+  mutating func ended(_ rawUsage: UInt16) {
+    lastBegan[rawUsage] = nil
+  }
+}
+
 /// Splits one hardware press set into the presses this bridge consumes and
 /// the presses UIKit must still see, while balancing the held-key ledger.
 ///

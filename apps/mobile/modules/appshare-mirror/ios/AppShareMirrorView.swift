@@ -181,6 +181,7 @@ final class AppShareMirrorView: ExpoView {
   private var keyboardBridge: MirrorKeyboardBridge?
   private var keyboardStroke: MirrorControlStroke?
   private var keyboardGeneration: UInt64 = 0
+  private var keyEdges = MirrorKeyEdges()
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
 
@@ -353,6 +354,7 @@ final class AppShareMirrorView: ExpoView {
       gesture = "idle"
       sendViewportChange()
       onPictureReady(["picture": ["width": size.width, "height": size.height]])
+      listenForKeys()
     }
   }
 
@@ -951,17 +953,56 @@ final class AppShareMirrorView: ExpoView {
   override var canBecomeFirstResponder: Bool { session.controlHold == .taken }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    // A lone modifier may be the start of a system shortcut such as Cmd-Tab.
-    let typed = presses.contains { press in
-      press.key.map {
-        !MirrorHardwareKeys.isModifierKey(UInt16(truncatingIfNeeded: $0.keyCode.rawValue))
-      } ?? false
-    }
+    // While the keyboard field owns the keys it has already noted these.
+    let typed = keyboardBridge == nil && notePresses(presses, down: true)
     guard session.controlHold == .taken, typed else {
       super.pressesBegan(presses, with: event)
       return
     }
     takeControlIfHeld()
+  }
+
+  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    notePresses(presses, down: false)
+    super.pressesEnded(presses, with: event)
+  }
+
+  override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    notePresses(presses, down: false)
+    super.pressesCancelled(presses, with: event)
+  }
+
+  /// Whether a key was newly pressed. A lone modifier never counts: it may be
+  /// the start of a system shortcut such as Cmd-Tab.
+  @discardableResult
+  private func notePresses(_ presses: Set<UIPress>, down: Bool) -> Bool {
+    var typed = false
+    for press in presses {
+      guard let key = press.key else { continue }
+      let usage = UInt16(truncatingIfNeeded: key.keyCode.rawValue)
+      if !down {
+        keyEdges.ended(usage)
+      } else if keyEdges.began(usage, at: press.timestamp) {
+        typed = true
+      }
+    }
+    return typed
+  }
+
+  /// Takes the hardware keys while another device has control, unless the
+  /// person is typing somewhere else in the app, and gives them back after.
+  private func listenForKeys() {
+    guard canBecomeFirstResponder else {
+      if isFirstResponder { resignFirstResponder() }
+      return
+    }
+    guard let window, session.liveViewHost === self, !isFirstResponder,
+      !Self.hasFirstResponder(in: window) else { return }
+    becomeFirstResponder()
+  }
+
+  private static func hasFirstResponder(in view: UIView) -> Bool {
+    view.isFirstResponder || view.subviews.contains { hasFirstResponder(in: $0) }
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -1703,6 +1744,7 @@ final class AppShareMirrorView: ExpoView {
   /// old lease and is dropped; an open press is released once (the host also
   /// releases on revocation).
   private func controlChanged() {
+    defer { listenForKeys() }
     guard !session.controlInputArmed else { return }
     cancelHardwareInput()
     mayControlStroke = false
@@ -1764,6 +1806,7 @@ final class AppShareMirrorView: ExpoView {
       let bridge = MirrorKeyboardBridge(host: self) { [weak self] events in
         self?.sendKeyboard(events, generation: generation)
       }
+      bridge.onPresses = { [weak self] presses, down in self?.notePresses(presses, down: down) }
       bridge.onResign = { [weak self] in self?.keyboardResigned(generation: generation) }
       keyboardBridge = bridge
     }
@@ -1821,7 +1864,6 @@ final class AppShareMirrorView: ExpoView {
     if let registration = callbackRegistration, session.viewCallbackOwner == registration {
       session.keyboardEnded()
     }
-    if session.controlHold == .taken, window != nil { becomeFirstResponder() }
   }
 
   /// Drop this view's keyboard without retiring the session's live lifetime:
