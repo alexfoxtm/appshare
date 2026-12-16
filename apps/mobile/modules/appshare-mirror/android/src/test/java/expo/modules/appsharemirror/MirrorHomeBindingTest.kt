@@ -837,10 +837,14 @@ class MirrorHomeBindingTest {
       for (invalid in listOf("0", "-1", "4294967296", "71.0", "\"71\"", "true")) {
         assertNull(decode(approved.replace(":71", ":" + invalid)))
       }
-      for (field in listOf("pointerTilt", "scopedViewport", "scopedWindowSwitch", "clipboard", "scopedAudio",
+      for (field in listOf("pointerTilt", "scopedViewport", "scopedWindowSwitch", "scopedAudio",
         "macTerminal", "uploadGrant", "siblingWindowPreviews")) {
         assertNull(decode(JSONObject(approved).put(field, 1).toString()))
       }
+      // The Mac's clipboard offer is a known field: read as an int, and a
+      // non-int is refused like every other typed field.
+      assertEquals(1, decode(JSONObject(approved).put("clipboard", 1).toString())?.clipboard)
+      assertNull(decode(JSONObject(approved).put("clipboard", "1").toString()))
       assertNull(decode(approved.replace("\"_0\":71", "\"_0\":72")))
       assertNull(decode(approved.replace("\"version\":1", "\"version\":true")))
       assertNull(decode(approved.replace("\"version\":1", "\"version\":1,\"control\":false")))
