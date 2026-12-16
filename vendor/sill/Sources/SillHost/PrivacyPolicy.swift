@@ -52,6 +52,10 @@ package enum PrivacyPolicy {
     package static let lockConfirm: Double = 3
     /// The glue's tick while a wait or a confirmation runs, and only then (`State.pending`).
     static let tick: Double = 0.5
+    /// How long after a file ends its sender may start the next queued one, which the lock waits out too:
+    /// the device's sender waits 0.52 s and then prepares the next file (at most about 2 s between two),
+    /// and the hold is judged at `tick`, so 2 s and a tick.
+    static let fileTurnaround: Double = 2.5
 
     // MARK: Who acts
 
@@ -76,6 +80,18 @@ package enum PrivacyPolicy {
         case .unlocked: return .unlocked
         case .screenLocked: return .screenLocked
         case .offConsole: return .offConsole
+        }
+    }
+
+    /// What the Mac's file receiver is doing, as the lock reads it at a tick (HostFileReceiver, through
+    /// PrivacyLock): a file being received now, or how long ago the last one ended on a connection still open
+    /// (its sender's next queued file follows it).
+    struct FileActivity: Equatable, Sendable {
+        var sending: Bool
+        var endedAgo: Double?
+        init(sending: Bool = false, endedAgo: Double? = nil) {
+            self.sending = sending
+            self.endedAgo = endedAgo
         }
     }
 
@@ -150,6 +166,8 @@ package enum PrivacyPolicy {
         private(set) var awaySeen = false
         /// When the last session left, while its wait runs.
         private(set) var waitingSince: Double?
+        /// The lock waits for a file, and its line was said.
+        private(set) var fileHoldSaid = false
         /// When the lock was asked, while its confirmation runs.
         private(set) var confirmingSince: Double?
         /// Sill is quitting: nothing locks from now on.
@@ -179,11 +197,17 @@ package enum PrivacyPolicy {
             guard !quitting else { return [] }
             if sessions > 0 {
                 guard waitingSince != nil else { return [] }
-                waitingSince = nil
+                endWait()
                 return [.line(Words.cameBack(grace))]
             }
             guard was > 0 else { return [] }
             return lastLeft(at: now)
+        }
+
+        /// The wait is over (a lock, a return, the switch, a quit): nothing of it, the file hold included, stays.
+        private mutating func endWait() {
+            waitingSince = nil
+            fileHoldSaid = false
         }
 
         /// A files link can trigger the optional lock, but must never cancel or extend a
@@ -215,7 +239,7 @@ package enum PrivacyPolicy {
             guard on != self.on else { return [] }
             self.on = on
             guard !on, waitingSince != nil else { return [] }
-            waitingSince = nil
+            endWait()
             awaySeen = false
             return [.line(Words.switchedOff)]
         }
@@ -236,13 +260,15 @@ package enum PrivacyPolicy {
             guard onlyAway != self.onlyAway else { return [] }
             self.onlyAway = onlyAway
             guard onlyAway, !awaySeen, waitingSince != nil else { return [] }
-            waitingSince = nil
+            endWait()
             return [.line(Words.nowOnlyAway)]
         }
 
         /// The glue's tick, and a change of the reading: a confirmation decided (the reading says locked, or its time
-        /// is up), then a wait ended. `display` is asked only at a wait's end, with the Mac reading unlocked.
-        mutating func tick(at now: Double, mac: Mac, display: @autoclosure () -> Bool) -> [Action] {
+        /// is up), then a wait ended. `display` is asked only at a wait's end, with the Mac reading unlocked, and
+        /// `files` is what the file receiver is doing then: a file still being received holds the lock.
+        mutating func tick(at now: Double, mac: Mac, display: @autoclosure () -> Bool,
+                           files: FileActivity = FileActivity()) -> [Action] {
             guard !quitting else { return [] }
             var out: [Action] = []
             if let since = confirmingSince {
@@ -266,9 +292,24 @@ package enum PrivacyPolicy {
                 }
             }
             guard let since = waitingSince, now - since >= grace else { return out }
-            waitingSince = nil
+            guard on, sessions == 0 else {
+                endWait()
+                awaySeen = false
+                return out
+            }
+            // A lock that could be made waits for a file still being received: the lock would end it. Only
+            // that lock waits (not a Mac locked already, another user on it, or none to type at). A file
+            // still moving is never cut, however long it takes; the receiver ends one that stops for 30 s.
+            let canLock = mac == .unlocked && display()
+            if canLock, holds(files) {
+                if !fileHoldSaid {
+                    fileHoldSaid = true
+                    out.append(.line(Words.waitingForFile))
+                }
+                return out
+            }
+            endWait()
             awaySeen = false        // the visit is over with its wait
-            guard on, sessions == 0 else { return out }
             switch mac {
             case .screenLocked:
                 last = .alreadyLocked
@@ -280,7 +321,7 @@ package enum PrivacyPolicy {
                 last = .unknown
                 out.append(.line(Words.unknownReading))
             case .unlocked:
-                guard display() else {
+                guard canLock else {
                     last = .noDisplay
                     out.append(.line(Words.noDisplay))
                     break
@@ -295,6 +336,12 @@ package enum PrivacyPolicy {
                 out += [.line(Words.locking(grace)), .lock]
             }
             return out
+        }
+
+        /// Whether the lock waits for a file: one is being received, or one ended less than `fileTurnaround`
+        /// ago on a connection still open (its sender's next queued file may start right away).
+        private func holds(_ files: FileActivity) -> Bool {
+            files.sending || (files.endedAgo.map { $0 < PrivacyPolicy.fileTurnaround } ?? false)
         }
 
         /// The lock call's answer. Unavailable: the failure's line, and the displays sleep instead (unless a session
@@ -314,7 +361,7 @@ package enum PrivacyPolicy {
             guard !quitting else { return [] }
             quitting = true
             let waited = waitingSince != nil
-            waitingSince = nil
+            endWait()
             confirmingSince = nil
             return waited ? [.line(Words.quitting)] : []
         }
@@ -370,7 +417,7 @@ package enum PrivacyPolicy {
         package static let waitPicker = "Wait before locking"
         package static let footnoteOff = "For a Mac you use from afar: once you’re done, it locks itself, so whoever walks up to it finds its lock screen."
         package static func footnoteOn(_ grace: Double, sleeps: Bool = true, onlyAway: Bool = false) -> String {
-            "This Mac locks \(seconds(grace)) after the last iPhone or iPad leaves (a connection that drops and comes back within that time doesn’t lock it)"
+            "This Mac locks \(seconds(grace)) after the last iPhone or iPad leaves (a connection that drops and comes back within that time doesn’t lock it, and a file still being sent to it finishes first)"
                 + (sleeps ? ", and its display goes to sleep." : ".")
                 + (onlyAway ? " Only when one of them connected from away from home, through a VPN or over the internet: devices used only at home leave it as it is." : "")
                 + " A paired device can unlock it again with your password."
@@ -392,6 +439,7 @@ package enum PrivacyPolicy {
             "Privacy: the last device left; this Mac locks in \(number(grace)) s unless one connects again."
         }
         package static let notAway = "Privacy: the last device left; none connected from away from home, so this Mac won’t be locked."
+        package static let waitingForFile = "Privacy: waiting for a file still being sent to this Mac; it locks when the file ends."
         package static let nowOnlyAway = "Privacy: Lock this Mac when the last device leaves is now only after a device away from home, and none was; this Mac won’t be locked."
         package static func cameBack(_ grace: Double) -> String {
             "Privacy: a device connected again within \(number(grace)) s; this Mac won’t be locked."

@@ -262,6 +262,7 @@ func run() async throws {
     catch { print("Fixture socket states: \(a.state), \(b.state), \(c.state)"); throw error }
     let gate = LockGate(), wire = StreamServer(gate: gate)
     let receiver = HostFileReceiver(server: wire, gate: gate)
+    require(receiver.fileActivity() == .init(), "no file received yet: nothing holds the lock")
     do {
         let fixture = ConsentFixture(server: wire, fileReceiver: receiver)
         let key = Data([7]), id = ObjectIdentifier(b), terminal = ObjectIdentifier(c), owner = ObjectIdentifier(a)
@@ -322,6 +323,7 @@ func run() async throws {
     }
     await send(.offer(offer), from: a)
     guard case .accept = wire.replies.last else { fatalError("offer was not accepted") }
+    require(receiver.fileActivity().sending, "a file being received holds the lock")
     await send(.cancel(.init(id: offer.id, reason: "cancelled")), from: b)
     let first = UploadWire.Frame.chunk(.init(id: offer.id, offset: 0, data: Data(bytes.prefix(FileTransfer.chunkSize))))
     await send(first, from: b)
@@ -329,6 +331,9 @@ func run() async throws {
     guard case .ack(let ack) = wire.replies.last, ack.received == FileTransfer.chunkSize else { fatalError("owner lost its transfer") }
     await send(.chunk(.init(id: offer.id, offset: ack.received, data: Data(bytes.dropFirst(FileTransfer.chunkSize)))), from: a)
     guard case .complete(let receipt) = wire.replies.last, let path = receipt.path else { fatalError("no verified receipt") }
+    let ended = receiver.fileActivity()
+    require(!ended.sending && ended.endedAgo != nil && ended.endedAgo! < PrivacyPolicy.fileTurnaround,
+            "a file just ended: the sender's next queued file may come, so the lock still waits")
     let placed = try Data(contentsOf: URL(fileURLWithPath: path))
     let previous = try Data(contentsOf: dest.appendingPathComponent(name))
     require(placed == content && previous == old && path != dest.appendingPathComponent(name).path, "exclusive save")
@@ -357,6 +362,11 @@ func run() async throws {
     receiver.dismiss(savedToken)
     require(receiver.status == .idle, "dismiss did not clear the saved row")
     print("PASS a saved row outlives its sender's disconnect, a lock and a revoke, and Dismiss clears it")
+    let next = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "next.bin", size: 1, sha256: digest(Data([9])))
+    await send(.offer(next), from: a)
+    require(receiver.fileActivity().sending, "the next queued file on the same link: still sending")
+    receiver.interrupt()
+    require(receiver.fileActivity().endedAgo != nil, "interrupted: the file ended, its link still here")
     // A corrupt or timed-out upload is a Mac-side failure too: it leaves a dismissable row with
     // words, not silence (the phone still gets its cancel with the wire reason).
     let corrupt = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "corrupt.bin", size: 1, sha256: digest(Data([9])))
@@ -743,6 +753,9 @@ func run() async throws {
         print("PASS a lock reading, and a coalesced lock change, cut a files transfer")
     }
     print("PASS exact scene background retires transfer and saved path, preserves second scene, deduplicates reattachment and syncs a replacement socket")
+    a.cancel(); b.cancel()
+    try await until("the file links gone") { a.state == .cancelled && b.state == .cancelled }
+    require(receiver.fileActivity() == .init(), "a link that left: no file hold")
     print("PASS paired upload fixture: HMAC handoff, deduplication, two-socket ownership, chunk ACK, exclusive placement, quarantine and receipt")
     print("PASS rejection fixture: bad proof, wrong direction, names, symlink, digest, revoked consent, lock and partial cleanup")
     withExtendedLifetime((object, inbox)) {}

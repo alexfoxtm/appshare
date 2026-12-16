@@ -56,8 +56,16 @@ final class HostFileReceiver {
     private var statusForeground: UUID?
     private(set) var status = IncomingFileStatus.idle
     private(set) var idleAssertion: NSObjectProtocol?
+    /// When the last transfer ended (systemUptime) and the connection it was on, for the lock's hold:
+    /// a sender's next queued file follows within about 2 s of one ending.
+    private var lastEndedAt: TimeInterval?
+    private weak var lastEndedOn: NWConnection?
     private var active: Transfer? {
         didSet {
+            if let ended = oldValue, active == nil {
+                lastEndedAt = ProcessInfo.processInfo.systemUptime
+                lastEndedOn = ended.connection
+            }
             if let idleAssertion { ProcessInfo.processInfo.endActivity(idleAssertion) }
             idleAssertion = active.map { _ in
                 ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Receiving a file")
@@ -74,6 +82,15 @@ final class HostFileReceiver {
         // Finish handing off a just-queued receipt or cancellation under its original grant.
         server.queue.sync {}
         return true
+    }
+
+    /// What Lock this Mac when the last device leaves reads at its tick (PrivacyLock): a file being
+    /// received, or one ended a moment ago on a connection still open (its sender's next queued file may
+    /// start right away), for the lock to wait on. Nothing for an old end or a link that left.
+    func fileActivity(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PrivacyPolicy.FileActivity {
+        if active != nil { return .init(sending: true) }
+        guard let at = lastEndedAt, let link = lastEndedOn, link.state == .ready else { return .init() }
+        return .init(endedAgo: now - at)
     }
 
     func dismiss(_ token: UUID) {

@@ -1566,7 +1566,10 @@ Settings › Devices' Lock this Mac when the last device leaves (off by default;
 `me.saffer.sill.mac`; docs/privacy-mode-plan.md, part 1, issues #283 and #275) is for a Mac you unlock from afar:
 30 seconds after the last session of any kind ends, unless one comes back, Sill locks the Mac (login.framework's
 `SACLockScreenImmediate`, the call macOS's own Lock Screen makes) and puts its display to sleep (`pmset
-displaysleepnow`). A paired device unlocks it again by typing the password at the lock screen (A locked Mac, above).
+displaysleepnow`). A file still being received holds the lock until it ends, so a transfer is not cut off: the
+sender's next queued file is covered too (a couple of seconds), a file that stops moving ends at the receiver's
+30 s without bytes, and the hold is capped at 10 minutes past the wait. A paired device unlocks it again by typing
+the password at the lock screen (A locked Mac, above).
 Two switches show under it while it is on: Turn off its display too (`lockSleepsDisplay`, on by default; off, the lock
 screen stays lit until macOS turns the display off) and Only after a device away from home (`lockOnlyAfterAway`, off
 by default; on, a visit whose sessions were all at home, such as an iPad beside the Mac, never locks it: a session away
