@@ -1,4 +1,5 @@
 import Foundation
+import StreamProtocol
 
 /// Who takes the Mac's one Mirror slot when the owner is replaced by a newer
 /// connection of the same device, or leaves while another paired device mirrors.
@@ -55,5 +56,51 @@ enum MirrorHandoverPolicy {
             }
             .max { $0.askedAt < $1.askedAt }?
             .connection
+    }
+
+    // MARK: The device touched last
+
+    /// At most one takeover per device in this many seconds.
+    static let takeoverSpacing: Double = 1
+
+    /// What a watching device's claim is judged by, read when it is judged.
+    struct Claim {
+        var viewer: Viewer
+        /// The generation and display of the exact list this device was last sent.
+        var answersList = false
+        var controlStopped = true
+        var foreground = false
+        var unlocked = false
+        var accessibility = false
+        var captureAllowed = false
+        var promptShowing = true
+        /// When this pairing identity last took control, and now.
+        var tookAt: Double?
+        var now: Double = 0
+    }
+
+    /// Whether a touch on a watching device moves control to it. Every rule of a normal grant
+    /// holds here too; the grant itself is still the ordinary ask that follows the offer.
+    static func takes(_ claim: Claim, owner: ObjectIdentifier?) -> Bool {
+        guard let owner, claim.viewer.connection != owner else { return false }
+        return claim.answersList && mayControl(claim.viewer) && !claim.controlStopped
+            && claim.foreground && claim.unlocked && claim.accessibility && claim.captureAllowed
+            && !claim.promptShowing
+            && (claim.tookAt.map { claim.now - $0 >= takeoverSpacing } ?? true)
+    }
+
+    /// Why a live Mirror carries no control offer. A Stop is named to its own connection whoever
+    /// owns the slot; `taken` only to a device whose touch could be granted.
+    static func hold(_ viewer: Viewer, owner: ObjectIdentifier?, controlStopped: Bool,
+                     accessibility: Bool) -> MirrorControlHold? {
+        guard viewer.controlConsent, !viewer.automaticControl else { return nil }
+        if controlStopped { return .stopped }
+        guard let owner, owner != viewer.connection, accessibility, mayControl(viewer) else { return nil }
+        return .taken
+    }
+
+    private static func mayControl(_ viewer: Viewer) -> Bool {
+        viewer.paired && viewer.fingerprint != nil && viewer.encrypted && viewer.local && viewer.mirroring
+            && viewer.controlConsent && !viewer.automaticControl
     }
 }

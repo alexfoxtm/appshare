@@ -295,7 +295,7 @@ enum MenuBuilder {
                     case let .mirror(mirror):
                         if mirror.stopped {
                             menu.insert(MenuEntry(kind: .item, title: "Allow Control",
-                                                  subtitle: "Give this device control again",
+                                                  subtitle: "Give \(mirror.recipient ?? "this device") control again",
                                                   action: .allowMirrorControl(mirror.target)), at: next)
                         } else {
                             menu.insert(MenuEntry(kind: .item, title: "Stop Control",

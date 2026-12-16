@@ -349,6 +349,12 @@ struct AppShareStatusPanel: View {
                     Label(mirror.stopped ? "Control off" : "Control active",
                           systemImage: mirror.stopped ? "hand.raised" : "cursorarrow.click")
                         .font(.callout)
+                    if let recipient = mirror.recipient {
+                        Text(recipient)
+                            .font(.callout)
+                            .foregroundStyle(AppShareAppearance.secondary)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     if mirror.stopped {
                         Button("Allow Control") { perform(.allowMirrorControl(mirror.target)) }
