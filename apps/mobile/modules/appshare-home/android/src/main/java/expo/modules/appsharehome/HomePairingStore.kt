@@ -12,8 +12,6 @@ import sill.protocol.DeviceIdentity
 import sill.protocol.Json
 import sill.protocol.MacId
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,24 +78,10 @@ internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
     rows = next
   }
 
-  private fun read(): List<HomeRecord> {
-    val path = file.toPath()
-    check(!uncertain && Files.notExists(File("$file.bak").toPath(), NOFOLLOW_LINKS) &&
-      Files.notExists(File("$file.new").toPath(), NOFOLLOW_LINKS))
-    if (Files.notExists(path, NOFOLLOW_LINKS)) {
-      check(rows.isEmpty())
-      return emptyList()
-    }
-    check(Files.isRegularFile(path, NOFOLLOW_LINKS) && file.length() in 1..32768)
-    val bytes = file.inputStream().use { it.readNBytes(32769) }
-    require(bytes.size in 1..32768)
-    val root = Json.parse(bytes.decodeToString(throwOnInvalidSequence = true)) as Map<*, *>
-    require(root.keys == setOf("schema", "rows") && root["schema"] == 1L)
-    val all = (root["rows"] as List<*>).map(HomeRecord::parse)
-    require(all.size <= 16 && all.distinctBy { it.macID }.size == all.size &&
-      all.distinctBy { it.version }.size == all.size && all.distinctBy { it.recognition }.size == all.size)
-    require(bytes.contentEquals(Json.bytes(mapOf("schema" to 1, "rows" to all.map { it.fields() }))))
-    return all
+  /** Under the store lock: recovery must never race another read or write. */
+  @Synchronized private fun read(): List<HomeRecord> {
+    check(!uncertain)
+    return HomePairingFiles(file).read(rows.map { it.record })
   }
 
   private fun replace(expected: List<HomeRecord>, next: List<HomeRecord>, admit: () -> Boolean) {
