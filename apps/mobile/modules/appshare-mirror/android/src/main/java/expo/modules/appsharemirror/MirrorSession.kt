@@ -770,10 +770,34 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * One terminal fact JS may read back by the exact attempt: the code only
+   * while that attempt is still the live epoch. The epoch advances on every
+   * connect, close and foreground retirement, so it is the fence; the iOS
+   * readers pin the same facts to their admission instead.
+   */
+  internal fun currentHomeRouteFailure(macId: String, attempt: String): String? =
+    homeFailure?.takeIf {
+      it.epoch == connectEpoch && it.macId == macId && it.attempt == attempt
+    }?.code
+
+  internal fun currentMirrorStartOutcome(macId: String, attempt: String): String? =
+    startOutcome?.takeIf {
+      it.epoch == connectEpoch && it.macId == macId && it.attempt == attempt
+    }?.code
+
   private fun failOpenLocked(macId: String, failure: MirrorModuleError) {
     pendingHome?.cancel()
     pendingHome = null
+    // The epoch advance clears the route owner; the diagnosis is pinned to it.
+    val attempt = routeOwner
     advanceConnectEpoch()
+    when (failure.code) {
+      "homeIdentityUnavailable", "homePinMismatch", "homeRouteAmbiguous" ->
+        if (attempt != null) homeFailure = AttemptFailure(connectEpoch, macId, attempt, failure.code)
+      "homeRouteUnavailable", "homeProtocolMismatch" ->
+        if (attempt != null) startOutcome = AttemptFailure(connectEpoch, macId, attempt, failure.code)
+    }
     retireConnectionLocked(failure)
     val reason = when (failure.code) {
       "homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable" -> "refused"
@@ -839,6 +863,7 @@ class MirrorSession internal constructor(
     reason: String,
     message: String? = null,
     failure: MirrorModuleError = error("cancelled"),
+    startOutcomeCode: String? = null,
   ): Job? {
     // A Stop that lands while a close or retry decision is in flight must
     // still be seen by that decision, even when this call cannot act on it.
@@ -848,10 +873,15 @@ class MirrorSession internal constructor(
     if (closing || (expectedEpoch != null && connectEpoch != expectedEpoch)) return null
     val macId = (connection as? Connection.Live)?.macId ?: return null
     val ended = if (reason == "windowClosed") ownerToken?.let { Share.Ended(reason, it) } else null
+    // The epoch advance clears the route owner; the outcome is pinned to it.
+    val attempt = routeOwner
     cancelRetryLocked()
     advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
+    if (startOutcomeCode != null && attempt != null) {
+      startOutcome = AttemptFailure(owner, macId, attempt, startOutcomeCode)
+    }
     val close = retireConnectionLocked(failure, ended = ended)
     return scope.launch(Dispatchers.Main) {
       close?.join()
@@ -1101,7 +1131,7 @@ class MirrorSession internal constructor(
           if (owner != connectEpoch || offerDeadline != deadline || closing ||
             foreground?.isCurrent == false || connection !is Connection.Live) return@launch
           if (!beforeDeadline(deadline)) {
-            closeConnectionLocked(owner, "refused", failure = error("notOffered"))
+            closeConnectionLocked(owner, "refused", failure = error("notOffered"), startOutcomeCode = "offerTimeout")
             return@launch
           }
         }
@@ -1227,6 +1257,12 @@ class MirrorSession internal constructor(
         if (home) {
           if (windowList == null && pendingShare == null && runningPicture == null &&
             list?.isPreOfferWaitingList == true) return
+          if (windowList == null && pendingShare == null && runningPicture == null && list != null &&
+            (list.viewerModes == null || !list.viewerModes.offersMirror)) {
+            closeConnectionLocked(
+              inbound.owner, "refused", failure = error("notOffered"), startOutcomeCode = "emptyOffer")
+            return
+          }
           closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
           return
         }
