@@ -177,6 +177,14 @@ data class MirrorViewerModeState(
     "permission:accessibility" -> "accessibility"
     else -> null
   }
+
+  /**
+   * The Mac's own words for the person, when it has any. A permission token is
+   * not words (Sources already names it) and a blank note says nothing.
+   */
+  val spokenNote: String? get() = note?.takeIf {
+    it.isNotBlank() && !it.trim().startsWith("permission:")
+  }
 }
 
 /** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */

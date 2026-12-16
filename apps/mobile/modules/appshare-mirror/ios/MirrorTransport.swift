@@ -239,6 +239,14 @@ struct MirrorViewerModeState: Decodable, Equatable {
     default: return nil
     }
   }
+  /// The Mac's own words for the person, when it has any. A permission token
+  /// is not words (Sources already names it) and a blank note says nothing.
+  var spokenNote: String? {
+    guard let note else { return nil }
+    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.hasPrefix("permission:") else { return nil }
+    return note
+  }
   var mirror: MirrorMirrorGrant?
   var singleWindow: SingleWindow?
   /// Presence-only marker for a sibling Terminal approval. The Mirror

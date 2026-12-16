@@ -1702,6 +1702,22 @@ it("keeps the prior picture on rejection and admits a fresh selection", async ()
   expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
 });
 
+it("shows the Mac's own note when it refused with one", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  native.shareRoute.mockRejectedValueOnce({
+    code: "notOfferedNote",
+    message: "The video encoder stopped. Choose Full Screen Mirror to try again.",
+  });
+  await ui.press("2. Desk");
+  expect(ui.card()!.textContent).toContain(
+    "The video encoder stopped. Choose Full Screen Mirror to try again.",
+  );
+  expect(ui.button("Studio, selected")?.disabled).toBe(false);
+});
+
 const requestWindow = "Choose a window";
 const waiting = "Loading windows…";
 const macOffer: Sources = {

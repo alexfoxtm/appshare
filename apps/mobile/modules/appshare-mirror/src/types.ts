@@ -1,12 +1,8 @@
 /**
- * Shared-window mirror module: the TypeScript side of the §3–§4 contract.
- *
- * One Expo module for iPhone, iPad and Galaxy. The native side (Swift on
- * iPhone/iPad, Kotlin on Galaxy) owns the pinch gesture, the viewport state
- * and the wire; this file only types the calls, events and view so the caller
- * has no platform branch.
- *
- * Spec: t3-mirror-spec/interface.md. This file adds no behaviour of its own.
+ * Shared-window mirror module: the TypeScript side of the §3–§4 contract
+ * (t3-mirror-spec/interface.md). One Expo module for iPhone, iPad and Galaxy:
+ * the native side owns the pinch, the viewport state and the wire, so the
+ * caller has no platform branch. This file adds no behaviour of its own.
  */
 
 export type MacId = string;
@@ -66,11 +62,9 @@ export type ControlState = "available" | "pending" | "active";
 
 /**
  * The shown display's desktops as the host publishes them (Mirror Spaces).
- *
- * `revision` is the host's opaque lowercase-UUID generation for one published
- * order; `current` is the desktop shown now; `ids` are Mission Control's
- * desktops in its own order. Every id is a canonical positive UInt64 decimal
- * string: it stays a string because a UInt64 does not fit a JS number.
+ * `revision` is the host's opaque generation for one published order;
+ * `current` is the desktop shown now; `ids` are Mission Control's desktops in
+ * its own order, as canonical positive UInt64 decimal strings.
  */
 export type Spaces = {
   readonly revision: string;
@@ -141,13 +135,10 @@ export type Sources = {
      */
     controlHold?: "taken" | "stopped";
     /**
-     * Local presentation revision, the sibling of `controlState`. A canonical
-     * lowercase UUID minted by the client for one visible offer and exactly
-     * one ask/decision cycle; it is stable across duplicates and the offer's
-     * own available → pending → active transitions (including Cancel/Stop)
-     * and is replaced after denial, withdrawal, timeout or a new offer. It is
-     * not a credential, permission or wire identity. Native validates it
-     * against the serial context before admitting an action.
+     * Local presentation revision, the sibling of `controlState`: one canonical
+     * UUID per visible offer and ask/decision cycle, stable across duplicates
+     * and available → pending → active, replaced after denial, withdrawal,
+     * timeout or a new offer. Never a credential or wire identity.
      */
     controlRevision?: string;
     /**
@@ -248,6 +239,12 @@ export type MirrorError = {
     | "timeout"
     | "cancelled"
     | "notOffered"
+    /**
+     * A refusal the Mac explained in its own words. `message` is that note:
+     * show it as one bounded plain-text line, or the `notOffered` copy when
+     * it is empty.
+     */
+    | "notOfferedNote"
     | "offerExpired"
     | "denied"
     | "macLocked"
@@ -272,15 +269,10 @@ export type MirrorError = {
 export type StartAt = "fit" | "cover";
 
 /**
- * Kind 16's host settings, in the part a quality control reads and confirms
+ * Kind 16's host settings, the part a quality control reads and confirms
  * (`HostSettingsState`, sill's StreamProtocol/HostSettings.swift). The Mac's
- * own settings are the only quality state; the UI never keeps a copy.
- *
- * `supported: false` before the Mac sends one: an older Mac, or no
- * connection. `bitrate` is the target this connection's control sets (the
- * away quality for a connection the Mac counts as away). `stream` is the
- * pipeline as it last started, so a pick is confirmed by the target first
- * and by the running encoder when the Mac restarts it.
+ * own settings are the only quality state; the UI never keeps a copy, and
+ * `supported: false` means an older Mac or no connection.
  */
 export type HostSettings =
   | { readonly supported: false }

@@ -548,6 +548,12 @@ struct MirrorOwnedLinkProbe {
     catch { return "unexpected" }
   }
 
+  private static func errorMessage(_ task: Task<Void, Error>) async -> String? {
+    do { try await task.value; return nil }
+    catch let failure as MirrorModuleError { return failure.message }
+    catch { return "unexpected" }
+  }
+
   private static func streamChoices() async throws {
     let (session, _, link) = try await connected()
     let focus = MirrorRouteFocus(macId: "A")
@@ -868,7 +874,8 @@ struct MirrorOwnedLinkProbe {
     let rejectedReplay = Signal()
     link.didWrite = { kind in if kind == .viewport { rejectedReplay.fire() } }
     link.list(offer(4, note: true, control: true))
-    check(await errorCode(change) == "notOffered", "Rejected display")
+    check(await errorCode(change) == "notOfferedNote", "Rejected display")
+    check(await errorMessage(change) == "Rejected", "The Mac's note reaches the failure")
     check(session.lastFrame?.id == firstFrame && session.pictureGrant(owner: link.owner) == grant,
       "Rejected display preserves old picture and grant")
     await rejectedReplay.wait()
@@ -936,6 +943,16 @@ struct MirrorOwnedLinkProbe {
                              ("permission:accessibility ", nil), ("Rejected", nil)] {
       link.list(offer(1, active: false, note: true).replacingOccurrences(of: "Rejected", with: note))
       check(session.sources.deniedPermission == expected, "Only exact Mac permission codes cross Sources")
+    }
+    let words = MirrorViewerModeState(
+      generation: "11111111-1111-4111-8111-111111111111", offered: [], active: nil,
+      note: "The video encoder stopped.", mirror: nil, singleWindow: nil, terminalConsent: nil)
+    check(words.spokenNote == "The video encoder stopped.", "The Mac's words cross as sent")
+    for silent in ["permission:screenRecording", " permission:accessibility ", "  ", ""] {
+      let state = MirrorViewerModeState(
+        generation: "11111111-1111-4111-8111-111111111111", offered: [], active: nil,
+        note: silent, mirror: nil, singleWindow: nil, terminalConsent: nil)
+      check(state.spokenNote == nil, "A token or blank note is not the Mac's words")
     }
     let refusal = #"{"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"none":{}},"viewerModes":{"generation":"22222222-2222-4222-8222-222222222222","offered":["windows"],"note":"permission:screenRecording","singleWindow":{"version":2,"phase":"pending","request":"11111111-1111-4111-8111-111111111111","choices":[]}}}"#
     let denied = try JSONDecoder().decode(MirrorWindowList.self, from: Data(refusal.utf8))

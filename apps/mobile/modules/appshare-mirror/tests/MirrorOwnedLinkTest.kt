@@ -244,6 +244,13 @@ class MirrorOwnedLinkTest {
   fun mainPathPreservesPictureAndClosesOnlyTheRetiredLink() = runTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {
+      assertEquals(
+        "The video encoder stopped.",
+        MirrorViewerModeState("g", emptyList(), null, "The video encoder stopped.", null).spokenNote,
+      )
+      for (silent in listOf("permission:screenRecording", " permission:accessibility ", "  ", "")) {
+        assertNull(MirrorViewerModeState("g", emptyList(), null, silent, null).spokenNote)
+      }
       val (session, transport, link) = connected()
       session.paneDidChange(MirrorGeometry.Size(600.0, 500.0), stream, true)
       link.list(offer(1, active = false))
@@ -289,7 +296,9 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertEquals(listOf(640), link.viewportWidths())
       link.list(offer(4, note = true, control = true))
-      assertEquals("notOffered", (change.await().exceptionOrNull() as MirrorModuleError).code)
+      val rejection = change.await().exceptionOrNull() as MirrorModuleError
+      assertEquals("notOfferedNote", rejection.code)
+      assertEquals("Rejected", rejection.message)
       assertEquals(frame, session.lastFrame)
       assertEquals(grant, session.pictureGrant(link.owner))
       runCurrent()
@@ -357,10 +366,10 @@ class MirrorOwnedLinkTest {
         val transport = FakeTransport()
         val session = MirrorSession().also { it.transport = transport }
         val allowTeardown = CompletableDeferred<Unit>()
-        val lifetime = MirrorModuleLifetime { retired ->
+        val lifetime = MirrorModuleLifetime { retired, reason ->
           launch {
             allowTeardown.await()
-            session.disconnectForeground(retired)
+            session.disconnectForeground(retired, reason)
           }
         }
         val module = Any()
@@ -426,7 +435,7 @@ class MirrorOwnedLinkTest {
     try {
       val transport = FakeTransport()
       val session = MirrorSession().also { it.transport = transport }
-      val lifetime = MirrorModuleLifetime(retireFocus = { focus -> launch { session.retireRouteFocus(focus) } }) {}
+      val lifetime = MirrorModuleLifetime(retireFocus = { focus -> launch { session.retireRouteFocus(focus) } }) { _, _ -> }
       val module = Any()
       lifetime.create(module, resumed = true)
       session.connect("A", "A", lifetime.foreground(module))
@@ -466,7 +475,7 @@ class MirrorOwnedLinkTest {
         val transport = FakeTransport()
         val session = MirrorSession().also { it.transport = transport }
         val retired = mutableListOf<MirrorModuleLifetime.RouteFocus>()
-        val lifetime = MirrorModuleLifetime(retireFocus = { retired += it }) {}
+        val lifetime = MirrorModuleLifetime(retireFocus = { retired += it }) { _, _ -> }
         val module = Any()
         lifetime.create(module, resumed = true)
         session.connect("A", "A", lifetime.foreground(module))
@@ -975,7 +984,9 @@ class MirrorOwnedLinkTest {
       val transport = FakeTransport()
       val session = MirrorSession().also { it.transport = transport }
       session.reconnect = MirrorReconnectPolicy(delay = { attempt -> (attempt * 1_000).milliseconds })
-      val lifetime = MirrorModuleLifetime { retired -> launch { session.disconnectForeground(retired) } }
+      val lifetime = MirrorModuleLifetime { retired, reason ->
+        launch { session.disconnectForeground(retired, reason) }
+      }
       val module = Any()
       lifetime.create(module, resumed = true)
       session.connect("A", "A", lifetime.foreground(module))
@@ -989,7 +1000,7 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(120_000)
       runCurrent()
       assertEquals(1, transport.openCount)
-      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "appBackgrounded", null), session.connection)
       assertEquals(session.connection, events.last())
     } finally {
       Dispatchers.resetMain()

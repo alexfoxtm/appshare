@@ -6,7 +6,13 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { describeCloseGuidance, describeCloseReason, mirrorStatusCopy } from "./mirrorCopy.ts";
+import {
+  describeCloseGuidance,
+  describeCloseReason,
+  describeMirrorError,
+  MAC_NOTE_LIMIT,
+  mirrorStatusCopy,
+} from "./mirrorCopy.ts";
 
 describe("describeCloseGuidance", () => {
   test("pairs guided closes with the step the route already offers", () => {
@@ -48,5 +54,34 @@ describe("describeCloseGuidance", () => {
   test("splits the foreign route into a title and one action", () => {
     expect(mirrorStatusCopy.foreignMac()).toBe("This route opened a different Mac.");
     expect(mirrorStatusCopy.foreignMacGuidance()).toBe("Go back and open the right one.");
+  });
+});
+
+describe("describeMirrorError", () => {
+  test("shows the Mac's note for a refusal it explained, as one plain bounded line", () => {
+    expect(describeMirrorError("notOfferedNote", "The video encoder stopped.")).toBe(
+      "The video encoder stopped.",
+    );
+    // Control, zero-width and direction characters are data, not layout.
+    expect(describeMirrorError("notOfferedNote", "  The\tMac\nsaid\u202E so  ")).toBe(
+      "The Mac said so",
+    );
+    const long = "x".repeat(MAC_NOTE_LIMIT + 50);
+    const bounded = describeMirrorError("notOfferedNote", long);
+    expect(bounded).toHaveLength(MAC_NOTE_LIMIT);
+    expect(bounded.endsWith("…")).toBe(true);
+  });
+
+  test("keeps the fixed copy when the Mac said nothing", () => {
+    for (const note of [undefined, "", " \n\t "]) {
+      expect(describeMirrorError("notOfferedNote", note)).toBe(
+        "The Mac is not offering a mirror right now.",
+      );
+    }
+    // Another code never renders its bridge message, however it reads.
+    expect(describeMirrorError("notOffered", "raw bridge message")).toBe(
+      "The Mac is not offering a mirror right now.",
+    );
+    expect(describeMirrorError("futureCode", "raw")).toBe("Something went wrong.");
   });
 });

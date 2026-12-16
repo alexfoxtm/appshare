@@ -1668,14 +1668,16 @@ class MirrorSession internal constructor(
         pending.grant = mirror.pictureScope?.let { PictureGrant(owner, pending.generation, it, display = mirror.display) }
         if (grant == null && pending.grant != null) enqueueViewportLocked(replay = true)
       } else if (modes.note != null) {
+        val noteFailure = modes.spokenNote?.let { MirrorModuleError("notOfferedNote", it) }
+          ?: error("notOffered")
         val picture = runningPicture
         if (mirror != null && (picture == null || mirror.pictureScope != picture.scope ||
             mirror.display != picture.display)
         ) {
-          closeConnectionLocked(owner, "refused", failure = error("notOffered"))
+          closeConnectionLocked(owner, "refused", failure = noteFailure)
           return
         }
-        settleShareLocked(error("notOffered"))
+        settleShareLocked(noteFailure)
         if (runningPicture == null) {
           share = Share.None
         } else {
@@ -1693,7 +1695,9 @@ class MirrorSession internal constructor(
       if (mirror != null && mirror.pictureScope == regrant.picture.scope && matches(mirror, regrant.request)) {
         settleRegrantLocked(null)
       } else if (modes.note != null) {
-        settleRegrantLocked(error("notOffered"))
+        settleRegrantLocked(
+          modes.spokenNote?.let { MirrorModuleError("notOfferedNote", it) } ?: error("notOffered"),
+        )
       }
     }
     val picture = runningPicture
