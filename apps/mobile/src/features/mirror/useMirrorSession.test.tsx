@@ -14,6 +14,7 @@ import type {
   MirrorInputModeSnapshot,
   ShareState,
   Sources,
+  WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { Hinge } from "../../native/AndroidHingeObserver";
 import { useMirrorPosture } from "./useMirrorPosture";
@@ -58,7 +59,14 @@ const mocks = vi.hoisted(() => ({
     takeAttempt: (attempt: string) => void;
     planNextAttempt: (attempt: string) => void;
     holdConnect: { value: boolean };
-    live: { connection: ConnectionState | null; share: ShareState | null };
+    live: {
+      connection: ConnectionState | null;
+      share: ShareState | null;
+      reads: Deferred<ConnectionState>[];
+    };
+    shareGates: Deferred<void>[];
+    shareChoices: Array<{ gate?: Deferred<void>; error?: unknown }>;
+    choiceCalls: Array<{ offerId: string; choiceId: string }>;
     windowRequests: { owner: string; focus: string }[];
     autoConnect: { value: boolean };
     snapshot: {
@@ -119,10 +127,14 @@ function makeApi() {
   const holdConnect = { value: false };
   const flags = { active: true, foreground: undefined as boolean | undefined };
   const rejectShare: { value: unknown } = { value: null };
-  const live: { connection: ConnectionState | null; share: ShareState | null } = {
-    connection: null,
-    share: null,
-  };
+  const live: {
+    connection: ConnectionState | null;
+    share: ShareState | null;
+    reads: Deferred<ConnectionState>[];
+  } = { connection: null, share: null, reads: [] };
+  const shareGates: Deferred<void>[] = [];
+  const shareChoices: Array<{ gate?: Deferred<void>; error?: unknown }> = [];
+  const choiceCalls: Array<{ offerId: string; choiceId: string }> = [];
   const windowRequests: { owner: string; focus: string }[] = [];
   let nextAttempt: string | null = null;
   const autoConnect = { value: false };
@@ -179,7 +191,9 @@ function makeApi() {
     getConnectionState: () => {
       connectionCalls += 1;
       // First call feeds the mount snapshot; later calls are live checks.
-      return connectionCalls === 1 ? snapshot.connection.promise : Promise.resolve(live.connection);
+      if (connectionCalls === 1) return snapshot.connection.promise;
+      const read = live.reads.shift();
+      return read ? read.promise : Promise.resolve(live.connection);
     },
     getSources: () => snapshot.sources.promise,
     beginRouteFocus: () => {
@@ -200,7 +214,11 @@ function makeApi() {
       };
     },
     blur: () => onRouteInactive?.(),
-    shareRoute: async (owner: string, focusId: string, selection?: { target?: string }) => {
+    shareRoute: async (
+      owner: string,
+      focusId: string,
+      selection?: { target?: string; offerId?: string; choiceId?: string },
+    ) => {
       if (owner !== currentAttempt) throw { code: "superseded" };
       if (selection?.target === "macWindow") {
         calls.push("shareMacWindow");
@@ -209,9 +227,19 @@ function makeApi() {
         await gates.windowShare.promise;
         return;
       }
+      if (selection?.target === "windowChoice") {
+        choiceCalls.push({
+          offerId: selection.offerId ?? "",
+          choiceId: selection.choiceId ?? "",
+        });
+        const scripted = shareChoices.shift();
+        if (scripted?.gate) await scripted.gate.promise;
+        if (scripted?.error !== undefined) throw scripted.error;
+        return;
+      }
       calls.push("shareScreen");
       if (rejectShare.value !== null) throw rejectShare.value;
-      await gates.shareScreen.promise;
+      await (shareGates.shift() ?? gates.shareScreen).promise;
       if (focus.current !== focusId) throw { code: "cancelled" };
     },
     requestRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
@@ -287,6 +315,9 @@ function makeApi() {
     focus,
     rejectShare,
     live,
+    shareGates,
+    shareChoices,
+    choiceCalls,
     snapshot,
     gates,
     windowRequests,
@@ -419,8 +450,9 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
         stopResult = result;
       });
   });
-  // The stop path must not wait on the pending share: both proceed.
-  expect(harness.api.calls).toContain("shareScreen");
+  // The teardown slot is taken synchronously: the share's pending ownership
+  // read is fenced off instead of dispatching, and the stop never waits on it.
+  expect(harness.api.calls).not.toContain("shareScreen");
   expect(harness.api.calls).toContain("stopSharing");
   await harness.settle(
     (async () => {
@@ -430,9 +462,9 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
     })(),
   );
   expect(stopResult).toBeNull();
-  // The share still completes afterwards instead of being cancelled.
-  expect(shareResult).toEqual({ ok: true });
-  expect(harness.api.calls).toEqual(["connect", "shareScreen", "stopSharing", "disconnect"]);
+  // The fenced share settles quietly instead of starting late.
+  expect(shareResult).toBeNull();
+  expect(harness.api.calls).toEqual(["connect", "stopSharing", "disconnect"]);
   await harness.dispose();
 });
 
@@ -2602,5 +2634,242 @@ it("drops a sound answer that belongs to an older publication", async () => {
     await Promise.resolve();
   });
   expect(supersededAnswer).toBeNull();
+  await harness.dispose();
+});
+
+function windowOfferSources(offer: WindowOffer): Sources {
+  return {
+    screen: { offered: false, displays: [], canControl: false },
+    window: { offered: false, offer },
+  };
+}
+
+const readyWindowOffer: WindowOffer = {
+  offerId: "offer-1",
+  phase: "ready",
+  catalog: "running",
+  choices: [{ id: "w1", app: "Notes", title: "Note", kind: "window" }],
+  page: 0,
+  pageCount: 1,
+};
+
+it("keeps the accepted window start when a choice is rejected and retries", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  await act(async () => api.emit("onSourcesChanged", windowPickerSources));
+
+  let startResult: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .shareRoute({ target: "macWindow" })
+      .then((result) => {
+        startResult = result;
+      });
+  });
+  expect(api.calls).toEqual(["connect", "shareMacWindow"]);
+  await act(async () => api.emit("onSourcesChanged", windowOfferSources(readyWindowOffer)));
+  const accepted = harness.latest().pendingWindow;
+  expect(accepted).toMatchObject({ macId: MAC_A, owner: "attempt-a" });
+
+  // The Mac rejects the first choice: the accepted start is not cancelled.
+  api.shareChoices.push({ error: { code: "notOffered" } });
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(harness.latest().pendingWindow).toBe(accepted);
+  expect(harness.latest().choosing).toBe(false);
+  expect(harness.latest().error).toBe("The Mac is not offering a mirror right now.");
+  expect(api.calls).not.toContain("stopSharing");
+  expect(api.currentAttempt()).toBe("attempt-a");
+
+  // A retry on the same offer succeeds and lands the picture.
+  api.shareChoices.push({});
+  api.live.share = {
+    phase: "sharing",
+    target: "window",
+    app: "Notes",
+    title: "Note",
+    picture: { width: 400, height: 300 },
+  };
+  await act(async () => {
+    await harness.latest().chooseWindow("w1");
+  });
+  expect(api.choiceCalls).toEqual([
+    { offerId: "offer-1", choiceId: "w1" },
+    { offerId: "offer-1", choiceId: "w1" },
+  ]);
+  await act(async () => api.gates.windowShare.resolve());
+  expect(startResult).toEqual({ ok: true });
+  expect(harness.latest().pendingWindow).toBeNull();
+  expect(harness.latest().share).toEqual(api.live.share);
+  await harness.dispose();
+});
+
+for (const order of ["share read first", "teardown read first"] as const) {
+  it(`fences a pending share in both ownership read orders: ${order}`, async () => {
+    const harness = setup();
+    const { api } = harness;
+    await harness.ready();
+    await harness.render();
+    await resolveSnapshot({ api: harness.api });
+    api.live.connection = connectedA;
+    const shareRead = deferred<ConnectionState>();
+    const teardownRead = deferred<ConnectionState>();
+    api.live.reads.push(shareRead, teardownRead);
+    let shareResult: unknown;
+    let stopResult: unknown;
+    await act(async () => {
+      void harness
+        .latest()
+        .shareRoute({ target: "screen", displayId: "d1" })
+        .then((result) => {
+          shareResult = result;
+        });
+      void harness
+        .latest()
+        .stopAndDisconnect()
+        .then((result) => {
+          stopResult = result;
+        });
+    });
+    await act(async () => {
+      if (order === "share read first") {
+        shareRead.resolve(connectedA);
+        teardownRead.resolve(connectedA);
+      } else {
+        teardownRead.resolve(connectedA);
+        shareRead.resolve(connectedA);
+      }
+    });
+    // Whichever ownership read resumes first, the taken slot fences the share.
+    expect(api.calls).not.toContain("shareScreen");
+    await act(async () => {
+      api.gates.stopSharing.resolve();
+      api.gates.disconnect.resolve();
+    });
+    expect(stopResult).toBeNull();
+    expect(shareResult).toBeNull();
+    expect(api.calls).toEqual(["connect", "stopSharing", "disconnect"]);
+    await harness.dispose();
+  });
+}
+
+it("joins a same-owner concurrent teardown into one native stop and disconnect", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+  let first!: Promise<string | null>;
+  let second!: Promise<string | null>;
+  await act(async () => {
+    first = harness.latest().stopAndDisconnect();
+    second = harness.latest().stopAndDisconnect();
+  });
+  expect(second).toBe(first);
+  expect(api.calls).toEqual(["connect", "stopSharing"]);
+  await act(async () => api.gates.stopSharing.resolve());
+  expect(api.calls).toEqual(["connect", "stopSharing", "disconnect"]);
+  await act(async () => api.gates.disconnect.resolve());
+  expect(await first).toBeNull();
+  expect(await second).toBeNull();
+  await harness.dispose();
+});
+
+it("never reuses a switch label for a replaced picture", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+
+  // First accepted picture on d1.
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" }, "Studio");
+  });
+  await act(async () => {
+    api.emit("onShareStateChanged", {
+      phase: "sharing",
+      target: "screen",
+      displayId: "d1",
+      picture: { width: 900, height: 600 },
+    } satisfies ShareState);
+    api.gates.shareScreen.resolve();
+  });
+  expect(harness.latest().shownScreen?.id).toBe("d1");
+
+  // A switch toward d2 is pending: its label describes the d1 picture.
+  const switchGate = deferred<void>();
+  api.shareGates.push(switchGate);
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d2" }, "Desk");
+  });
+  expect(harness.latest().switchingTo).toBe("Desk");
+
+  // The picture is replaced before that dispatch answers: the old label no
+  // longer describes the picture the picker marks as shown.
+  await act(async () => {
+    api.emit("onShareStateChanged", {
+      phase: "sharing",
+      target: "screen",
+      displayId: "d2",
+      picture: { width: 1920, height: 1080 },
+    } satisfies ShareState);
+  });
+  expect(harness.latest().shownScreen).toBeNull();
+  expect(harness.latest().switchingTo).toBeNull();
+
+  // Settling the replaced switch confirms d2; a new switch gets its own label.
+  await act(async () => switchGate.resolve());
+  expect(harness.latest().shownScreen?.id).toBe("d2");
+  const nextGate = deferred<void>();
+  api.shareGates.push(nextGate);
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" }, "Studio");
+  });
+  expect(harness.latest().switchingTo).toBe("Studio");
+  await act(async () => nextGate.resolve());
+  await harness.dispose();
+});
+
+it("does not re-admit a picture after a teardown took the surface", async () => {
+  const harness = setup();
+  const { api } = harness;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  api.live.connection = connectedA;
+
+  const shareGate = deferred<void>();
+  api.shareGates.push(shareGate);
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" }, "Desk");
+  });
+  // Native reports the picture while the start is still settling.
+  await act(async () => {
+    api.emit("onShareStateChanged", {
+      phase: "sharing",
+      target: "screen",
+      displayId: "d1",
+      picture: { width: 900, height: 600 },
+    } satisfies ShareState);
+  });
+  // The user leaves: the teardown owns the surface before the start answers.
+  await act(async () => {
+    void harness.latest().stopAndDisconnect();
+  });
+  await act(async () => shareGate.resolve());
+  expect(harness.latest().shownScreen).toBeNull();
+  await act(async () => {
+    api.gates.stopSharing.resolve();
+    api.gates.disconnect.resolve();
+  });
   await harness.dispose();
 });
