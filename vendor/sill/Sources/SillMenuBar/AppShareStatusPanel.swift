@@ -716,7 +716,7 @@ struct LiveAppShareStatusPanel: View {
                          notice: coordinator.liveScopedWindowNote, symbol: "macwindow")
         }
         if coordinator.screenSignInHandoffHeld {
-            return .init(access: .signedInRemotely, title: "Remote sign-in connected",
+            return .init(access: .signedInRemotely, title: "Screen Sharing Connected",
                          detail: "Apple Screen Sharing is connected while your device chooses an app.",
                          symbol: "display")
         }
