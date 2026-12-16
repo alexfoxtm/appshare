@@ -186,33 +186,21 @@ final class MirrorKeyboardField: UITextField {
     }
   }
 
-  /// Describes one press without UIKit types leaking into the partition rule:
-  /// nil usage is an ordinary key UIKit must keep. A nil `key` (a press with
-  /// no key at all) is ordinary too, so it is forwarded, never swallowed.
+  /// Describes one press without UIKit types leaking into the partition rule.
+  /// A nil `key` (a press with no key at all) has raw usage 0 and is ordinary,
+  /// so it is forwarded, never swallowed.
   private func describe(_ press: UIPress) -> MirrorHardwarePress {
-    guard let key = press.key, let usage = MirrorHID.usage(key.keyCode) else {
-      return MirrorHardwarePress(usage: nil, modifiers: 0)
-    }
-    return MirrorHardwarePress(usage: usage, modifiers: MirrorHID.modifiers(key.modifierFlags))
+    guard let key = press.key else { return MirrorHardwarePress(rawUsage: 0, modifiers: 0) }
+    // UIKeyboardHIDUsage is CFIndex-backed; every value is a USB HID usage.
+    let rawUsage = UInt16(truncatingIfNeeded: key.keyCode.rawValue)
+    return MirrorHardwarePress(
+      rawUsage: rawUsage,
+      modifiers: MirrorHID.modifiers(key.modifierFlags),
+      isModifier: MirrorHardwareKeys.isModifierKey(rawUsage))
   }
 }
 
 extension MirrorHID {
-  static func usage(_ code: UIKeyboardHIDUsage) -> UInt32? {
-    switch code {
-    case .keyboardReturnOrEnter: return returnKey
-    case .keyboardEscape: return escape
-    case .keyboardDeleteOrBackspace: return backspace
-    case .keyboardTab: return tab
-    case .keyboardDeleteForward: return forwardDelete
-    case .keyboardRightArrow: return rightArrow
-    case .keyboardLeftArrow: return leftArrow
-    case .keyboardDownArrow: return downArrow
-    case .keyboardUpArrow: return upArrow
-    default: return nil
-    }
-  }
-
   static func modifiers(_ flags: UIKeyModifierFlags) -> UInt32 {
     var bits: UInt32 = 0
     if flags.contains(.shift) { bits |= shift }

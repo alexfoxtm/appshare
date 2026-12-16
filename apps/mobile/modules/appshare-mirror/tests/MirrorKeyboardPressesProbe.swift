@@ -1,13 +1,13 @@
 import Foundation
 
-// Offline probe for the mixed-hardware-key partition in
-// MirrorKeyboardPresses.swift: one recognized special key must never swallow
-// the rest of its press set. A mixed set (one special + one ordinary) sends
-// the special exactly once through `keyHandler` while the ordinary press is
-// still forwarded to UIKit, for began, ended and cancelled alike. A second
-// recognized down for a held special key is not a second edge: it sends
-// nothing and keeps the first down's modifiers until the single release. No
-// view, responder or session:
+// Offline probe for the hardware-key rule in MirrorKeyboardPresses.swift:
+// which presses the bridge sends as HID edges (the fixed special set, and any
+// non-modifier key while Command or Control is held), which stay with UIKit
+// (typing, shift case, option accents, modifier keys themselves), and how one
+// press set is partitioned. A mixed set (one special + one ordinary) sends the
+// special exactly once through `keyHandler` while the ordinary press is still
+// forwarded to UIKit, for began, ended and cancelled alike. No view, responder
+// or session:
 //   swiftc apps/mobile/modules/appshare-mirror/ios/MirrorControlConsent.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorPicturePolicy.swift \
@@ -16,13 +16,21 @@ import Foundation
 //     apps/mobile/modules/appshare-mirror/tests/MirrorKeyboardPressesProbe.swift \
 //     -o /tmp/MirrorKeyboardPressesProbe && /tmp/MirrorKeyboardPressesProbe
 
-private func special(_ usage: UInt32, modifiers: UInt32 = 0) -> MirrorHardwarePress {
-  MirrorHardwarePress(usage: usage, modifiers: modifiers)
+private func key(_ rawUsage: UInt16, modifiers: UInt32 = 0, modifier: Bool = false)
+  -> MirrorHardwarePress
+{
+  MirrorHardwarePress(rawUsage: rawUsage, modifiers: modifiers, isModifier: modifier)
 }
 
+/// A plain letter: no special usage, no chord modifier, so UIKit types it.
 private func ordinary() -> MirrorHardwarePress {
-  MirrorHardwarePress(usage: nil, modifiers: 0)
+  key(0x04)
 }
+
+private let command = MirrorHID.command
+private let control = MirrorHID.control
+private let shift = MirrorHID.shift
+private let option = MirrorHID.option
 
 private final class Probe {
   private(set) var checks = 0
@@ -47,6 +55,13 @@ private final class Probe {
     duplicateDownIsNotASecondEdge()
     duplicateDownsInOneSetKeepFirstModifiers()
     releaseAfterDuplicateCarriesOriginalModifiers()
+    navigationAndFunctionKeysAreSent()
+    chordKeysAreSentWithTheirModifiers()
+    upAfterModifierReleasedStillBalances()
+    modifierKeysAreNeverSentAsUsages()
+    shiftAndOptionStayWithUIKit()
+    capsLockIsTypingNotAChord()
+    duplicateChordDownIsNotASecondEdge()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
   }
 
@@ -54,31 +69,31 @@ private final class Probe {
   /// simultaneous ordinary key never reached UIKit.
   private func mixedBeganForwardsOrdinaryAndSendsSpecialOnce() {
     var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([special(MirrorHID.escape), ordinary()])
-    check(downs == [.init(usage: MirrorHID.escape, modifiers: 0)], "the special is sent once")
+    let (downs, forward) = partition.began([key(41), ordinary()])
+    check(downs == [.init(usage: 41, modifiers: 0)], "the special is sent once")
     check(forward == [1], "the ordinary press still reaches super: \(forward)")
   }
 
   private func beganOrderDoesNotMatter() {
     var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([ordinary(), special(MirrorHID.tab)])
-    check(downs == [.init(usage: MirrorHID.tab, modifiers: 0)])
+    let (downs, forward) = partition.began([ordinary(), key(43)])
+    check(downs == [.init(usage: 43, modifiers: 0)])
     check(forward == [0], "the ordinary press still reaches super: \(forward)")
   }
 
   private func mixedEndedForwardsOrdinaryAndSendsSpecialOnce() {
     var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([special(MirrorHID.escape)])
-    let (ups, forward) = partition.ended([special(MirrorHID.escape), ordinary()])
-    check(ups == [.init(usage: MirrorHID.escape, modifiers: 0)], "the special up is sent once")
+    _ = partition.began([key(41)])
+    let (ups, forward) = partition.ended([key(41), ordinary()])
+    check(ups == [.init(usage: 41, modifiers: 0)], "the special up is sent once")
     check(forward == [1], "the ordinary release still reaches super: \(forward)")
   }
 
   private func mixedCancelledForwardsOrdinaryAndSendsSpecialOnce() {
     var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([special(MirrorHID.leftArrow)])
-    let (ups, forward) = partition.cancelled([special(MirrorHID.leftArrow), ordinary()])
-    check(ups == [.init(usage: MirrorHID.leftArrow, modifiers: 0)])
+    _ = partition.began([key(80)])
+    let (ups, forward) = partition.cancelled([key(80), ordinary()])
+    check(ups == [.init(usage: 80, modifiers: 0)])
     check(forward == [1], "the ordinary cancel still reaches super: \(forward)")
   }
 
@@ -87,10 +102,10 @@ private final class Probe {
   /// the current lease, and must not take an ordinary press with it.
   private func strayUpIsSwallowedNeverForwarded() {
     var partition = MirrorKeyboardPressPartition()
-    let (ups, forward) = partition.ended([special(MirrorHID.escape)])
+    let (ups, forward) = partition.ended([key(41)])
     check(ups.isEmpty, "no down means no up to send")
     check(forward.isEmpty, "a stray special up is swallowed, not forwarded")
-    let (mixedUps, mixedForward) = partition.ended([special(MirrorHID.escape), ordinary()])
+    let (mixedUps, mixedForward) = partition.ended([key(41), ordinary()])
     check(mixedUps.isEmpty)
     check(mixedForward == [1], "swallowing the stray up keeps the ordinary: \(mixedForward)")
   }
@@ -107,10 +122,10 @@ private final class Probe {
 
   private func allSpecialSetSendsEachOnce() {
     var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([special(MirrorHID.escape), special(MirrorHID.tab)])
+    let (downs, forward) = partition.began([key(41), key(43)])
     check(downs.count == 2, "each special is sent once")
     check(forward.isEmpty, "nothing reaches super: \(forward)")
-    let (ups, endForward) = partition.ended([special(MirrorHID.escape), special(MirrorHID.tab)])
+    let (ups, endForward) = partition.ended([key(41), key(43)])
     check(ups.count == 2)
     check(endForward.isEmpty)
   }
@@ -119,21 +134,19 @@ private final class Probe {
   /// happens to hold.
   private func upCarriesDownModifiers() {
     var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([special(MirrorHID.escape, modifiers: MirrorHID.command)])
-    let (ups, forward) = partition.ended([special(MirrorHID.escape)])
-    check(ups == [.init(usage: MirrorHID.escape, modifiers: MirrorHID.command)])
+    _ = partition.began([key(41, modifiers: command)])
+    let (ups, forward) = partition.ended([key(41)])
+    check(ups == [.init(usage: 41, modifiers: command)])
     check(forward.isEmpty)
   }
 
   private func releaseBalancesHeld() {
     var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([
-      special(MirrorHID.escape), special(MirrorHID.tab), ordinary(),
-    ])
+    _ = partition.began([key(41), key(43), ordinary()])
     let released = partition.releaseHeldKeys()
     check(released.count == 2, "one up per held down: \(released)")
-    check(Set(released.map(\.usage)) == [MirrorHID.escape, MirrorHID.tab])
-    let (ups, forward) = partition.ended([special(MirrorHID.escape)])
+    check(Set(released.map(\.usage)) == [41, 43])
+    let (ups, forward) = partition.ended([key(41)])
     check(ups.isEmpty, "the ledger is empty after release")
     check(forward.isEmpty)
   }
@@ -143,11 +156,11 @@ private final class Probe {
   private func forwardDeletePartitionsAsSpecial() {
     check(MirrorHID.forwardDelete == 76, "forward delete is HID 0x4C like Android")
     var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([special(MirrorHID.forwardDelete), ordinary()])
-    check(downs == [.init(usage: MirrorHID.forwardDelete, modifiers: 0)], "forward delete is sent once")
+    let (downs, forward) = partition.began([key(76), ordinary()])
+    check(downs == [.init(usage: 76, modifiers: 0)], "forward delete is sent once")
     check(forward == [1], "the ordinary press still reaches super: \(forward)")
-    let (ups, endForward) = partition.ended([special(MirrorHID.forwardDelete), ordinary()])
-    check(ups == [.init(usage: MirrorHID.forwardDelete, modifiers: 0)], "the forward-delete up is sent once")
+    let (ups, endForward) = partition.ended([key(76), ordinary()])
+    check(ups == [.init(usage: 76, modifiers: 0)], "the forward-delete up is sent once")
     check(endForward == [1], "the ordinary release still reaches super: \(endForward)")
   }
 
@@ -161,24 +174,24 @@ private final class Probe {
 
     var partition = MirrorKeyboardPressPartition()
     let (downs, forward) = partition.began([
-      special(MirrorHID.backspace, modifiers: MirrorHID.shift),
-      special(MirrorHID.forwardDelete),
+      key(42, modifiers: shift),
+      key(76),
     ])
     check(
       downs == [
-        .init(usage: MirrorHID.backspace, modifiers: MirrorHID.shift),
-        .init(usage: MirrorHID.forwardDelete, modifiers: 0),
+        .init(usage: 42, modifiers: shift),
+        .init(usage: 76, modifiers: 0),
       ], "each delete is its own down: \(downs)")
     check(forward.isEmpty)
 
     let (ups, endForward) = partition.ended([
-      special(MirrorHID.forwardDelete, modifiers: MirrorHID.command),
-      special(MirrorHID.backspace),
+      key(76, modifiers: command),
+      key(42),
     ])
     check(
       ups == [
-        .init(usage: MirrorHID.forwardDelete, modifiers: 0),
-        .init(usage: MirrorHID.backspace, modifiers: MirrorHID.shift),
+        .init(usage: 76, modifiers: 0),
+        .init(usage: 42, modifiers: shift),
       ], "each up carries its own down's modifiers: \(ups)")
     check(endForward.isEmpty)
     check(partition.releaseHeldKeys().isEmpty, "both deletes are balanced")
@@ -191,21 +204,17 @@ private final class Probe {
   /// survive until the release.
   private func duplicateDownIsNotASecondEdge() {
     var partition = MirrorKeyboardPressPartition()
-    let (downs, forward) = partition.began([
-      special(MirrorHID.escape, modifiers: MirrorHID.command),
-    ])
-    check(downs == [.init(usage: MirrorHID.escape, modifiers: MirrorHID.command)])
+    let (downs, forward) = partition.began([key(41, modifiers: command)])
+    check(downs == [.init(usage: 41, modifiers: command)])
     check(forward.isEmpty)
 
-    let (duplicateDowns, duplicateForward) = partition.began([
-      special(MirrorHID.escape, modifiers: MirrorHID.shift),
-    ])
+    let (duplicateDowns, duplicateForward) = partition.began([key(41, modifiers: shift)])
     check(duplicateDowns.isEmpty, "a duplicate down is not a new edge: \(duplicateDowns)")
     check(duplicateForward.isEmpty, "a recognized duplicate stays consumed: \(duplicateForward)")
 
-    let (ups, endForward) = partition.ended([special(MirrorHID.escape)])
+    let (ups, endForward) = partition.ended([key(41)])
     check(
-      ups == [.init(usage: MirrorHID.escape, modifiers: MirrorHID.command)],
+      ups == [.init(usage: 41, modifiers: command)],
       "the up carries the held-down modifiers, not the duplicate's: \(ups)")
     check(endForward.isEmpty)
   }
@@ -215,16 +224,14 @@ private final class Probe {
   private func duplicateDownsInOneSetKeepFirstModifiers() {
     var partition = MirrorKeyboardPressPartition()
     let (downs, forward) = partition.began([
-      special(MirrorHID.tab, modifiers: 0),
-      special(MirrorHID.tab, modifiers: MirrorHID.command),
+      key(43, modifiers: 0),
+      key(43, modifiers: command),
     ])
-    check(downs == [.init(usage: MirrorHID.tab, modifiers: 0)])
+    check(downs == [.init(usage: 43, modifiers: 0)])
     check(forward.isEmpty)
 
-    let (ups, endForward) = partition.ended([
-      special(MirrorHID.tab), special(MirrorHID.tab),
-    ])
-    check(ups == [.init(usage: MirrorHID.tab, modifiers: 0)], "one down, one up: \(ups)")
+    let (ups, endForward) = partition.ended([key(43), key(43)])
+    check(ups == [.init(usage: 43, modifiers: 0)], "one down, one up: \(ups)")
     check(endForward.isEmpty)
   }
 
@@ -232,13 +239,104 @@ private final class Probe {
   /// so the session can balance it against the one down it recorded.
   private func releaseAfterDuplicateCarriesOriginalModifiers() {
     var partition = MirrorKeyboardPressPartition()
-    _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.option)])
-    _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.shift)])
-    _ = partition.began([special(MirrorHID.upArrow, modifiers: MirrorHID.control)])
+    _ = partition.began([key(82, modifiers: option)])
+    _ = partition.began([key(82, modifiers: shift)])
+    _ = partition.began([key(82, modifiers: control)])
     let released = partition.releaseHeldKeys()
     check(
-      released == [.init(usage: MirrorHID.upArrow, modifiers: MirrorHID.option)],
+      released == [.init(usage: 82, modifiers: option)],
       "release carries the first down's modifiers: \(released)")
+  }
+
+  /// Home, End, Page Up/Down and F1-F12 are Mac keys with no text of their
+  /// own: the iPad delivers them and UIKit would swallow them, so they go out
+  /// as HID edges like the arrows.
+  private func navigationAndFunctionKeysAreSent() {
+    for usage in [UInt16(74), 77, 75, 78, 58, 69] {
+      check(MirrorHardwareKeys.specialUsages.contains(usage), "\(usage) is sent")
+      var partition = MirrorKeyboardPressPartition()
+      let (downs, forward) = partition.began([key(usage)])
+      check(downs == [.init(usage: UInt32(usage), modifiers: 0)], "\(usage) down")
+      check(forward.isEmpty, "\(usage) is consumed")
+      let (ups, _) = partition.ended([key(usage)])
+      check(ups == [.init(usage: UInt32(usage), modifiers: 0)], "\(usage) up")
+    }
+  }
+
+  /// Command or Control makes any other non-modifier key a Mac shortcut, sent
+  /// as one HID edge pair with the modifier bits. The key is consumed, so the
+  /// same press can never also arrive as text.
+  private func chordKeysAreSentWithTheirModifiers() {
+    for modifiers in [command, control, command | shift, control | option] {
+      var partition = MirrorKeyboardPressPartition()
+      let (downs, forward) = partition.began([key(0x06, modifiers: modifiers)])
+      check(downs == [.init(usage: 6, modifiers: modifiers)], "C with \(modifiers) is sent")
+      check(forward.isEmpty, "a chord is consumed")
+      let (ups, endForward) = partition.ended([key(0x06, modifiers: 0)])
+      check(ups == [.init(usage: 6, modifiers: modifiers)], "the up keeps the down's bits")
+      check(endForward.isEmpty)
+      check(partition.releaseHeldKeys().isEmpty)
+    }
+  }
+
+  /// The modifiers may be released before the key: the up is still ours and
+  /// balances the down, so the Mac never keeps a key that the phone let go.
+  private func upAfterModifierReleasedStillBalances() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(0x19, modifiers: command)])
+    let (ups, forward) = partition.ended([key(0x19, modifiers: 0)])
+    check(ups == [.init(usage: 0x19, modifiers: command)], "balanced after the modifier: \(ups)")
+    check(forward.isEmpty, "the chord's up never falls through to UIKit")
+    check(partition.releaseHeldKeys().isEmpty)
+  }
+
+  /// A modifier's own press is UIKit's: it carries no usage, even while
+  /// another modifier is held, so it can never be left down on the Mac.
+  private func modifierKeysAreNeverSentAsUsages() {
+    for raw in UInt16(0xE0)...UInt16(0xE7) {
+      check(MirrorHardwareKeys.isModifierKey(raw), "\(raw) is a modifier")
+      var partition = MirrorKeyboardPressPartition()
+      let (downs, forward) = partition.began([key(raw, modifiers: command, modifier: true)])
+      check(downs.isEmpty, "a modifier is never a HID usage")
+      check(forward == [0], "the modifier press reaches UIKit")
+      let (ups, endForward) = partition.ended([key(raw, modifier: true)])
+      check(ups.isEmpty)
+      check(endForward == [0])
+    }
+  }
+
+  /// Shift and Option are text: shift carries case, option composes accents and
+  /// dead keys. Forwarding keeps what UIKit does with them; the text path sends
+  /// the finished characters with no flags.
+  private func shiftAndOptionStayWithUIKit() {
+    for modifiers in [shift, option, shift | option, 0] {
+      var partition = MirrorKeyboardPressPartition()
+      let (downs, forward) = partition.began([key(0x04, modifiers: modifiers)])
+      check(downs.isEmpty, "typing stays with UIKit: \(modifiers)")
+      check(forward == [0])
+      let (ups, endForward) = partition.ended([key(0x04, modifiers: modifiers)])
+      check(ups.isEmpty)
+      check(endForward == [0])
+    }
+  }
+
+  /// Caps Lock is the phone's typing state, applied to the text UIKit inserts;
+  /// it is not a Mac chord even with Command held.
+  private func capsLockIsTypingNotAChord() {
+    check(MirrorHardwareKeys.capsLock == 57)
+    var partition = MirrorKeyboardPressPartition()
+    let (downs, forward) = partition.began([key(57, modifiers: command)])
+    check(downs.isEmpty)
+    check(forward == [0])
+  }
+
+  private func duplicateChordDownIsNotASecondEdge() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(0x06, modifiers: command)])
+    let (downs, _) = partition.began([key(0x06, modifiers: command)])
+    check(downs.isEmpty, "the held chord repeats nothing")
+    let (ups, _) = partition.ended([key(0x06)])
+    check(ups == [.init(usage: 6, modifiers: command)])
   }
 }
 

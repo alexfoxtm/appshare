@@ -71,7 +71,7 @@ internal class MirrorControlInputConnection(
 
   override fun sendKeyEvent(event: KeyEvent): Boolean {
     if (!current()) return true
-    return host.handleControlKey(event, lease) { stillCurrent() }
+    return host.handleControlKey(event, lease, current = { stillCurrent() })
   }
 
   override fun closeConnection() {
