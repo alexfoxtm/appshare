@@ -25,7 +25,14 @@ final class MirrorPictureSurface: UIView {
   /// The Mac's picture, and the opaque cover the app-switcher snapshot must
   /// see instead while the app is not active (see `MirrorSnapshotCover`).
   private let pictureLayer = CALayer()
+  /// The same image as `pictureLayer.contents`, kept typed for Select text.
+  private var pictureImage: CGImage?
   private let snapshotCover = MirrorSnapshotCover(frame: .zero)
+  /// The Select text still: above the picture, below the app-switcher cover.
+  private let textSelection = MirrorTextSelectionView(frame: .zero)
+  /// The still ended for any reason, including this surface's own drops: the
+  /// host hears it here so its chrome never outlives it.
+  var onTextSelectionEnd: (() -> Void)?
 
   override class var layerClass: AnyClass { CALayer.self }
 
@@ -36,6 +43,8 @@ final class MirrorPictureSurface: UIView {
     // The picture first: the cover is a subview, so its layer draws above it.
     layer.addSublayer(pictureLayer)
     addSubview(snapshotCover)
+    textSelection.onEnd = { [weak self] reason in self?.endTextSelection(reason) }
+    insertSubview(textSelection, belowSubview: snapshotCover)
   }
 
   required init?(coder: NSCoder) {
@@ -57,7 +66,13 @@ final class MirrorPictureSurface: UIView {
     CATransaction.commit()
   }
 
-  private func setPictureContents(_ image: Any?) {
+  private func setPictureContents(_ image: AnyObject?) {
+    // The driver hands contents back untyped: keep the typed image only when
+    // it really is one, never by force.
+    pictureImage = image.flatMap { contents in
+      guard CFGetTypeID(contents) == CGImage.typeID else { return nil }
+      return (contents as! CGImage)
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     pictureLayer.contents = image
@@ -79,14 +94,16 @@ final class MirrorPictureSurface: UIView {
     guard let view else {
       // Unhosted: no presentation can resume a held loss, so its expiry must
       // not end a share this surface no longer shows.
+      endTextSelection(.left)
       clearSuspension()
       removeFromSuperview()
       return
     }
     view.prepareLiveHost(self, session: session)
     // The drawing surface never receives touches: the mirror view above it
-    // owns the gesture, including multiple contacts.
-    isUserInteractionEnabled = false
+    // owns the gesture, including multiple contacts. While Select text shows,
+    // its still takes them instead.
+    if !textSelection.isShowing { isUserInteractionEnabled = false }
     if superview !== view {
       autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.insertSubview(self, at: 0)
@@ -119,6 +136,34 @@ final class MirrorPictureSurface: UIView {
     return true
   }
 
+  /// Whether Select text holds a still over the picture.
+  var isSelectingText: Bool { textSelection.isShowing }
+
+  /// Freezes the picture now drawn for Select text. The still sits over the
+  /// live picture and under the app-switcher cover; this surface takes the
+  /// touches while it is up, so none of them reach the Mac.
+  @discardableResult
+  func beginTextSelection() -> Bool {
+    guard !textSelection.isShowing, MirrorTextSelectionView.isSupported,
+      let image = pictureImage, window != nil,
+      window?.windowScene?.activationState == .foregroundActive,
+      UIApplication.shared.applicationState == .active
+    else { return false }
+    textSelection.frame = bounds
+    guard textSelection.show(image: image, pictureFrame: pictureLayer.frame) else { return false }
+    isUserInteractionEnabled = true
+    return true
+  }
+
+  /// Ends the still at once: every reason is final, so the frame is cleared
+  /// here and never kept for a later resume.
+  func endTextSelection(_ reason: MirrorTextSelectionEnd) {
+    guard textSelection.isShowing else { return }
+    textSelection.handle(reason)
+    isUserInteractionEnabled = false
+    onTextSelectionEnd?()
+  }
+
   nonisolated func renderOffer(pixel: MirrorHEVCDecodedPixel, tag: MirrorPictureGrantTag, nonce: UInt64) {
     let image = CIImage(cvPixelBuffer: pixel.buffer)
     let cg = Self.context.createCGImage(image, from: image.extent)
@@ -149,9 +194,13 @@ final class MirrorPictureSurface: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     snapshotCover.frame = bounds
+    textSelection.frame = bounds
     // Autoresizing just changed this surface's bounds: re-derive the picture
     // rect from the host's pane now, so the layer is never one layout behind.
     intendedHost?.syncLivePictureGeometry()
+    // A still follows the picture's place and size through a rotation or an
+    // iPad resize; its pixels stay the frozen ones.
+    if textSelection.isShowing { textSelection.place(pictureFrame: pictureLayer.frame) }
     reevaluateReady()
   }
 
@@ -164,7 +213,10 @@ final class MirrorPictureSurface: UIView {
     super.didMoveToWindow()
     // A surface out of every window has no presentation to resume: its loss
     // and expiry die with the presentation.
-    if window == nil { clearSuspension() }
+    if window == nil {
+      endTextSelection(.left)
+      clearSuspension()
+    }
     if let window { snapshotCover.rehosted(sceneState: window.windowScene?.activationState) }
     let center = NotificationCenter.default
     for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
@@ -208,6 +260,9 @@ final class MirrorPictureSurface: UIView {
       // A scene covers with itself: its snapshot can come before the app-wide
       // resignation finishes.
       if note.name == UIScene.willDeactivateNotification { snapshotCover.cover() }
+      // The still is a frame of a screen that may be gone or covered: it ends
+      // with the presentation, before any snapshot.
+      endTextSelection(.backgrounded)
       suspendPicture()
     } else {
       resumePicture()
@@ -358,6 +413,8 @@ final class MirrorPictureSurface: UIView {
 
   /// Synchronous, so the app-switcher snapshot is the cover, not the Mac.
   @objc private func appResignedActive() {
+    // The still goes in the same turn, under the cover the snapshot sees.
+    endTextSelection(.backgrounded)
     snapshotCover.cover()
   }
 

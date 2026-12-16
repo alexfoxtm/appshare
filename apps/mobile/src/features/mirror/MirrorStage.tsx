@@ -42,7 +42,11 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  beginMirrorTextSelection,
+  getOptionalAppShareMirrorView,
+  isMirrorTextSelectionAvailable,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
@@ -320,6 +324,8 @@ export function MirrorStage(props: {
   const [menuPage, setMenuPage] = useState<MirrorMenuPage>("root");
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
+  /** The native Select text still is up: no Mac input is offered while it is. */
+  const [textSelecting, setTextSelecting] = useState(false);
 
   const streamPreferences = preferencesReady
     ? {
@@ -522,6 +528,8 @@ export function MirrorStage(props: {
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
+  // Select text is a native still on iOS only; elsewhere the row never exists.
+  const textSelectionSupported = useMemo(() => isMirrorTextSelectionAvailable(), []);
   /**
    * The bar owns its controls whenever chrome shows: opening a picker or menu
    * never hides or collapses them (rail spec §4). The set never changes with
@@ -2025,7 +2033,7 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {railChrome.keysStrip !== null ? (
+          {railChrome.keysStrip !== null && !textSelecting ? (
             <MirrorKeyStrip
               rect={railChrome.keysStrip}
               disabled={keyRow?.disabled ?? true}
@@ -2154,19 +2162,36 @@ export function MirrorStage(props: {
                     }
                   : undefined
               }
-              keys={{
-                open: keysOpen || keyboardVisible,
-                available: keyControl !== null,
-                onToggle: () => {
-                  if (keysOpen || keyboardVisible) {
-                    closeKeys();
-                  } else {
-                    setKeysOpen(true);
-                  }
-                  // Spec §5.2: a direct toggle row dismisses the menu.
-                  setOverflowOpen(false);
-                },
-              }}
+              keys={
+                textSelecting
+                  ? null
+                  : {
+                      open: keysOpen || keyboardVisible,
+                      available: keyControl !== null,
+                      onToggle: () => {
+                        if (keysOpen || keyboardVisible) {
+                          closeKeys();
+                        } else {
+                          setKeysOpen(true);
+                        }
+                        // Spec §5.2: a direct toggle row dismisses the menu.
+                        setOverflowOpen(false);
+                      },
+                    }
+              }
+              selectText={
+                textSelectionSupported && livePicture && !textSelecting
+                  ? {
+                      // A still needs a settled picture, and none is opened
+                      // while the stage is busy with another action.
+                      enabled: zoom.available && !session.acting && !session.disconnecting,
+                      onSelect: () => {
+                        closeKeys();
+                        void beginMirrorTextSelection();
+                      },
+                    }
+                  : null
+              }
               spaces={
                 spacesMenu
                   ? {
@@ -2372,6 +2397,7 @@ export function MirrorStage(props: {
               if (!dropdownOpen) void session.control.take();
             }}
             onNotice={(event) => setNotice(event.nativeEvent.message)}
+            onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
             onViewportChange={(event) => zoom.record(event.nativeEvent)}
             style={{ flex: 1 }}
           />
