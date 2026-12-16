@@ -1,0 +1,2 @@
+12-15 21:21:00.000  1234  5678 I AppShareHevc: sync loss FEEDER_BACKLOG queued=4 queued_bytes=8388608 incoming_bytes=1200 limit=bytes waited_ms=8 dequeue_ms=12
+12-15 21:21:05.000  1234  5678 I AppShareMirror: control withdrawal USER_ACTION
