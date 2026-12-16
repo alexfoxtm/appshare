@@ -3563,6 +3563,9 @@ final class MirrorSession {
   private func suspendControlForSwitch() {
     guard !controlSuspendedForSwitch else { return }
     controlSuspendedForSwitch = true
+    // Hold the chosen Touchpad across the suspension, like the picture-loss
+    // pause: input is off now, but the same revision comes back armed.
+    if inputMode == .touchpad { pausedTrackpadRevision = controlRevision }
     retireKeyboardGeneration()
     fenceInput()
     publishControlChange()
@@ -3881,12 +3884,18 @@ final class MirrorSession {
   /// every grant, revoke, pause, replacement or detach publishes here.
   private func refreshInputMode() {
     let singleWindow = controlLease?.singleWindow == true
-    let resumeTrackpad = !controlPausedForPictureLoss
-      && pausedTrackpadRevision != nil && pausedTrackpadRevision == controlRevision
-    if !controlPausedForPictureLoss || controlLease == nil { pausedTrackpadRevision = nil }
+    // A paused picture or a suspended switch keeps the chosen Touchpad on the
+    // same revision: it drops while input is off and comes back when the very
+    // same lease arms again, instead of silently staying Direct Touch.
+    let restoreTrackpad = pausedTrackpadRevision != nil && pausedTrackpadRevision == controlRevision
     let next = MirrorInputModeAvailability.effective(
-      requested: resumeTrackpad ? .touchpad : inputMode,
+      requested: restoreTrackpad ? .touchpad : inputMode,
       armed: controlInputArmed, singleWindow: singleWindow)
+    // Keep the memory only while that revision may still come back: once it
+    // is armed again the choice has been applied, and a lost lease drops it.
+    if controlLease == nil || (controlInputArmed && next == .touchpad && !controlPausedForPictureLoss) {
+      pausedTrackpadRevision = nil
+    }
     guard next != inputMode else { return }
     inputMode = next
     liveViewHost?.inputModeChanged()
