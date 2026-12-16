@@ -26,6 +26,7 @@ const reactTests = [
   "src/features/connection/ConnectionScrollView.test.tsx",
   "src/features/connection/HomeDiscoverySection.test.tsx",
   "src/features/connection/EnvironmentConnectionNotice.test.tsx",
+  "src/features/connection/OfflineDemoShare.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/connection/PairEnvironmentSheet.pin.test.tsx",
   "src/features/connection/PairingScanCard.test.tsx",

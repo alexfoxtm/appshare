@@ -45,6 +45,7 @@ import {
 import { canScanPairingCode } from "../../connection/pairing-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
+import { OfflineDemoShare } from "./OfflineDemoShare";
 import { QuickActionGlyph } from "./QuickActionGlyph";
 import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
 import { SetupChecklistSection } from "./SetupChecklistSection";
@@ -1247,6 +1248,19 @@ export function SavedMacMirrorSection({
     hasNetworkMac: false,
   }).steps.some((step) => step.state === "blocked");
   const filteredRows = filterSavedMacRows(rows, { query, tab, favorites });
+  // Offline demo entry: when no saved Mac is proven online, offer the local
+  // test-pattern viewer. Presence is today's peer-ID read (never a name); an
+  // empty list has no peers to wait for, otherwise wait until the read lands
+  // so the entry does not flash while peers load.
+  const anyOnline =
+    onlinePeers !== null && rows.some((row) => isOnlineNow(row, onlinePeers));
+  const showDemoEntry =
+    tab === "devices" &&
+    !collapsed &&
+    snapshot?.status === "ready" &&
+    !query.trim() &&
+    !anyOnline &&
+    (rows.length === 0 || onlinePeers !== null);
   const visibleSignature = collapsed ? "" : filteredRows.map(rowKey).join("|");
 
   // An open confirmation and even a queued callback belong to the visible
@@ -1572,6 +1586,7 @@ export function SavedMacMirrorSection({
       !query.trim()
         ? emptyAction
         : null}
+      {showDemoEntry ? <OfflineDemoShare /> : null}
     </View>
   );
 }
