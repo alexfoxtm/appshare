@@ -347,7 +347,7 @@ class MirrorBaseScaleTest {
     )
     // Ownership, density, rotation and viewport changes keep their
     // cancellation, and a cancel still releases the pointer.
-    assertTrue(body(view, "private fun markPictureHidden()").contains("cancelStroke()"))
+    assertTrue(body(view, "private fun markPictureHidden(").contains("cancelStroke()"))
     assertTrue(body(view, "private fun refreshDensity()").contains("cancelStroke()"))
     assertTrue(body(view, "private fun updateDisplayMetrics(").contains("cancelStroke()"))
     val cancel = body(view, "private fun cancelStroke()")

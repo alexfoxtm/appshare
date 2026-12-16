@@ -1281,9 +1281,19 @@ class MirrorHomeBindingTest {
   fun pendingDesktopStopsOnSyncLossAfterCleanResize() =
     desktopChangeBeforeFirstAck(syncLoss = true, resize = Resize.BEFORE_GRANT)
 
+  @Test
+  fun desktopViewportKeepsControlUntilThePaneActuallyHides() =
+    desktopChangeBeforeFirstAck(syncLoss = false, end = ControlStopReason.PANE_COLLAPSED)
+
+  @Test
+  fun cleanDesktopResizeWithAHeldKeyOwesRelease() =
+    desktopChangeBeforeFirstAck(syncLoss = false, end = ControlStopReason.OWED_RELEASE)
+
   private enum class Resize { AFTER_GRANT, BEFORE_GRANT, DELAYED_CALLBACK }
 
-  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean, resize: Resize = Resize.AFTER_GRANT) = onMain {
+  private fun desktopChangeBeforeFirstAck(
+    syncLoss: Boolean, resize: Resize = Resize.AFTER_GRANT, end: ControlStopReason = ControlStopReason.DECODER_LOSS,
+  ) = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1384,6 +1394,7 @@ class MirrorHomeBindingTest {
         if (syncLoss) {
           val stop = withContext(Dispatchers.IO) { peer.read(216) }
           val expected = if (resize == Resize.AFTER_GRANT) packets.fresh else packets.generation
+          assertEquals(ControlStopReason.DECODER_LOSS, session.lastControlStopReason)
           assertEquals(expected, stop.getString("generation"))
           assertFalse(stop.getBoolean("control"))
           render(5120.0)
@@ -1456,6 +1467,27 @@ class MirrorHomeBindingTest {
         assertTrue(viewer.keyboard.tryReceive().isFailure)
         hint(7, "text", token)
         assertTrue(viewer.keyboard.receive())
+        if (end == ControlStopReason.PANE_COLLAPSED) {
+          val surface = requireNotNull(renewed.presentation)
+          for (height in listOf(720.0, 360.0)) {
+            session.presentationStateChanged(surface)
+            session.paneDidChange(MirrorGeometry.Size(1280.0, height), stream, localCursor = true)
+            val viewport = withContext(Dispatchers.IO) { peer.read(9) }
+            assertEquals(height, viewport.getDouble("height"), 0.0)
+            assertSame(renewed, session.controlLease)
+            assertNull(session.lastControlStopReason)
+          }
+          surface.visible = false
+          surface.displayedFrameId = null
+          surface.displayedReadiness = 0
+          session.withdrawControlForSurface(surface, ControlStopReason.PANE_COLLAPSED)
+          val stop = withContext(Dispatchers.IO) { peer.read(216) }
+          assertEquals(end, session.lastControlStopReason)
+          assertEquals(packets.fresh, stop.getString("generation"))
+          assertFalse(stop.getBoolean("control"))
+          assertNull(session.controlLease)
+          return@use
+        }
         session.controlKeyboardHidden()
         hint(8, "text", token)
         render(1920.0)
@@ -1470,11 +1502,21 @@ class MirrorHomeBindingTest {
         val input = withContext(Dispatchers.IO) { peer.read(8) }
         assertEquals("fresh", input.getJSONObject("text").getString("_0"))
         assertEquals(initial.scope, input.getString("scopedWindowSwitch"))
-        sink.uninterruptedSince = sink.readinessGeneration + 1
+        val delayedLoss = resize == Resize.DELAYED_CALLBACK
+        if (end == ControlStopReason.OWED_RELEASE || delayedLoss) {
+          session.sendControlKey(0x04, true, 0L, renewed)
+          withContext(Dispatchers.IO) { peer.read(8) }
+        }
+        if (end == ControlStopReason.DECODER_LOSS) {
+          sink.uninterruptedSince = sink.readinessGeneration + 1
+          // Only the later resize callback arrives after the reference chain broke.
+          if (delayedLoss) sink.readinessGeneration++
+        }
         sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
         assertNull(session.controlLease)
         val stop = withContext(Dispatchers.IO) { peer.read(216) }
         assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
+        assertEquals(end, session.lastControlStopReason)
         assertEquals(packets.fresh, stop.getString("generation"))
         assertFalse(stop.getBoolean("control"))
         assertFalse(stop.has("fps") || stop.has("autoFPS") || stop.has("maxStreamLongEdge"))

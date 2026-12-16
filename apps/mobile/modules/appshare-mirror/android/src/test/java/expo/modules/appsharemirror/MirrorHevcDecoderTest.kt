@@ -337,13 +337,18 @@ class MirrorHevcDecoderTest {
   fun preLossFrameCannotClearNewerRecovery() {
     val ledger = RenderLedger(capacity = 4)
     ledger.onInputAdmitted(100, keyframe = true, chain = 0)
-    ledger.onLoss(chain = 1)
+    assertTrue(ledger.onLoss(1, DecoderLossReason.FEEDER_BACKLOG))
     assertFalse("a frame admitted before the loss must not clear it", ledger.onRendered(100))
     ledger.onInputAdmitted(110, keyframe = false, chain = 1)
     assertFalse("no post-loss keyframe yet", ledger.onRendered(110))
-    ledger.onInputAdmitted(120, keyframe = true, chain = 1)
+    assertFalse(ledger.onLoss(2, DecoderLossReason.MALFORMED))
+    assertEquals(DecoderLossReason.FEEDER_BACKLOG, ledger.firstLoss)
+    ledger.onInputAdmitted(120, keyframe = true, chain = 2)
     assertTrue("post-loss chain progress", ledger.onRendered(120))
     assertFalse("a delta before the post-loss keyframe is not progress", ledger.onRendered(110))
+    assertNull(ledger.firstLoss)
+    assertTrue(ledger.onLoss(3, DecoderLossReason.CODEC_ERROR))
+    assertEquals(DecoderLossReason.CODEC_ERROR, ledger.firstLoss)
   }
 
   @Test
@@ -359,7 +364,7 @@ class MirrorHevcDecoderTest {
     assertTrue("a pre-loss keyframe does not clear the wait", queue.needKeyframe)
 
     val ledger = RenderLedger(capacity = 4)
-    ledger.onLoss(chain)
+    ledger.onLoss(chain, DecoderLossReason.FEEDER_REJECTION)
     ledger.onInputAdmitted(stale.unit.presentationUs, stale.unit.keyframe, stale.chain)
     assertFalse("a pre-loss keyframe must not arm the floor", ledger.onRendered(100))
 

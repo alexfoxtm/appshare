@@ -321,7 +321,11 @@ internal class MirrorHevcDecoder(
     // conversion, in-band parameter-set inspection and IRAP recognition all
     // read the same NAL list, so they cannot disagree about the unit.
     val units = MirrorHevc.nalUnits(payload, params.nalLength) ?: run {
-      synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
+      synchronized(lock) {
+        if (tokens.isShare(share) && sets === params) {
+          owner?.let { loseSyncLocked(it, DecoderLossReason.MALFORMED) }
+        }
+      }
       return false
     }
     // The keyframe status is known from the validated NALs without a copy, and
@@ -333,13 +337,21 @@ internal class MirrorHevcDecoder(
     // on the parameter-set identity and share token, not the codec
     // generation: a Surface swap must not drop a fresh keyframe.
     val annexB = MirrorHevc.toAnnexB(payload, units, maxAnnexBBytes(isKeyframe)) ?: run {
-      synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
+      synchronized(lock) {
+        if (tokens.isShare(share) && sets === params) {
+          owner?.let { loseSyncLocked(it, DecoderLossReason.ANNEX_B_OVERSIZE) }
+        }
+      }
       return false
     }
     // In-band VPS/SPS/PPS that differ from the tracked kind 0 would change the
     // codec's configuration behind it: refuse the unit and recover.
     if (MirrorHevc.untrackedParameterSets(payload, units, params)) {
-      synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
+      synchronized(lock) {
+        if (tokens.isShare(share) && sets === params) {
+          owner?.let { loseSyncLocked(it, DecoderLossReason.UNTRACKED_PARAMETERS) }
+        }
+      }
       return false
     }
     synchronized(lock) {
@@ -354,7 +366,7 @@ internal class MirrorHevcDecoder(
         // must not cost another loss (and another control retirement).
         FeedQueue.Offer.DROPPED_WHILE_WAITING -> return false
         FeedQueue.Offer.OVERFLOW -> {
-          loseSyncLocked(active)
+          loseSyncLocked(active, DecoderLossReason.FEEDER_BACKLOG)
           return false
         }
         FeedQueue.Offer.CLOSED -> return false
@@ -596,19 +608,19 @@ internal class MirrorHevcDecoder(
             var index = -1
             while (index < 0 && !owner.revoked) index = owner.codec.dequeueInputBuffer(INPUT_WAIT_US)
             if (index < 0) {
-              loseSync(owner)
+              loseSync(owner, DecoderLossReason.FEEDER_REJECTION)
               continue
             }
             val buffer = owner.codec.getInputBuffer(index)
             if (buffer == null) {
               owner.codec.queueInputBuffer(index, 0, 0, 0, 0)
-              loseSync(owner)
+              loseSync(owner, DecoderLossReason.FEEDER_REJECTION)
               continue
             }
             buffer.clear()
             if (unit.data.size > buffer.capacity()) {
               owner.codec.queueInputBuffer(index, 0, 0, 0, 0)
-              loseSync(owner)
+              loseSync(owner, DecoderLossReason.FEEDER_REJECTION)
               continue
             }
             buffer.put(unit.data)
@@ -823,12 +835,12 @@ internal class MirrorHevcDecoder(
     if (capturedOwner != null && captured != null) deliverKeyframeRequest(capturedOwner, captured)
   }
 
-  private fun loseSyncLocked(owner: CodecOwner) {
+  private fun loseSyncLocked(owner: CodecOwner, reason: DecoderLossReason) {
     if (!isCurrentLocked(owner)) return
     // The chain moves before the ledger records the loss: a keyframe already
     // polled by the feeder carries the old chain and cannot arm the floor.
     val chain = owner.feed.onParameterSets()
-    owner.ledger.onLoss(chain)
+    val firstLoss = owner.ledger.onLoss(chain, reason)
     owner.recovery.onLoss(SystemClock.uptimeMillis(), 0)
     // Readiness is invalidated here, synchronously under the decoder lock,
     // before any posted notification: a queued input, rendered callback or
@@ -840,11 +852,12 @@ internal class MirrorHevcDecoder(
     // The visible picture is frozen from here until a fresh keyframe renders:
     // a control lease over it must retire, revalidated at dispatch. The
     // displaced generation names exactly the decision this loss retires.
+    if (firstLoss) reason.log()
     notifyDisplacedLocked(displaced)
   }
 
-  private fun loseSync(owner: CodecOwner) {
-    synchronized(lock) { loseSyncLocked(owner) }
+  private fun loseSync(owner: CodecOwner, reason: DecoderLossReason) {
+    synchronized(lock) { loseSyncLocked(owner, reason) }
   }
 
   private fun startRecoveryLocked(owner: CodecOwner, graceMs: Long) {
@@ -956,7 +969,7 @@ internal class MirrorHevcDecoder(
     if (failure != null) {
       fail(owner, failure)
     } else {
-      loseSync(owner)
+      loseSync(owner, DecoderLossReason.CODEC_ERROR)
     }
   }
 
@@ -1285,6 +1298,24 @@ internal class OwnerTokens {
   }
 }
 
+// Explicit labels keep the diagnostic vocabulary stable under R8.
+internal enum class DecoderLossReason(private val label: String) {
+  MALFORMED("MALFORMED"),
+  ANNEX_B_OVERSIZE("ANNEX_B_OVERSIZE"),
+  UNTRACKED_PARAMETERS("UNTRACKED_PARAMETERS"),
+  FEEDER_BACKLOG("FEEDER_BACKLOG"),
+  FEEDER_REJECTION("FEEDER_REJECTION"),
+  CODEC_ERROR("CODEC_ERROR");
+
+  fun log() {
+    try {
+      Log.i("AppShareHevc", "sync loss $label")
+    } catch (_: RuntimeException) {
+      // Local JVM tests have no Android log service.
+    }
+  }
+}
+
 /**
  * Bounded correlation between access units actually queued to a codec and
  * its rendered callbacks. An entry is stamped at input admission with the
@@ -1306,15 +1337,21 @@ internal class RenderLedger(private val capacity: Int = 64) {
   private var lastControl = 0L
   private var lastIngress = 0L
 
+  var firstLoss: DecoderLossReason? = null
+    private set
+
   var droppedUnacked = 0
     private set
 
-  /** [chain] is the feed's loss chain at the moment of the loss. */
+  /** Each loss advances the render fence. Only the first since an accepted render gets a marker. */
   @Synchronized
-  fun onLoss(chain: Int) {
+  fun onLoss(chain: Int, reason: DecoderLossReason): Boolean {
     epoch++
     floorPts = null
     lossChain = chain
+    if (firstLoss != null) return false
+    firstLoss = reason
+    return true
   }
 
   /**
@@ -1348,6 +1385,7 @@ internal class RenderLedger(private val capacity: Int = 64) {
     if (entry.epoch != epoch) return false
     val floor = floorPts ?: return false
     if (presentationUs < floor) return false
+    firstLoss = null
     lastControl = entry.control
     lastIngress = entry.ingress
     return true
@@ -1376,6 +1414,7 @@ internal class RenderLedger(private val capacity: Int = 64) {
     entries.clear()
     floorPts = null
     lossChain = null
+    firstLoss = null
     lastControl = 0
     lastIngress = 0
   }

@@ -1,5 +1,6 @@
 package expo.modules.appsharemirror
 
+import android.util.Log
 import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -456,6 +457,8 @@ class MirrorSession internal constructor(
   )
   private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
+  @Volatile internal var lastControlStopReason: ControlStopReason? = null
+    private set
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
   /** The mode-change fence over the async input queue; reset per connection. */
@@ -1438,7 +1441,9 @@ class MirrorSession internal constructor(
       if (controlGrant != null || controlAsk != null) {
         // A sent ask is unresolved consent: it gets a bounded stop, never a
         // silent local forget, and the link closes when no stop can be placed.
-        if (!stopControlLocked(null) && controlWithdrawal == null) return retireControlLinkLocked(owner)
+        if (!stopControlLocked(null, ControlStopReason.CATALOG_PAUSE) && controlWithdrawal == null) {
+          return retireControlLinkLocked(owner)
+        }
       }
       return true
     }
@@ -1546,7 +1551,10 @@ class MirrorSession internal constructor(
         }
         if (modes.mirror?.controlScope != null) {
           // The host still holds the scope: withdraw it on the wire, bounded.
-          if (!stopControlLocked(null) && controlWithdrawal == null) {
+          val reason = if (grant.readiness != currentReadiness()) {
+            displacementReason(grant.readiness, publishedLease)
+          } else ControlStopReason.CATALOG_PAUSE
+          if (!stopControlLocked(null, reason) && controlWithdrawal == null) {
             return retireControlLinkLocked(owner)
           }
         } else {
@@ -1844,6 +1852,16 @@ class MirrorSession internal constructor(
     return false
   }
 
+  // A delayed callback can belong to a newer run. Compare the retired decision's own readiness.
+  private fun displacementReason(readiness: Long, lease: MirrorControlLease?): ControlStopReason {
+    val binding = pictureBinding ?: return ControlStopReason.SURFACE_LOSS
+    return when {
+      readiness < binding.uninterruptedSince -> ControlStopReason.DECODER_LOSS
+      lease?.owesRelease == true -> ControlStopReason.OWED_RELEASE
+      else -> ControlStopReason.PARAMETER_SWITCH
+    }
+  }
+
   /**
    * Clears control, then withdraws it on the wire with the exact pending or
    * approved generation. The withdrawal stays recorded until a fresh
@@ -1852,7 +1870,7 @@ class MirrorSession internal constructor(
    * caller must close the exact link instead.
    */
   private fun stopControlLocked(
-    route: RouteShare?, admitted: MirrorModuleLifetime.Foreground? = null,
+    route: RouteShare?, reason: ControlStopReason, admitted: MirrorModuleLifetime.Foreground? = null,
   ): Boolean {
     val ask = controlAsk
     val grant = controlGrant
@@ -1887,6 +1905,9 @@ class MirrorSession internal constructor(
     controlWithdrawal = ControlWithdrawal(
       id, request, inputScope, generation, display, pictureScope, epoch, deadline, timeout, consumed,
     )
+    // This marks the decision. The queued write can still be skipped or fail.
+    lastControlStopReason = reason
+    reason.log()
     val queued = enqueueWriteLocked(
       MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route,
       authorize = { _ ->
@@ -2056,7 +2077,7 @@ class MirrorSession internal constructor(
         publishControlSourcesLocked()
         return@withLock
       }
-      if (!stopControlLocked(RouteShare(owner, focus))) {
+      if (!stopControlLocked(RouteShare(owner, focus), ControlStopReason.USER_ACTION)) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
       }
       publishControlSourcesLocked()
@@ -2553,7 +2574,9 @@ class MirrorSession internal constructor(
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
         if (bound != null && bound !== pictureBinding?.presentation) {
-          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
+          if (controlWithdrawal == null &&
+            !stopControlLocked(null, ControlStopReason.SURFACE_LOSS) && controlWithdrawal == null
+          ) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (controlAsk == null && controlGrant == null && controlWithdrawal == null) {
@@ -2572,7 +2595,9 @@ class MirrorSession internal constructor(
    * one replaced it: hiding the preceding display during settlement is not
    * losing the frame that settlement just accepted. Main thread.
    */
-  internal fun withdrawControlForSurface(presentation: MirrorPresentation) {
+  internal fun withdrawControlForSurface(
+    presentation: MirrorPresentation, cause: ControlStopReason = ControlStopReason.SURFACE_LOSS,
+  ) {
     val displacedEpoch = readyEpoch
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
@@ -2586,7 +2611,10 @@ class MirrorSession internal constructor(
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
         if (bound === presentation && (controlAsk != null || controlGrant != null)) {
-          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
+          val reason = if (!readyDisplaced && readyPresentation === presentation) {
+            ControlStopReason.SURFACE_LOSS_SUPERSEDED
+          } else cause
+          if (controlWithdrawal == null && !stopControlLocked(null, reason) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (readyDisplaced && controlAsk == null && controlGrant == null &&
@@ -2628,7 +2656,8 @@ class MirrorSession internal constructor(
           retireFocusKeyboard()
           hideControlKeyboardLocked()
         } else if (grant != null || (ask != null && !canKeepDesktopAskLocked(ask))) {
-          if (controlWithdrawal == null && !stopControlLocked(null) && controlWithdrawal == null) {
+          val reason = displacementReason(grant?.readiness ?: ask?.readiness ?: displaced, lease)
+          if (controlWithdrawal == null && !stopControlLocked(null, reason) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (readyDisplaced && controlAsk == null && controlGrant == null &&
@@ -2767,12 +2796,12 @@ class MirrorSession internal constructor(
         ups += MirrorControlEvent.Key(usage, false, modifiers).payload(lease.scope)
       }
     } catch (_: IllegalArgumentException) {
-      revokeControl(lease)
+      revokeControl(lease, ControlStopReason.INVALID_INPUT)
       return
     }
     if (controlWrites + count > MAX_CONTROL_WRITES) {
       // Bound admission per action, never per edge: one retirement.
-      revokeControl(lease)
+      revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
       return
     }
     pendingControlMove = null
@@ -2846,7 +2875,7 @@ class MirrorSession internal constructor(
     val payload = try {
       event.payload(lease.scope)
     } catch (_: IllegalArgumentException) {
-      if (release) revokeControl(lease)
+      if (release) revokeControl(lease, ControlStopReason.INVALID_INPUT)
       return
     }
     val pointer = event as? MirrorControlEvent.Pointer
@@ -2862,7 +2891,7 @@ class MirrorSession internal constructor(
     } else null
     if (controlWrites >= MAX_CONTROL_WRITES) {
       // Never queue without bound: revoke rather than lose a key pair or text.
-      revokeControl(lease)
+      revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
       return
     }
     // A press, release, scroll or key seals the preceding position in wire order.
@@ -2949,14 +2978,14 @@ class MirrorSession internal constructor(
    * control, and close the exact link when the stop cannot be placed. One
    * latch per lease, so many refused edges publish one retirement.
    */
-  private fun revokeControl(lease: MirrorControlLease) {
+  private fun revokeControl(lease: MirrorControlLease, reason: ControlStopReason) {
     if (controlRetiring) return
     controlRetiring = true
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         try {
           if (connectEpoch != lease.owner || publishedLease !== lease) return@withLock
-          if (!stopControlLocked(null) && controlWithdrawal == null) {
+          if (!stopControlLocked(null, reason) && controlWithdrawal == null) {
             retireControlLinkLocked(lease.owner)
           }
           // Publish the retirement now, not on the next catalog.
@@ -3193,7 +3222,9 @@ class MirrorSession internal constructor(
       return
     }
     if (controlAsk?.focus === focus || controlGrant?.focus === focus) {
-      if (!stopControlLocked(null, focus.foreground) && controlWithdrawal == null) {
+      if (!stopControlLocked(null, ControlStopReason.AUTHORITY_LOSS, focus.foreground) &&
+        controlWithdrawal == null
+      ) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
       }
       publishControlSourcesLocked()
@@ -3231,7 +3262,7 @@ class MirrorSession internal constructor(
     admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     if (controlAsk != null || controlGrant != null) {
-      if (!stopControlLocked(route, admitted)) {
+      if (!stopControlLocked(route, ControlStopReason.USER_ACTION, admitted)) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
         throw error("notOffered")
       }
@@ -3302,7 +3333,7 @@ class MirrorSession internal constructor(
     admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     if (controlAsk != null || controlGrant != null) {
-      if (!stopControlLocked(route, admitted)) {
+      if (!stopControlLocked(route, ControlStopReason.REGRANT, admitted)) {
         closeConnectionLocked(connectEpoch, "refused", failure = error("notOffered"))
         throw error("notOffered")
       }
@@ -4020,6 +4051,32 @@ class MirrorSession internal constructor(
       },
       cause,
     )
+  }
+}
+
+// Explicit labels keep the diagnostic vocabulary stable under R8.
+internal enum class ControlStopReason(private val label: String) {
+  DECODER_LOSS("DECODER_LOSS"),
+  PARAMETER_SWITCH("PARAMETER_SWITCH"),
+  OWED_RELEASE("OWED_RELEASE"),
+  SURFACE_LOSS("SURFACE_LOSS"),
+  SURFACE_LOSS_SUPERSEDED("SURFACE_LOSS_SUPERSEDED"),
+  WINDOW_FOCUS_LOSS("WINDOW_FOCUS_LOSS"),
+  VIEW_HIDDEN("VIEW_HIDDEN"),
+  PANE_COLLAPSED("PANE_COLLAPSED"),
+  REGRANT("REGRANT"),
+  CATALOG_PAUSE("CATALOG_PAUSE"),
+  USER_ACTION("USER_ACTION"),
+  QUEUE_SATURATION("QUEUE_SATURATION"),
+  INVALID_INPUT("INVALID_INPUT"),
+  AUTHORITY_LOSS("AUTHORITY_LOSS");
+
+  fun log() {
+    try {
+      Log.i("AppShareMirror", "control withdrawal $label")
+    } catch (_: RuntimeException) {
+      // Local JVM tests have no Android log service.
+    }
   }
 }
 

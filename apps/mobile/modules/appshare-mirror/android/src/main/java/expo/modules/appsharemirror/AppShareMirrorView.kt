@@ -384,14 +384,18 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     super.onWindowFocusChanged(hasWindowFocus)
     val presentation = controlPresentation() ?: return
     presentation.focused = hasWindowFocus
-    if (!hasWindowFocus) markPictureHidden() else session.presentationStateChanged(presentation)
+    if (!hasWindowFocus) {
+      markPictureHidden(ControlStopReason.WINDOW_FOCUS_LOSS)
+    } else {
+      session.presentationStateChanged(presentation)
+    }
   }
 
   override fun onVisibilityChanged(changedView: View, visibility: Int) {
     super.onVisibilityChanged(changedView, visibility)
     if (pictureMount == null) return
     if (visibility != View.VISIBLE || !isShown) {
-      markPictureHidden()
+      markPictureHidden(ControlStopReason.VIEW_HIDDEN)
     } else {
       session.presentationStateChanged(controlPresentation())
     }
@@ -414,7 +418,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     pictureShown = false
     if (wasPresented && isAttachedToWindow) sendViewportChange()
     surfaceController?.showPicture(false)
-    markPictureHidden()
+    markPictureHidden(ControlStopReason.SURFACE_LOSS)
   }
 
   /**
@@ -428,13 +432,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /** Clears the shown state the session reads; republishing is deferred. */
-  private fun markPictureHidden() {
+  private fun markPictureHidden(reason: ControlStopReason) {
     cancelLiftAsk()
     val presentation = controlPresentation() ?: return
     presentation.visible = false
     presentation.displayedFrameId = null
     presentation.displayedReadiness = 0
-    session.withdrawControlForSurface(presentation)
+    session.withdrawControlForSurface(presentation, reason)
     discardTrackpad()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     rightDown = null
@@ -901,7 +905,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         // A collapsed pane can no longer show the frame: authority follows.
         pictureShown = false
         surfaceController?.showPicture(false)
-        markPictureHidden()
+        markPictureHidden(ControlStopReason.PANE_COLLAPSED)
       } else if (picture != null) {
         // A regrown pane holds no confirmed frame: ask for one fresh report
         // before this presentation may be offered again.
