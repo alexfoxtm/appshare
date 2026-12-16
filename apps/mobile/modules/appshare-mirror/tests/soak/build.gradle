@@ -1,0 +1,75 @@
+plugins { id 'java' }
+
+repositories {
+  mavenCentral()
+}
+
+configurations {
+  compiler
+}
+
+dependencies {
+  compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.2.21'
+  testImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20231013'
+}
+
+def moduleRoot = file('../..')
+
+// The real reconnect owner closure: every pure-Kotlin source MirrorSession
+// needs, plus harness-owned stubs for the Android/Expo boundary (see stubs/,
+// never shipped). MirrorHomeBinding is real; only its Context/Build lookups
+// and the live decoder it constructs are stubbed, and the soak never takes
+// the live path (activation is off), so no retry behavior is reimplemented.
+def sources = files(
+  fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
+    include 'MirrorSession.kt',
+      'MirrorTransport.kt',
+      'MirrorModuleLifetime.kt',
+      'MirrorGeometry.kt',
+      'MirrorReconnectPolicy.kt',
+      'MirrorPictureBinding.kt',
+      'MirrorLiveTransport.kt',
+      'MirrorHomeBinding.kt',
+      'MirrorFocusKeyboard.kt',
+      'MirrorFocusPolicy.kt',
+      'MirrorInputMode.kt',
+      'MirrorControlProtocol.kt',
+      'MirrorHostSettings.kt',
+      'MirrorSinkBridge.kt',
+      'HomeTerminalProtocol.kt',
+      'TerminalJson.kt'
+  },
+  fileTree("${moduleRoot}/tests/soak/stubs") {
+    include '**/*.kt'
+  },
+  file("${moduleRoot}/tests/MirrorReconnectSoakTest.kt"),
+)
+
+tasks.register('compileSoak', JavaExec) {
+  classpath = configurations.compiler
+  mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+  inputs.files sources, configurations.testCompileClasspath
+  outputs.dir layout.buildDirectory.dir('soak')
+  doFirst {
+    args = [
+      '-no-stdlib', '-no-reflect', '-jvm-target', '17',
+      '-classpath', configurations.testCompileClasspath.asPath,
+      '-d', layout.buildDirectory.dir('soak').get().asFile.absolutePath,
+    ] + sources.files.collect { it.absolutePath }
+  }
+}
+
+test {
+  dependsOn 'compileSoak'
+  testClassesDirs = files(layout.buildDirectory.dir('soak'))
+  classpath = files(testClassesDirs, configurations.testRuntimeClasspath)
+  testLogging {
+    events 'passed', 'failed', 'skipped'
+    exceptionFormat 'full'
+    showStandardStreams true
+  }
+}
