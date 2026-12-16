@@ -220,10 +220,10 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
     }
   };
 
-  // A closed link can be reopened for the same Mac without a new press.
+  // A closed link reconnects the same run: both native sides keep the session
+  // and its picks until closeHomeFiles, and iOS refuses a retired owner.
   const retry = () => {
     try {
-      closeHomeFiles(owner);
       commit(createSendFilesModel(owner));
       openHomeFiles(owner, selection.macId, selection.revision);
     } catch {
