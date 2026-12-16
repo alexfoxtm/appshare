@@ -1,0 +1,198 @@
+import Foundation
+import UIKit
+
+/// Owns one files session per owner token and the picks that outlive a lost
+/// link. A new `openHomeFiles` after a link loss reconnects the same session;
+/// only `closeHomeFiles`, a module end or process death releases the picks.
+@MainActor
+final class HomeFileCenter {
+  private struct Entry {
+    let admission: HomeFilesAdmission.Owner
+    let lifecycle: MirrorModuleLifecycle.Admission
+    let picks: HomeFilePickStore
+    let session: HomeFileSession
+    let macId: String
+    let revision: String
+  }
+
+  static let shared = HomeFileCenter()
+
+  private var entries: [String: Entry] = [:]
+  /// Picks whose session could not be started (another session took the route
+  /// in the gap); the next open for that owner reuses them, close deletes them.
+  private var parked: [String: HomeFilePickStore] = [:]
+  private let picker = HomeFilesPicker()
+  /// Set by the live module; nil while it is replaced.
+  var emit: ((Int, HomeFilesSnapshot) -> Void)?
+
+  private init() {}
+
+  func open(
+    owner: Int, macId: String, revision: String, reservation: HomeFilesAdmission.Reservation,
+    lifecycle: MirrorModuleLifecycle.Admission
+  ) {
+    let token = String(owner)
+    if let entry = entries[token] {
+      if entry.macId == macId, entry.revision == revision {
+        entry.session.reopen(macId: macId, revision: revision)
+        return
+      }
+      // The same owner now means another Mac or pairing revision: end the old
+      // link and its admission, keep the picks, and reserve for the new target.
+      entry.session.close()
+      HomeFilesAdmission.shared.retire(owner: token)
+      entries[token] = nil
+      let replacement = HomeFilesAdmission.shared.reserve(
+        owner: token, macId: macId, revision: revision, admission: lifecycle)
+      begin(
+        owner: owner, macId: macId, revision: revision, reservation: replacement,
+        picks: entry.picks, lifecycle: lifecycle)
+      return
+    }
+    begin(
+      owner: owner, macId: macId, revision: revision, reservation: reservation,
+      picks: parked.removeValue(forKey: token) ?? HomeFilePickStore(owner: token),
+      lifecycle: lifecycle)
+  }
+
+  private func begin(
+    owner: Int, macId: String, revision: String, reservation: HomeFilesAdmission.Reservation,
+    picks: HomeFilePickStore, lifecycle: MirrorModuleLifecycle.Admission
+  ) {
+    switch reservation {
+    case .reserved(let admitted):
+      let session = HomeFileSession(
+        owner: owner, picks: picks,
+        authority: HomeFilesAuthority(
+          isCurrent: {
+            HomeFilesAdmission.shared.isActive(
+              owner: admitted.owner, generation: admitted.generation)
+          },
+          whileActive: {
+            HomeFilesAdmission.shared.whileActive(
+              owner: admitted.owner, generation: admitted.generation, $0)
+          }),
+        select: { macId, revision in
+          try await MirrorHomeBinding.select(macId: macId, revision: revision)
+        },
+        dial: MirrorHomeBinding.dial,
+        helloValues: Self.helloValues,
+        available: { MirrorSessionStore.shared.home != nil && HomeRouteGate.eligible },
+        onSnapshot: { [weak self] snapshot in self?.emit?(owner, snapshot) })
+      entries[String(owner)] = Entry(
+        admission: admitted, lifecycle: lifecycle, picks: picks, session: session,
+        macId: macId, revision: revision)
+      session.start(macId: macId, revision: revision)
+    case .blockedByMirror:
+      parked[String(owner)] = picks
+      emit?(owner, HomeFilesSnapshot(link: .blockedByMirror))
+    case .blockedByTerminal:
+      parked[String(owner)] = picks
+      emit?(owner, HomeFilesSnapshot(link: .blockedByTerminal))
+    case .blocked:
+      parked[String(owner)] = picks
+      emit?(owner, HomeFilesSnapshot(link: .closed))
+    case .unavailable:
+      parked[String(owner)] = picks
+      emit?(owner, HomeFilesSnapshot(link: .unreachable))
+    }
+  }
+
+  /// Returns whether a picker was presented. The completion runs once.
+  func pick(
+    owner: Int, kind: HomeFilesPicker.Kind, from presenter: UIViewController,
+    completion: @escaping (HomeFilesPicker.Outcome) -> Void
+  ) -> Bool {
+    guard let entry = entries[String(owner)] else { return false }
+    let remaining = HomeFilesLimits.maxFiles - entry.picks.count
+    return picker.present(
+      kind: kind, from: presenter, store: entry.picks, remaining: remaining
+    ) { [weak session = entry.session] outcome in
+      session?.picked()
+      completion(outcome)
+    }
+  }
+
+  func remove(owner: Int, id: String) {
+    entries[String(owner)]?.session.remove(id)
+  }
+
+  func send(owner: Int, ids: [String]) {
+    entries[String(owner)]?.session.send(ids)
+  }
+
+  func stop(owner: Int) {
+    entries[String(owner)]?.session.stop()
+  }
+
+  func close(owner: Int) {
+    let token = String(owner)
+    if let entry = entries.removeValue(forKey: token) {
+      entry.session.close()
+      entry.picks.close()
+    }
+    parked.removeValue(forKey: token)?.close()
+    HomeFilesAdmission.shared.retire(owner: token)
+  }
+
+  func background() {
+    for entry in entries.values { entry.session.background() }
+  }
+
+  /// Retires sessions whose module admission already ended (a module
+  /// replacement or a background), keeping nothing that cannot be used.
+  func admissionEnded() {
+    let ended = HomeFilesAdmission.shared.retireEnded()
+    for token in ended {
+      guard let entry = entries.removeValue(forKey: token) else { continue }
+      entry.session.close()
+      entry.picks.close()
+    }
+  }
+
+  func shutdown() {
+    let all = entries
+    entries.removeAll()
+    for (token, entry) in all {
+      entry.session.close()
+      entry.picks.close()
+      HomeFilesAdmission.shared.retire(owner: token)
+    }
+    for store in parked.values { store.close() }
+    parked.removeAll()
+    picker.cancel()
+  }
+
+  static func helloValues() throws -> (version: String, build: String, device: String) {
+    let info = Bundle.main.infoDictionary ?? [:]
+    let version = (info["CFBundleShortVersionString"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let build = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let device = UIDevice.current.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let version, !version.isEmpty, let build, !build.isEmpty, !device.isEmpty else {
+      throw MirrorModuleError.notConnected
+    }
+    return (version, build, device)
+  }
+
+  /// The event payload of the frozen contract: a full snapshot every time.
+  nonisolated static func payload(_ snapshot: HomeFilesSnapshot, owner: Int) -> [String: Any] {
+    var payload: [String: Any] = [
+      "owner": owner,
+      "link": snapshot.link.rawValue,
+      "sending": snapshot.sending,
+      "items": snapshot.items.map { item -> [String: Any] in
+        var row: [String: Any] = [
+          "id": item.id, "name": item.name, "bytes": Double(item.bytes),
+          "state": item.state.rawValue, "sentBytes": Double(item.sentBytes),
+        ]
+        if let saved = item.savedName { row["savedName"] = saved }
+        if let reason = item.reason { row["reason"] = reason.rawValue }
+        return row
+      },
+    ]
+    if let stop = snapshot.stop { payload["stop"] = stop.rawValue }
+    if let folder = snapshot.folder { payload["folder"] = folder }
+    return payload
+  }
+}
