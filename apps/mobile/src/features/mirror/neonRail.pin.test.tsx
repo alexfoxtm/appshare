@@ -1,30 +1,11 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist outside this feature.
 // @vitest-environment jsdom
 
 /**
- * Regression pins for the Neon rail and menus (rail spec §3–§5).
- *
- * What is locked here, and why each case fails loudly:
- *
- * 1. Rail item set and order per device grammar — one table-driven test over
- *    the Duo right rail and the Galaxy/iPad horizontal top rail. The expected
- *    sequences are exact: adding, removing or reordering an item fails the pin.
- *    (Dividers and the flex spacer are chrome, not items, and are ignored.)
- * 2. Both platforms use the same menu order and current values.
- * 2b. Grant gating never removes — without a grant, Keyboard (rail), Input
- *    (rail toggle and menu choice) and Keys (menu row and key strip) are
- *    disabled but present; with a grant the same elements enable. Presence is
- *    asserted in both states, so folding a control away fails the pin.
- * 3. Outside-tap dismissal — one pin: the dismiss layer claims the touch
- *    (nothing beneath sees it), release closes the menu exactly once, and the
- *    native input path behind it sees nothing.
- * 4. Duo geometry — the rail stays a flush full-height right-edge panel across
- *    postures (pure `deriveMirrorChrome` table), and `MirrorDuoRail` draws the
- *    rect it is given.
- *
- * These are behavior pins, not styling pins: token/class assertions live in
- * `MirrorChromeSurface.test.tsx`. Do not "fix" a red pin by editing the
- * expectation — read the spec first; a red pin is either a spec change that
- * needs sign-off or a real regression.
+ * Regression pins for the Neon rail and menus (rail spec §3–§5): exact item set and order per
+ * device grammar, one menu order on both platforms, grant gating that disables but never
+ * removes, outside-tap dismissal claiming the touch once, and the Duo rail's flush geometry.
+ * Behaviour pins only; a red pin is a spec change needing sign-off or a real regression.
  */
 
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -256,10 +237,6 @@ const duoLayout = resolveDuoRail({
   footerSize: 44,
 });
 
-// ---------------------------------------------------------------------------
-// 1. Rail item set and order per device grammar.
-// ---------------------------------------------------------------------------
-
 test("the rail keeps its exact item set and order per device grammar", async () => {
   const rows = [
     {
@@ -313,10 +290,6 @@ test("the rail keeps its exact item set and order per device grammar", async () 
     }
   }
 });
-
-// ---------------------------------------------------------------------------
-// 2. Overflow menu rows, order and current values per platform.
-// ---------------------------------------------------------------------------
 
 /** The Mac's kind 16 settings, as the Quality row summarizes them. */
 const settings: HostSettings = {
@@ -633,10 +606,6 @@ test("before sharing, the root keeps the only Frame rate control", async () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// 2b. Without a grant the input surfaces disable but stay; with one they enable.
-// ---------------------------------------------------------------------------
-
 test("without a grant Keyboard, Input and Keys disable but stay; a grant enables them", async () => {
   const onKeyboard = vi.fn();
   const onInput = vi.fn();
@@ -751,10 +720,6 @@ test("without a grant Keyboard, Input and Keys disable but stay; a grant enables
   }
 });
 
-// ---------------------------------------------------------------------------
-// 3. Outside-tap dismissal sends no native input.
-// ---------------------------------------------------------------------------
-
 test("an outside tap closes the menu and sends no native input", async () => {
   const onDismiss = vi.fn();
   const sendNativeInput = vi.fn();
@@ -787,10 +752,6 @@ test("an outside tap closes the menu and sends no native input", async () => {
     await view.dispose();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 4. The Duo rail stays flush right and full height.
-// ---------------------------------------------------------------------------
 
 test("the Duo rail stays flush right and full height in every posture", () => {
   const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };

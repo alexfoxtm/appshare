@@ -11,10 +11,49 @@ import org.json.JSONTokener
  * read as a second value and trailing data cannot be ignored.
  */
 internal object TerminalJson {
+  /**
+   * The deepest nesting any host JSON this module reads may have before it is
+   * parsed. `org.json` parses objects and arrays by recursion, so depth is JVM
+   * stack depth and a deep text is a `StackOverflowError` (an `Error`, which no
+   * reader's `catch (_: Exception)` takes) before any depth check on the parsed
+   * value can run. Every reader's own exact depth check still runs after.
+   */
+  const val MAX_WIRE_DEPTH = 8
+
   // The final quote is part of the match, exactly as in MirrorTransport's windowString:
   // without it the closing quote is left for the colon check and every catalog fails.
   private val stringToken =
     Regex(""""(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"""")
+
+  /**
+   * True when [text] nests objects and arrays no deeper than [maxDepth]. It
+   * reads the raw text without building anything, skipping strings and their
+   * escapes the way JSON does, so it runs before `JSONObject`/`JSONArray` and
+   * costs one pass. Malformed text is not its business: the parser rejects it.
+   */
+  fun depthWithin(text: String, maxDepth: Int = MAX_WIRE_DEPTH): Boolean {
+    var depth = 0
+    var index = 0
+    var inString = false
+    while (index < text.length) {
+      val c = text[index]
+      if (inString) {
+        when (c) {
+          // One escaped character; for \u the four hex digits follow as ordinary characters.
+          '\\' -> index++
+          '"' -> inString = false
+        }
+      } else {
+        when (c) {
+          '"' -> inString = true
+          '{', '[' -> if (++depth > maxDepth) return false
+          '}', ']' -> depth--
+        }
+      }
+      index++
+    }
+    return true
+  }
 
   fun requireConforming(text: String, value: Any, maxDepth: Int = 6) {
     var offset = 0

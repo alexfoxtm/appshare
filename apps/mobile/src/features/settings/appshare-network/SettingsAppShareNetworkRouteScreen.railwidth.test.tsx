@@ -18,11 +18,9 @@ const env = vi.hoisted(() => ({
   android: process.env.T3_MOBILE_TEST_PLATFORM === "android",
 }));
 
-// The react project compiles `Platform.OS` to a literal for the test platform
-// (babel-preset-expo's define plugin inlines it in production mode), so a
-// runtime mock can never make the Android transform take the iOS Duo path.
-// The Duo rail is an iPhone feature; on Android the page keeps the plain
-// window inset even when the metrics claim a hinge.
+// The react project inlines `Platform.OS` for the test platform, so a runtime mock can never
+// make the Android transform take the iOS Duo path: the Duo rail is an iPhone feature, and
+// Android keeps the plain window inset even when the metrics claim a hinge.
 const isAndroid = env.android;
 
 vi.mock("react-native", () => ({

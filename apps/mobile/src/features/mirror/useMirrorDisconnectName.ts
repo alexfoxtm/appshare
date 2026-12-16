@@ -29,6 +29,7 @@ export function useMirrorDisconnectName(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- native connection and focus events can both change twice between renders
   useLayoutEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the identity is a native read outside React; no render-time value to derive
     setIdentity(null);
     if (typeof macId !== "string" || !macId.trim() || typeof owner !== "string" || !owner.trim()) {
       return;

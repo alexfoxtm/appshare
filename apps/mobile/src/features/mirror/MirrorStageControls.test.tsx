@@ -206,6 +206,10 @@ vi.mock("expo", () => ({
   requireNativeView: () => () => null,
   requireOptionalNativeModule: () => ({}),
 }));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: async () => undefined,
+  deactivateKeepAwake: async () => undefined,
+}));
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("../../lib/useHoverGesture", () => ({

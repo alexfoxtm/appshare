@@ -149,6 +149,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         session.input(resolved.toByteArray(Charsets.UTF_8))
       }
 
+      override fun onGestureInput(bytes: ByteArray) {
+        // Scroll-derived keys and wheel reports are protocol-exact: they are
+        // not key input, so the one-shot modifier never applies to them.
+        active?.input(bytes, gesture = true)
+      }
+
       override fun onResize(columns: Int, rows: Int) {
         grid = columns to rows
         val session = active

@@ -1,33 +1,8 @@
 /**
- * Screen-level regression pin for Settings pages.
- *
- * A Settings page has one stable shell in every state:
- *
- * 1. Title and primary rows — the title is a heading (role header) and the
- *    page's rows render in the content region under it.
- * 2. One primary action per state — the Duo rail holds exactly the exit plus
- *    the actions that state declares, in order. Adding, dropping or reordering
- *    one fails the pin.
- * 3. Disabled, never removed — an action that is disabled or loading stays on
- *    the rail as the same labelled control, disabled, and refuses presses.
- * 4. A11y roles and labels of the key controls — the rail is one toolbar named
- *    "Screen controls", every rail item is a button with its accessible name,
- *    and the title is a header.
- * 5. No centered-modal trap — the page draws no dialog/aria-modal surface and
- *    the exit is present and enabled in every non-busy state.
- *
- * Already pinned elsewhere, so not repeated here (skipped):
- * - Dynamic Type: the Duo heading wraps and grows instead of clipping
- *   (`SettingsScreen.test.tsx`).
- * - Search open/clear and the field's label (`SettingsScreen.test.tsx`).
- * - Off the Duo the page keeps its system header (`SettingsScreen.test.tsx`).
- * - The Duo sheet's Close rail button (`components/ui/Sheet.test.tsx`).
- * - The AppShare Network state/action matrix
- *   (`features/settings/appshare-network/SettingsAppShareNetworkRouteScreen.test.tsx`).
- *
- * The exit/never-a-modal pin runs on both platform transforms. The Duo rail
- * exists only on the iPhone Duo (iOS), so the rail pins skip under the Android
- * transform; the Android page contract is already pinned above.
+ * Screen-level regression pin for Settings pages: one stable shell in every state: the title is
+ * a header with rows under it, the Duo rail holds exactly the exit plus the declared actions in
+ * order (disabled, never removed), the rail is one toolbar named "Screen controls", and no
+ * centered-modal surface is drawn. The rail pins skip under the Android transform.
  */
 
 import { act, type ReactNode } from "react";

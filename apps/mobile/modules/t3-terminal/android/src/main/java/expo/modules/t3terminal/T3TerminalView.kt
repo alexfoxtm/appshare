@@ -108,6 +108,19 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var nativeReportedCell: Pair<Int, Int>? = null
   private var nativeCreateFailed = false
 
+  // The scroll entry points ship in the same library build as this code. A
+  // stale libt3terminal.so (a dev cache, a partial rebuild) lacks them, and a
+  // swipe must fall back to history instead of crashing. The probe runs once:
+  // a zero handle makes the real function return without touching a terminal.
+  private val scrollBridgeAvailable: Boolean by lazy {
+    try {
+      GhosttyBridge.nativeScrollModes(0L)
+      true
+    } catch (_: UnsatisfiedLinkError) {
+      false
+    }
+  }
+
   var terminalKey: String = ""
     set(value) {
       if (field == value) return
@@ -214,12 +227,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   init {
     terminalCanvas.fontSizeSp = fontSize
     terminalCanvas.onRequestKeyboard = { requestKeyboardFocus() }
-    terminalCanvas.onScrollRows = { delta ->
-      if (terminalHandle != 0L) {
-        GhosttyBridge.nativeScroll(terminalHandle, delta)
-        renderSnapshot()
-      }
-    }
+    terminalCanvas.onScrollRows = { rows, x, y -> routeScroll(rows, x, y) }
     terminalCanvas.onCellMetricsChanged = { emitResize() }
     terminalCanvas.selectionDelegate = object : TerminalSelectionDelegate {
       override fun selectWordAt(col: Int, row: Int): Boolean {
@@ -445,6 +453,77 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     nativeReported = null
     nativeReportedCell = null
     nativeCreateFailed = false
+  }
+
+  /**
+   * One scroll step, routed as the iPhone does: a wheel report when the
+   * program tracks the mouse, cursor keys on the alternate screen when it
+   * asked for alternate scroll (DEC 1007), local history otherwise.
+   *
+   * Returns true when the step became input for the program, so the canvas
+   * starts no momentum for it.
+   */
+  private fun routeScroll(rows: Int, x: Float, y: Float): Boolean {
+    if (terminalHandle == 0L || rows == 0) return false
+    if (!scrollBridgeAvailable) {
+      // An old libt3terminal.so has no mode query: keep the history scroll
+      // instead of throwing UnsatisfiedLinkError on the main thread.
+      GhosttyBridge.nativeScroll(terminalHandle, rows)
+      renderSnapshot()
+      return false
+    }
+    val modes = TerminalScrollModes.fromMask(GhosttyBridge.nativeScrollModes(terminalHandle))
+    return performScroll(TerminalScrollRouter.route(rows, modes), rows, x, y, modes)
+  }
+
+  private fun performScroll(
+    action: TerminalScrollAction,
+    rows: Int,
+    x: Float,
+    y: Float,
+    modes: TerminalScrollModes,
+  ): Boolean = when (action) {
+    is TerminalScrollAction.History -> {
+      GhosttyBridge.nativeScroll(terminalHandle, action.rows)
+      renderSnapshot()
+      false
+    }
+    is TerminalScrollAction.Keys -> {
+      typeScrollInput(action.sequence)
+      true
+    }
+    is TerminalScrollAction.Wheel -> {
+      // Ghostty's own encoder builds the report, so its format follows the
+      // modes the program set exactly as it does on the iPhone.
+      val report = GhosttyBridge.nativeWheelReport(terminalHandle, action.up, x, y)
+      if (report.isNotEmpty()) {
+        typeScrollInput(String(report, Charsets.UTF_8).repeat(action.count))
+        true
+      } else {
+        // No report was due (no grid yet): the key or history route still is,
+        // as on the iPhone, which falls through when the encoder writes none.
+        performScroll(
+          TerminalScrollRouter.route(rows, modes.copy(mouseTracking = false)),
+          rows, x, y, modes,
+        )
+      }
+    }
+  }
+
+  /**
+   * Scroll-generated input is user input: it takes the same path, gates and
+   * one-shot modifier as a keystroke. The viewport returns to the bottom
+   * first, as it does for the iPhone's input.
+   */
+  private fun typeScrollInput(text: String) {
+    if (text.isEmpty()) return
+    GhosttyBridge.nativeScrollToBottom(terminalHandle)
+    renderSnapshot()
+    if (nativeMode) {
+      if (nativeInputEnabled) nativeSink?.onGestureInput(text.toByteArray(Charsets.UTF_8))
+      return
+    }
+    if (!readOnly) onInput(mapOf("data" to text))
   }
 
   private fun imeVisible(): Boolean {

@@ -1,11 +1,8 @@
 /**
- * The one window-list state every surface names.
- *
- * `pending` is the Mac still preparing a list (or no answer yet); `denied` is
- * its refusal; `empty` is a ready list with nothing in it; `choices` is a
- * ready list with windows. `failed` and `closed` are not offer phases: a
- * caller supplies them from a request that rejected or from an offer that is
- * no longer live, and they outrank a stale offer still held on screen.
+ * The one window-list state every surface names. `pending` is the Mac still preparing a list
+ * (or no answer yet); `denied` its refusal; `empty` a ready list with nothing in it; `choices`
+ * a ready list with windows. `failed` and `closed` are not offer phases: a caller supplies
+ * them from a rejected request or a dead offer, and they outrank a stale offer on screen.
  */
 
 import { msg } from "gt-react-native";

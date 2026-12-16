@@ -391,8 +391,8 @@ function releaseAttempt(attempt: string): void {
 }
 
 function toMessage(value: unknown): string {
-  // The code is a stable literal; the bridge message is never rendered.
-  if (isMirrorError(value)) return describeMirrorError(value.code);
+  // The code is a stable literal; only the Mac's own note is ever rendered from a message.
+  if (isMirrorError(value)) return describeMirrorError(value.code, value.message);
   return m(msg("Something went wrong."));
 }
 
@@ -963,6 +963,7 @@ export function useMirrorSession(
     if (!foreground) retire();
   }, [foreground, retire]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the native route-inactive subscription; its identity lives outside React
   useLayoutEffect(() => subscribeToRouteInactive?.(retire), [retire, subscribeToRouteInactive]);
 
   /**
@@ -1704,6 +1705,7 @@ export function useMirrorSession(
   ]);
 
   const renderedOwner = ownerOf(snapshot.connection);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announces the native connection diagnosis once, to the reader
   useEffect(() => {
     const feedback = feedbackRef.current;
     if (readerEnabled === null || !mayAct() || !announce) return;
@@ -1965,7 +1967,8 @@ export function useMirrorSession(
             );
             return choice === undefined
               ? null
-              : [choice.app, choice.title].filter(Boolean).join(" — ") || null;
+              : // oxlint-disable-next-line t3code/no-em-dash-copy -- app and window title separator, not a sentence
+                [choice.app, choice.title].filter(Boolean).join(" — ") || null;
           }
           return null;
         };
@@ -2277,6 +2280,7 @@ export function useMirrorSession(
   // Ask again only on the reconnected route's fresh offer; the restart's op
   // fences every answer. A definitive offer without the window picker is the
   // Mac's refusal, said once instead of looped.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the Mac's window offer, which arrives outside React
   useEffect(() => {
     const ask = windowAskRef.current;
     if (ask === null || ask.op !== windowAsk || ask.asked) return;
@@ -2308,6 +2312,7 @@ export function useMirrorSession(
   }, [canRequestWindow, commitWindowRestart, mayAct, shareRoute, snapshot.sources, windowAsk]);
 
   // The new request owns the chooser as soon as it exists: the retry is over.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the retry when the native window request appears
   useEffect(() => {
     const ask = windowAskRef.current;
     if (ask === null || ask.op !== windowRestartOp.current || !ask.asked) return;
@@ -2968,6 +2973,7 @@ export function useMirrorSession(
       : null;
 
   // Sync the viewer preference only through the exact active native grant.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs the viewer preference with the native control grant
   useEffect(() => {
     if (
       !prefersTrackpad ||

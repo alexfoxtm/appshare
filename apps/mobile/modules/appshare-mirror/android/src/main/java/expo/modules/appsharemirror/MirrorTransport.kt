@@ -184,6 +184,14 @@ data class MirrorViewerModeState(
     "permission:accessibility" -> "accessibility"
     else -> null
   }
+
+  /**
+   * The Mac's own words for the person, when it has any. A permission token is
+   * not words (Sources already names it) and a blank note says nothing.
+   */
+  val spokenNote: String? get() = note?.takeIf {
+    it.isNotBlank() && !it.trim().startsWith("permission:")
+  }
 }
 
 /** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */
@@ -253,6 +261,9 @@ data class MirrorMirrorGrant(
  */
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   val text = payload.decodeToString(throwOnInvalidSequence = true)
+  // Depth is stack depth to org.json's recursive parser: refuse it on the raw
+  // text before parsing, then match the exact shape back below.
+  require(TerminalJson.depthWithin(text))
   val root = JSONObject(text)
   // Android's JSONObject collapses duplicate members, so the raw text is
   // matched back to the parsed shape for every list, not only singleWindow.
@@ -400,6 +411,7 @@ internal data class MirrorFieldFocus(val scope: String, val seq: Long, val state
     fun parse(payload: ByteArray): MirrorFieldFocus? = try {
       require(payload.size <= MAX_BYTES)
       val text = payload.decodeToString(throwOnInvalidSequence = true)
+      require(TerminalJson.depthWithin(text))
       val json = JSONObject(text)
       requireWindowJson(text, json, maxDepth = 2)
       val state = json.strictString("state")

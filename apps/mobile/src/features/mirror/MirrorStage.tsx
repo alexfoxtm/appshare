@@ -103,7 +103,6 @@ import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
-  capsuleSpacesModel,
   spacesMenuModel,
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
@@ -142,6 +141,7 @@ import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
 import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
+import { useMirrorKeepAwake } from "./mirrorKeepAwake";
 import { mirrorGeometryKey } from "./mirrorImmersive.ts";
 import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
@@ -1582,6 +1582,10 @@ export function MirrorStage(props: {
       ? (notice ?? session.error)
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
+  // Awake only for a live, in-front Mirror: connecting, failed, ended, blurred
+  // and backgrounded states let the phone sleep, and any touch on the stage
+  // re-arms the ten-minute limit without a render (mirrorKeepAwake.ts).
+  const noteMirrorActivity = useMirrorKeepAwake(livePicture && props.active);
   // The Display card keeps the error; over the picture it has had its say.
   const [spentError, setSpentError] = useState<string | null>(null);
   if (spentError !== null && spentError !== session.error) setSpentError(null);
@@ -1853,33 +1857,8 @@ export function MirrorStage(props: {
     chromeTop,
   ]);
 
-  // The capsule shortcut keeps the conservative R1 policy (labels shown, normal type scale) and
-  // must prove from this pane's own width that it does not crowd Disconnect, Display or zoom.
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const onSelectSpace = props.onSelectSpace ?? session.control.spaces?.select;
-  const capsuleSpaces =
-    capsuleSpacesModel({
-      spaces: session.sources.screen.spaces,
-      canSelect: session.sources.screen.canSelectSpaces,
-      ownership: spacesOwnership,
-      receiver: onSelectSpace !== undefined,
-      availableWidth: layout.capsule.maxWidth,
-      labels: layout.capsule.labels,
-      fontScale,
-      zoomSwitch: capsuleSlotFree,
-      // oxlint-disable-next-line react/refs -- only asks whether the control exists; its refs are read when a mode is picked
-      inputMode: inputModeControl !== undefined,
-    }) ?? undefined;
-  const capsuleSpacesControl =
-    capsuleSpaces === undefined
-      ? undefined
-      : {
-          ...capsuleSpaces,
-          onOpen: () => {
-            interact();
-            openPopover();
-          },
-        };
   // The menu row is not the capsule shortcut: it has its own page and scrolls
   // there, so it shows whenever the Mac offers it, at every width, and keeps
   // showing while a switch runs (canSelect is false then).
@@ -1965,7 +1944,12 @@ export function MirrorStage(props: {
   };
 
   return (
-    <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
+    <View
+      collapsable={false}
+      pointerEvents="box-none"
+      className="flex-1 bg-black"
+      onTouchStartCapture={noteMirrorActivity}
+    >
       {/* Screen-reader order: controls first, then the picture. */}
       <View
         collapsable={false}
@@ -2460,6 +2444,7 @@ export function MirrorStage(props: {
             artworkOfferId={
               choices === null || session.choosing ? null : (session.pendingOffer?.offerId ?? null)
             }
+            connection={session.connection}
             disconnecting={session.disconnecting}
             restarting={session.restarting}
             onRestart={session.restartWindow}

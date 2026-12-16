@@ -374,11 +374,9 @@ const withWebSocketSpy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
       const original = globalThis.WebSocket;
-      globalThis.WebSocket = class {
-        constructor() {
-          shared.webSockets += 1;
-          throw new Error("the upstream WebSocket must not be constructed");
-        }
+      globalThis.WebSocket = function () {
+        shared.webSockets += 1;
+        throw new Error("the upstream WebSocket must not be constructed");
       } as unknown as typeof WebSocket;
       return original;
     }),
@@ -391,6 +389,7 @@ const withWebSocketSpy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 const awaitCondition = (label: string, condition: () => boolean) =>
   Effect.gen(function* () {
+    // oxlint-disable-next-line t3code/no-polling-loop-in-tests -- the milestone is a predicate over the fake's counters and gates; the Deferreds are created inside the effect under test
     for (let turn = 0; turn < 500 && !condition(); turn += 1) yield* Effect.yieldNow;
     if (!condition()) return yield* Effect.die(new Error(`condition was not reached: ${label}`));
   });

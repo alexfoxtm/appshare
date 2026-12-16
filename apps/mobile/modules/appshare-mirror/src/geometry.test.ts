@@ -1,11 +1,8 @@
 /**
- * Test vectors from §8 of the spec. `coverZoom`, `maxZoom` and the pan
- * limits at cover, from §5, plus the pinch, same-shape and near-cover
- * vectors and the behaviour checks that are pure geometry.
- *
- * The native HEVC decoder is not in this repo, so these run against the
- * shared TypeScript core; the Swift and Kotlin sides implement the same
- * formulas, and these vectors hold on iPhone, iPad and Galaxy alike.
+ * Test vectors from §8 of the spec (`coverZoom`, `maxZoom`, pan limits at cover from §5),
+ * plus the pinch, same-shape and near-cover vectors and the pure-geometry checks. They run
+ * against the shared TypeScript core: the Swift and Kotlin sides implement the same
+ * formulas, and the vectors hold on iPhone, iPad and Galaxy alike.
  */
 
 import { describe, expect, test } from "vite-plus/test";
@@ -29,7 +26,7 @@ import {
   settleZoom,
   visibleFraction,
 } from "./geometry.ts";
-import type { Size, Viewport } from "./types.ts";
+import type { Size } from "./types.ts";
 import type { MirrorMount, MirrorViewEvent, MountStep } from "./viewport.ts";
 import {
   applyAttachedFrame,
@@ -82,40 +79,103 @@ function checkRow(
 
 describe("§8 table: cover, ceiling and pan limits at cover", () => {
   test("iPhone portrait", () => {
-    checkRow({ width: 393, height: 660 }, { width: 1440, height: 900 },
-      { width: 393.0, height: 245.6 }, 2.687, 13.4351, 331.5, 0);
+    checkRow(
+      { width: 393, height: 660 },
+      { width: 1440, height: 900 },
+      { width: 393.0, height: 245.6 },
+      2.687,
+      13.4351,
+      331.5,
+      0,
+    );
   });
   test("iPhone landscape", () => {
-    checkRow({ width: 760, height: 340 }, { width: 1440, height: 900 },
-      { width: 544.0, height: 340.0 }, 1.3971, 6.9853, 0, 67.5);
+    checkRow(
+      { width: 760, height: 340 },
+      { width: 1440, height: 900 },
+      { width: 544.0, height: 340.0 },
+      1.3971,
+      6.9853,
+      0,
+      67.5,
+    );
   });
   test("iPad landscape", () => {
-    checkRow({ width: 1376, height: 944 }, { width: 1440, height: 900 },
-      { width: 1376.0, height: 860.0 }, 1.0977, 5.4884, 67.2, 0);
+    checkRow(
+      { width: 1376, height: 944 },
+      { width: 1440, height: 900 },
+      { width: 1376.0, height: 860.0 },
+      1.0977,
+      5.4884,
+      67.2,
+      0,
+    );
   });
   test("iPad, same shape", () => {
-    checkRow({ width: 1376, height: 944 }, { width: 1376, height: 944 },
-      { width: 1376.0, height: 944.0 }, 1.0, 5.0, 0, 0);
+    checkRow(
+      { width: 1376, height: 944 },
+      { width: 1376, height: 944 },
+      { width: 1376.0, height: 944.0 },
+      1.0,
+      5.0,
+      0,
+      0,
+    );
   });
   test("Galaxy Fold inner", () => {
-    checkRow({ width: 752, height: 800 }, { width: 1440, height: 900 },
-      { width: 752.0, height: 470.0 }, 1.7021, 8.5106, 264.0, 0);
+    checkRow(
+      { width: 752, height: 800 },
+      { width: 1440, height: 900 },
+      { width: 752.0, height: 470.0 },
+      1.7021,
+      8.5106,
+      264.0,
+      0,
+    );
   });
   test("Galaxy Fold cover display", () => {
-    checkRow({ width: 360, height: 650 }, { width: 1440, height: 900 },
-      { width: 360.0, height: 225.0 }, 2.8889, 14.4444, 340.0, 0);
+    checkRow(
+      { width: 360, height: 650 },
+      { width: 1440, height: 900 },
+      { width: 360.0, height: 225.0 },
+      2.8889,
+      14.4444,
+      340.0,
+      0,
+    );
   });
   test("iPhone portrait, tall window", () => {
-    checkRow({ width: 393, height: 660 }, { width: 600, height: 1300 },
-      { width: 304.6, height: 660.0 }, 1.2902, 6.4508, 0, 95.8);
+    checkRow(
+      { width: 393, height: 660 },
+      { width: 600, height: 1300 },
+      { width: 304.6, height: 660.0 },
+      1.2902,
+      6.4508,
+      0,
+      95.8,
+    );
   });
   test("iPad landscape, 16:10 screen", () => {
-    checkRow({ width: 1376, height: 944 }, { width: 3024, height: 1964 },
-      { width: 1376.0, height: 893.7 }, 1.0563, 5.2816, 38.7, 0);
+    checkRow(
+      { width: 1376, height: 944 },
+      { width: 3024, height: 1964 },
+      { width: 1376.0, height: 893.7 },
+      1.0563,
+      5.2816,
+      38.7,
+      0,
+    );
   });
   test("near-square screen", () => {
-    checkRow({ width: 1000, height: 1000 }, { width: 1010, height: 1000 },
-      { width: 1000.0, height: 990.1 }, 1.01, 5.05, 5.0, 0);
+    checkRow(
+      { width: 1000, height: 1000 },
+      { width: 1010, height: 1000 },
+      { width: 1000.0, height: 990.1 },
+      1.01,
+      5.05,
+      5.0,
+      0,
+    );
   });
 });
 
@@ -124,8 +184,12 @@ describe("pinch vector", () => {
     const pane = { width: 393, height: 660 };
     const picture = { width: 1440, height: 900 };
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
-    const pinched = applyPinchStep({ ...state, gesture: "pinching" },
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 2);
+    const pinched = applyPinchStep(
+      { ...state, gesture: "pinching" },
+      { x: 100, y: 200 },
+      { x: 100, y: 200 },
+      2,
+    );
     const view = viewportOf(pinched);
     expect(view.zoom).toBe(2);
     // The raw pan is (96.5, 130); the y limit at zoom 2 is 0.
@@ -159,7 +223,10 @@ describe("near-cover vector", () => {
   const picture = { width: 1010, height: 1000 };
   test("screen started at cover: zoom 1.01, cover, Fit shows, five units cropped each side", () => {
     const state = applyFirstFrame(
-      initialMirrorViewState(pane, { startAt: "cover" }), picture, "screen");
+      initialMirrorViewState(pane, { startAt: "cover" }),
+      picture,
+      "screen",
+    );
     const view = viewportOf(state);
     expect(view.zoom).toBe(view.coverZoom);
     expect(view.pan).toEqual({ x: 0, y: 0 });
@@ -190,8 +257,9 @@ describe("behaviour checks (pure)", () => {
 
   test("2: fingers moved together at zoom 1 stay at fit", () => {
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "window");
-    const view = viewportOf(applyPinchStep(applyPinchBegin(state),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 0.5));
+    const view = viewportOf(
+      applyPinchStep(applyPinchBegin(state), { x: 100, y: 200 }, { x: 100, y: 200 }, 0.5),
+    );
     expect(view).toMatchObject({ zoom: 1, isFit: true });
     expect(view.pan).toEqual({ x: 0, y: 0 });
   });
@@ -214,8 +282,7 @@ describe("behaviour checks (pure)", () => {
 
   test("4: fit() from any zoom and pan returns to zoom 1", () => {
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
-    const moved = applyPinchStep(applyPinchBegin(state),
-      { x: 100, y: 200 }, { x: 140, y: 260 }, 3);
+    const moved = applyPinchStep(applyPinchBegin(state), { x: 100, y: 200 }, { x: 140, y: 260 }, 3);
     expect(viewportOf(moved).zoom).toBeGreaterThan(1);
     const view = viewportOf(applyFit(moved));
     expect(view).toMatchObject({ zoom: 1, isFit: true, fitAvailable: false });
@@ -224,43 +291,64 @@ describe("behaviour checks (pure)", () => {
 
   test("4b: the base is a mode; a pinch magnifies on top and never changes it", () => {
     const fit = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
-    const pinchedFromFit = applyPinchStep(applyPinchBegin(fit),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, cover * 1.5);
+    const pinchedFromFit = applyPinchStep(
+      applyPinchBegin(fit),
+      { x: 100, y: 200 },
+      { x: 100, y: 200 },
+      cover * 1.5,
+    );
     expect(viewportOf(pinchedFromFit).zoom).toBeGreaterThan(cover);
     expect(viewportOf(pinchedFromFit).isCover).toBe(false);
     expect(viewportOf(applyPinchEnd(pinchedFromFit)).isCover).toBe(false);
 
     const filled = applyFill(fit);
-    const pinchedFromFill = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 2);
+    const pinchedFromFill = applyPinchStep(
+      applyPinchBegin(filled),
+      { x: 100, y: 200 },
+      { x: 100, y: 200 },
+      2,
+    );
     expect(viewportOf(pinchedFromFill).isCover).toBe(true);
     expect(viewportOf(applyPinchEnd(pinchedFromFill)).isCover).toBe(true);
 
     // The base is the floor: pulling in, a command or a settle never goes
     // under the cover, so Fill never reports Fit and Fill together.
-    const pulledIn = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 0.25);
+    const pulledIn = applyPinchStep(
+      applyPinchBegin(filled),
+      { x: 100, y: 200 },
+      { x: 100, y: 200 },
+      0.25,
+    );
     expect(viewportOf(pulledIn).zoom).toBe(cover);
-    expect(viewportOf(applyPinchEnd(pulledIn)))
-      .toMatchObject({ zoom: cover, isFit: false, isCover: true });
+    expect(viewportOf(applyPinchEnd(pulledIn))).toMatchObject({
+      zoom: cover,
+      isFit: false,
+      isCover: true,
+    });
     expect(viewportOf(applySetZoom(filled, 0.5)).zoom).toBe(cover);
     expect(viewportOf(applyZoomBy(filled, 0.5)).zoom).toBe(cover);
 
     // Fill keeps the anchored pan; Fit recentres.
-    const panned = applyPinchStep(applyPinchBegin(fit),
-      { x: 100, y: 200 }, { x: 100, y: 200 }, 3);
+    const panned = applyPinchStep(applyPinchBegin(fit), { x: 100, y: 200 }, { x: 100, y: 200 }, 3);
     expect(viewportOf(panned).pan.x).toBeGreaterThan(0);
     expect(viewportOf(applyFill(panned)).pan.x).toBeGreaterThan(0);
 
     // An inward pinch at the Fill floor is a no-op: the factor is clamped at
     // the base before the anchor math, so the pan is not the rejected zoom's.
-    const pannedFill = applyPinchStep(applyPinchBegin(filled),
-      { x: 100, y: 200 }, { x: 150, y: 200 }, 1);
+    const pannedFill = applyPinchStep(
+      applyPinchBegin(filled),
+      { x: 100, y: 200 },
+      { x: 150, y: 200 },
+      1,
+    );
     const before = viewportOf(pannedFill).pan.x;
     expect(before).toBeGreaterThan(0);
-    const atFloor = applyPinchStep(applyPinchBegin(pannedFill),
+    const atFloor = applyPinchStep(
+      applyPinchBegin(pannedFill),
       { x: pane.width / 2, y: pane.height / 2 },
-      { x: pane.width / 2, y: pane.height / 2 }, 0.9);
+      { x: pane.width / 2, y: pane.height / 2 },
+      0.9,
+    );
     expect(viewportOf(atFloor).zoom).toBe(cover);
     expect(viewportOf(atFloor).pan.x).toBeCloseTo(before, 6);
     expect(viewportOf(applyPinchEnd(atFloor)).pan.x).toBeCloseTo(before, 6);
@@ -272,11 +360,11 @@ describe("behaviour checks (pure)", () => {
     // At fit with different shapes: still zoom 1, still fit.
     const fitted = applyGeometryChange(
       applyFirstFrame(initialMirrorViewState(pane), picture, "screen"),
-      { pane: { width: 760, height: 340 } });
+      { pane: { width: 760, height: 340 } },
+    );
     expect(viewportOf(fitted)).toMatchObject({ zoom: 1, isFit: true });
     // At cover above fit: the zoom is the new cover.
-    const covering = applyFill(
-      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"));
+    const covering = applyFill(applyFirstFrame(initialMirrorViewState(pane), picture, "screen"));
     const turned = applyGeometryChange(covering, { pane: { width: 760, height: 340 } });
     const turnedView = viewportOf(turned);
     expect(turnedView.zoom).toBe(turnedView.coverZoom);
@@ -284,9 +372,12 @@ describe("behaviour checks (pure)", () => {
     // A Fit zoom sitting exactly on the old cover also retargets: the port's
     // order is zoom 1 first, then the old-cover retarget, whatever the base.
     const fitAtCover = applySetZoom(
-      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), cover);
+      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"),
+      cover,
+    );
     const fitTurned = viewportOf(
-      applyGeometryChange(fitAtCover, { pane: { width: 760, height: 340 } }));
+      applyGeometryChange(fitAtCover, { pane: { width: 760, height: 340 } }),
+    );
     expect(fitTurned.zoom).toBe(fitTurned.coverZoom);
     expect(fitTurned.isCover).toBe(false);
     // Matching shapes at zoom 1: Fit is the base, so turning to different
@@ -297,31 +388,50 @@ describe("behaviour checks (pure)", () => {
     const diverged = applyGeometryChange(matched, { pane: { width: 1376, height: 800 } });
     const divergedView = viewportOf(diverged);
     expect(divergedView).toMatchObject({
-      zoom: 1, isFit: true, isCover: false, fitAvailable: false,
+      zoom: 1,
+      isFit: true,
+      isCover: false,
+      fitAvailable: false,
     });
     // A Fill base started at cover on matching shapes keeps Fill and tracks the
     // new cover once the shapes differ.
     const covered = applyFirstFrame(
-      initialMirrorViewState(same, { startAt: "cover" }), { ...same }, "screen");
+      initialMirrorViewState(same, { startAt: "cover" }),
+      { ...same },
+      "screen",
+    );
     expect(viewportOf(covered).zoom).toBe(1);
     const coveredTurned = applyGeometryChange(covered, { pane: { width: 1376, height: 800 } });
     expect(viewportOf(coveredTurned)).toMatchObject({
-      zoom: viewportOf(coveredTurned).coverZoom, isFit: false, isCover: true,
+      zoom: viewportOf(coveredTurned).coverZoom,
+      isFit: false,
+      isCover: true,
     });
   });
 
   test("8: a tap maps to the pixel under the finger within one pixel", () => {
     for (const zoom of [1, cover, cover * 2, cover * 5]) {
       const state = applySetZoom(
-        applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), zoom);
+        applyFirstFrame(initialMirrorViewState(pane), picture, "screen"),
+        zoom,
+      );
       const view = viewportOf(state);
       const drawnWidth = view.fitted.width * view.zoom;
       const drawnHeight = view.fitted.height * view.zoom;
       const left = pane.width / 2 - drawnWidth / 2 + view.pan.x;
       const top = pane.height / 2 - drawnHeight / 2 + view.pan.y;
-      for (const point of [{ x: 0, y: 0 }, { x: 196.5, y: 330 }, { x: 392, y: 659 }]) {
+      for (const point of [
+        { x: 0, y: 0 },
+        { x: 196.5, y: 330 },
+        { x: 392, y: 659 },
+      ]) {
         const pixel = panePointToPicturePixel({
-          point, pane, fitted: view.fitted, zoom: view.zoom, pan: view.pan, picture,
+          point,
+          pane,
+          fitted: view.fitted,
+          zoom: view.zoom,
+          pan: view.pan,
+          picture,
         });
         // Round-trip the pixel back to the pane: it lands back under the finger.
         const back = {
@@ -337,7 +447,11 @@ describe("behaviour checks (pure)", () => {
     const fitView = viewportOf(fit);
     const centre = panePointToPicturePixel({
       point: { x: pane.width / 2, y: pane.height / 2 },
-      pane, fitted: fitView.fitted, zoom: 1, pan: fitView.pan, picture,
+      pane,
+      fitted: fitView.fitted,
+      zoom: 1,
+      pan: fitView.pan,
+      picture,
     });
     expect(centre.x).toBeCloseTo(picture.width / 2, 0);
     expect(centre.y).toBeCloseTo(picture.height / 2, 0);
@@ -349,8 +463,12 @@ describe("behaviour checks (pure)", () => {
     const base = viewportOf(state);
     expect(base.canZoom).toBe(true);
     expect(base.maxZoom).toBe(5);
-    const zoomed = applyPinchStep(applyPinchBegin(state),
-      { x: 100, y: 100 }, { x: 100, y: 100 }, 4);
+    const zoomed = applyPinchStep(
+      applyPinchBegin(state),
+      { x: 100, y: 100 },
+      { x: 100, y: 100 },
+      4,
+    );
     expect(viewportOf(zoomed).zoom).toBeGreaterThan(1);
     expect(viewportOf(zoomed).fitAvailable).toBe(true);
     expect(settleZoom(1.019, 1)).toBe(1);
@@ -361,11 +479,13 @@ describe("behaviour checks (pure)", () => {
   });
 
   test("10: startAt=cover is ignored for windows, honoured for screens", () => {
-    const windowed = viewportOf(applyFirstFrame(
-      initialMirrorViewState(pane, { startAt: "cover" }), picture, "window"));
+    const windowed = viewportOf(
+      applyFirstFrame(initialMirrorViewState(pane, { startAt: "cover" }), picture, "window"),
+    );
     expect(windowed).toMatchObject({ zoom: 1, isFit: true });
-    const screened = viewportOf(applyFirstFrame(
-      initialMirrorViewState(pane, { startAt: "cover" }), picture, "screen"));
+    const screened = viewportOf(
+      applyFirstFrame(initialMirrorViewState(pane, { startAt: "cover" }), picture, "screen"),
+    );
     expect(screened.zoom).toBe(screened.coverZoom);
     expect(screened.isCover).toBe(true);
     // No bar on any edge: the drawn picture covers the pane (within float dust).
@@ -377,7 +497,10 @@ describe("behaviour checks (pure)", () => {
 
   test("11: fit() on a screen that started at cover returns to zoom 1", () => {
     const state = applyFirstFrame(
-      initialMirrorViewState(pane, { startAt: "cover" }), picture, "screen");
+      initialMirrorViewState(pane, { startAt: "cover" }),
+      picture,
+      "screen",
+    );
     expect(viewportOf(state).zoom).toBeGreaterThan(1);
     expect(viewportOf(applyFit(state)).zoom).toBe(1);
   });
@@ -436,9 +559,11 @@ describe("behaviour checks (pure)", () => {
 
     expect(events.map((e) => e.kind)).toEqual([
       "viewportChange",
-      "viewportChange", "pictureReady",
       "viewportChange",
-      "viewportChange", "pictureReady",
+      "pictureReady",
+      "viewportChange",
+      "viewportChange",
+      "pictureReady",
       "viewportChange",
     ]);
     const viewports = events.flatMap((e) => (e.kind === "viewportChange" ? [e.viewport] : []));
@@ -461,7 +586,12 @@ describe("behaviour checks (pure)", () => {
   test("frame fractions and scroll deltas", () => {
     // Picture 1000×500 in a 1000×1000 pane: the picture fills the width and
     // centres vertically, so y 0…0.25 and 0.75…1 are letterbox bars.
-    const args = { pane: { width: 1000, height: 1000 }, picture: { width: 1000, height: 500 }, zoom: 1, pan: { x: 0, y: 0 } };
+    const args = {
+      pane: { width: 1000, height: 1000 },
+      picture: { width: 1000, height: 500 },
+      zoom: 1,
+      pan: { x: 0, y: 0 },
+    };
     // A touch at (500, 100) maps to (0.5, -0.3): outside, sends nothing.
     const bar = panePointToFrameFraction({ ...args, point: { x: 500, y: 100 } });
     expect(bar).not.toBeNull();
@@ -486,7 +616,9 @@ describe("behaviour checks (pure)", () => {
     expect(scroll.dx).toBe(0);
     expect(round4(scroll.dy)).toBe(-0.4);
     // Undrawable geometry gives nil, not NaN.
-    expect(panePointToFrameFraction({ ...args, pane: { width: 0, height: 0 }, point: { x: 1, y: 1 } })).toBeNull();
+    expect(
+      panePointToFrameFraction({ ...args, pane: { width: 0, height: 0 }, point: { x: 1, y: 1 } }),
+    ).toBeNull();
   });
 
   test("press rules", () => {
@@ -495,7 +627,9 @@ describe("behaviour checks (pure)", () => {
       panePointToFrameFraction({
         pane: { width: 1000, height: 1000 },
         picture: { width: 1000, height: 500 },
-        zoom: 1, pan: { x: 0, y: 0 }, point: { x, y },
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+        point: { x, y },
       });
     const press = createMirrorPress();
     expect(pressIsDown(press)).toBe(false);
@@ -531,8 +665,14 @@ describe("behaviour checks (pure)", () => {
 
   test("empty viewport and degenerate inputs draw nothing", () => {
     expect(emptyViewport()).toMatchObject({
-      pictureReady: false, zoom: 1, coverZoom: 1, maxZoom: MIRROR_MAGNIFY,
-      canZoom: false, isFit: false, isCover: false, fitAvailable: false,
+      pictureReady: false,
+      zoom: 1,
+      coverZoom: 1,
+      maxZoom: MIRROR_MAGNIFY,
+      canZoom: false,
+      isFit: false,
+      isCover: false,
+      fitAvailable: false,
     });
     const zero = { width: 0, height: 660 };
     expect(coverZoomFor(zero, picture)).toBe(1);
@@ -540,19 +680,34 @@ describe("behaviour checks (pure)", () => {
     const nan = { width: Number.NaN, height: 660 };
     expect(coverZoomFor(nan, picture)).toBe(1);
     const view = buildViewport({
-      pictureReady: true, pane: zero, picture, base: "fit", zoom: 1,
-      pan: { x: 0, y: 0 }, gesture: "idle",
+      pictureReady: true,
+      pane: zero,
+      picture,
+      base: "fit",
+      zoom: 1,
+      pan: { x: 0, y: 0 },
+      gesture: "idle",
     });
     expect(view.canZoom).toBe(false);
-    expect(visibleFraction({ pane: zero, fitted: { width: 0, height: 0 }, zoom: 1, pan: { x: 0, y: 0 } }))
-      .toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(
+      visibleFraction({
+        pane: zero,
+        fitted: { width: 0, height: 0 },
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+      }),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
   });
 
   test("three fingers put the zoom back where the stroke found it", () => {
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
     const stroke = { zoom: state.zoom, pan: { ...state.pan } };
-    const moved = applyPinchStep(applyPinchBegin(state),
-      { x: 100, y: 200 }, { x: 120, y: 220 }, 2.5);
+    const moved = applyPinchStep(
+      applyPinchBegin(state),
+      { x: 100, y: 200 },
+      { x: 120, y: 220 },
+      2.5,
+    );
     expect(viewportOf(moved).zoom).toBeGreaterThan(1);
     expect(viewportOf(applyPinchCancel(moved, stroke)).zoom).toBe(MIRROR_MIN_ZOOM);
   });

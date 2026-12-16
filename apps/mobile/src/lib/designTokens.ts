@@ -11,13 +11,10 @@ export const MOBILE_MOTION = {
 } as const;
 
 /**
- * Tabletop deck: the smallest display-options card, the narrowest side card,
- * and the floating popover's cap. The 128pt floor is the card head (48dp
- * Android close target plus 8pt padding = 56), 12pt content padding, one
- * nominal 48pt row and 12pt bottom padding. It is one row, not two: larger
- * type scrolls inside the card instead of being promised a second row. The
- * 12pt deck gap matches `MIRROR_DOCKED_TOP_PAD` numerically and stays
- * local to the pure layout module.
+ * Tabletop deck: the smallest display-options card, the narrowest side card, and the floating
+ * popover's cap. The 128pt floor is the card head, 12pt content padding, one nominal 48pt row
+ * and 12pt bottom padding; larger type scrolls inside the card. The 12pt deck gap matches
+ * `MIRROR_DOCKED_TOP_PAD` numerically and stays local to the pure layout module.
  */
 export const MOBILE_MIRROR_DECK = {
   panelMinHeight: 128,

@@ -2,6 +2,7 @@ package expo.modules.t3terminal
 
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -105,9 +106,12 @@ class TerminalCanvasViewTest {
   fun scrollingLeavesTheKeyboardAlone() {
     val view = TerminalCanvasView(RuntimeEnvironment.getApplication())
     var requests = 0
-    var rows = 0
+    var scrolled = 0
     view.onRequestKeyboard = { requests++ }
-    view.onScrollRows = { rows += it }
+    view.onScrollRows = { rows, _, _ ->
+      scrolled += rows
+      false
+    }
 
     val downTime = SystemClock.uptimeMillis()
     touch(view, MotionEvent.ACTION_DOWN, 10f, downTime, downTime)
@@ -116,8 +120,50 @@ class TerminalCanvasViewTest {
 
     // The gesture was recognized as a scroll, not a tap: the terminal scrolled
     // and the IME was never asked to open.
-    assertTrue(rows != 0)
+    assertTrue(scrolled != 0)
     assertEquals(0, requests)
+  }
+
+  @Test
+  fun aMouseWheelNotchIsOneRowAndKeepsTheTouchDirection() {
+    val view = TerminalCanvasView(RuntimeEnvironment.getApplication())
+    val received = mutableListOf<Int>()
+    view.onScrollRows = { rows, _, _ ->
+      received += rows
+      false
+    }
+    val now = SystemClock.uptimeMillis()
+
+    fun wheel(axis: Float) {
+      val properties = arrayOf(
+        MotionEvent.PointerProperties().apply {
+          id = 0
+          toolType = MotionEvent.TOOL_TYPE_MOUSE
+        },
+      )
+      val coordinates = arrayOf(
+        MotionEvent.PointerCoords().apply {
+          x = 10f
+          y = 20f
+          setAxisValue(MotionEvent.AXIS_VSCROLL, axis)
+        },
+      )
+      val event = MotionEvent.obtain(
+        now, now, MotionEvent.ACTION_SCROLL, 1, properties, coordinates,
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+      )
+      try {
+        assertTrue(view.dispatchGenericMotionEvent(event))
+      } finally {
+        event.recycle()
+      }
+    }
+
+    // AXIS_VSCROLL is positive for a wheel-up notch, which reaches earlier
+    // content: the same sign as a downward swipe, negative rows.
+    wheel(1f)
+    wheel(-1f)
+    assertEquals(listOf(-1, 1), received)
   }
 
   @Test

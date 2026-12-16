@@ -22,6 +22,15 @@ private const val MAX_IME_EDIT_LENGTH = 1024
 interface TerminalNativeSink {
   fun onInput(bytes: ByteArray)
 
+  /**
+   * Gesture bytes: scroll-derived cursor keys or wheel reports. They are
+   * protocol-exact, not key input, so a one-shot modifier never applies to
+   * them. A sink with no separate path treats them as ordinary input.
+   */
+  fun onGestureInput(bytes: ByteArray) {
+    onInput(bytes)
+  }
+
   fun onResize(columns: Int, rows: Int)
 
   fun onReply(bytes: ByteArray)

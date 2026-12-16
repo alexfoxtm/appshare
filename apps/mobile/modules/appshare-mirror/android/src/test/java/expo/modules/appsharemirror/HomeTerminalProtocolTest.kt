@@ -212,6 +212,21 @@ class HomeTerminalProtocolTest {
   }
 
   @Test
+  fun anExitedShellEndsNormallyWhateverPhaseItReached() {
+    // Reason 0 is the shell exiting: a normal end even before ready. The old
+    // code called that "failed" unless the attachment was already ready.
+    assertEquals("ended", HomeTerminalProtocol.endPhase(0))
+    assertEquals("unavailable", HomeTerminalProtocol.endPhase(1))
+    assertEquals("unavailable", HomeTerminalProtocol.endPhase(2))
+    assertEquals("failed", HomeTerminalProtocol.endPhase(3))
+    assertEquals("unavailable", HomeTerminalProtocol.endPhase(4))
+    assertEquals("closed", HomeTerminalProtocol.endPhase(5))
+    assertEquals("closed", HomeTerminalProtocol.endPhase(6))
+    assertEquals("unavailable", HomeTerminalProtocol.endPhase(7))
+    assertEquals("failed", HomeTerminalProtocol.endPhase(99))
+  }
+
+  @Test
   fun rejectsOutOfBoundsAttachmentFrames() {
     assertNull(HomeTerminalProtocol.readEvent(ByteArray(HomeTerminalProtocol.HEADER_BYTES)))
     assertNull(

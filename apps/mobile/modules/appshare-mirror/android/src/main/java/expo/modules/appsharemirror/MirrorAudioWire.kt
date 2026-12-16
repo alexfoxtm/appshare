@@ -68,6 +68,7 @@ internal object MirrorAudioWire {
   fun micState(data: ByteArray, id: String): String? {
     val root = try {
       val text = data.decodeToString(throwOnInvalidSequence = true)
+      require(TerminalJson.depthWithin(text))
       JSONObject(text).also { requireWindowJson(text, it, 8) }
     } catch (_: Exception) { return null }
     if (root.opt("scopedMic") != id) return null
@@ -85,6 +86,7 @@ internal object MirrorAudioWire {
   fun soundFormat(payload: ByteArray, scope: String, id: String): SoundFormat? {
     require(payload.size in 2..4096 && payload[0].toInt() == 1)
     val text = payload.decodeToString(1, throwOnInvalidSequence = true)
+    require(TerminalJson.depthWithin(text))
     val json = JSONObject(text)
     requireWindowJson(text, json, 3)
     if (json.opt("grant") != scope || json.opt("subscription") != id) return null

@@ -1,22 +1,8 @@
 /**
- * Mirror Spaces row: the compact desktop strip inside the incumbent display
- * sheet (round 3/3).
- *
- * It draws only what native published: the host's ordered desktops, with the
- * current one marked. The marker never moves locally; a later host offer is
- * the only thing that can change it.
- *
- * A tap snapshots the displayed offer, desktop and opaque ownership identity
- * and hands the narrow request to `onSelect`, whose admission answer is the
- * only source of a stale note. A synchronous ref stops a second tap while the
- * first is pending, with no pending or success state. The native owner
- * re-authorizes at irreversible admission; this row never claims it did.
- * This lane wires no native input, so the row is absent unless a caller
- * passes a real capability, ownership and a receiver.
- *
- * Narrow windows scroll the strip rather than clip a chip or widen the
- * popover; keyboard and safe-area insets stay the incumbent popover's and
- * sheet's job.
+ * Mirror Spaces row: the compact desktop strip inside the incumbent display sheet. It draws only
+ * what native published (ordered desktops, the current one marked) and the marker never moves
+ * locally; a tap hands the narrow request to `onSelect`, whose answer is the only stale note.
+ * A synchronous ref stops a second tap while the first is pending. Narrow windows scroll.
  */
 
 import { msg, useGT } from "gt-react-native";

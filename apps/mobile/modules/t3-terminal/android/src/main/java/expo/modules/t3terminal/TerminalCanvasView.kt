@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -69,6 +70,12 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private val contentPadding = 8f * density
   private var frame: TerminalFrame? = null
   private var scrollRemainder = 0f
+  private var wheelRemainder = 0f
+  private var lastTouchX = 0f
+  private var lastTouchY = 0f
+  // The last scroll delta went to the running program (wheel report or cursor
+  // keys): there is no momentum to carry into it, as on iOS.
+  private var lastScrollReachedProgram = false
   private val scroller = OverScroller(context)
   private var flingLastY = 0
   private val flingRunnable = object : Runnable {
@@ -77,11 +84,15 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       val currentY = scroller.currY
       val deltaPx = (currentY - flingLastY).toFloat()
       flingLastY = currentY
-      scrollRemainder += -deltaPx / cellHeightPx
-      val rows = scrollRemainder.toInt()
+      scrollRemainder += -deltaPx
+      val step = scrollStepPx()
+      val rows = (scrollRemainder / step).toInt()
       if (rows != 0) {
-        scrollRemainder -= rows
-        onScrollRows?.invoke(rows)
+        scrollRemainder -= rows * step
+        if (onScrollRows?.invoke(rows, lastTouchX, lastTouchY) == true) {
+          scroller.forceFinished(true)
+          return
+        }
       }
       postOnAnimation(this)
     }
@@ -97,7 +108,12 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
 
-  var onScrollRows: ((Int) -> Unit)? = null
+  /**
+   * One scroll delta in rows, at the touch position inside the grid. Returns
+   * true when the delta went to the running program (wheel report or cursor
+   * keys), so momentum stops instead of repeating it.
+   */
+  var onScrollRows: ((rows: Int, x: Float, y: Float) -> Boolean)? = null
   var onRequestKeyboard: (() -> Unit)? = null
   var onCellMetricsChanged: (() -> Unit)? = null
   var selectionDelegate: TerminalSelectionDelegate? = null
@@ -187,6 +203,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     cursorOn = true
     scrollRemainder = 0f
     scroller.forceFinished(true)
+    lastScrollReachedProgram = false
     removeCallbacks(cursorBlink)
     removeCallbacks(flingRunnable)
     resetSelectionState()
@@ -269,6 +286,17 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     ) {
       parent?.requestDisallowInterceptTouchEvent(false)
     }
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      // A new gesture is judged on its own steps, never on the last one's.
+      lastScrollReachedProgram = false
+    }
+    if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+      event.actionMasked == MotionEvent.ACTION_MOVE
+    ) {
+      // Grid-relative, so a fling frame reports the same position as a drag.
+      lastTouchX = event.x - contentPadding
+      lastTouchY = event.y - contentPadding
+    }
     return when {
       dragSelecting -> {
         when (event.actionMasked) {
@@ -291,6 +319,33 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     actionMode?.finish()
     super.onDetachedFromWindow()
   }
+
+  /**
+   * A mouse wheel is a scroll like a swipe, one notch per row, and reaches the
+   * same router: a wheel inside less, vim or the shell does what the same
+   * swipe does. AXIS_VSCROLL is positive for a wheel-up notch, the direction
+   * of a downward swipe (negative rows).
+   */
+  override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_SCROLL &&
+      event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
+    ) {
+      val vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+      if (vertical != 0f) {
+        wheelRemainder += -vertical
+        val rows = wheelRemainder.toInt()
+        if (rows != 0) {
+          wheelRemainder -= rows
+          onScrollRows?.invoke(rows, event.x - contentPadding, event.y - contentPadding)
+        }
+        return true
+      }
+    }
+    return super.onGenericMotionEvent(event)
+  }
+
+  /** Touch travel for one scroll row, matching the iPhone viewport's step. */
+  private fun scrollStepPx(): Float = TerminalScrollRouter.stepPx(fontSizeSp, density)
 
   /**
    * Accessibility entry point for keyboard activation, and the only keyboard
@@ -631,11 +686,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       distanceX: Float,
       distanceY: Float
     ): Boolean {
-      scrollRemainder += distanceY / cellHeightPx
-      val rows = scrollRemainder.toInt()
+      val step = scrollStepPx()
+      scrollRemainder += distanceY
+      val rows = (scrollRemainder / step).toInt()
       if (rows != 0) {
-        scrollRemainder -= rows
-        onScrollRows?.invoke(rows)
+        scrollRemainder -= rows * step
+        lastScrollReachedProgram = onScrollRows?.invoke(
+          rows, current.x - contentPadding, current.y - contentPadding,
+        ) == true
       }
       return true
     }
@@ -646,6 +704,9 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       velocityX: Float,
       velocityY: Float
     ): Boolean {
+      // A swipe that reached the program has no momentum: repeating a wheel
+      // report or cursor key dozens of times would not match the iPhone.
+      if (lastScrollReachedProgram) return true
       flingLastY = 0
       scroller.fling(0, 0, 0, velocityY.toInt(), 0, 0, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
       postOnAnimation(flingRunnable)

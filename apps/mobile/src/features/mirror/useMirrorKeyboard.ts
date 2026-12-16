@@ -37,6 +37,7 @@ export function useMirrorKeyboard(safeBottom = 0) {
    * until its didHide and a shrink until its didShow.
    */
   const [reservedHeight, setReservedHeight] = useState(height);
+  // oxlint-disable-next-line react/refs -- the Animated.Value is created once and driven by keyboard listeners, never written during render
   const lift = useRef(
     new Animated.Value(
       keyboardLiftFor(

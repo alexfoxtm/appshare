@@ -1,29 +1,8 @@
 /**
- * Screen-level regression pin for the Mirror route.
- *
- * The route's stable frame, independent of the mirror session inside it:
- *
- * 1. Title and primary rows — the checking state says "Checking Mirror
- *    availability" (a polite live status); a selection that cannot be admitted
- *    says "Mirror isn’t available" as a header plus "Open a saved Mac to start
- *    mirroring." The stage replaces the fallback only when it is admitted.
- * 2. One primary action per state — exactly one action, Back, in both the
- *    checking and unavailable states. No Retry, no second way in or out.
- * 3. Disabled, never removed — Back stays drawn and enabled while the
- *    capability read is still pending; loading never removes the exit.
- * 4. A11y roles and labels of the key controls — the status text is a polite
- *    live region, the reason is a header, and the action is a named button.
- * 5. No centered-modal trap — no dialog/aria-modal/modal-view surface, and
- *    Back still leaves: with no history it opens Connections.
- *
- * Already pinned elsewhere, so not repeated here (skipped):
- * - Stage admission when the Mirror gate is disabled/rejected/missing
- *   (`mirrorAvailability.test.ts`).
- * - Keeping the stage through a foreground interruption, retiring on
- *   background or blur, the unavailable copy with Back, and Back popping
- *   with history (`mirrorRoutePresence.test.tsx`).
- * - Rail items, menus, grant gating and anchored (never centered) panels
- *   (`neonRail.pin.test.tsx`, `MirrorDisplayPopover.test.tsx`).
+ * Screen-level regression pin for the Mirror route's stable frame, independent of the mirror
+ * session: title and primary rows of the checking and unavailable states, one primary action
+ * (Back) per state, Back disabled but never removed while the capability read pends, the a11y
+ * roles of status/reason/action, and no centered-modal trap. Details are in the test names.
  */
 
 import { act, createElement, type ReactNode } from "react";

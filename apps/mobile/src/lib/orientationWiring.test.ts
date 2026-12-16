@@ -1,15 +1,8 @@
 /**
- * Wiring contract for `AppContent.reconcileOrientation`: a real root-stack
- * router sequence mapped to orientation events exactly as App.tsx does
- * (`routeName`/`routeKey` from the current route, `settled` only on
- * transitionEnd/gestureCancel), resolved functionally so duplicates keep the
- * same state object (React bails out: no native churn) and the encoded
- * snapshot stays `revision:key`.
- *
- * A React render test for App itself is impractical here: it needs
- * NavigationContainer plus the T3NativeControls MirrorOrientation native
- * view. The actual OS rotation lock lives in that native module and is
- * device-only. This covers the whole JS side of the wiring instead.
+ * Wiring contract for `AppContent.reconcileOrientation`: a real root-stack router sequence
+ * mapped to orientation events exactly as App.tsx does, resolved functionally so duplicates
+ * keep the same state object (React bails out: no native churn) and the snapshot stays
+ * `revision:key`. A render test for App itself would need native views, so this covers the JS.
  */
 
 import * as NodeModule from "node:module";

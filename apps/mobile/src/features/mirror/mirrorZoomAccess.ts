@@ -202,6 +202,7 @@ export function useMirrorZoomAccess({
     mounted: owned,
     ref,
     // The native picture size, for the controls rail's letterbox bands.
+    // oxlint-disable-next-line react/refs -- the native picture size only labels the rail's letterbox bands, not render input
     picture: lastPicture.current,
     /** Current magnification; above 1 the picture covers the pane. */
     scale: viewport?.zoom ?? settledScale,

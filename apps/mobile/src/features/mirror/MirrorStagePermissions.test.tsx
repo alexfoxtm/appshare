@@ -21,6 +21,10 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     setMirrorFrameRate: () => {},
   }),
 }));
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: async () => undefined,
+  deactivateKeepAwake: async () => undefined,
+}));
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
