@@ -155,6 +155,11 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                         throw error
                     }
                 }
+                // A terminal platform state can never produce a lease: leave
+                // at once so the away fallback keeps the rest of Mirror's
+                // deadline. Break, never throw: an error here skips the
+                // fallback, while Android catches UNAVAILABLE and dials it.
+                if source.isExhausted { break }
                 try await Task.sleep(until: min(browseDeadline, ContinuousClock.now.advanced(by: .milliseconds(150))),
                                      clock: .continuous)
             }

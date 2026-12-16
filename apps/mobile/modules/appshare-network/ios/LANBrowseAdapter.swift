@@ -307,6 +307,27 @@ final class LANBrowseSource: @unchecked Sendable {
     private var closed = false
     private var rows: [String: Observation] = [:]
     private let admission = LANResolveAdmission()
+    // Queue-owned inputs to the exhaustion predicate below.
+    private var browserFailed = false
+    private var policyDenied = false
+    private var pathChecked = false
+    private var pathHasWifi = false
+    private var pathHasEthernet = false
+    private let exhaustedLock = NSLock()
+    private var exhausted = false
+
+    /// True once the platform browse can never yield a lease until it is
+    /// restarted. Read across queues by HomeMirrorRoute; an empty-but-live
+    /// browse stays false so it still waits out its window.
+    var isExhausted: Bool { exhaustedLock.withLock { exhausted } }
+
+    private func refreshExhausted() {
+        guard LANBrowseSeam.browseExhausted(
+            browserFailed: browserFailed, policyDenied: policyDenied,
+            pathChecked: pathChecked, hasWifi: pathHasWifi, hasEthernet: pathHasEthernet)
+        else { return }
+        exhaustedLock.withLock { exhausted = true }
+    }
 
     typealias Enrollment = @Sendable ([LANEnrollmentLease], String?) -> Void
     private let enrollment: Enrollment?
@@ -339,8 +360,13 @@ final class LANBrowseSource: @unchecked Sendable {
                 case .failed(let error), .waiting(let error):
                     for key in Array(rows.keys) { lose(key) }
                     if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                        policyDenied = true
                         enrollment?([], "local-denied")
-                    } else if case .failed = state { enrollment?([], "unavailable") }
+                    } else if case .failed = state {
+                        browserFailed = true
+                        enrollment?([], "unavailable")
+                    }
+                    refreshExhausted()
                 case .cancelled:
                     retireBrowser()
                 default:
@@ -354,6 +380,16 @@ final class LANBrowseSource: @unchecked Sendable {
             let monitor = enrollment == nil ? NWPathMonitor() : NWPathMonitor(requiredInterfaceType: .wifi)
             monitor.pathUpdateHandler = { [weak self] path in
                 guard let self, gen == generation else { return }
+                // The generic Home monitor also covers wired Ethernet, so the
+                // terminal predicate is interface availability: Wi-Fi off
+                // with cellular active has no LAN route.
+                pathChecked = true
+                pathHasWifi = path.availableInterfaces.contains { $0.type == .wifi }
+                pathHasEthernet = path.availableInterfaces.contains { $0.type == .wiredEthernet }
+                if !pathHasWifi && !pathHasEthernet {
+                    for key in Array(rows.keys) { lose(key) }
+                }
+                refreshExhausted()
                 if enrollment != nil && path.status != .satisfied {
                     for key in Array(rows.keys) { lose(key) }
                     enrollment?([], "no-wifi")
@@ -373,6 +409,12 @@ final class LANBrowseSource: @unchecked Sendable {
 
     private func retireBrowser() {
         generation = 0
+        browserFailed = false
+        policyDenied = false
+        pathChecked = false
+        pathHasWifi = false
+        pathHasEthernet = false
+        exhaustedLock.withLock { exhausted = false }
         browser?.cancel()
         browser = nil
         monitor?.cancel()
