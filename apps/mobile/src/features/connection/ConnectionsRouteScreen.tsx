@@ -451,10 +451,13 @@ export function ConnectionsRouteScreen({
               emptyAction={
                 offerPairing ? (
                   <View className="gap-2">
+                    <Text className="text-center font-t3-medium text-foreground">
+                      {gt`Tap + to add a Mac. Once paired, tap its name to see its screen.`}
+                    </Text>
                     <Text className="text-center text-sm leading-5 text-foreground-muted">
                       {local
                         ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
-                        : gt`Wi-Fi pairing is unavailable in this build.`}
+                        : gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
                     </Text>
                   </View>
                 ) : undefined
@@ -585,7 +588,10 @@ export function ConnectionsRouteScreen({
       )}
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
-          onSaved={refreshSavedMacs}
+          onSaved={() => {
+            if (searchOpen) toggleSearch();
+            selectTab("devices");
+          }}
           onClose={() => {
             setPairingOpen(false);
             refreshSavedMacs();

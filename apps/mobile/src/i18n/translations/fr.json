@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "Touchez + pour ajouter un Mac. Après le jumelage, touchez son nom pour voir son écran.",
+  "e0465d2ce4fac484": "Sur le Mac, ouvrez Réglages → AppShare Network → Pair Device…",
+  "e1d2e300ed99ce61": "Aucun Mac trouvé. Réveillez et déverrouillez votre Mac, vérifiez que les deux appareils utilisent le même Wi-Fi, puis ouvrez AppShare → Pair Device… et réessayez.",
+  "113b0231467b3fad": "Choisissez votre Mac, puis scannez son code QR Wi-Fi avec l’appareil photo. Aucun code à saisir.",
+  "ce35c822fb9a75ea": "Déjà jumelé ? Fermez « Ajouter un Mac » et connectez-vous à AppShare Network avec le même compte sur les deux appareils.",
+  "a6bd9edf295aa61b": "Pour un nouveau Mac, autorisez l’accès à l’appareil photo et scannez ici uniquement le code QR d’AppShare Network.",
   "3ce559fb6fdb9e2d": "Commandes de recopie d’écran",
   "ed79a2e0a2eb5b38": "Déplacer les commandes en bas",
   "0b2f4f9fdce1c4e2": "Déplacer les commandes à droite",

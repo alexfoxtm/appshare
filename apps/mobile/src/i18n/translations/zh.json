@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "轻点 + 添加 Mac。配对后，轻点 Mac 的名称即可查看其屏幕。",
+  "e0465d2ce4fac484": "在 Mac 上打开“设置”→ AppShare Network → Pair Device…",
+  "e1d2e300ed99ce61": "未找到 Mac。请唤醒并解锁 Mac，确保两台设备连接到同一 Wi-Fi，然后打开 AppShare → Pair Device… 并重试。",
+  "113b0231467b3fad": "选择你的 Mac，然后用相机扫描它的 Wi-Fi 配对二维码。无需手动输入代码。",
+  "ce35c822fb9a75ea": "已配对？请关闭“添加 Mac”，然后在两台设备上使用同一账户登录 AppShare Network。",
+  "a6bd9edf295aa61b": "要添加新的 Mac，请允许访问相机，并在此处仅扫描 AppShare Network 二维码。",
   "3ce559fb6fdb9e2d": "屏幕镜像控制",
   "ed79a2e0a2eb5b38": "将控制栏移到底部",
   "0b2f4f9fdce1c4e2": "将控制栏移到右侧",

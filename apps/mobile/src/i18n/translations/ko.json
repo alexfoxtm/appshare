@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "+를 눌러 Mac을 추가하세요. 페어링한 후 Mac 이름을 누르면 화면을 볼 수 있습니다.",
+  "e0465d2ce4fac484": "Mac에서 설정 → AppShare Network → Pair Device…를 여세요.",
+  "e1d2e300ed99ce61": "Mac을 찾지 못했습니다. Mac을 깨우고 잠금을 해제한 후 두 기기가 같은 Wi-Fi에 연결되어 있는지 확인하세요. AppShare → Pair Device…를 열고 다시 시도하세요.",
+  "113b0231467b3fad": "Mac을 선택하고 카메라로 해당 Mac의 Wi-Fi QR 코드를 스캔하세요. 코드를 입력할 필요는 없습니다.",
+  "ce35c822fb9a75ea": "이미 페어링했나요? ‘Mac 추가’를 닫고 두 기기에서 같은 계정으로 AppShare Network에 로그인하세요.",
+  "a6bd9edf295aa61b": "새 Mac을 추가하려면 카메라 접근을 허용하고 여기에서 AppShare Network QR 코드만 스캔하세요.",
   "3ce559fb6fdb9e2d": "미러링 제어",
   "ed79a2e0a2eb5b38": "컨트롤을 아래쪽으로 이동",
   "0b2f4f9fdce1c4e2": "컨트롤을 오른쪽으로 이동",

@@ -364,7 +364,7 @@ export function PairEnvironmentSheet(props: {
           ? networkHelp
           : gt`Check Wi-Fi and, if listed, allow Nearby devices in AppShare’s permissions. Then tap Find nearby Macs again.`
         : gt`Join the same Wi-Fi as your Mac and try again.`,
-      none: gt`No Macs found. Open Pair Device… on your Mac and try again.`,
+      none: gt`No Macs found. Wake and unlock your Mac, check that both devices are on the same Wi-Fi, then open AppShare → Pair Device… and try again.`,
       ambiguous: gt`Give the Macs distinct names and try again.`,
       "camera-denied": gt`Allow camera access in Settings, then reopen the scanner.`,
       "camera-restricted": gt`Camera access is restricted on this device. Check Screen Time or device management, then try again.`,
@@ -622,18 +622,23 @@ export function PairEnvironmentSheet(props: {
             {anchorTag === null ? (
               <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text>
             ) : (
-              <Pressable
-                ref={findButton}
-                accessibilityRole="button"
-                disabled={scanning || closing}
-                accessibilityState={{ disabled: scanning || closing }}
-                onPress={() => offer("local")}
-                className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
-              >
-                <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
-              </Pressable>
+              <>
+                <Text className="text-sm text-foreground">
+                  {gt`Choose your Mac, then scan its Wi-Fi QR code with the camera. There’s no code to type.`}
+                </Text>
+                <Pressable
+                  ref={findButton}
+                  accessibilityRole="button"
+                  disabled={scanning || closing}
+                  accessibilityState={{ disabled: scanning || closing }}
+                  onPress={() => offer("local")}
+                  className="mt-1 min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
+                >
+                  <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
+                </Pressable>
+              </>
             )}
-            {error?.settings ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
+            {error ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
             {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
             {showNetworkHelp || error?.settings ? (
               <PermissionSettings
@@ -646,27 +651,27 @@ export function PairEnvironmentSheet(props: {
         ) : scanAvailable ? (
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
         ) : null}
-        {local && Platform.OS === "ios" ? (
-          <HomeDiscoverySection onPolicyDenied={setDiscoveryDenied} />
-        ) : null}
         {local || scanAvailable ? (
           <Text className="text-sm text-foreground-muted">
             {gt`Pair only devices you trust. A paired device can control your Mac and use Terminal.`}
           </Text>
         ) : null}
-        {error === null || error.settings ? null : (
-          <PairingError error={error} pending={pendingAnnouncement} />
-        )}
+        {local && Platform.OS === "ios" ? (
+          <HomeDiscoverySection hidden={error !== null} onPolicyDenied={setDiscoveryDenied} />
+        ) : null}
         {scanAvailable && (scanning || anchorTag !== null || networkError !== null) ? (
           <View collapsable={false} className="gap-2">
             <Text accessibilityRole="header" className="font-t3-bold text-foreground">
               {gt`AppShare Network`}
             </Text>
             <Text className="text-sm text-foreground-muted">
-              <T>
-                Already paired? Sign in to AppShare Network on both devices. For a new Mac, choose
-                Settings → AppShare Network → Pair Device… on your Mac.
-              </T>
+              {gt`Already paired? Close Add Mac and sign in to AppShare Network with the same account on both devices.`}
+            </Text>
+            <Text className="text-sm text-foreground">
+              {gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
+            </Text>
+            <Text className="text-sm text-foreground-muted">
+              {gt`For a new Mac, allow camera access and scan only the AppShare Network QR code here.`}
             </Text>
             {networkError ? (
               <PairingError error={networkError} pending={pendingAnnouncement} />
@@ -676,12 +681,6 @@ export function PairEnvironmentSheet(props: {
               disabled={scanning || closing || anchorTag === null}
               onScanPress={() => offer("network")}
             />
-            <Text className="text-sm text-foreground-muted">
-              <T>
-                Scan the AppShare Network QR code and allow camera access when prompted. Local Wi-Fi
-                QR codes and typed codes won’t work here.
-              </T>
-            </Text>
           </View>
         ) : local && !scanAvailable ? null : (
           <Text className="text-sm text-foreground-muted">

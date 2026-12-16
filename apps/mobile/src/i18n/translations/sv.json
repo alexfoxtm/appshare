@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "Tryck på + för att lägga till en Mac. Efter parkopplingen trycker du på datorns namn för att se skärmen.",
+  "e0465d2ce4fac484": "Öppna Inställningar → AppShare Network → Pair Device… på din Mac.",
+  "e1d2e300ed99ce61": "Ingen Mac hittades. Väck och lås upp din Mac och kontrollera att båda enheterna är på samma wifi. Öppna sedan AppShare → Pair Device… och försök igen.",
+  "113b0231467b3fad": "Välj din Mac och skanna dess QR-kod för wifi med kameran. Du behöver inte skriva in någon kod.",
+  "ce35c822fb9a75ea": "Redan parkopplad? Stäng ”Lägg till Mac” och logga in på AppShare Network med samma konto på båda enheterna.",
+  "a6bd9edf295aa61b": "För en ny Mac, tillåt kameraåtkomst och skanna bara QR-koden för AppShare Network här.",
   "3ce559fb6fdb9e2d": "Reglage för skärmdubblering",
   "ed79a2e0a2eb5b38": "Flytta reglagen till nederkanten",
   "0b2f4f9fdce1c4e2": "Flytta reglagen till höger",

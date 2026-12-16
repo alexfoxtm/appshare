@@ -40,7 +40,7 @@ export function PairingScanCard(props: {
         "overflow-hidden rounded-[26px] border-continuous",
         light ? "bg-white" : "bg-black",
       )}
-      style={{ height: SCAN_CARD_HEIGHT }}
+      style={{ minHeight: SCAN_CARD_HEIGHT }}
     >
       <Svg accessibilityElementsHidden height="100%" style={StyleSheet.absoluteFill} width="100%">
         <Defs>
@@ -54,8 +54,8 @@ export function PairingScanCard(props: {
 
       <View
         pointerEvents="none"
-        className="absolute inset-x-0 items-center gap-3.5"
-        style={{ top: SCAN_RETICLE_TOP }}
+        className="items-center pb-9"
+        style={{ paddingTop: SCAN_RETICLE_TOP }}
       >
         <View
           className={cn(
@@ -64,8 +64,10 @@ export function PairingScanCard(props: {
           )}
           style={{
             borderRadius: SCAN_RETICLE_RADIUS,
-            height: SCAN_RETICLE_SIZE,
+            minHeight: SCAN_RETICLE_SIZE,
             width: SCAN_RETICLE_SIZE,
+            maxWidth: "100%",
+            padding: 12,
           }}
         >
           <SymbolView
@@ -75,7 +77,12 @@ export function PairingScanCard(props: {
             type="monochrome"
             weight="light"
           />
-          <Text className={cn("font-t3-medium text-sm", light ? "text-black/70" : "text-white/80")}>
+          <Text
+            className={cn(
+              "text-center font-t3-medium text-sm",
+              light ? "text-black/70" : "text-white/80",
+            )}
+          >
             <T>Tap to scan</T>
           </Text>
         </View>

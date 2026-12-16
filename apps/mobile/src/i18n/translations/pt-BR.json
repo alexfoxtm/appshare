@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "Toque em + para adicionar um Mac. Após o emparelhamento, toque no nome dele para ver a tela.",
+  "e0465d2ce4fac484": "No Mac, abra Ajustes → AppShare Network → Pair Device…",
+  "e1d2e300ed99ce61": "Nenhum Mac encontrado. Ative e desbloqueie o Mac, confira se os dois dispositivos estão na mesma rede Wi-Fi e abra AppShare → Pair Device… para tentar de novo.",
+  "113b0231467b3fad": "Escolha seu Mac e use a câmera para ler o código QR de Wi-Fi dele. Não é preciso digitar nenhum código.",
+  "ce35c822fb9a75ea": "Já emparelhou? Feche “Adicionar Mac” e entre no AppShare Network com a mesma conta nos dois dispositivos.",
+  "a6bd9edf295aa61b": "Para adicionar um novo Mac, permita o acesso à câmera e leia aqui apenas o código QR do AppShare Network.",
   "3ce559fb6fdb9e2d": "Controles de espelhamento",
   "ed79a2e0a2eb5b38": "Mover os controles para baixo",
   "0b2f4f9fdce1c4e2": "Mover os controles para a direita",

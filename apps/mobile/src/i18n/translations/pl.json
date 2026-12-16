@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "Stuknij +, aby dodać Maca. Po połączeniu w parę stuknij jego nazwę, aby zobaczyć ekran.",
+  "e0465d2ce4fac484": "Na Macu otwórz Ustawienia → AppShare Network → Pair Device…",
+  "e1d2e300ed99ce61": "Nie znaleziono Maców. Obudź i odblokuj Maca. Sprawdź, czy oba urządzenia są w tej samej sieci Wi-Fi, a następnie otwórz AppShare → Pair Device… i spróbuj ponownie.",
+  "113b0231467b3fad": "Wybierz Maca i zeskanuj aparatem jego kod QR do połączenia przez Wi-Fi. Nie musisz wpisywać kodu.",
+  "ce35c822fb9a75ea": "Urządzenia są już połączone w parę? Zamknij „Dodaj Maca” i zaloguj się do AppShare Network na obu urządzeniach za pomocą tego samego konta.",
+  "a6bd9edf295aa61b": "Aby dodać nowego Maca, zezwól na dostęp do aparatu i zeskanuj tutaj tylko kod QR AppShare Network.",
   "3ce559fb6fdb9e2d": "Sterowanie klonowaniem ekranu",
   "ed79a2e0a2eb5b38": "Przenieś elementy sterujące na dół",
   "0b2f4f9fdce1c4e2": "Przenieś elementy sterujące na prawo",

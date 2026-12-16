@@ -1,4 +1,10 @@
 {
+  "e3f35339e96d51c8": "Tippe auf +, um einen Mac hinzuzufügen. Tippe nach dem Koppeln auf seinen Namen, um seinen Bildschirm zu sehen.",
+  "e0465d2ce4fac484": "Öffne auf dem Mac Einstellungen → AppShare Network → Pair Device…",
+  "e1d2e300ed99ce61": "Keine Macs gefunden. Wecke deinen Mac auf und entsperre ihn. Prüfe, ob beide Geräte im selben WLAN sind. Öffne dann AppShare → Pair Device… und versuche es erneut.",
+  "113b0231467b3fad": "Wähle deinen Mac und scanne seinen WLAN-QR-Code mit der Kamera. Du musst keinen Code eingeben.",
+  "ce35c822fb9a75ea": "Schon gekoppelt? Schließe „Mac hinzufügen“ und melde dich auf beiden Geräten mit demselben Konto bei AppShare Network an.",
+  "a6bd9edf295aa61b": "Erlaube für einen neuen Mac den Kamerazugriff und scanne hier nur den QR-Code von AppShare Network.",
   "3ce559fb6fdb9e2d": "Steuerung der Bildschirmspiegelung",
   "ed79a2e0a2eb5b38": "Steuerelemente nach unten verschieben",
   "0b2f4f9fdce1c4e2": "Steuerelemente nach rechts verschieben",

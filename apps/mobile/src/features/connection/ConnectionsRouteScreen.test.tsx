@@ -209,7 +209,7 @@ vi.mock("./PairEnvironmentSheet", async () => {
   const React = await import("react");
   return {
     canScanPairingCode: () => env.scanPairing,
-    PairEnvironmentSheet: ({ onClose }: { onClose: () => void }) => {
+    PairEnvironmentSheet: ({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) => {
       env.pairingClose = onClose;
       React.useEffect(() => {
         env.pairingMounted += 1;
@@ -218,7 +218,11 @@ vi.mock("./PairEnvironmentSheet", async () => {
           env.pairingMounted -= 1;
         };
       }, []);
-      return <aside data-sheet="pairing" />;
+      return (
+        <aside data-sheet="pairing">
+          <button onClick={onSaved}>Finish pairing</button>
+        </aside>
+      );
     },
     PairingUnavailable: () => null,
   };
@@ -369,6 +373,11 @@ test("on the Duo an empty Devices list keeps its pairing steps and leaves Add Ma
     );
     expect(env.pairingMounted).toBe(1);
     expect(env.pairingMounts).toBe(3);
+    // Only a successful save should clear a search that could hide the new Mac.
+    await act(async () => ui.container.querySelector<HTMLButtonElement>("aside button")!.click());
+    await act(async () => env.pairingClose!());
+    expect(ui.container.querySelector("input")).toBeNull();
+    expect(rail.dataset.searchOpen).toBe("false");
   } finally {
     await ui.dispose();
   }
