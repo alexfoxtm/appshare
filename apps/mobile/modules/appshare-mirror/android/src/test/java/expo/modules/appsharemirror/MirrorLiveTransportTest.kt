@@ -345,7 +345,9 @@ class MirrorLiveTransportTest {
 
   @Test
   fun terminalLinkRejectsGeneralMetadataKinds() = runBlocking {
-    for (kind in listOf(MirrorWireKind.HOST_SETTINGS.value, MirrorWireKind.MAC_INFO.value)) {
+    for (kind in listOf(
+      MirrorWireKind.HOST_SETTINGS.value, MirrorWireKind.MAC_INFO.value, MirrorWireKind.WINDOW_ARTWORK.value,
+    )) {
       Peer().use { peer ->
         val closed = CompletableDeferred<MirrorGoodbye>()
         val link = transport(peer, channel = MirrorLiveChannel.TERMINAL)
