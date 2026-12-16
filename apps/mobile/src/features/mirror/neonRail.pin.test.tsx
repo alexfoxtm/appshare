@@ -27,11 +27,11 @@
  * needs sign-off or a real regression.
  */
 
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
-import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
+import type { HostSettings, MirrorAudio } from "../../../modules/appshare-mirror/src/index.ts";
 
 vi.mock("expo-clipboard", () => ({ getStringAsync: async () => "" }));
 
@@ -337,23 +337,48 @@ const settings: HostSettings = {
   captureScaleChoices: [1, 2],
 };
 
-function menuProps(extra: Record<string, unknown> = {}) {
+/** One choice row's props, shared by the base fixture and the conditional rows. */
+const scalingRow = {
+  mode: "fit" as const,
+  fitLabel: "Fit screen",
+  fillDisabled: false,
+  enabled: true,
+  onSelect: noop,
+};
+
+const qualityRow = { settings, busy: false, disabled: false, note: null, onChange: noop };
+
+/** The Mac's audio readback: two independent feature states, one revision. */
+function audioRow(sound: MirrorAudio["sound"], mic: MirrorAudio["mic"]): MirrorAudio {
+  return { revision: "audio-1", sound, mic };
+}
+
+/**
+ * Every conditional root row the stage can pass in one valid screen-share
+ * state: Window (a window is offered), Gather, the dedicated Resolution
+ * control, both audio features and Reset zoom.
+ */
+const everyRow = {
+  onOpenWindow: noop,
+  gatherOnMatch: { value: true, onChange: noop },
+  resolution: { value: 1920 as const, onChange: noop },
+  audio: { state: audioRow("on", "off"), onChange: noop },
+  scaling: { ...scalingRow, onReset: noop },
+};
+
+type MenuProps = ComponentProps<typeof MirrorOverflowMenu>;
+
+function menuProps(extra: Partial<MenuProps> = {}): MenuProps {
   return {
     rect: { x: 98, y: 120, width: 280, height: 440 },
-    page: "root" as const,
+    page: "root",
     onPage: noop,
     onClose: noop,
     onEscape: noop,
-    input: { mode: "touchpad" as const, enabled: true, onChange: noop },
-    scaling: {
-      mode: "fit" as const,
-      fitLabel: "Fit screen",
-      fillDisabled: false,
-      enabled: true,
-      onSelect: noop,
-    },
-    quality: { settings, busy: false, disabled: false, note: null, onChange: noop },
-    frameRate: { value: 60 as const, disabled: false, onChange: noop },
+    input: { mode: "touchpad", enabled: true, onChange: noop },
+    scaling: scalingRow,
+    quality: qualityRow,
+    frameRate: { value: 60, disabled: false, onChange: noop },
     keys: { open: false, available: true, onToggle: noop },
     spaces: { value: "2 / 4", row: <span>Space rows</span> },
     split: { value: true, onChange: noop },
@@ -385,8 +410,21 @@ function rowValue(container: HTMLElement, label: string): string | null {
   );
 }
 
+function expectDeduped(container: HTMLElement, variant: string, expected: readonly string[]): void {
+  expect(new Set(expected).size, `${variant} fixture repeats a row`).toBe(expected.length);
+  // Display belongs to the rail: More never offers a second way in.
+  expect(expected, `${variant} display`).not.toContain("Display");
+  // Input and Frame rate are each one control: a choice group, never a row too.
+  for (const title of ["Input", "Frame rate"]) {
+    expect(
+      container.querySelectorAll(`[aria-label="${title}"]`).length,
+      `${variant} ${title} drawn twice`,
+    ).toBeLessThanOrEqual(1);
+  }
+}
+
 test("the overflow menu keeps its rows, order and current values per platform", async () => {
-  const expected = [
+  const baseOrder = [
     "Spaces",
     "Keys",
     "Gestures & help",
@@ -396,27 +434,127 @@ test("the overflow menu keeps its rows, order and current values per platform", 
     "Quality",
     "Frame rate",
   ];
-  const rows = [
-    { variant: "android", node: <MirrorOverflowMenu {...menuProps()} /> },
-    { variant: "ios", node: <MirrorOverflowMenuIos {...menuProps()} /> },
+  // Each scenario is a state the stage can really pass: screen-only rows
+  // (Resolution) need a screen share, Gather needs an offered screen, Reset
+  // needs a zoomed picture, and a window share hides the device frame rate
+  // when the Mac owns it.
+  const scenarios = [
+    {
+      name: "base",
+      props: menuProps(),
+      expected: baseOrder,
+      values: {
+        Quality: "Balanced · 15 Mbps",
+        Keys: "Off",
+        Spaces: "2 / 4",
+        "Split at fold": "On",
+      },
+      picks: { Scaling: ["Fit screen"], Input: ["Trackpad"], "Frame rate": ["60 fps"] },
+    },
+    {
+      name: "every conditional row",
+      props: menuProps(everyRow),
+      expected: [
+        "Window",
+        "Spaces",
+        "Keys",
+        "Gestures & help",
+        "Input",
+        "Mac audio",
+        "Phone mic for Codex",
+        "Gather windows on Match",
+        "Scaling",
+        "Reset zoom",
+        "Split at fold",
+        "Quality",
+        "Frame rate",
+        "Resolution",
+      ],
+      values: {
+        "Gather windows on Match": "On",
+        "Mac audio": "On",
+        "Phone mic for Codex": "Off",
+      },
+      picks: { Resolution: ["1080p"], "Frame rate": ["60 fps"] },
+    },
+    {
+      name: "window share: the rail owns Input and the Mac owns Frame rate",
+      props: menuProps({
+        onOpenWindow: noop,
+        input: undefined,
+        frameRate: { value: "auto", disabled: true, onChange: noop },
+        quality: { ...qualityRow, fields: true, changeField: noop },
+      }),
+      expected: [
+        "Window",
+        "Spaces",
+        "Keys",
+        "Gestures & help",
+        "Scaling",
+        "Split at fold",
+        "Quality",
+      ],
+      values: { Quality: "Balanced · 15 Mbps" },
+      picks: { Scaling: ["Fit screen"] },
+    },
+    {
+      name: "audio pending and unavailable",
+      props: menuProps({ audio: { state: audioRow("pending", "unavailable"), onChange: noop } }),
+      expected: [
+        "Spaces",
+        "Keys",
+        "Gestures & help",
+        "Input",
+        "Mac audio",
+        "Phone mic for Codex",
+        "Scaling",
+        "Split at fold",
+        "Quality",
+        "Frame rate",
+      ],
+      values: { "Mac audio": "Cancel request", "Phone mic for Codex": "Unavailable" },
+      picks: {},
+    },
+    {
+      name: "no optional rows",
+      props: menuProps({
+        quality: null,
+        frameRate: null,
+        input: undefined,
+        keys: null,
+        spaces: null,
+        split: null,
+        help: null,
+      }),
+      expected: ["Scaling"],
+      values: {},
+      picks: {},
+    },
   ];
-  for (const row of rows) {
-    const view = await render(row.node);
-    try {
-      expect(menuOrder(view.container), `${row.variant} order`).toEqual(expected);
-      expect(picked(view.container, "Scaling"), `${row.variant} scaling`).toEqual(["Fit screen"]);
-      expect(rowValue(view.container, "Quality"), `${row.variant} quality`).toBe(
-        "Balanced · 15 Mbps",
-      );
-      expect(rowValue(view.container, "Keys"), `${row.variant} keys`).toBe("Off");
-      expect(rowValue(view.container, "Spaces"), `${row.variant} spaces`).toBe("2 / 4");
-      expect(rowValue(view.container, "Split at fold"), `${row.variant} split`).toBe("On");
-      expect(picked(view.container, "Input"), `${row.variant} input pick`).toEqual(["Trackpad"]);
-      expect(picked(view.container, "Frame rate"), `${row.variant} frame-rate pick`).toEqual([
-        "60 fps",
-      ]);
-    } finally {
-      await view.dispose();
+  const variants = [
+    {
+      name: "android",
+      node: (props: MenuProps) => <MirrorOverflowMenu {...props} />,
+    },
+    {
+      name: "ios",
+      node: (props: MenuProps) => <MirrorOverflowMenuIos {...props} />,
+    },
+  ];
+  for (const scenario of scenarios) {
+    for (const variant of variants) {
+      const view = await render(variant.node(scenario.props));
+      try {
+        const where = `${variant.name} ${scenario.name}`;
+        expect(menuOrder(view.container), `${where} order`).toEqual(scenario.expected);
+        expectDeduped(view.container, where, scenario.expected);
+        for (const [label, value] of Object.entries(scenario.values))
+          expect(rowValue(view.container, label), `${where} ${label}`).toBe(value);
+        for (const [title, choice] of Object.entries(scenario.picks))
+          expect(picked(view.container, title), `${where} ${title}`).toEqual(choice);
+      } finally {
+        await view.dispose();
+      }
     }
   }
 });
