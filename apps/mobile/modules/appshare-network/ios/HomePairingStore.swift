@@ -296,7 +296,9 @@ final class HomePairingStore: @unchecked Sendable {
                 // The saved record's own Network peer, so one row can join live
                 // presence by exact ID. A Home-only or legacy record has no peer
                 // and exposes none; a name is never an identity.
-                if owner.record.source == "network", let peer = owner.record.overlay?.peer, !peer.isEmpty {
+                // JS refuses a whole list over one malformed field, so send only an ID it accepts.
+                if owner.record.source == "network", let peer = owner.record.overlay?.peer,
+                   peer.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
                     row["peer"] = peer
                 }
                 return row

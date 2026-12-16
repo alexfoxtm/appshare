@@ -1217,8 +1217,8 @@ export function SavedMacMirrorSection({
       } catch {
         online = null;
       }
-      if (!live || mine !== request || !active()) return;
       reading = false;
+      if (!live || mine !== request || !active()) return;
       setOnlinePeers(online);
     };
     void read();
