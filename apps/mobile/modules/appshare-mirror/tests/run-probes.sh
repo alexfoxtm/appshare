@@ -188,6 +188,9 @@ probe_sources() {
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
       ;;
+    MirrorTouchFeedbackProbe)
+      printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
+      ;;
     MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
       session_sources
       ;;

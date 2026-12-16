@@ -123,6 +123,15 @@ final class AppShareMirrorView: ExpoView {
   }()
   private var aimVisible = false
 
+  // Touch feedback over the picture: the marks Android draws, on a canvas
+  // that never takes a touch. Its frame is the drawn picture rectangle.
+  private lazy var touchFeedback: MirrorTouchFeedbackLayer = {
+    let feedback = MirrorTouchFeedbackLayer()
+    layer.addSublayer(feedback)
+    return feedback
+  }()
+  private var touchFeedbackFrame = CGRect.zero
+
   private func showAim(_ fraction: MirrorGeometry.Point) {
     guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
     let rect = pictureDrawing(picture).rect
@@ -189,6 +198,8 @@ final class AppShareMirrorView: ExpoView {
     // A host call is a fresh presentation of this surface: another view may
     // have placed the picture since this one last did, so start the gate over.
     placement = MirrorGeometry.PicturePlacement()
+    // Marks belong to the picture that was on screen, not a reused pane.
+    touchFeedback.clear()
     liveSurface = surface
     liveSession = session
     attach()
@@ -475,6 +486,27 @@ final class AppShareMirrorView: ExpoView {
   /// The native matrix alone: the picture follows the fingers with no JS roundtrip.
   private func applyTransform() {
     syncLivePictureGeometry()
+    syncTouchFeedbackGeometry()
+  }
+
+  /// The feedback layer is exactly the drawn picture rectangle, and marks are
+  /// stored by picture fraction, so zoom, pan, letterboxing and rotation place
+  /// them right by construction. A rectangle that moved drops the marks that
+  /// belonged to the picture as it was; a zero one has nothing to draw on.
+  private func syncTouchFeedbackGeometry() {
+    let rect = picture.flatMap {
+      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
+    } ?? .zero
+    let frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    if frame != touchFeedbackFrame {
+      touchFeedbackFrame = frame
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      touchFeedback.frame = frame
+      CATransaction.commit()
+      touchFeedback.clear()
+    }
+    if frame.width <= 0 || frame.height <= 0 { touchFeedback.clear() }
   }
 
   private func emitViewportChange() {
@@ -617,6 +649,7 @@ final class AppShareMirrorView: ExpoView {
       // cached fractions belong to the old drawing.
       if pane != previous, !activeTouches.isEmpty { cancelLiveStroke() }
       liveSurface?.reevaluateReady()
+      syncTouchFeedbackGeometry()
     }
   }
 
@@ -946,6 +979,7 @@ final class AppShareMirrorView: ExpoView {
     twoFingerLease = nil
     scrollRemote = false
     releasePointer(at: nil)
+    touchFeedback.clear()
     for touch in touches { activeTouches.removeValue(forKey: touch) }
     if activeTouches.isEmpty {
       endStroke()
@@ -1092,6 +1126,7 @@ final class AppShareMirrorView: ExpoView {
     scrollInFrame = false
     cancelHoldTimer()
     cancelTrailingDelivery()
+    touchFeedback.clear()
     sendViewportChange()
   }
 
@@ -1119,6 +1154,7 @@ final class AppShareMirrorView: ExpoView {
       strokeLease = nil
     }
     panAnchor = nil
+    touchFeedback.clear()
     if !activeTouches.isEmpty { strokeMode = .cancelled }
   }
 
@@ -1233,6 +1269,7 @@ final class AppShareMirrorView: ExpoView {
     pendingStroke = nil
     strokeLease = stroke
     stroke.send(MirrorInput.pointer(action: "leftDown", x: started.x, y: started.y))
+    touchFeedback.beginHold(at: started)
   }
 
   private func movePointer(at point: MirrorGeometry.Point) {
@@ -1245,6 +1282,8 @@ final class AppShareMirrorView: ExpoView {
       showAim(frac)
       cancelHoldTimer()
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
+      touchFeedback.beginDrag()
+      touchFeedback.moveHold(at: frac)
       return
     }
     guard pendingFraction != nil else { return }
@@ -1280,6 +1319,7 @@ final class AppShareMirrorView: ExpoView {
     strokeLease?.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y))
     strokeLease?.end()
     strokeLease = nil
+    touchFeedback.endHold()
   }
 
   private func cancelPendingTap() {
@@ -1303,6 +1343,7 @@ final class AppShareMirrorView: ExpoView {
     hideAim()
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y), tapRelease: true)
+    touchFeedback.tap(at: frac)
     stroke.end()
   }
 
@@ -1317,6 +1358,7 @@ final class AppShareMirrorView: ExpoView {
     let frac = MirrorGeometry.clampToFrame(raw, picture: picture)
     stroke.send(MirrorInput.pointer(action: "rightDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "rightUp", x: frac.x, y: frac.y))
+    touchFeedback.secondaryTap(at: frac)
     stroke.end()
     twoFingerLease = nil
   }
@@ -1330,6 +1372,7 @@ final class AppShareMirrorView: ExpoView {
     MainActor.assumeIsolated {
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
+      touchFeedback.clear()
       if session.inputMode == .directTouch { trackpad = MirrorTrackpadInterpreter() }
     }
   }
@@ -1480,6 +1523,7 @@ final class AppShareMirrorView: ExpoView {
   /// clears here; the matching release moment is the only other place.
   func capturePointerRelease() -> Data? {
     cancelHoldTimer()
+    touchFeedback.clear()
     pendingFraction = nil
     pendingStroke?.end()
     pendingStroke = nil
@@ -1509,6 +1553,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    touchFeedback.clear()
     hideKeyboard()
   }
 
@@ -1528,6 +1573,7 @@ final class AppShareMirrorView: ExpoView {
     scrollRemote = false
     strokeLease = nil
     panAnchor = nil
+    touchFeedback.clear()
     hideKeyboard()
   }
 
