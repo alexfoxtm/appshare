@@ -2688,6 +2688,23 @@ it("preselects the remembered display without sharing on open", async () => {
   expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
+it("states the one-at-a-time display rule only when the Mac offers displays", async () => {
+  const note = "One display at a time. Choosing another replaces the current share.";
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  expect(ui.card()!.textContent).toContain(note);
+  // No displays offered: the default start action has no rule to state.
+  await using fallback = await openPopover();
+  await act(async () =>
+    fallback.emit({
+      ...available,
+      screen: { ...available.screen, displays: [], currentDisplayId: undefined },
+    }),
+  );
+  expect(fallback.button("Start screen mirror")).not.toBeNull();
+  expect(fallback.card()!.textContent).not.toContain(note);
+});
+
 it("keeps window choices and settings out of the iPhone display list", async () => {
   await using ui = await openPopover({ isPad: false });
   await act(async () => ui.emit(screens));
