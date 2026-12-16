@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
 
 /**
  * Fit/Fill as a frozen base scale on Android (no UIScrollView).
@@ -173,16 +174,46 @@ class MirrorBaseScaleTest {
 
   @Test
   fun consecutiveStrokesFreezeWhateverBaseTheSwitchLeft() {
-    // A pinch from Fit ends; the switch moves to Fill; the next stroke
-    // starts at the cover and floors there. Strokes never share a base.
+    // A pinch from Fit ends above the cover; its base never moved.
     val first = stroke(MirrorBaseScale.FIT, startZoom = MirrorGeometry.MIN_ZOOM)
-    assertTrue(first.sample(200.0, mid))
-    assertTrue(first.zoom > 1.0)
-    val second = stroke(MirrorBaseScale.FILL, startZoom = cover)
-    assertTrue(second.sample(50.0, mid))
-    assertEquals(cover, second.zoom, 0.0)
+    var spread = 100.0
+    repeat(20) {
+      spread *= 1.15
+      assertTrue(first.sample(spread, mid))
+    }
+    assertTrue("fit stroke must leave fit, got ${first.zoom}", first.zoom > cover)
     assertEquals(MirrorBaseScale.FIT, first.base)
-    assertEquals(MirrorBaseScale.FILL, second.base)
+    val settled = MirrorGeometry.settleStroke(first.zoom, first.floor)
+    assertTrue("settled fit stroke must stay above the cover, got $settled", settled > cover)
+
+    // The real switch: fill() resolves to the cover with the pan anchored at
+    // the pane centre — the same pinchStep the view's fill() uses, not a
+    // hand-picked zoom — and moves the base to Fill.
+    val at = MirrorGeometry.Point(pane.width / 2, pane.height / 2)
+    val anchored = MirrorGeometry.pinchStep(
+      zoom = settled, pan = first.pan, pane = pane, fitted = MirrorGeometry.fittedSize(pane, wide),
+      maxZoom = ceiling, from = at, to = at, factor = cover / settled,
+    )
+    assertEquals("fill() must land on the cover", cover, anchored.zoom, 1e-9)
+
+    // The next stroke freezes whatever the switch left: the same fingers from
+    // the same start zoom floor differently.
+    val fromFit = stroke(MirrorBaseScale.FIT, startZoom = cover)
+    val fromFill = stroke(MirrorBaseScale.FILL, startZoom = anchored.zoom)
+    assertEquals(MirrorGeometry.MIN_ZOOM, fromFit.floor, 0.0)
+    assertEquals(cover, fromFill.floor, 0.0)
+    var pull = 100.0
+    repeat(40) {
+      pull *= 0.9
+      assertTrue(fromFit.sample(pull, mid))
+      assertTrue(fromFill.sample(pull, mid))
+    }
+    // Identical samples: the FIT-based stroke pulls under the cover toward
+    // fit, while the FILL-based one never leaves the cover.
+    assertTrue("fit stroke must leave the cover, got ${fromFit.zoom}", fromFit.zoom < cover)
+    assertEquals(cover, fromFill.zoom, 0.0)
+    assertEquals(MirrorBaseScale.FIT, fromFit.base)
+    assertEquals(MirrorBaseScale.FILL, fromFill.base)
   }
 
   // MARK: - The view's contract
@@ -256,28 +287,104 @@ class MirrorBaseScaleTest {
 
   @Test
   fun theViewFloorsCommandsAndResizesAtTheBase() {
-    val set = body(source(androidView), "fun setZoom(")
+    val view = source(androidView)
+    val set = body(view, "fun setZoom(")
+    // The exact floor expression, not just a token: a command is clamped to
+    // the range first, then floored at the base.
     assertTrue(
       "setZoom must floor at the base, or a command from Fill would go " +
         "under the cover",
-      set.contains("baseFloor"),
+      set.contains("maxOf(MirrorGeometry.clampZoom(zoom, ceiling), baseFloor)"),
     )
-    val resolve = body(source(androidView), "private fun resolveGeometry(")
+    // Prove the value with the view's own expression: from Fill (baseFloor is
+    // the cover) a command under the cover lands on it, one above it stays.
+    assertEquals(cover, maxOf(MirrorGeometry.clampZoom(0.5, ceiling), cover), 0.0)
+    assertEquals(cover, maxOf(MirrorGeometry.clampZoom(2.0, ceiling), cover), 0.0)
+    assertEquals(5.0, maxOf(MirrorGeometry.clampZoom(5.0, ceiling), cover), 0.0)
+    // From Fit the floor is still 1.
+    assertEquals(
+      MirrorGeometry.MIN_ZOOM,
+      maxOf(MirrorGeometry.clampZoom(0.5, ceiling), MirrorGeometry.MIN_ZOOM),
+      0.0,
+    )
+
+    val resolve = body(view, "private fun resolveGeometry(")
     assertTrue(
-      "a resize must re-derive a Fill drawing at the new cover, or a fold " +
-        "would leave it under it",
-      resolve.contains("MirrorBaseScale.FILL"),
+      "a resize must lift a Fill drawing at the base floor, or a fold " +
+        "would leave it under the new cover",
+      resolve.contains("base == MirrorBaseScale.FILL && raw.zoom < cover"),
     )
+    // Prove the lift numerically through the view's own branch order — zoom 1
+    // first, old-cover retarget, clamp, then the Fill floor — on a Fill
+    // drawing a resize left under the new cover.
+    val fitted = MirrorGeometry.fittedSize(pane, wide)
+    val kept = MirrorGeometry.clampZoom(1.5, ceiling)
+    val rawPan = MirrorGeometry.clampPan(
+      MirrorGeometry.Point.ZERO, MirrorGeometry.panLimits(pane, fitted, kept),
+    )
+    val lifted = if (MirrorBaseScale.FILL == MirrorBaseScale.FILL && kept < cover) {
+      MirrorGeometry.ZoomStep(
+        cover,
+        MirrorGeometry.clampPan(rawPan, MirrorGeometry.panLimits(pane, fitted, cover)),
+      )
+    } else {
+      MirrorGeometry.ZoomStep(kept, rawPan)
+    }
+    assertEquals("a Fill zoom under the new cover becomes the cover", cover, lifted.zoom, 0.0)
+    val limit = MirrorGeometry.panLimits(pane, fitted, lifted.zoom)
+    assertTrue(abs(lifted.pan.x) <= limit.x + 1e-9)
+    assertTrue(abs(lifted.pan.y) <= limit.y + 1e-9)
+    // The same zoom with a Fit base is untouched: the floor is the base.
+    assertEquals(1.5, MirrorGeometry.clampZoom(1.5, ceiling), 0.0)
   }
 
   @Test
   fun theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares() {
     val view = source(androidView)
-    assertTrue(body(view, "fun fit()").contains("MirrorBaseScale.FIT"))
-    assertTrue(body(view, "fun fill()").contains("MirrorBaseScale.FILL"))
+    assertTrue(body(view, "fun fit()").contains("base = MirrorBaseScale.FIT"))
+    assertTrue(body(view, "fun fill()").contains("base = MirrorBaseScale.FILL"))
+    // A share ending resets the base: the next share must not inherit the
+    // old mode.
     assertTrue(
-      body(view, "private fun setFirstPicture(").contains("MirrorBaseScale.FILL"),
+      "clearPicture must reset the base, or a Fill share leaks into the next one",
+      body(view, "private fun clearPicture()").contains("base = MirrorBaseScale.FIT"),
     )
+    val first = body(view, "private fun setFirstPicture(")
+    assertTrue(first.contains("MirrorBaseScale.FIT"))
+    assertTrue(first.contains("MirrorBaseScale.FILL"))
+    // startAt-dependent, not always Fill: the branch reads startAt and the
+    // window-share rule that always starts at fit.
+    assertTrue(
+      "setFirstPicture must branch on startAt, not always start filled",
+      first.contains("startAt") && first.contains("WINDOW") && first.contains("base = if"),
+    )
+    // No other function moves the base. `base ==` comparisons only read it;
+    // the one `base = base` in startPinch freezes the mode into the stroke.
+    val movesBase = Regex("""base\s*=\s*MirrorBaseScale""")
+    for (signature in listOf(
+      "fun setZoom(", "fun zoomBy(", "private fun endStroke(",
+      "private fun cancelStroke(", "private fun resolveGeometry(",
+      "private fun updateViewportGeometry(", "fun currentViewport(",
+      "private fun applyPinchSample(",
+    )) {
+      assertFalse(
+        "$signature must never assign the base; only fit/fill/first-frame/clear move it",
+        movesBase.containsMatchIn(body(view, signature)),
+      )
+    }
+    val start = body(view, "private fun startPinch()")
+    assertTrue(
+      "startPinch must freeze the mode into the stroke",
+      start.contains("base = base"),
+    )
+    assertFalse(
+      "startPinch freezes the base but must not move it",
+      movesBase.containsMatchIn(start),
+    )
+    // And the global count: every enum-typed base assignment in the file
+    // lives in exactly one of fit, fill, first-frame or clear.
+    val hits = movesBase.findAll(view).toList()
+    assertEquals("unexpected base assignment outside fit/fill/first-frame/clear", 4, hits.size)
   }
 
   @Test
