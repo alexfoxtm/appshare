@@ -804,6 +804,8 @@ final class AppShareMirrorView: ExpoView {
   private var hoverLink: CADisplayLink?
   private var wheelLease: MirrorControlLease?
   private weak var secondaryTouch: UITouch?
+  private var mousePrimary = false
+  private var mouseDragged = false
   private lazy var wheel = UIPanGestureRecognizer(target: self, action: #selector(wheelChanged))
 
   private func installHardwareInput() {
@@ -882,7 +884,10 @@ final class AppShareMirrorView: ExpoView {
       switch event {
       case let .pointer(action, fraction):
         stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
-        if action == "rightUp" { touchFeedback.secondaryTap(at: fraction) }
+        if action == "rightUp" {
+          if session.inputMode == .touchpad { trackpad.mouseReleased(at: fraction) }
+          touchFeedback.secondaryTap(at: fraction)
+        }
       case let .scroll(x, y, dx, dy):
         stroke.send(.scroll(x: x, y: y, dx: dx, dy: dy))
       }
@@ -942,6 +947,10 @@ final class AppShareMirrorView: ExpoView {
       touches.remove(mouse)
       if touches.isEmpty { return }
     }
+    // Never interpret a mouse button as a second finger (or vice versa).
+    let mouse = (activeTouches.keys.first ?? touches.first)?.type == .indirectPointer
+    touches = touches.filter { ($0.type == .indirectPointer) == mouse }
+    guard !touches.isEmpty else { return }
     // The first contact owns the gesture. A later grant or a replacement
     // finger cannot convert an ongoing local stroke into remote input.
     if activeTouches.isEmpty {
@@ -956,7 +965,7 @@ final class AppShareMirrorView: ExpoView {
       return
     }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
-    if trackpadActive || canStartTrackpad {
+    if !mouse && (trackpadActive || canStartTrackpad) {
       if trackpadBegan(time: touches.first?.timestamp ?? 0) { return }
     }
     switch activeTouches.count {
@@ -966,7 +975,7 @@ final class AppShareMirrorView: ExpoView {
       twoFinger = nil
       strokeStart = Stroke(zoom: zoom, pan: pan)
       if let touch = touches.first {
-        beginPointer(at: point(touch))
+        beginPointer(at: point(touch), mouse: mouse)
       }
     case 2 where strokeMode == .pinch || strokeMode == .scroll:
       // A finger came back down mid-stroke: re-baseline the spacing and
@@ -999,8 +1008,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    var touches = touches
-    if let secondaryTouch { touches.remove(secondaryTouch) }
+    let touches = touches.filter { activeTouches[$0] != nil }
     guard !touches.isEmpty else { return }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
     if trackpadActive {
@@ -1059,6 +1067,7 @@ final class AppShareMirrorView: ExpoView {
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     var touches = touches
     if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
+    touches = touches.filter { activeTouches[$0] != nil }
     guard !touches.isEmpty else { return }
     let lifted = touches.first.map { point($0) }
     for touch in touches { activeTouches.removeValue(forKey: touch) }
@@ -1072,6 +1081,7 @@ final class AppShareMirrorView: ExpoView {
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     var touches = touches
     if let mouse = secondaryTouch, touches.remove(mouse) != nil { secondaryTouch = nil }
+    touches = touches.filter { activeTouches[$0] != nil }
     guard !touches.isEmpty else { return }
     if trackpadActive {
       for touch in touches { activeTouches.removeValue(forKey: touch) }
@@ -1332,8 +1342,10 @@ final class AppShareMirrorView: ExpoView {
   // MARK: - Input (mapped back through zoom and pan, then normalized to
   // frame fractions; the caller converts nothing)
 
-  private func beginPointer(at point: MirrorGeometry.Point) {
+  private func beginPointer(at point: MirrorGeometry.Point, mouse: Bool) {
     releasePointer(at: nil)
+    mousePrimary = mouse
+    mouseDragged = false
     pendingStroke?.end()
     pendingStroke = nil
     downPoint = point
@@ -1354,10 +1366,13 @@ final class AppShareMirrorView: ExpoView {
       panAnchor = point
       return
     }
-    // Buffer the press: nothing travels until lift (tap), slop or hold. The
-    // lease is captured now, so a later grant can never adopt this touch.
+    // Capture the lease now. Only fingers wait for gesture classification.
     pendingStroke = stroke
     pendingFraction = MirrorGeometry.clampToFrame(frac, picture: picture)
+    if mouse {
+      commitPointer()
+      return
+    }
     holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
       guard let self, self.strokeMode == .pointer, !self.press.isDown else { return }
       self.holdFired = true
@@ -1391,6 +1406,9 @@ final class AppShareMirrorView: ExpoView {
       // Every move updates the cache, before the slop test: a nil conversion
       // sends nothing and keeps the cache.
       guard let frac = press.move(raw, picture: picture) else { return }
+      if mousePrimary && hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop {
+        mouseDragged = true
+      }
       showAim(frac)
       cancelHoldTimer()
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
@@ -1428,7 +1446,12 @@ final class AppShareMirrorView: ExpoView {
       raw = nil
     }
     guard let frac = press.release(raw, picture: picture) else { return }
-    strokeLease?.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y))
+    let mouseUp = mousePrimary && raw != nil
+    if mouseUp, session.inputMode == .touchpad, let strokeLease, strokeLease.lease == pointerLease {
+      trackpad.mouseReleased(at: frac)
+    }
+    strokeLease?.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y),
+      tapRelease: mouseUp && !mouseDragged)
     strokeLease?.end()
     strokeLease = nil
     touchFeedback.endHold()

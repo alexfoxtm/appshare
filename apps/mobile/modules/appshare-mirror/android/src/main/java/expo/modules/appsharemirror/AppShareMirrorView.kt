@@ -243,6 +243,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private class ControlStroke(
     val lease: MirrorControlLease,
     val down: MirrorGeometry.Point,
+    val mouse: Boolean,
+    var dragged: Boolean = false,
     var committed: Boolean = false,
   )
 
@@ -1077,6 +1079,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Touches
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    val mouse = event.isHardwarePointer()
+    if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
+      if (mouse && trackpadActive) return true
+      if (controlStroke?.let { it.mouse != mouse } == true) return true
+    }
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
       hardware.cancel()
       // Android also wraps a secondary button press in a touch down/up.
@@ -1106,7 +1113,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     val trackpadTime = event.eventTime / 1000.0
     if (trackpadActive ||
-      (event.actionMasked == MotionEvent.ACTION_DOWN && canStartTrackpad)
+      (event.actionMasked == MotionEvent.ACTION_DOWN && !mouse && canStartTrackpad)
     ) {
       if (handleTrackpad(event, trackpadTime)) return true
     }
@@ -1125,7 +1132,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         // mid-stroke is never used by it.
         strokeLease = currentLease()
         strokeLease?.pendingFieldTap = null
-        beginPointer(event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble())
+        beginPointer(event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble(), mouse)
       }
       MotionEvent.ACTION_POINTER_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true
@@ -1657,7 +1664,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Input (mapped back through zoom and pan, then normalized to
   // frame fractions; the caller converts nothing)
 
-  private fun beginPointer(x: Double, y: Double) {
+  private fun beginPointer(x: Double, y: Double, mouse: Boolean) {
     releasePointer(null, null)
     downX = x
     downY = y
@@ -1670,8 +1677,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val frac = press.begin(raw, picture) ?: return
     val lease = strokeLease?.takeIf { currentLease() === it }
     if (lease != null) {
-      // Controlled: hold the possible click until lift, slop or hold.
-      controlStroke = ControlStroke(lease, interior(frac))
+      // A physical button is already a press; only fingers wait for gesture classification.
+      controlStroke = ControlStroke(lease, interior(frac), mouse)
+      if (mouse) {
+        commitControlStroke()
+        return
+      }
       holdRunnable = Runnable { commitControlStroke() }
       mainHandler.postDelayed(holdRunnable!!, 500)
       return
@@ -1716,7 +1727,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       session.sendControlPointer("move", interior(frac), stroke.lease)
       if (currentLease() === stroke.lease) {
-        if (hypot(x - downX, y - downY) > 8) feedback.beginDrag()
+        if (hypot(x - downX, y - downY) > 8) {
+          stroke.dragged = true
+          feedback.beginDrag()
+        }
         feedback.moveHold(MirrorGeometry.Point(x, y))
       } else {
         // The grant is gone: the ring must not outlive the authority it showed.
@@ -1748,7 +1762,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (stroke != null) {
       val at = interior(frac)
       if (stroke.committed) {
-        session.sendControlPointer("leftUp", at, stroke.lease)
+        val mouseUp = stroke.mouse && tap && raw != null
+        if (mouseUp && canStartTrackpad && currentLease() === stroke.lease) trackpad.mouseReleased(at)
+        session.sendControlPointer("leftUp", at, stroke.lease, tap = mouseUp && !stroke.dragged)
         feedback.endHold()
       } else if (tap) {
         session.sendControlPointer("leftDown", stroke.down, stroke.lease)
@@ -2191,7 +2207,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     if (events.isNotEmpty()) {
       sendPointerEvents(events, lease)
-      if (secondary) feedback.secondaryTap(point)
+      if (secondary) {
+        val up = events.last() as? MirrorTrackpadEvent.Pointer
+        if (canStartTrackpad && up != null) trackpad.mouseReleased(up.fraction)
+        feedback.secondaryTap(point)
+      }
     }
     return events.isNotEmpty() || hardware.hasHover
   }

@@ -114,6 +114,10 @@ struct MirrorTrackpadInterpreter {
 
   private(set) var cursor: MirrorGeometry.Point?
 
+  mutating func mouseReleased(at point: MirrorGeometry.Point) {
+    cursor = point
+  }
+
   private var lastPoint: MirrorGeometry.Point?
   /// Where this stroke first touched: slop is measured from here, never per sample.
   private var startPoint: MirrorGeometry.Point?

@@ -116,6 +116,10 @@ class MirrorTrackpadInterpreter {
   var cursor: MirrorGeometry.Point? = null
     private set
 
+  fun mouseReleased(at: MirrorGeometry.Point) {
+    cursor = at
+  }
+
   private var lastPoint: MirrorGeometry.Point? = null
   /** Where this stroke first touched: slop is measured from here, never per sample. */
   private var startPoint: MirrorGeometry.Point? = null
