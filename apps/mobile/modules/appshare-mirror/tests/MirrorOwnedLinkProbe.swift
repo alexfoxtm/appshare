@@ -1153,22 +1153,7 @@ struct MirrorOwnedLinkProbe {
     check(keeping.accepted.isEmpty, "Artwork: a new list drops the old icons")
 
     // A real 96 by 96 PNG decodes; another size and a fake do not.
-    func makePNG(_ width: Int, _ height: Int) -> Data? {
-      let space = CGColorSpaceCreateDeviceRGB()
-      guard
-        let context = CGContext(
-          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-        let image = context.makeImage()
-      else { return nil }
-      let data = NSMutableData()
-      guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
-      else { return nil }
-      CGImageDestinationAddImage(destination, image, nil)
-      guard CGImageDestinationFinalize(destination) else { return nil }
-      return data as Data
-    }
-    if let exact = makePNG(96, 96), let wrong = makePNG(95, 96) {
+    if let exact = Self.png(96, 96), let wrong = Self.png(95, 96) {
       check(decodesWindowArtwork(exact), "Artwork: a 96 by 96 PNG decodes")
       check(!decodesWindowArtwork(wrong), "Artwork: another size is refused")
     } else {
@@ -1177,10 +1162,104 @@ struct MirrorOwnedLinkProbe {
     check(!decodesWindowArtwork(signature + Data(repeating: 0, count: 64)), "Artwork: a fake PNG is refused")
   }
 
+  /// The live path: one ask per published choices list, a bounded icon from the
+  /// live offer, a drop for a foreign one, and the cache gone at choose.
+  private static func windowArtworkFlow() async throws {
+    let transport = FakeTransport()
+    let session = MirrorSession(viewOnly: true)
+    session.transport = transport
+    check(session.installPictureBinding { _ in true }, "Artwork flow: picture binding")
+    let lifecycle = MirrorModuleLifecycle()
+    let module = UUID()
+    lifecycle.activate(module)
+    let admission = try lifecycle.admission(for: module).get()
+    let selection = MirrorHomeSelection(
+      revision: "revision", current: { true }, observe: { _ in {} }, removed: {})
+    let token = try session.prepareRoute(macId: "A", selection: selection, admission: admission)
+    _ = try await session.connectRoute(macId: "A", attempt: token, admission: admission)
+    let link = transport.links[0]
+    let focus = MirrorRouteFocus(macId: "A")
+    let offer = "11111111-1111-4111-8111-111111111112"
+    let generation = "22222222-2222-4222-8222-222222222223"
+    let choice = "33333333-3333-4333-8333-333333333334"
+    let other = "44444444-4444-4444-8444-444444444445"
+    let idle = #""macName":"Fixture","windows":[],"scopedWindow":true,"active":{"none":{}}"#
+
+    link.list(
+      "{\(idle),\"viewerModes\":{\"generation\":\"\(offer)\",\"offered\":[\"windows\"],"
+        + "\"singleWindow\":{\"version\":2,\"phase\":\"offered\"}}}")
+    let requestSent = Signal()
+    link.didWrite = { kind in if kind == .viewerModeRequest { requestSent.fire() } }
+    let started = Task {
+      try await session.shareMacWindow(expectedOwner: token, focus: focus, isAppActive: { true })
+    }
+    await requestSent.wait()
+
+    let asked = Signal()
+    link.didWrite = { kind in if kind == .windowPicker { asked.fire() } }
+    link.list(
+      "{\(idle),\"viewerModes\":{\"generation\":\"\(generation)\",\"offered\":[\"windows\"],"
+        + "\"singleWindow\":{\"version\":2,\"phase\":\"pending\",\"request\":\"\(offer)\","
+        + "\"choices\":[{\"id\":\"\(choice)\",\"app\":\"Safari\",\"title\":\"Safari\"}]}}}")
+    await asked.wait()
+    let ask = try JSONSerialization.jsonObject(with: link.writes.last!.1!) as? NSDictionary
+    check(
+      ask == ["action": "artwork", "kind": "icon", "offer": offer, "generation": generation],
+      "Artwork flow: the ask follows the choices list with the exact four keys")
+
+    func icon(offer: String = "11111111-1111-4111-8111-111111111112",
+              choice: String = "33333333-3333-4333-8333-333333333334", image: Data) -> Data {
+      Data(offer.utf8) + Data(choice.utf8) + image
+    }
+    let iconPNG = Self.png(96, 96)!
+    let arrived = Signal()
+    session.onWindowArtwork = { _ in arrived.fire() }
+    link.receive(MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(image: iconPNG)))
+    await arrived.wait()
+    check(session.windowArtwork.count == 1 && session.windowArtwork[0].choiceId == choice,
+      "Artwork flow: one live icon crosses")
+    link.receive(
+      MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(offer: other, image: iconPNG)))
+    check(session.windowArtwork.count == 1, "Artwork flow: a foreign offer is dropped at once")
+    link.receive(
+      MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(choice: other, image: iconPNG)))
+    check(session.windowArtwork.count == 1, "Artwork flow: an unknown choice is dropped at once")
+
+    let choose = Task {
+      try await session.shareWindow(
+        offerId: offer, choiceId: choice, expectedOwner: token, focus: focus, isAppActive: { true })
+    }
+    try await choose.value
+    check(session.windowArtwork.isEmpty, "Artwork flow: choose clears the cache")
+    link.receive(MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(image: iconPNG)))
+    check(session.windowArtwork.isEmpty, "Artwork flow: a late icon after choose is dropped")
+
+    await session.disconnect(expectedEpoch: link.owner)
+    _ = try? await started.value
+  }
+
+  /// A real RGBA PNG of one exact size, for the bounded-decode cases.
+  private static func png(_ width: Int, _ height: Int) -> Data? {
+    let space = CGColorSpaceCreateDeviceRGB()
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let image = context.makeImage()
+    else { return nil }
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return data as Data
+  }
+
   static func main() async throws {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
     try windowArtwork()
+    try await windowArtworkFlow()
     try await streamChoices()
     try await keyboardOwnerRule()
     try await retiredChoices()
