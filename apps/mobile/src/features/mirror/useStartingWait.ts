@@ -15,14 +15,16 @@ export function useStartingWait(share: ShareState | null): number {
   useEffect(() => {
     if (!starting) return;
     const began = Date.now();
-    // oxlint-disable-next-line react/set-state-in-effect -- resets the age at the start; the first interval tick is a second away
-    setElapsed(0);
     const timer = setInterval(() => {
       const age = Date.now() - began;
       setElapsed(age);
       if (age >= START_NO_PICTURE_MS) clearInterval(timer);
     }, 1_000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      // Cleared when the wait ends, so the next one never opens on the old age.
+      setElapsed(0);
+    };
   }, [starting]);
   return starting ? elapsed : 0;
 }
