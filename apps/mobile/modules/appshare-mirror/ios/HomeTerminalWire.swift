@@ -173,13 +173,17 @@ struct HomeTerminalInputFence {
 
 /// The delivery policy of one link, kept pure so the offline probe can exercise
 /// the exact decision the socket makes. A dedicated Terminal link delivers its
-/// catalog, a goodbye and bounded kind 210 frames, and nothing else. An ordinary
-/// Mirror link keeps its picture filtering.
+/// catalog, a goodbye and bounded kind 210 frames, and nothing else. A files
+/// link delivers its catalog, upload replies and a goodbye, and drains the rest.
+/// An ordinary Mirror link keeps its picture filtering.
 enum HomeTerminalDelivery {
-  static func admits(wireKind: Int, terminalMode: Bool, pictureGranted: Bool) -> Bool {
+  static func admits(
+    wireKind: Int, terminalMode: Bool, filesMode: Bool = false, pictureGranted: Bool
+  ) -> Bool {
     if wireKind == 2 { return true } // window list / catalog
     if wireKind == 22 { return true } // goodbye
     if terminalMode { return wireKind == 210 }
+    if filesMode { return wireKind == 209 }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
     return pictureGranted && (wireKind == 0 || wireKind == 1)
   }
