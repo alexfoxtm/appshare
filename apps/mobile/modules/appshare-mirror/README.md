@@ -26,7 +26,7 @@ both. Spec: `t3-mirror-spec/interface.md` (§n below refer to it).
 
 ```
 src/
-  types.ts        §3 shapes: Mac, ConnectionState, Sources, ShareState, Viewport, MirrorError
+  types.ts        §3 shapes: ConnectionState, Sources, ShareState, Viewport, MirrorError
   geometry.ts     pure §5 math + Viewport derivation (no platform, view or wire)
   viewport.ts     pure §4.4/§5.4/§5.5 view-state machine the natives mirror
   index.ts        AppShareMirror calls + <AppShareMirrorView>; getters for every event
@@ -120,8 +120,8 @@ model only; the visible sharpness proof needs the Galaxy. Run it with
   (`MirrorPress`) guarantees every down gets its up — including across a
   collapsed pane, where the cached fraction is released later. Round 3
   verified this encoding against the host decoder.
-- **Discovery/sources UI data**: `getMacs`/`getSources` return empty
-  shapes until the transport decodes the window list. The state machines,
+- **Sources UI data**: `getSources` returns an empty
+  shape until the transport decodes the window list. The state machines,
   payloads and events are real.
 
 ## Mount delivery (§4.4, check 13)

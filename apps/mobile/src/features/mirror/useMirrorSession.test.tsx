@@ -150,9 +150,6 @@ function makeApi() {
   let focusSequence = 0;
   let onRouteInactive: (() => void) | undefined;
   const api = {
-    startDiscovery: async () => {},
-    stopDiscovery: async () => {},
-    getMacs: async () => [],
     prepareHomeRoute: vi.fn(async (_macId: string, _revision: string) => {
       const attempt = nextAttempt ?? "attempt-a";
       nextAttempt = null;

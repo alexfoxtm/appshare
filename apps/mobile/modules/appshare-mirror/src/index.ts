@@ -20,7 +20,6 @@ import { Platform, requireNativeView, requireOptionalNativeModule } from "expo";
 import type {
   ConnectionState,
   HostSettings,
-  Mac,
   MirrorError,
   QualityChange,
   QualityField,
@@ -38,7 +37,6 @@ export type {
   ControlState,
   Display,
   HostSettings,
-  Mac,
   MacId,
   MirrorAudio,
   MirrorError,
@@ -88,7 +86,6 @@ export type RouteShareSelection =
   | { target: "windowChoice"; offerId: string; choiceId: string };
 
 export type MirrorNativeEvents = {
-  onMacsChanged: (event: NativeSyntheticEvent<{ macs: Mac[] }>) => void;
   onConnectionStateChanged: (event: NativeSyntheticEvent<ConnectionState>) => void;
   onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
   onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
@@ -113,9 +110,6 @@ type HomeFailureReader = (
 ) => "homeIdentityUnavailable" | "homePinMismatch" | "homeRouteAmbiguous" | null;
 
 export type AppShareMirrorModule = {
-  startDiscovery: () => Promise<void>;
-  stopDiscovery: () => Promise<void>;
-  getMacs: () => Promise<Mac[]>;
   /**
    * Read-only configuration check for the Home Mirror entry. True only on a
    * build where the native Home binding installed (its flag is on and the
@@ -330,9 +324,6 @@ let cachedModuleFacade: AppShareMirrorModule | undefined;
 export function getAppShareMirror(): AppShareMirrorModule {
   if (cachedModuleFacade) return cachedModuleFacade;
   cachedModuleFacade = {
-    startDiscovery: () => invoke("startDiscovery"),
-    stopDiscovery: () => invoke("stopDiscovery"),
-    getMacs: () => invoke("getMacs"),
     isHomeMirrorAvailable: () => {
       const native = optionalNativeModule();
       if (typeof native?.isHomeMirrorAvailable !== "function") return Promise.resolve(false);
