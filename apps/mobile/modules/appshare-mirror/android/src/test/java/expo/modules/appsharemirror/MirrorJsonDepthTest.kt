@@ -25,9 +25,10 @@ class MirrorJsonDepthTest {
 
   @Test
   fun hostSettingsRefusesDepthBeforeParsing() {
-    // Depth 8 is the pre-parse cap; the settings shape itself needs 3.
-    assertNotNull(parseMirrorHostSettings(settings(""","x":${nested(8)}""").toByteArray()))
-    assertNull(parseMirrorHostSettings(settings(""","x":${nested(9)}""").toByteArray()))
+    // The cap 8 counts the whole text and the deep value is a root field, so 7
+    // more is the boundary. The settings shape itself needs only 2.
+    assertNotNull(parseMirrorHostSettings(settings(""","x":${nested(7)}""").toByteArray()))
+    assertNull(parseMirrorHostSettings(settings(""","x":${nested(8)}""").toByteArray()))
   }
 
   @Test
