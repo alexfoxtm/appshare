@@ -443,11 +443,22 @@ export function MirrorStage(props: {
       ? (session.connection.reason ?? "closed")
       : null;
   const shareReason = session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
+  // The publication the session actually holds: a waiting line may name a
+  // reason only from this, never from the substituted empty catalog.
+  const waitingSources = session.sourcePublication;
   // A share that ended on the lock screen recovers the same way a closed one
   // does: the Mac holds no session for Retry to join until it is unlocked.
+  // The sources publication names the same person-side wait while a native
+  // retry is in flight: a retry cannot succeed on a locked Mac or under
+  // another account, so the instruction stays under the Reconnecting line.
   const recovery =
     !foreignMac && !session.displaced
-      ? (macRecoveryReason(closedReason) ?? (shareReason === "macLocked" ? "macLocked" : null))
+      ? (macRecoveryReason(closedReason) ??
+        (shareReason === "macLocked" || waitingSources?.unavailable === "macLocked"
+          ? "macLocked"
+          : waitingSources?.unavailable === "otherUserOnScreen"
+            ? "macSessionUnavailable"
+            : null))
       : null;
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
@@ -458,7 +469,6 @@ export function MirrorStage(props: {
   // catalog offering nothing to watch. No publication (pre-offer getters,
   // a reconnect that cleared it) waits generically; a start already
   // admitted keeps its generic line in the model.
-  const waitingSources = session.sourcePublication;
   const shareActive =
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
@@ -2427,6 +2437,7 @@ export function MirrorStage(props: {
             problem={problem}
             retrying={retrying}
             canRetry={!actionable}
+            opening={session.openingTo}
             onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
             onRetry={session.reload}
             onExit={props.onClose}
@@ -2553,6 +2564,8 @@ export function InactiveMirrorPanel(props: {
   readonly retrying: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
+  /** The display or window this start is opening, from the pick itself. */
+  readonly opening: string | null;
   /** The stage's Display card, when this state can actually open it. */
   readonly onOpenDisplay?: (() => void) | undefined;
   readonly onRetry: () => void;
@@ -2560,6 +2573,9 @@ export function InactiveMirrorPanel(props: {
 }) {
   const gt = useGT();
   const problem = props.problem;
+  // A diagnosis speaks for the state; an opening name never argues with it and
+  // never keeps spinning under it. A native retry owns its own line.
+  const opening = problem === null && !props.retrying ? props.opening : null;
   // Retry keeps its old gates when there is no diagnosis; a diagnosis offers
   // it only where it named that affordance and a retry can actually run.
   const retry =
@@ -2569,6 +2585,18 @@ export function InactiveMirrorPanel(props: {
     (problem !== null
       ? problem.action === "retry" && props.canRetry
       : props.error !== null || props.closedReason !== null);
+  // Every state that can outlast a glance keeps an exit: a wait (loading, an
+  // opening, a native retry) or a terminal line. The plain connected wait has
+  // the chrome's own controls and stays quiet.
+  const exit =
+    props.loading ||
+    opening !== null ||
+    props.retrying ||
+    props.foreignMac ||
+    props.error !== null ||
+    props.closedReason !== null ||
+    problem !== null;
+  const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView
       collapsable={false}
@@ -2587,11 +2615,18 @@ export function InactiveMirrorPanel(props: {
         paddingRight: props.padding.right + 32,
       }}
     >
-      {props.loading ? (
-        <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
-      ) : null}
+      {/* The spinner's place is always held, so a wait starting or ending
+          never moves the title or the buttons. */}
+      <View className="h-8 items-center justify-center">
+        {props.loading || openingLine !== null ? (
+          <ActivityIndicator
+            accessibilityLabel={openingLine ?? gt`Loading the mirror session`}
+            color="#ffffff"
+          />
+        ) : null}
+      </View>
       <AppText accessibilityRole="header" className="text-center text-lg text-white">
-        {problem?.title ?? props.title}
+        {problem?.title ?? openingLine ?? props.title}
       </AppText>
       {problem !== null ? (
         <>
@@ -2638,14 +2673,10 @@ export function InactiveMirrorPanel(props: {
       ) : props.guidance !== null ? (
         <AppText className="text-center text-sm text-[#BFC1C7]">{props.guidance}</AppText>
       ) : null}
-      {/* Loading always offers an exit: leaving never waits on hung getters,
-          and the removal guard confirms owned sessions while letting foreign,
-          idle or failed ones go without teardown. */}
-      {props.loading ||
-      props.foreignMac ||
-      props.error !== null ||
-      props.closedReason !== null ||
-      problem !== null ? (
+      {/* A wait or a terminal line always offers an exit: leaving never waits
+          on hung getters, and the removal guard confirms owned sessions while
+          letting foreign, idle or failed ones go without teardown. */}
+      {exit ? (
         <View className="flex-row flex-wrap justify-center gap-3">
           {retry ? (
             <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />

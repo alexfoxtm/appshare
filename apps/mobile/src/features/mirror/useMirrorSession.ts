@@ -531,6 +531,11 @@ export function useMirrorSession(
   const [acting, setActing] = useState(false);
   const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  // The display or window a start was asked for, named from the pick itself
+  // (never from a retained native share): the inactive panel shows what is
+  // opening while the request is in flight and drops it when the request
+  // settles.
+  const [openingTo, setOpeningTo] = useState<string | null>(null);
   const [qualityBusy, setQualityBusy] = useState(false);
   const [qualityNote, setQualityNote] = useState<string | null>(null);
   const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
@@ -1684,6 +1689,38 @@ export function useMirrorSession(
           selection.target === "screen" && selection.displayId !== undefined && label?.trim()
             ? { owner, id: selection.displayId, label }
             : null;
+        // Name the pick from facts held now: the chosen label, else the
+        // display's own name (the Mac's current one for a direct start), else
+        // the window's app and title. A window-list start names nothing here:
+        // the chooser itself lists every window by name.
+        const openingName = (): string | null => {
+          if (selection.target === "screen") {
+            const displayId = selection.displayId ?? snapshot.sources?.screen.currentDisplayId;
+            return (
+              label?.trim() ||
+              snapshot.sources?.screen.displays.find((display) => display.id === displayId)?.name ||
+              null
+            );
+          }
+          if (selection.target === "windowId") {
+            const sibling = snapshot.sources?.siblings.find(
+              (entry) => entry.windowId === selection.windowId,
+            );
+            return sibling === undefined
+              ? null
+              : [sibling.app, sibling.title].filter(Boolean).join(" — ") || null;
+          }
+          if (selection.target === "windowChoice") {
+            const choice = snapshot.sources?.window.offer?.choices.find(
+              (entry) => entry.id === selection.choiceId,
+            );
+            return choice === undefined
+              ? null
+              : [choice.app, choice.title].filter(Boolean).join(" — ") || null;
+          }
+          return null;
+        };
+        setOpeningTo(openingName());
         request.dispatched = true;
         displayStart.current = null;
         if (picture && shownScreen && picture.id !== shownScreen.id) setSwitchingTo(picture.label);
@@ -1745,6 +1782,7 @@ export function useMirrorSession(
         if (shareRef.current === request) {
           shareRef.current = null;
           setSwitchingTo(null);
+          setOpeningTo(null);
           setActing(false);
         }
       }
@@ -2619,6 +2657,7 @@ export function useMirrorSession(
     chooseWindow,
     choosing,
     switchingTo: shownScreen ? switchingTo : null,
+    openingTo,
     isCurrentShareResult,
     disconnecting,
     reload,

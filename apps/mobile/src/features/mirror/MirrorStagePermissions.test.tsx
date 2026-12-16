@@ -168,6 +168,10 @@ async function renderPanel(
     onOpenDisplay?: () => void;
     guidance?: string | null;
     padding?: { top: number; right: number; bottom: number; left: number };
+    opening?: string | null;
+    recovery?: "macLocked" | "macSessionUnavailable" | null;
+    retrying?: boolean;
+    title?: string;
   } = {},
 ) {
   const container = document.createElement("div");
@@ -176,17 +180,18 @@ async function renderPanel(
   await act(async () =>
     root.render(
       <InactiveMirrorPanel
-        title="Mirror"
+        title={options.title ?? "Mirror"}
         guidance={options.guidance ?? null}
         loading={false}
         error={null}
         foreignMac={false}
         closedReason={null}
-        recovery={null}
+        recovery={options.recovery ?? null}
         padding={options.padding ?? { top: 0, right: 0, bottom: 0, left: 0 }}
         problem={problem}
-        retrying={false}
+        retrying={options.retrying ?? false}
         canRetry={options.canRetry ?? true}
+        opening={options.opening ?? null}
         onOpenDisplay={options.onOpenDisplay}
         onRetry={() => {}}
         onExit={() => {}}
@@ -290,5 +295,41 @@ it("centres inside the slot and keeps the padding of every edge", async () => {
   expect(style.paddingBottom).toBe(60);
   expect(style.paddingLeft).toBe(12 + 32);
   expect(style.paddingRight).toBe(10 + 32);
+  panel.unmount();
+});
+
+it("names the display being opened in place of the generic start line", async () => {
+  const panel = await renderPanel(null, { title: "Starting the share…", opening: "Desk" });
+  expect(panel.container.textContent).toContain("Opening Desk");
+  expect(panel.container.textContent).not.toContain("Starting the share…");
+  // The opening is a wait: it keeps its exit while it runs.
+  expect(panel.button("Back")).not.toBeNull();
+  panel.unmount();
+});
+
+it("lets a diagnosis outrank an opening name", async () => {
+  const panel = await renderPanel(permissionProblem, { opening: "Desk" });
+  expect(panel.container.textContent).toContain("Allow access to continue");
+  expect(panel.container.textContent).not.toContain("Opening Desk");
+  panel.unmount();
+});
+
+it("keeps the Mac-side instruction under a native retry, with an exit and no Retry", async () => {
+  const panel = await renderPanel(null, {
+    title: "Reconnecting…",
+    retrying: true,
+    recovery: "macLocked",
+  });
+  expect(panel.container.textContent).toContain(
+    "After unlocking on the Mac, try connecting again.",
+  );
+  expect(panel.button("Retry")).toBeNull();
+  expect(panel.button("Cancel")).not.toBeNull();
+  panel.unmount();
+});
+
+it("offers a way out of a native retry that has no diagnosis", async () => {
+  const panel = await renderPanel(null, { title: "Reconnecting…", retrying: true });
+  expect(panel.button("Back")).not.toBeNull();
   panel.unmount();
 });

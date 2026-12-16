@@ -408,6 +408,28 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   await harness.dispose();
 });
 
+it("names the picked display while its start runs and drops it when the request settles", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" }, "Desk");
+  });
+  // The name comes from the pick, not from a retained native share, and lives
+  // exactly as long as the request.
+  expect(harness.latest().openingTo).toBe("Desk");
+  await harness.settle(
+    (async () => {
+      harness.api.gates.shareScreen.resolve();
+    })(),
+  );
+  expect(harness.latest().openingTo).toBeNull();
+  await harness.dispose();
+});
+
 it("retires both an in-flight share and its exact connected owner on blur", async () => {
   const harness = setup();
   await harness.ready();
