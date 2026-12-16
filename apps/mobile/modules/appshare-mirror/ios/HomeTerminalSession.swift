@@ -170,12 +170,28 @@ final class HomeTerminalSession {
     }
   }
 
-  /// Native keyboard and VT replies only. Nothing here reaches JavaScript.
+  /// Native keyboard input only. Nothing here reaches JavaScript.
   func sendInput(_ data: Data) {
     let input = inputFence.snapshot()
     guard !finished, opened, input.active, attachment != nil, owner.isCurrent(epoch),
       isAttached(), UIApplication.shared.applicationState == .active, !data.isEmpty
     else { return }
+    enqueue(data, isReply: false)
+  }
+
+  /// A VT reply from the renderer: terminal-generated state, not user input.
+  /// It is kept while user input is suspended and written for the exact kept
+  /// attachment, so a covered or interrupted Terminal never loses the Mac's
+  /// terminal state. Its write still needs the attachment and owner, but not
+  /// the foreground the user's own input needs.
+  func sendReply(_ data: Data) {
+    guard !finished, opened, attachment != nil, owner.isCurrent(epoch), isAttached(),
+      !data.isEmpty
+    else { return }
+    enqueue(data, isReply: true)
+  }
+
+  private func enqueue(_ data: Data, isReply: Bool) {
     guard pendingInput.bytes + data.count <= HomeTerminalLimits.maxPendingInputBytes else {
       end(.failed)
       return
@@ -183,17 +199,18 @@ final class HomeTerminalSession {
     var remaining = data
     while !remaining.isEmpty {
       let chunk = Data(remaining.prefix(HomeTerminalLimits.maxChunkBytes))
-      pendingInput.append(chunk)
+      pendingInput.append(chunk, isReply: isReply)
       remaining = remaining.dropFirst(chunk.count)
     }
     pumpWrites()
   }
 
-  /// Stops input for a short foreground loss. Queued user input is dropped,
-  /// never replayed after resume; output stays live under the cover.
+  /// Stops user input for a short foreground loss. Queued user input is dropped,
+  /// never replayed after resume; queued VT replies and output stay live under
+  /// the cover.
   func suspendInput() {
     inputFence.setActive(false)
-    pendingInput.removeAll()
+    pendingInput.removeUserInput()
   }
 
   /// Re-enables input only for the exact kept attachment, still current. The
@@ -405,11 +422,11 @@ final class HomeTerminalSession {
   /// checks run outside the lock; `recheck` and `write` must not touch UI or
   /// take the admission lock.
   private func handoff(
-    epoch: Int, deadline: ContinuousClock.Instant? = nil,
+    epoch: Int, deadline: ContinuousClock.Instant? = nil, requiresForeground: Bool = true,
     recheck: () -> Bool = { true }, write: () -> Void
   ) -> Bool {
     guard self.epoch == epoch, !finished, isAttached(),
-      UIApplication.shared.applicationState == .active,
+      !requiresForeground || UIApplication.shared.applicationState == .active,
       deadline.map({ ContinuousClock.now < $0 }) ?? true
     else { return false }
     return HomeTerminalAdmission.shared.whileActive(
@@ -689,12 +706,16 @@ final class HomeTerminalSession {
     // queued the resize goes on the next frame. Input chunks keep FIFO order.
     var inputsSinceResize = 0
     while !finished, opened, let link = link, let attachment = attachment {
-      // A suspension pauses the writer; the resumed one drains what is left.
-      guard inputFence.snapshot().active else { return }
+      // A suspension pauses user input; a VT reply at the head is protocol
+      // traffic for the same attachment and still goes out. The resumed writer
+      // drains what is left.
+      let fence = inputFence.snapshot()
+      guard fence.active || pendingInput.first?.isReply == true else { return }
       let frame: HomeTerminalFrame
       let resize: HomeTerminalGrid?
       let inputGenerationAtSend: UInt64?
-      if HomeTerminalWriteInterleave.servesResize(
+      let isReply: Bool
+      if fence.active, HomeTerminalWriteInterleave.servesResize(
         hasInput: !pendingInput.isEmpty, hasResize: pendingResize != nil,
         inputsSinceResize: inputsSinceResize), let next = pendingResize
       {
@@ -703,18 +724,21 @@ final class HomeTerminalSession {
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
         inputGenerationAtSend = nil
+        isReply = false
         inputsSinceResize = 0
-      } else if let chunk = pendingInput.popFirst() {
-        frame = HomeTerminalFrame(id: attachment, command: .input(chunk))
+      } else if let entry = pendingInput.popFirst() {
+        frame = HomeTerminalFrame(id: attachment, command: .input(entry.bytes))
         resize = nil
-        inputGenerationAtSend = inputFence.snapshot().generation
+        isReply = entry.isReply
+        inputGenerationAtSend = isReply ? nil : fence.generation
         inputsSinceResize += 1
-      } else if let next = pendingResize {
+      } else if fence.active, let next = pendingResize {
         pendingResize = nil
         inFlightResize = next
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
         inputGenerationAtSend = nil
+        isReply = false
         inputsSinceResize = 0
       } else {
         return
@@ -726,11 +750,12 @@ final class HomeTerminalSession {
           guard let self else { return false }
           return self.handoff(
             epoch: epoch,
+            requiresForeground: !isReply,
             recheck: {
               guard self.link === link, self.opened, self.attachment == attachment else {
                 return false
               }
-              guard let inputGenerationAtSend else { return true }
+              guard !isReply, let inputGenerationAtSend else { return true }
               return self.inputFence.allows(inputGenerationAtSend)
             },
             write: {
@@ -742,11 +767,16 @@ final class HomeTerminalSession {
             })
         })
       } catch {
-        if let inputGenerationAtSend, !inputFence.allows(inputGenerationAtSend) {
+        if !isReply, let inputGenerationAtSend, !inputFence.allows(inputGenerationAtSend) {
           // The input episode ended (or was replaced) while this chunk waited:
           // drop it, never replay it across a resume, and keep the attachment.
           inputsSinceResize = max(inputsSinceResize - 1, 0)
           continue
+        }
+        if isReply, !isAttached() {
+          // An owned dialog or a leaving scene briefly detached the window:
+          // the reply stays queued for the next resume instead of ending it.
+          return
         }
         if !inputFence.snapshot().active, let resize, inFlightResize == resize {
           // Nothing was committed; the resize waits for the resumed writer.

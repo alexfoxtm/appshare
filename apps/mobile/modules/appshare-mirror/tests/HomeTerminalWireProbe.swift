@@ -255,11 +255,32 @@ private struct HomeTerminalWireProbe {
     queue.append(second)
     queue.append(third)
     precondition(queue.count == 3 && queue.bytes == 6)
-    precondition(queue.popFirst() == first && queue.bytes == 5)
-    precondition(queue.popFirst() == second && queue.bytes == 3)
-    precondition(queue.popFirst() == third && queue.bytes == 0)
+    precondition(queue.first == HomeTerminalPendingInput.Entry(bytes: first, isReply: false))
+    precondition(queue.popFirst()?.bytes == first && queue.bytes == 5)
+    precondition(queue.popFirst()?.bytes == second && queue.bytes == 3)
+    precondition(queue.popFirst()?.bytes == third && queue.bytes == 0)
     precondition(queue.isEmpty && queue.count == 0)
     precondition(queue.popFirst() == nil)
+
+    // A suspension drops queued user input but keeps the VT replies, in order:
+    // they are protocol traffic for the same kept attachment.
+    var mixed = HomeTerminalPendingInput()
+    mixed.append(Data([0x01]))
+    mixed.append(Data([0x02, 0x03]), isReply: true)
+    mixed.append(Data([0x04]))
+    mixed.append(Data([0x05]), isReply: true)
+    precondition(mixed.bytes == 5)
+    mixed.removeUserInput()
+    precondition(mixed.count == 2 && mixed.bytes == 3)
+    precondition(mixed.popFirst() == HomeTerminalPendingInput.Entry(bytes: Data([0x02, 0x03]), isReply: true))
+    precondition(mixed.popFirst() == HomeTerminalPendingInput.Entry(bytes: Data([0x05]), isReply: true))
+    precondition(mixed.popFirst() == nil && mixed.bytes == 0)
+    // Nothing to keep: the queue is empty again and a later append is fresh.
+    mixed.append(Data([0x06]))
+    mixed.removeUserInput()
+    precondition(mixed.isEmpty && mixed.bytes == 0)
+    mixed.append(Data([0x07]), isReply: true)
+    precondition(mixed.first?.isReply == true && mixed.bytes == 1)
 
     // A stalled-connection shape: thousands of tiny entries force repeated
     // compaction mid-drain. Order and byte counts must stay exact across it,
@@ -270,7 +291,7 @@ private struct HomeTerminalWireProbe {
     precondition(stall.bytes == total && stall.count == total)
     var expected = 0
     for _ in 0..<3000 {
-      precondition(stall.popFirst() == Data([UInt8(expected & 0xFF)]))
+      precondition(stall.popFirst()?.bytes == Data([UInt8(expected & 0xFF)]))
       expected += 1
     }
     precondition(stall.bytes == total - 3000 && stall.count == total - 3000)
@@ -278,7 +299,7 @@ private struct HomeTerminalWireProbe {
     for i in 0..<3000 { stall.append(Data([UInt8((total + i) & 0xFF)])) }
     precondition(stall.count == total && stall.bytes == total)
     while expected < total + 3000 {
-      precondition(stall.popFirst() == Data([UInt8(expected & 0xFF)]))
+      precondition(stall.popFirst()?.bytes == Data([UInt8(expected & 0xFF)]))
       expected += 1
     }
     precondition(stall.isEmpty && stall.bytes == 0 && stall.count == 0)

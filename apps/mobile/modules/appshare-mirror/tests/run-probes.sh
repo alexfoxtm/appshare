@@ -178,6 +178,9 @@ probe_sources() {
     HomeTerminalViewerFocusProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
+    HomeTerminalReplyProbe)
+      printf '%s\n' HomeTerminalWire.swift
+      ;;
     MirrorControlConsentProbe|MirrorPictureIdentityProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
