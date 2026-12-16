@@ -127,7 +127,11 @@ export type MirrorControlSnapshot = {
    */
   readonly keys: {
     readonly disabled: boolean;
-    send: (usage: number, modifiers?: MirrorModifierBits, repeat?: AbortSignal) => Promise<string | null>;
+    send: (
+      usage: number,
+      modifiers?: MirrorModifierBits,
+      repeat?: AbortSignal,
+    ) => Promise<string | null>;
   } | null;
 };
 
@@ -2348,7 +2352,7 @@ export function useMirrorSession(
           usage,
           modifiers,
           presentation.revision,
-          ...(repeat ? [repeat] as const : []),
+          ...(repeat ? ([repeat] as const) : []),
         );
         return null;
       } catch (value) {
@@ -2756,7 +2760,9 @@ export function useMirrorSession(
             ? setControlKeyboard(controlPresentation, false)
             : dismissKeyboard(
                 renderedOwner ??
-                  (snapshot.connection?.phase === "closed" ? snapshot.connection.endedOwner : null) ??
+                  (snapshot.connection?.phase === "closed"
+                    ? snapshot.connection.endedOwner
+                    : null) ??
                   null,
               ),
       inputMode:

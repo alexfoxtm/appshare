@@ -209,7 +209,15 @@ function makeApi() {
         _revision: string,
       ) => {},
     ),
-    setMirrorAudio: vi.fn(async (_owner: string, _focus: string, _revision: string, _feature: string, _enabled: boolean) => {}),
+    setMirrorAudio: vi.fn(
+      async (
+        _owner: string,
+        _focus: string,
+        _revision: string,
+        _feature: string,
+        _enabled: boolean,
+      ) => {},
+    ),
     setRouteInputMode: vi.fn(
       (owner: string, focus: string, mode: string, revision: string) =>
         new Promise<MirrorInputModeSnapshot>((resolve, reject) => {
@@ -1575,7 +1583,11 @@ it("keeps the audio row and the microphone when the Mac cannot give sound", asyn
       ...screenSources({ controlState: "active" as const, controlRevision: revision }),
       screen: {
         ...screenSources({ controlState: "active" as const, controlRevision: revision }).screen,
-        mirrorAudio: { revision: "audio-revision-1", sound: "unavailable" as const, mic: "off" as const },
+        mirrorAudio: {
+          revision: "audio-revision-1",
+          sound: "unavailable" as const,
+          mic: "off" as const,
+        },
       },
     };
     await act(async () => harness.api.emit("onSourcesChanged", live));

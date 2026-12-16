@@ -256,8 +256,7 @@ let cachedNativeModule: NativeMirror | null | undefined;
  */
 function optionalNativeModule(): NativeMirror | null {
   if (cachedNativeModule === undefined) {
-    cachedNativeModule =
-      requireOptionalNativeModule<NativeMirror>("AppShareMirror") ?? null;
+    cachedNativeModule = requireOptionalNativeModule<NativeMirror>("AppShareMirror") ?? null;
   }
   return cachedNativeModule;
 }
