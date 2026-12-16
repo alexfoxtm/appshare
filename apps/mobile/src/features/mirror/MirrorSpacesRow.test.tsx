@@ -1,9 +1,8 @@
 /**
- * The Mirror Spaces row with the payload native really publishes: a lowercase
- * UUID revision, Mission Control's order and canonical decimal UInt64 ids
- * carried as strings. The row appears only for a valid offer, the native
- * capability, an ownership identity and a receiver; a tap hands over exactly
- * what it displayed and only a returned stale shows a note.
+ * The Mirror Spaces row with the payload native really publishes: a lowercase UUID revision,
+ * Mission Control's order and decimal UInt64 ids as strings. The row needs a valid offer, the
+ * native capability, an ownership identity and a receiver; a tap hands over exactly what it
+ * displayed, and only a returned stale shows a note.
  */
 
 import { act, type ReactNode } from "react";

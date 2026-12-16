@@ -46,7 +46,7 @@ test("a pinch from Fit never flips the switch, even past the cover", () => {
     // The old native reports the cover equality; the base must not follow it.
     reading({ zoom: 2, isFit: false, isCover: true }),
   ];
-  for (const [index, step] of pinch.entries()) {
+  for (const [index] of pinch.entries()) {
     expect(run(pinch.slice(0, index + 1)).mode, `step ${index}`).toBe("fit");
   }
 });
@@ -60,7 +60,7 @@ test("a pinch from Fill stays Fill", () => {
     reading({ zoom: 1.4, isFit: false, isCover: false, gesture: "pinching" }),
     reading({ zoom: 2, isFit: false, isCover: true }),
   ];
-  for (const [index, step] of pinch.entries()) {
+  for (const [index] of pinch.entries()) {
     expect(run(pinch.slice(0, index + 1), filled).mode, `step ${index}`).toBe("fill");
   }
 });

@@ -1,25 +1,13 @@
 /**
- * Regression pin for the view-only removal (`t3/viewonly-remove`, 6d044e52):
- * the removal takes the View-only/Control label away but the enforcement
- * stays. This pin locks the enforcement end state, which is identical before
- * and after the removal, so it runs always:
- *
- * - the initial share request still sends control:false (the route share
- *   carries no control flag; native defaults the viewer-mode request to
- *   control:false, and only one deliberate control ask carries the consent
- *   marker);
- * - input requires the armed control lease (key taps, native mode changes and
- *   the keyboard intent resolve only on the exact active presentation);
- * - a no-grant session sends no key or pointer and never asks for control.
- *
- * The behavioral cases reuse the `useMirrorSession` test shape (fake
- * `AppShareMirror` module, real hook); the wire defaults are asserted as
- * source invariants on the native session, which owns the `control` bit.
+ * Regression pin for the view-only removal (`t3/viewonly-remove`, 6d044e52): the label is gone
+ * but enforcement stays: the initial share sends control:false, input needs the armed lease and
+ * a no-grant session sends nothing and never asks. Behaviour cases reuse the useMirrorSession
+ * test shape; wire defaults are source invariants on the native session.
  */
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -423,14 +411,14 @@ it("input requires the armed active grant and retires with it", async () => {
 });
 
 it("the initial share request still carries control:false end to end", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const mobileRoot = join(here, "..", "..", "..");
-  const sessionSrc = readFileSync(join(here, "useMirrorSession.ts"), "utf8");
+  const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const mobileRoot = NodePath.join(here, "..", "..", "..");
+  const sessionSrc = NodeFS.readFileSync(NodePath.join(here, "useMirrorSession.ts"), "utf8");
 
   // The JS route share never opts into control: no control flag is sent.
   expect(sessionSrc).not.toMatch(/control:\s*true/);
-  const bridgeTypes = readFileSync(
-    join(mobileRoot, "modules/appshare-mirror/src/index.ts"),
+  const bridgeTypes = NodeFS.readFileSync(
+    NodePath.join(mobileRoot, "modules/appshare-mirror/src/index.ts"),
     "utf8",
   );
   const selectionBlock = bridgeTypes
@@ -441,8 +429,8 @@ it("the initial share request still carries control:false end to end", () => {
   // iOS: the route share passes no control bit, so the viewer-mode request
   // defaults to control:false; only the deliberate control ask carries the
   // consent marker the Mac answers.
-  const appModule = readFileSync(
-    join(mobileRoot, "modules/appshare-mirror/ios/AppShareMirrorModule.swift"),
+  const appModule = NodeFS.readFileSync(
+    NodePath.join(mobileRoot, "modules/appshare-mirror/ios/AppShareMirrorModule.swift"),
     "utf8",
   );
   const screenCase = appModule.slice(
@@ -451,13 +439,13 @@ it("the initial share request still carries control:false end to end", () => {
   );
   expect(screenCase).toContain("shareScreen(");
   expect(screenCase).not.toMatch(/control:/);
-  const mirrorSession = readFileSync(
-    join(mobileRoot, "modules/appshare-mirror/ios/MirrorSession.swift"),
+  const mirrorSession = NodeFS.readFileSync(
+    NodePath.join(mobileRoot, "modules/appshare-mirror/ios/MirrorSession.swift"),
     "utf8",
   );
   expect(mirrorSession).toMatch(/control: control \?\? false/);
-  const consent = readFileSync(
-    join(mobileRoot, "modules/appshare-mirror/ios/MirrorControlConsent.swift"),
+  const consent = NodeFS.readFileSync(
+    NodePath.join(mobileRoot, "modules/appshare-mirror/ios/MirrorControlConsent.swift"),
     "utf8",
   );
   expect(consent).toMatch(/controlAsk[\s\S]*?control: false/);
@@ -468,8 +456,8 @@ it("the initial share request still carries control:false end to end", () => {
 
   // Android: the route share passes control:null, which the viewer-mode
   // request maps to false.
-  const androidSession = readFileSync(
-    join(
+  const androidSession = NodeFS.readFileSync(
+    NodePath.join(
       mobileRoot,
       "modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt",
     ),

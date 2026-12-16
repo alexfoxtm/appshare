@@ -1,39 +1,28 @@
 /**
- * Regression pin for the view-only removal (`t3/viewonly-remove`, 6d044e52).
- *
- * The removal deletes the user-selectable view-only identifiers from the
- * mobile mirror source: the `mirrorControlLabel` module (and its
- * `MirrorControlLabel` types), `describeControlLabel`, the `ControlAccessLabel`
- * chip, the `controlLabel` prop, and their `mirrorControlCopy` copy. The
- * Display card states no input mode afterwards; input affordances come from
- * the live control grant alone.
- *
- * This pin scans the source files themselves (not a snapshot), so any
- * reintroduction anywhere under `apps/mobile/src` fails it.
- *
- * The removal is merged into this lane, so the suite runs for real. The
- * skipIf gate stays as the pending marker for a tree where the removal is
- * absent again; it is never deleted. See README.md next to this file.
+ * Regression pin for the view-only removal (`t3/viewonly-remove`, 6d044e52): the removal deletes
+ * the user-selectable view-only identifiers, and this scans the source files themselves, so any
+ * reintroduction under `apps/mobile/src` fails. The removal is merged here; the skipIf gate stays
+ * as the pending marker for a tree without it.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const mobileSrc = join(here, "..", "..");
+const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+const mobileSrc = NodePath.join(here, "..", "..");
 
 const REMOVAL_BRANCH = "t3/viewonly-remove";
 const REMOVAL_COMMIT = "6d044e52";
 
 /** True once the removal's end state is visible in this worktree. */
 function removalMerged(): boolean {
-  if (existsSync(join(here, "mirrorControlLabel.ts"))) return false;
-  const copy = readFileSync(join(here, "mirrorCopy.ts"), "utf8");
+  if (NodeFS.existsSync(NodePath.join(here, "mirrorControlLabel.ts"))) return false;
+  const copy = NodeFS.readFileSync(NodePath.join(here, "mirrorCopy.ts"), "utf8");
   if (copy.includes("describeControlLabel") || copy.includes("mirrorControlCopy")) return false;
-  const popover = readFileSync(join(here, "MirrorDisplayPopover.tsx"), "utf8");
+  const popover = NodeFS.readFileSync(NodePath.join(here, "MirrorDisplayPopover.tsx"), "utf8");
   if (popover.includes("controlLabel")) return false;
   return true;
 }
@@ -42,10 +31,10 @@ const merged = removalMerged();
 const pending = merged ? "" : ` [PENDING ${REMOVAL_BRANCH}@${REMOVAL_COMMIT} until merged]`;
 
 function collectSources(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir)) {
+  for (const entry of NodeFS.readdirSync(dir)) {
     if (entry === "node_modules") continue;
-    const full = join(dir, entry);
-    if (statSync(full).isDirectory()) {
+    const full = NodePath.join(dir, entry);
+    if (NodeFS.statSync(full).isDirectory()) {
       collectSources(full, out);
     } else if ((full.endsWith(".ts") || full.endsWith(".tsx")) && !full.includes(".pin.test.")) {
       out.push(full);
@@ -74,11 +63,13 @@ describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
     ];
     const hits: string[] = [];
     for (const file of collectSources(mobileSrc)) {
-      const text = readFileSync(file, "utf8");
+      const text = NodeFS.readFileSync(file, "utf8");
       for (const pattern of forbidden) {
         const match = pattern.exec(text);
         if (match && match.index !== undefined) {
-          hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}: ${match[0]}`);
+          hits.push(
+            `${NodePath.relative(mobileSrc, file)}:${lineOf(text, match.index)}: ${match[0]}`,
+          );
         }
       }
     }
@@ -86,17 +77,17 @@ describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
   });
 
   it("keeps the view-only label module and its vectors deleted", () => {
-    expect(existsSync(join(here, "mirrorControlLabel.ts"))).toBe(false);
-    expect(existsSync(join(here, "mirrorControlLabel.test.ts"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(here, "mirrorControlLabel.ts"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(here, "mirrorControlLabel.test.ts"))).toBe(false);
   });
 
   it("offers no Request control button or menu row in any phase", () => {
     const hits: string[] = [];
     for (const file of collectSources(mobileSrc)) {
-      const text = readFileSync(file, "utf8");
+      const text = NodeFS.readFileSync(file, "utf8");
       const match = /Request control/.exec(text);
       if (match && match.index !== undefined) {
-        hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}`);
+        hits.push(`${NodePath.relative(mobileSrc, file)}:${lineOf(text, match.index)}`);
       }
     }
     expect(hits).toEqual([]);
