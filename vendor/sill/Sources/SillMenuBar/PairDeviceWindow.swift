@@ -239,7 +239,51 @@ struct PairDeviceView: View {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { actions.close() }
         }
+        .onChange(of: phase) { _, phase in
+            // A window a device opened has neither focus nor the keyboard, and a comparison or an
+            // outcome can appear while the person is elsewhere: say it. The countdown is not a
+            // phase change, so it is never announced.
+            if let line = Self.announcement(for: phase) { Self.announce(line) }
+        }
     }
+
+    /// VoiceOver's announcement, as the controller's for a device-opened window.
+    static func announce(_ line: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: line, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// What VoiceOver hears when the window's state changes under the person: a comparison to
+    /// check (an action is needed), a wrong code, and an outcome. Nil where the screen says
+    /// nothing new (the countdown, a close).
+    static func announcement(for phase: Phase) -> String? {
+        switch phase {
+        case .waiting(let triesLeft, let wrongFrom):
+            wrongFrom.map { wrongCodeLine(wrongFrom: $0, triesLeft: triesLeft) }
+        case .comparing(let device, _, _, let trusted, _):
+            trusted ? "Waiting for \(device) to confirm the code." : "Compare the six digits with \(device)."
+        case .paired(let name):
+            pairedLine(name)
+        case .stopped:
+            stoppedLine
+        case .expired:
+            expiredLine
+        case .doorDown(let text):
+            text
+        case .closed:
+            nil
+        }
+    }
+
+    /// "A wrong code came from 203.0.113.9. 4 tries left.": the waiting window's warning, and
+    /// what VoiceOver hears when it appears.
+    static func wrongCodeLine(wrongFrom: String, triesLeft: Int) -> String {
+        "A wrong code came from \(wrongFrom). \(triesLeft) tr\(triesLeft == 1 ? "y" : "ies") left."
+    }
+
+    static let stoppedLine = "Pairing stopped after 5 wrong codes."
+    static let expiredLine = "This code expired."
+    static func pairedLine(_ name: String) -> String { "Paired with \(name)." }
 
     private var header: some View {
         HStack(alignment: .top, spacing: AppShareDesign.Layout.iconGap) {
@@ -317,7 +361,7 @@ struct PairDeviceView: View {
                     }
                 }
                 if let wrongFrom {
-                    Warning("A wrong code came from \(wrongFrom). \(triesLeft) tr\(triesLeft == 1 ? "y" : "ies") left.")
+                    Warning(Self.wrongCodeLine(wrongFrom: wrongFrom, triesLeft: triesLeft))
                 }
                 if !localDesktopMode {
                     Text("Pair only devices you trust. A paired device can control this Mac and use Terminal when enabled.")
@@ -353,11 +397,11 @@ struct PairDeviceView: View {
                 }
             }
         case .paired(let name):
-            Label("Paired with \(name).", systemImage: "checkmark.circle.fill")
+            Label(Self.pairedLine(name), systemImage: "checkmark.circle.fill")
         case .stopped:
-            Text("Pairing stopped after \(5) wrong codes.")
+            Text(Self.stoppedLine)
         case .expired:
-            Text("This code expired.")
+            Text(Self.expiredLine)
         case .closed:
             Text("This code no longer works.")
         case .doorDown(let text):
