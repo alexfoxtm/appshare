@@ -712,31 +712,26 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     /// The open menu's commands after a live change. The card (the first item) is StatusMenuTop's;
-    /// the rest is updated in place while its commands stay the same, so the menu keeps its
-    /// highlight, and replaced as a whole when they don't (a transfer ended, control changed).
+    /// the rest follows MenuLiveRefresh: only what changed is touched, so AppKit keeps its
+    /// highlighted item and VoiceOver its place when an unrelated command changes (a transfer's
+    /// progress, a session granted or ended).
     private func refreshCommandsWhileOpen() {
         guard menuOpen else { return }
         let entries = MenuBuilder.entries(for: model, chooserOpen: shareWindow?.isShowing == true, live: true)
         guard entries != shownEntries else { return }
         let old = Array(shownEntries.dropFirst())
         let new = Array(entries.dropFirst())
-        var updateInPlace = menu.items.count == new.count + 1 && old.count == new.count
-        if updateInPlace {
-            for (before, after) in zip(old, new) {
-                // A different command, a row turned into a separator (or back), or a submenu that
-                // changed, needs new items, not retitled ones.
-                let submenuChanged = (!before.children.isEmpty || !after.children.isEmpty) && before != after
-                if before.action != after.action || before.kind != after.kind || submenuChanged {
-                    updateInPlace = false
-                    break
-                }
+        for step in MenuLiveRefresh.steps(old: old, new: new) {
+            switch step {
+            case .keep:
+                break
+            case .update(let index):
+                apply(new[index], to: menu.items[index + 1])
+            case .insert(let index):
+                menu.insertItem(makeItem(new[index]), at: index + 1)
+            case .remove(let index):
+                menu.removeItem(at: index + 1)
             }
-        }
-        if updateInPlace {
-            for (offset, entry) in new.enumerated() { apply(entry, to: menu.items[offset + 1]) }
-        } else {
-            while menu.items.count > 1 { menu.removeItem(at: menu.items.count - 1) }
-            for entry in new { menu.addItem(makeItem(entry)) }
         }
         shownEntries = entries
     }
