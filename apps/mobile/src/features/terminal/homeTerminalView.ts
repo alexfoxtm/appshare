@@ -19,7 +19,7 @@ export type TerminalPhase =
   | "closed"
   | "failed";
 
-export type TerminalKey = Exclude<TerminalToolbarAction["key"], "alt"> | "keyboard";
+export type TerminalKey = Exclude<TerminalToolbarAction["key"], "alt"> | "keyboard" | "paste";
 
 type TerminalInputPresentation = Readonly<{
   state: "active" | "suspended";

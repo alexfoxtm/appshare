@@ -152,6 +152,20 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     return terminalViewport.viewportText()
   }
 
+  /// Mode 2004 as the remote program set it, for the paste encoder's framing.
+  public var nativeBracketedPasteEnabled: Bool {
+    guard nativeMode != nil, !nativeSuspended else { return false }
+    return terminalViewport.isBracketedPasteEnabled
+  }
+
+  /// Encodes clipboard text through the renderer's own paste rules (bracketed
+  /// framing for mode 2004, the library's control strip otherwise). Native mode
+  /// only; the text is not stored on the view.
+  public func encodeNativePaste(_ text: String) -> Data? {
+    guard nativeMode != nil, !nativeSuspended else { return nil }
+    return terminalViewport.encodePaste(text)
+  }
+
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"
