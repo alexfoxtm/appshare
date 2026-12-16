@@ -299,7 +299,7 @@ enum MenuBuilder {
                                                   action: .allowMirrorControl(mirror.target)), at: next)
                         } else {
                             menu.insert(MenuEntry(kind: .item, title: "Stop Control",
-                                                  subtitle: "The display keeps sharing", attention: true,
+                                                  subtitle: "Control stays off until you allow it", attention: true,
                                                   action: .stopMirrorControl(mirror.target)), at: next)
                         }
                     case let .terminal(terminal):

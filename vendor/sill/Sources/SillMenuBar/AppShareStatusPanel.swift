@@ -350,7 +350,7 @@ struct AppShareStatusPanel: View {
                     } else {
                         Button("Stop Control") { perform(.stopMirrorControl(mirror.target)) }
                             .buttonStyle(CompactPanelAction(primary: false))
-                            .help("Stop this device’s mouse and keyboard access. The display keeps sharing.")
+                            .help("Stop this device’s mouse and keyboard access until you choose Allow Control. The display keeps sharing.")
                             .accessibilityIdentifier("appshare-menu-stop-control")
                     }
                 }
