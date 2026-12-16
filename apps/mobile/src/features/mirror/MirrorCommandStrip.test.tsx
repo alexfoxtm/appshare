@@ -189,6 +189,26 @@ test("reports the exact HID usage of every function key", async () => {
   }
 });
 
+test("reports the exact HID usage of the navigation keys", async () => {
+  const onPress = vi.fn();
+  const screen = setup();
+  try {
+    await screen.mount({ onPress });
+    for (const [label, usage] of [
+      ["Forward delete key", 76],
+      ["Home key", 74],
+      ["End key", 77],
+      ["Page up key", 75],
+      ["Page down key", 78],
+    ] as const) {
+      act(() => screen.button(label).click());
+      expect(onPress).toHaveBeenLastCalledWith(usage, 0);
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("gates paste off when no text sender exists", async () => {
   clipboardRead.mockReset().mockResolvedValue("hello");
   const screen = setup();

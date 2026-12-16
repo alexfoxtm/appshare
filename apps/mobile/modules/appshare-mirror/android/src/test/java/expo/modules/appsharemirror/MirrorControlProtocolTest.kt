@@ -103,10 +103,12 @@ class MirrorControlProtocolTest {
     val row = listOf(
       MirrorHid.RETURN, MirrorHid.ESCAPE, MirrorHid.TAB,
       MirrorHid.RIGHT, MirrorHid.LEFT, MirrorHid.DOWN, MirrorHid.UP,
+      MirrorHid.DELETE_FORWARD, MirrorHid.HOME, MirrorHid.END,
+      MirrorHid.PAGE_UP, MirrorHid.PAGE_DOWN,
     )
     for (usage in row) assertTrue(MirrorHid.isKeyRowUsage(usage))
     // Nothing outside the row rides the HID path: no arbitrary usages.
-    for (usage in listOf(0, 4, MirrorHid.BACKSPACE, MirrorHid.DELETE_FORWARD, 78, 83, 255)) {
+    for (usage in listOf(0, 4, MirrorHid.BACKSPACE, 45, 73, 83, 255)) {
       assertFalse(MirrorHid.isKeyRowUsage(usage))
     }
   }
@@ -116,6 +118,8 @@ class MirrorControlProtocolTest {
     for (usage in listOf(
       MirrorHid.RETURN, MirrorHid.ESCAPE, MirrorHid.TAB,
       MirrorHid.RIGHT, MirrorHid.LEFT, MirrorHid.DOWN, MirrorHid.UP,
+      MirrorHid.DELETE_FORWARD, MirrorHid.HOME, MirrorHid.END,
+      MirrorHid.PAGE_UP, MirrorHid.PAGE_DOWN,
     )) {
       assertTrue(MirrorHid.isCommandUsage(usage))
     }
@@ -125,7 +129,7 @@ class MirrorControlProtocolTest {
       assertTrue(MirrorHid.isCommandUsage(usage))
     }
     // A modifier is a field on the event, never a usage: its HID keys never ride.
-    for (usage in listOf(0, 5, MirrorHid.BACKSPACE, 45, MirrorHid.DELETE_FORWARD, 78, 83, 224, 225, 226, 227, 255)) {
+    for (usage in listOf(0, 5, MirrorHid.BACKSPACE, 45, 73, 83, 224, 225, 226, 227, 255)) {
       assertFalse(MirrorHid.isCommandUsage(usage))
     }
   }
@@ -139,6 +143,8 @@ class MirrorControlProtocolTest {
     assertFalse(MirrorHid.admitsKey(MirrorHid.SPACE, 0L))
     assertTrue(MirrorHid.admitsKey(MirrorHid.TAB, 0L))
     assertTrue(MirrorHid.admitsKey(MirrorHid.F1, 0L))
+    assertTrue(MirrorHid.admitsKey(MirrorHid.HOME, 0L))
+    assertTrue(MirrorHid.admitsKey(MirrorHid.PAGE_DOWN, MirrorHid.COMMAND))
     assertFalse(MirrorHid.admitsKey(6, MirrorHid.COMMAND or 1L))
     assertFalse(MirrorHid.admitsKey(5, MirrorHid.COMMAND))
   }

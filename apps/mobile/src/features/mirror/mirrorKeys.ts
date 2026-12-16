@@ -3,12 +3,25 @@
  * admission rule the row shares with the session.
  *
  * The usages are exactly the numbers `MirrorHID` (iOS) and `MirrorHid`
- * (Android) already send for a hardware keyboard: Esc, Tab, the four arrows
- * and Return. The row is a shortcut into that existing key path, never a new
- * wire event, and it never asks the Mac for control.
+ * (Android) admit on the same key path: Esc, Tab, the four arrows, Return,
+ * forward Delete, Home, End, Page Up and Page Down. The row is a shortcut
+ * into that existing key path, never a new wire event, and it never asks the
+ * Mac for control.
  */
 
-export type MirrorKeyName = "escape" | "tab" | "left" | "down" | "up" | "right" | "return";
+export type MirrorKeyName =
+  | "escape"
+  | "tab"
+  | "left"
+  | "down"
+  | "up"
+  | "right"
+  | "return"
+  | "forwardDelete"
+  | "home"
+  | "end"
+  | "pageUp"
+  | "pageDown";
 
 export type MirrorKey = {
   readonly name: MirrorKeyName;
@@ -25,6 +38,11 @@ export const MIRROR_KEY_ROW: readonly MirrorKey[] = [
   { name: "up", usage: 82 },
   { name: "right", usage: 79 },
   { name: "return", usage: 40 },
+  { name: "forwardDelete", usage: 76 },
+  { name: "home", usage: 74 },
+  { name: "end", usage: 77 },
+  { name: "pageUp", usage: 75 },
+  { name: "pageDown", usage: 78 },
 ];
 
 /** Whether one usage is in the row's fixed set; native checks the same set. */

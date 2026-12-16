@@ -102,7 +102,7 @@ test("the command path admits the row, the function keys and the shortcuts, neve
   for (const entry of MIRROR_FUNCTION_KEYS) expect(isMirrorCommandUsage(entry.usage)).toBe(true);
   for (const entry of MIRROR_SHORTCUT_KEYS) expect(isMirrorCommandUsage(entry.usage)).toBe(true);
   // Modifier usages never ride the path: a modifier is a field on the event.
-  for (const usage of [0, 5, 42, 45, 76, 78, 83, 224, 225, 226, 227, 255, 1.5, Number.NaN]) {
+  for (const usage of [0, 5, 42, 45, 72, 73, 83, 224, 225, 226, 227, 255, 1.5, Number.NaN]) {
     expect(isMirrorCommandUsage(usage)).toBe(false);
   }
 });

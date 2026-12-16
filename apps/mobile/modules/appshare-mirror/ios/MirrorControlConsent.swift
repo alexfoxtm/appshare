@@ -213,16 +213,22 @@ enum MirrorHID {
   static let escape: UInt32 = 41
   static let backspace: UInt32 = 42
   static let tab: UInt32 = 43
+  static let home: UInt32 = 74
+  static let pageUp: UInt32 = 75
   static let forwardDelete: UInt32 = 76
+  static let end: UInt32 = 77
+  static let pageDown: UInt32 = 78
   static let rightArrow: UInt32 = 79
   static let leftArrow: UInt32 = 80
   static let downArrow: UInt32 = 81
   static let upArrow: UInt32 = 82
 
-  /// The compact key row's fixed set: Esc, Tab, the four arrows and Return.
-  /// The row sends nothing outside it.
+  /// The compact key row's fixed set: Esc, Tab, the four arrows, Return,
+  /// forward Delete, Home, End, Page Up and Page Down. The row sends nothing
+  /// outside it.
   static let rowUsages: Set<UInt32> = [
     returnKey, escape, tab, rightArrow, leftArrow, downArrow, upArrow,
+    forwardDelete, home, end, pageUp, pageDown,
   ]
 
   /// USB HID 0x3A-0x45: F1 through F12.

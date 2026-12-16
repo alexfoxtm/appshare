@@ -37,6 +37,11 @@ const KEY_GLYPHS: Record<MirrorKeyName, string> = {
   up: "↑",
   right: "→",
   return: "⏎",
+  forwardDelete: "del",
+  home: "home",
+  end: "end",
+  pageUp: "pg↑",
+  pageDown: "pg↓",
 };
 
 const MODIFIER_GLYPHS: Record<MirrorModifierName, string> = {
@@ -138,6 +143,11 @@ export function MirrorCommandStrip(props: {
     up: gt`Arrow up key`,
     right: gt`Arrow right key`,
     return: gt`Return key`,
+    forwardDelete: gt`Forward delete key`,
+    home: gt`Home key`,
+    end: gt`End key`,
+    pageUp: gt`Page up key`,
+    pageDown: gt`Page down key`,
   };
   const pasteAvailable = !props.disabled && props.onPasteText !== undefined;
 

@@ -1206,7 +1206,7 @@ it("sends each key row usage through the HID key path and never asks for control
   const keys = harness.latest().control.keys;
   if (!keys) throw new Error("key row was not offered on an active grant");
   expect(keys.disabled).toBe(false);
-  const usages = [41, 43, 80, 81, 82, 79, 40];
+  const usages = [41, 43, 80, 81, 82, 79, 40, 76, 74, 77, 75, 78];
   for (const usage of usages) {
     await act(async () => {
       expect(await keys.send(usage)).toBeNull();
