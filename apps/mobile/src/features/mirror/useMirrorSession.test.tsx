@@ -1102,6 +1102,94 @@ it("sends the keyboard intent it drew instead of inverting at delivery", async (
   await harness.dispose();
 });
 
+it("pins the keyboard and Keys through Stop and a fresh approval, then one tap enters", async () => {
+  const harness = setup();
+  const revision1 = controlRevisionOf(1);
+  const revision2 = controlRevisionOf(2);
+  await reachActiveControl(harness, revision1);
+
+  // The Mac confirmed its responder: the keyboard is mounted and Keys can act.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "active", controlRevision: revision1, controlKeyboard: true }),
+    ),
+  );
+  expect(harness.latest().control.keyboardVisible).toBe(true);
+  expect(harness.latest().control.keys).toMatchObject({ disabled: false });
+
+  // One tap on the mounted keyboard control sends exactly one native intent.
+  await act(async () => {
+    expect(await harness.latest().control.setKeyboard(true)).toBeNull();
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
+
+  // A display switch first Stops the active grant. Hold the native stop so the
+  // in-flight state is observable, exactly as it is between press and answer.
+  const stopped = deferred<void>();
+  harness.api.stopRouteControl.mockImplementationOnce(async () => {
+    await stopped.promise;
+  });
+  let switching: Promise<unknown> | undefined;
+  await act(async () => {
+    switching = harness.latest().selectDisplay("d2", "Desk", () => true);
+    await Promise.resolve();
+  });
+  expect(harness.api.stopRouteControl).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    revision1,
+  );
+  // Immediately after Stop the drawn keyboard is off, and Keys stays present
+  // but disabled: the row never jumps while the person aims.
+  expect(harness.latest().control.keyboardVisible).toBe(false);
+  expect(harness.latest().control.keys).toMatchObject({ disabled: true });
+  // A keyboard press during Stop belongs to the grant being stopped: refused.
+  await act(async () => {
+    expect(await harness.latest().control.setKeyboard(false)).toBeNull();
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
+
+  // The Stop settles; the new display shares and the Mac approves it fresh.
+  await act(async () => {
+    stopped.resolve();
+    await switching;
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", { ...sharingD1, displayId: "d2" });
+  });
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "active", controlRevision: revision2, controlKeyboard: false }),
+    ),
+  );
+  // A fresh approval is fresh: it neither revives the old keyboard nor keeps
+  // Keys disabled from the old Stop.
+  expect(harness.latest().control.keyboardVisible).toBe(false);
+  expect(harness.latest().control.keys).toMatchObject({ disabled: false });
+
+  // The actual single tap: one press sends one intent for the fresh revision,
+  // and the Mac's answer mounts the keyboard again.
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    revision2,
+  );
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "active", controlRevision: revision2, controlKeyboard: true }),
+    ),
+  );
+  expect(harness.latest().control.keyboardVisible).toBe(true);
+  await harness.dispose();
+});
+
 it("hides the key row when this native build has no key path", async () => {
   const harness = setup();
   // An older bridge without the HID tap method: the row must be absent, never
