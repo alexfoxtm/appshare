@@ -22,8 +22,11 @@ def patches(path):
         if not line.startswith(" "):
             break
         match = ENTRY.match(line)
-        if match:
-            entries[match.group(1).strip("'")] = match.group(2)
+        if not match:
+            raise ValueError(f"unreadable patched dependency in {path}: {line.strip()}")
+        entries[match.group(1).strip("'")] = match.group(2)
+    if not entries:
+        raise ValueError(f"no patched dependencies listed in {path}")
     return entries
 
 def main():
