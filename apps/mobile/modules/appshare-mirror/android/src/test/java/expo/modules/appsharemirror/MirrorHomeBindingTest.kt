@@ -989,6 +989,7 @@ class MirrorHomeBindingTest {
             viewer.owner, viewer.focus, packets.requestId, packets.choiceId,
           )
         }
+        withContext(Dispatchers.IO) { peer.readArtworkAsk() }
         val sent = withContext(Dispatchers.IO) { peer.read(202) }
         assertEquals(setOf("action", "offer", "id"), sent.keys().asSequence().toSet())
         assertEquals("choose", sent.getString("action"))
@@ -2398,6 +2399,7 @@ class MirrorHomeBindingTest {
       peer.send(2, packets.v2Waiting.toByteArray())
       choicesReady.await()
       val choose = async { session.shareWindowChoiceRoute(owner, focus, packets.requestId, packets.choiceId) }
+      withContext(Dispatchers.IO) { peer.readArtworkAsk() }
       withContext(Dispatchers.IO) { peer.read(202) }
       peer.send(2, packets.v2Approved.toByteArray())
       choose.await()
@@ -2626,6 +2628,15 @@ class MirrorHomeBindingTest {
     }
 
     fun read(kind: Int): JSONObject = JSONObject(raw(kind).second.toString(Charsets.UTF_8))
+
+    /** Reads the automatic artwork ask that follows a published choices list. */
+    fun readArtworkAsk(): JSONObject {
+      val ask = read(202)
+      assertEquals(setOf("action", "kind", "offer", "generation"), ask.keys().asSequence().toSet())
+      assertEquals("artwork", ask.getString("action"))
+      assertEquals("icon", ask.getString("kind"))
+      return ask
+    }
 
     /** Reads and drops packets until [kind], for probes that may race a ping. */
     fun readUntil(kind: Int): JSONObject {

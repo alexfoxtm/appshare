@@ -322,6 +322,28 @@ class MirrorLiveTransportTest {
   }
 
   @Test
+  fun windowArtworkIsBoundedAndAnOversizedOneNeverClosesTheLink() = runBlocking {
+    Peer().use { peer ->
+      val events = Channel<Any>(Channel.UNLIMITED)
+      val closed = CompletableDeferred<MirrorGoodbye>()
+      val link = transport(peer).open("paired", 9, { events.send(it) }, { closed.complete(it) })
+      checkHello(peer)
+      val icon = byteArrayOf(89, 80, 78, 71, 13, 10, 26, 10)
+      peer.send(header(MirrorWireKind.WINDOW_ARTWORK.value, 0, icon.size) + icon)
+      val first = withTimeout(2_000) { events.receive() } as MirrorInbound
+      assertEquals(MirrorWireKind.WINDOW_ARTWORK, first.kind)
+      assertArrayEquals(icon, first.payload)
+      // Over the cap: drained, not an error, and the next packet still arrives.
+      peer.send(header(MirrorWireKind.WINDOW_ARTWORK.value, 0, 65_537) + ByteArray(65_537))
+      peer.send(header(2, 0, 1) + byteArrayOf(9))
+      val next = withTimeout(4_000) { events.receive() } as MirrorInbound
+      assertEquals(MirrorWireKind.WINDOW_LIST, next.kind)
+      assertFalse(closed.isCompleted)
+      link.close()
+    }
+  }
+
+  @Test
   fun terminalLinkRejectsGeneralMetadataKinds() = runBlocking {
     for (kind in listOf(MirrorWireKind.HOST_SETTINGS.value, MirrorWireKind.MAC_INFO.value)) {
       Peer().use { peer ->

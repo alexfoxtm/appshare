@@ -486,7 +486,13 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       case 207: cap = 512
       case 209: cap = 45 + (64 << 10)
       case 210: cap = 37 + 4096 // MacTerminal.Frame header plus its maximum chunk
+      case 215: cap = 65_536 // one window icon: checked by the session before any use
       default: cap = 4 << 20
+      }
+      if bytes[0] == 215, length > cap, !terminalMode {
+        // Artwork is optional: drain an oversized body instead of ending the link.
+        discard(length, end: end)
+        return
       }
       guard length <= cap, !end || length == 0 else {
         fail(MirrorLiveTransportError.invalidPacket)

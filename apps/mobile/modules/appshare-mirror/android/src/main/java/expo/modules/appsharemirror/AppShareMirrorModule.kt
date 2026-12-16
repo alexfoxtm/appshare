@@ -165,6 +165,7 @@ class AppShareMirrorModule : Module() {
       "onShareStateChanged",
       "onHostSettingsChanged",
       "onSlowLinkChanged",
+      "onWindowArtwork",
     )
 
     // MARK: - Connect (§4.2)
@@ -318,6 +319,15 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("getSources") {
       ensureObservers()
       sourcesPayload()
+    }.runOnQueue(Queues.MAIN)
+
+    // The icons kept for the live choices list, so a screen that mounts late
+    // never waits for the event. Empty on a Mac that sends none.
+    AsyncFunction("getWindowArtwork").Coroutine { ->
+      ensureObservers()
+      session.windowArtworkSnapshot().map {
+        mapOf("offerId" to it.offerId, "choiceId" to it.choiceId, "kind" to it.kind, "uri" to it.uri)
+      }
     }.runOnQueue(Queues.MAIN)
 
     // Navigation blur must revoke the lease before returning to JavaScript.
@@ -599,6 +609,17 @@ class AppShareMirrorModule : Module() {
   private val slowLinkObserver: (Boolean) -> Unit = { slow ->
     if (lifetime.isModule(owner)) sendEvent("onSlowLinkChanged", mapOf("slow" to slow))
   }
+  private val windowArtworkObserver: (MirrorWindowArtwork) -> Unit = { artwork ->
+    if (lifetime.isModule(owner)) {
+      sendEvent(
+        "onWindowArtwork",
+        mapOf(
+          "offerId" to artwork.offerId, "choiceId" to artwork.choiceId,
+          "kind" to artwork.kind, "uri" to artwork.uri,
+        ),
+      )
+    }
+  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -619,6 +640,7 @@ class AppShareMirrorModule : Module() {
     current.onSources = sourcesObserver
     current.onHostSettings = hostSettingsObserver
     current.onSlowLink = slowLinkObserver
+    current.onWindowArtwork = windowArtworkObserver
   }
 
   private fun removeObservers() {
@@ -628,6 +650,7 @@ class AppShareMirrorModule : Module() {
     if (current.onSources === sourcesObserver) current.onSources = null
     if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
     if (current.onSlowLink === slowLinkObserver) current.onSlowLink = null
+    if (current.onWindowArtwork === windowArtworkObserver) current.onWindowArtwork = null
     observed = null
   }
 

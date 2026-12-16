@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import os
 
 @MainActor
@@ -93,6 +94,8 @@ final class MirrorSession {
   var viewCallbackOwner: UUID?
   weak var liveViewHost: AppShareMirrorView?
 
+  /// One accepted window icon crossed to JavaScript; never a file, never logged.
+  var onWindowArtwork: ((MirrorWindowArtwork) -> Void)?
   var onCapturePointerRelease: (() -> Data?)?
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
   var transport: MirrorTransport?
@@ -218,6 +221,9 @@ final class MirrorSession {
   /// view must see its own frame before control can be offered.
   private var picturePresentation: UUID?
   private var windowList: MirrorWindowList?
+  /// The app icons of the one live choices list. Cleared on choose, close,
+  /// lock, background, a new list or leaving; kept in memory only.
+  private var artwork = MirrorWindowArtworkStore()
   private let offerNow: () -> ContinuousClock.Instant
   /// The session clock for the fast-retry floor; injectable for the probe.
   private let now: () -> ContinuousClock.Instant
@@ -825,6 +831,7 @@ final class MirrorSession {
     offerWait?.timeout.cancel()
     offerWait = nil
     windowList = nil
+    artwork.clear()
     reservedGeneration = nil
     retireControlState()
     // The link is going away: the host releases everything it holds, so no
@@ -1106,6 +1113,10 @@ final class MirrorSession {
       hostFocus.bridge(for: subscription)?.receiveFieldHint(inbound.payload, controlScope: lease.controlScope)
       return
     }
+    if inbound.kind == .windowArtwork {
+      receiveWindowArtwork(inbound.payload, owner: inbound.owner)
+      return
+    }
     guard inbound.kind == .windowList else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
@@ -1146,6 +1157,7 @@ final class MirrorSession {
         else if list.isEmptyModeOffer { outcome = .emptyOffer }
       }
       windowList = nil
+      artwork.clear()
       reservedGeneration = nil
       // No eligible control catalog is the withdrawal a Stop waits for.
       if let stop = controlStop {
@@ -1479,6 +1491,7 @@ final class MirrorSession {
         guard pending.request.singleWindow == 1 else { return false }
       }
       windowList = list
+      maybeAskWindowArtwork(list, owner: owner)
       return true
     }
     guard previous.viewerModes?.singleWindow?.phase == .pending,
@@ -1703,6 +1716,7 @@ final class MirrorSession {
           if committing {
             session.pendingShare?.choiceSent = true
             session.pendingShare?.chosenId = choiceId
+            session.clearWindowArtwork()
             ticket.once { continuation.resume() }
           }
           return true
@@ -1721,6 +1735,83 @@ final class MirrorSession {
   func shareWindowId(_ windowId: Int, expectedOwner: String? = nil) async throws {
     if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
     throw MirrorModuleError.notOffered
+  }
+
+  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+
+  /// The icons kept for the one live choices list, for a screen that mounts late.
+  var windowArtwork: [MirrorWindowArtwork] { artwork.accepted }
+
+  private func clearWindowArtwork() {
+    artwork.clear()
+  }
+
+  /// One ask per published choices list, on the exact-window link only:
+  /// after the list arrived, in the foreground, before choose.
+  private func maybeAskWindowArtwork(_ list: MirrorWindowList, owner: Int) {
+    guard isCurrent(owner: owner), let pending = pendingShare, pending.sent,
+      pending.grant == nil, !pending.choiceSent, pending.request.singleWindow == 2,
+      let single = list.viewerModes?.singleWindow, single.phase == .pending,
+      single.request == pending.request.generation,
+      let generation = list.viewerModes?.generation, let choices = single.choices,
+      let focus = pending.focus, focus.isActive, pending.isAppActive(),
+      offerNow() < pending.deadline
+    else { return }
+    let ids = choices.map(\.id)
+    artwork.begin(offer: pending.request.generation, generation: generation, choices: ids)
+    guard let ask = artwork.ask(), let payload = try? JSONEncoder().encode(ask) else { return }
+    let offer = ask.offer
+    enqueueWrite(
+      .windowPicker, payload: payload, focus: focus, isAppActive: pending.isAppActive,
+      authorize: { session, _ in
+        // The same live request, frozen choices and focus again at handoff:
+        // a rotated list, a pick or a retired route sends nothing.
+        guard let live = session.pendingShare, live.sent, live.grant == nil,
+          !live.choiceSent, live.request.singleWindow == 2,
+          live.request.generation == offer, session.offerNow() < live.deadline,
+          session.artwork.offer == offer, session.artwork.choices == ids,
+          let current = session.windowList?.viewerModes?.singleWindow,
+          current.version == 2, current.phase == .pending, current.request == offer
+        else { return false }
+        return true
+      })
+  }
+
+  /// Kind 215 on the window link: bounded, validated, decoded off the main
+  /// actor and dropped on any doubt. It never closes the link and is never an
+  /// error; a late icon after choose, Stop or a new list is dropped quietly.
+  private func receiveWindowArtwork(_ payload: Data, owner: Int) {
+    guard artworkIsLive(owner: owner), let icon = artwork.reserve(payload) else { return }
+    Task.detached(priority: .userInitiated) {
+      let decodes = decodesWindowArtwork(icon.png)
+      await MainActor.run { [weak self] in
+        guard let self else { return }
+        guard decodes else {
+          self.artwork.release(icon)
+          return
+        }
+        // The list may have moved while the decode ran: no icon crosses then.
+        guard self.artworkIsLive(owner: owner) else {
+          self.clearWindowArtwork()
+          return
+        }
+        if let accepted = self.artwork.commit(icon) { self.onWindowArtwork?(accepted) }
+      }
+    }
+  }
+
+  /// The exact live list this icon belongs to: the sent pending request, the
+  /// frozen choices, the foreground focus and the request's own deadline.
+  private func artworkIsLive(owner: Int) -> Bool {
+    guard isCurrent(owner: owner), let pending = pendingShare, pending.sent,
+      pending.grant == nil, !pending.choiceSent, pending.request.singleWindow == 2,
+      let focus = pending.focus, focus.isActive, pending.isAppActive(),
+      offerNow() < pending.deadline, let offer = artwork.offer,
+      offer == pending.request.generation,
+      let single = windowList?.viewerModes?.singleWindow,
+      single.phase == .pending, single.request == offer
+    else { return false }
+    return true
   }
 
   private func performShareOperation(
@@ -1759,6 +1850,8 @@ final class MirrorSession {
   }
 
   func retireRouteFocus(_ focus: MirrorRouteFocus) {
+    // Background or leaving: no icon outlives the list it was drawn for.
+    artwork.clear()
     if registrationFocus === focus { registrationFocus = nil }
     defer { publishControlChange() }
     if windowFocus === focus {
@@ -3876,4 +3969,18 @@ enum MirrorModuleError: Error {
     case .busy: return "Another change is waiting for the Mac."
     }
   }
+}
+
+/// Decodes one window icon off the main actor. The caller already bounded the
+/// bytes; ImageIO is asked for the exact 96 by 96 size before any bitmap is
+/// made, and caching stays off so nothing reaches a shared image cache.
+func decodesWindowArtwork(_ png: Data) -> Bool {
+  guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+    CGImageSourceGetCount(source) == 1,
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    properties[kCGImagePropertyPixelWidth] as? Int == 96,
+    properties[kCGImagePropertyPixelHeight] as? Int == 96
+  else { return false }
+  return CGImageSourceCreateImageAtIndex(
+    source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) != nil
 }

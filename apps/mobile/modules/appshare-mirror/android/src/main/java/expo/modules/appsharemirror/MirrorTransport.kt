@@ -38,6 +38,7 @@ enum class MirrorWireKind(val value: Int) {
   AUDIO_LISTEN(204),
   MIRROR_AUDIO(223),
   WINDOW_PICKER(202), // out: ask for / choose from the window list
+  WINDOW_ARTWORK(215), // in: one app icon for a published window choice
   VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
   TERMINAL(210), // in/out: Mac Terminal attachment on the dedicated channel
 }

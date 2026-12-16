@@ -117,6 +117,8 @@ class MirrorSession internal constructor(
   var onShare: ((Share) -> Unit)? = null
   var onSources: ((Sources) -> Unit)? = null
   var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
+  /** One accepted window icon crossed to JavaScript; never a file, never logged. */
+  var onWindowArtwork: ((MirrorWindowArtwork) -> Unit)? = null
 
   /**
    * The slow-link verdict changed. Fed by the live link's own ping round
@@ -153,6 +155,11 @@ class MirrorSession internal constructor(
   internal var homeTransport: MirrorHomeTransport? = null
   internal var audioDevice: MirrorAudioDevice? = null
   private var audioSession: MirrorAudioSession? = null
+  /**
+   * The app icons of the one live choices list. Cleared on choose, close,
+   * lock, background, a new list or leaving; kept in memory only.
+   */
+  private var artwork = MirrorWindowArtworkStore()
 
   data class PictureGrant(
     val owner: Int, val generation: Int, val scope: String,
@@ -942,6 +949,7 @@ class MirrorSession internal constructor(
     cancelKeyframeFlushLocked()
     keyframeThrottle.retire()
     windowList = null
+    artwork.clear()
     reservedGeneration = null
     val hadPicture = lastFrame != null
     runningPicture = null
@@ -1236,6 +1244,10 @@ class MirrorSession internal constructor(
       receiveHostSettings(inbound)
       return
     }
+    if (inbound.kind == MirrorWireKind.WINDOW_ARTWORK) {
+      receiveWindowArtwork(inbound)
+      return
+    }
     if (inbound.kind != MirrorWireKind.WINDOW_LIST) return
     val list = parseMirrorWindowList(inbound.payload)
     val eligibility = list?.let(::mirrorEligibility) ?: MirrorEligibility()
@@ -1293,6 +1305,7 @@ class MirrorSession internal constructor(
           settleShareLocked(error("notOffered"))
           return
         }
+        maybeAskWindowArtworkLocked(list, inbound.owner)
         publishPictureLocked()
         publishControlSourcesLocked()
         return
@@ -1312,6 +1325,7 @@ class MirrorSession internal constructor(
           return
         }
         windowList = null
+        artwork.clear()
         reservedGeneration = null
         withdrawControlLocked()
         if (pendingShare != null || runningPicture != null) {
@@ -1397,6 +1411,91 @@ class MirrorSession internal constructor(
       }
       onHostSettings?.invoke(settings)
     }
+  }
+
+  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+
+  /** The icons kept for the one live choices list, for a screen that mounts late. */
+  internal suspend fun windowArtworkSnapshot(): List<MirrorWindowArtwork> =
+    shareMutex.withLock { artwork.accepted.toList() }
+
+  /**
+   * One ask per published choices list, on the exact-window link only:
+   * after the list arrived, in the foreground, before choose.
+   */
+  private fun maybeAskWindowArtworkLocked(list: MirrorWindowList, owner: Int) {
+    val pending = pendingShare ?: return
+    if (!pending.sent || pending.grant != null || pending.choiceSent != null) return
+    if (pending.singleWindowVersion != 2 || connectEpoch != owner) return
+    val listed = list.singleWindow as? MirrorSingleWindow.Pending ?: return
+    if (listed.version != 2 || listed.request != pending.request.generation) return
+    val generation = list.viewerModes?.generation ?: return
+    val choices = listed.choices ?: return
+    val focus = pending.focus ?: return
+    val route = pending.route ?: return
+    if (!focus.isCurrent || windowFocus !== focus || !beforeDeadline(pending.deadline)) return
+    val ids = choices.map { it.id }
+    artwork.begin(pending.request.generation, generation, ids)
+    val payload = artwork.ask() ?: return
+    enqueueWriteLocked(
+      MirrorWireKind.WINDOW_PICKER, payload, route = route,
+      authorize = {
+        val live = pendingShare
+        live != null && live.sent && live.grant == null && live.choiceSent == null &&
+          live.request.generation == artwork.offer && beforeDeadline(live.deadline) &&
+          artwork.choices == ids &&
+          (windowList?.singleWindow as? MirrorSingleWindow.Pending)?.let {
+            it.version == 2 && it.request == artwork.offer
+          } == true
+      },
+    )
+  }
+
+  /**
+   * Kind 215 on the window link: bounded, validated, decoded off the main
+   * thread and dropped on any doubt. It never closes the link and is never an
+   * error; a late icon after choose, Stop or a new list is dropped quietly.
+   */
+  private suspend fun receiveWindowArtwork(inbound: MirrorInbound) {
+    val icon = shareMutex.withLock {
+      if (!artworkLiveLocked(inbound.owner)) return
+      artwork.reserve(inbound.payload) ?: return
+    }
+    val epoch = inbound.owner
+    scope.launch(Dispatchers.Default) {
+      val decodes = MirrorWindowArtworkStore.decodeIcon(icon.png)
+      withContext(Dispatchers.Main.immediate) {
+        shareMutex.withLock {
+          if (!decodes) {
+            artwork.release(icon)
+            return@withLock
+          }
+          // The list may have moved while the decode ran: no icon crosses then.
+          if (!artworkLiveLocked(epoch)) {
+            artwork.clear()
+            return@withLock
+          }
+          artwork.commit(icon)?.let { onWindowArtwork?.invoke(it) }
+        }
+      }
+    }
+  }
+
+  /**
+   * The exact live list this icon belongs to: the sent pending request, the
+   * frozen choices, the foreground focus and the request's own deadline.
+   */
+  private fun artworkLiveLocked(owner: Int): Boolean {
+    val pending = pendingShare ?: return false
+    if (!pending.sent || pending.grant != null || pending.choiceSent != null) return false
+    if (pending.singleWindowVersion != 2 || connectEpoch != owner || revokedEpoch == owner) return false
+    if (foreground?.isCurrent == false) return false
+    val focus = pending.focus ?: return false
+    if (!focus.isCurrent || windowFocus !== focus || !beforeDeadline(pending.deadline)) return false
+    val offer = artwork.offer ?: return false
+    if (offer != pending.request.generation) return false
+    val listed = windowList?.singleWindow as? MirrorSingleWindow.Pending ?: return false
+    return listed.version == 2 && listed.request == offer
   }
 
   /** One launch, offer generation, target set and window state: a repeat, never a substitute. */
@@ -3361,6 +3460,7 @@ class MirrorSession internal constructor(
           } else {
             if (committing) {
               current.choiceSent = choiceId
+              artwork.clear()
               committed = true
             }
             true
@@ -3502,6 +3602,8 @@ class MirrorSession internal constructor(
   }
 
   private fun retireRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus) {
+    // Background or leaving: no icon outlives the list it was drawn for.
+    artwork.clear()
     if (audioSession?.focus === focus) publishControlSourcesLocked()
     if (windowFocus === focus) {
       closeConnectionLocked(connectEpoch, "userDisconnected")

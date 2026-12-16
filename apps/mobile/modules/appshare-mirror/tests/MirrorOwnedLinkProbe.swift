@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import os
 
 @MainActor
@@ -1165,9 +1167,127 @@ struct MirrorOwnedLinkProbe {
     }
   }
 
+  /// The window artwork contract: the ask's exact bytes, every refusal, the
+  /// clear rules, and a real bounded PNG decode.
+  private static func windowArtwork() throws {
+    let offer = "11111111-1111-4111-8111-111111111112"
+    let generation = "22222222-2222-4222-8222-222222222223"
+    let choice = "33333333-3333-4333-8333-333333333334"
+    let other = "44444444-4444-4444-8444-444444444445"
+    let signature = MirrorWindowArtworkStore.pngSignature
+    func png(_ extra: Int = 64) -> Data { signature + Data(repeating: 0x5A, count: extra) }
+    func body(offer: String = offer, choice: String = choice, image: Data) -> Data {
+      Data(offer.utf8) + Data(choice.utf8) + image
+    }
+
+    // The ask: exactly four keys, once per generation, never for the offer itself.
+    var asking = MirrorWindowArtworkStore()
+    check(asking.begin(offer: offer, generation: generation, choices: [choice]), "Artwork: a new list")
+    let ask = asking.ask()
+    check(ask != nil, "Artwork: one ask")
+    if let ask {
+      let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ask)) as? NSDictionary
+      check(
+        encoded == ["action": "artwork", "kind": "icon", "offer": offer, "generation": generation],
+        "Artwork: the ask's exact four keys")
+    }
+    check(asking.ask() == nil, "Artwork: no second ask for the same list")
+    check(!asking.begin(offer: offer, generation: generation, choices: [choice]), "Artwork: a repeat keeps the list")
+    check(asking.ask() == nil, "Artwork: a repeat asks nothing")
+    let rotated = "22222222-2222-4222-8222-222222222224"
+    asking.begin(offer: offer, generation: rotated, choices: [choice])
+    check(asking.ask() != nil, "Artwork: a rotated generation may ask again")
+    check(
+      MirrorWindowArtworkRequest.make(offer: offer, generation: offer) == nil,
+      "Artwork: the generation is never the offer")
+    check(
+      MirrorWindowArtworkRequest.make(offer: offer, generation: MirrorMirrorGrant.zeroUUID) == nil,
+      "Artwork: no zero id")
+    check(
+      MirrorWindowArtworkRequest.make(offer: "NOT-A-UUID", generation: generation) == nil,
+      "Artwork: canonical ids only")
+
+    // Refusals: each bad body is dropped and reserves nothing.
+    var live = MirrorWindowArtworkStore()
+    live.begin(offer: offer, generation: generation, choices: [choice])
+    check(live.reserve(body(offer: other, image: png())) == nil, "Artwork: another offer")
+    check(live.reserve(body(choice: other, image: png())) == nil, "Artwork: another choice")
+    check(live.reserve(body(image: signature.prefix(4))) == nil, "Artwork: shorter than an id pair and a PNG")
+    check(live.reserve(body(image: Data(repeating: 0, count: 64))) == nil, "Artwork: no PNG signature")
+    check(
+      live.reserve(body(image: signature + Data(repeating: 0x5A, count: MirrorWindowArtworkStore.maxImage))) == nil,
+      "Artwork: over one image")
+    let first = live.reserve(body(image: png()))
+    check(first != nil, "Artwork: a bounded PNG reserves")
+    check(live.reserve(body(image: png())) == nil, "Artwork: at most one per choice")
+    if let first {
+      live.release(first)
+      check(live.reserve(body(image: png())) != nil, "Artwork: a released choice is free again")
+    }
+
+    // The total bounds the batch, not one icon at a time.
+    var full = MirrorWindowArtworkStore()
+    let many = (0..<16).map { "33333333-3333-4333-8333-3333333333\(String(format: "%02x", $0))" }
+    full.begin(offer: offer, generation: generation, choices: many)
+    let big = signature + Data(repeating: 0x5A, count: MirrorWindowArtworkStore.maxImage - signature.count)
+    var kept = 0
+    for id in many {
+      if full.reserve(body(choice: id, image: big)) != nil { kept += 1 }
+    }
+    check(kept == 15, "Artwork: the 262,144-byte total bounds the batch")
+
+    // Commit, clear and a new list.
+    var keeping = MirrorWindowArtworkStore()
+    keeping.begin(offer: offer, generation: generation, choices: [choice])
+    if let icon = keeping.reserve(body(image: png())) {
+      keeping.commit(icon)
+      check(keeping.accepted.count == 1 && keeping.accepted[0].choiceId == choice, "Artwork: one accepted")
+      check(keeping.accepted[0].offerId == offer && keeping.accepted[0].kind == "icon", "Artwork: exact ids")
+      check(keeping.accepted[0].uri.hasPrefix("data:image/png;base64,"), "Artwork: a drawable data URI")
+      let encoded = String(keeping.accepted[0].uri.dropFirst("data:image/png;base64,".count))
+      check(Data(base64Encoded: encoded) == icon.png, "Artwork: the URI carries the exact PNG")
+    } else {
+      check(false, "Artwork: a committed icon reserves")
+    }
+    keeping.clear()
+    check(
+      keeping.offer == nil && keeping.accepted.isEmpty && keeping.totalBytes == 0 && keeping.received.isEmpty,
+      "Artwork: clear forgets everything")
+    check(keeping.reserve(body(image: png())) == nil, "Artwork: nothing after clear")
+    keeping.begin(offer: offer, generation: generation, choices: [choice])
+    if let icon = keeping.reserve(body(image: png())) { keeping.commit(icon) }
+    keeping.begin(offer: other, generation: generation, choices: [choice])
+    check(keeping.accepted.isEmpty, "Artwork: a new list drops the old icons")
+
+    // A real 96 by 96 PNG decodes; another size and a fake do not.
+    func makePNG(_ width: Int, _ height: Int) -> Data? {
+      let space = CGColorSpaceCreateDeviceRGB()
+      guard
+        let context = CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let image = context.makeImage()
+      else { return nil }
+      let data = NSMutableData()
+      guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+      else { return nil }
+      CGImageDestinationAddImage(destination, image, nil)
+      guard CGImageDestinationFinalize(destination) else { return nil }
+      return data as Data
+    }
+    if let exact = makePNG(96, 96), let wrong = makePNG(95, 96) {
+      check(decodesWindowArtwork(exact), "Artwork: a 96 by 96 PNG decodes")
+      check(!decodesWindowArtwork(wrong), "Artwork: another size is refused")
+    } else {
+      check(false, "Artwork: could not make a PNG fixture")
+    }
+    check(!decodesWindowArtwork(signature + Data(repeating: 0, count: 64)), "Artwork: a fake PNG is refused")
+  }
+
   static func main() async throws {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
+    try windowArtwork()
     try await streamChoices()
     try await keyboardOwnerRule()
     try await retiredChoices()
