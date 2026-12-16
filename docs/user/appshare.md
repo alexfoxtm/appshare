@@ -26,7 +26,9 @@ If the Mac has several displays, **Display** lists them. **Match** is an extra d
 
 ## Control the Mac
 
-You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. The Mac can stop control from its menu (**Stop Control**), and a locked screen ends it too.
+You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off until you choose **Allow Control** there or the phone connects again, and a locked screen ends it too.
+
+A second paired phone can watch at the same time. When the phone that controls leaves, the Mac gives control to a waiting paired phone.
 
 - Your finger is the pointer, or switch to **Trackpad** to move a cursor. See [Mirror input modes](./input-modes.md).
 - A mouse or trackpad connected to the phone works too, including right-click and scrolling.
@@ -43,7 +45,7 @@ Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 
 ## Stop, forget, revoke
 
-- Mirroring stops when you disconnect or leave the app. The Mac keeps running.
+- Mirroring stops when you disconnect or send the app to the background; a short interruption, like the notification shade, keeps control, and it reconnects quickly after a network change. The Mac keeps running.
 - To forget a Mac, swipe its row and tap **Forget**. Macs paired through AppShare Network are managed in **Settings → AppShare Network**.
 - To revoke a lost phone, remove it on the Mac in **Settings → Devices**.
 
@@ -52,6 +54,6 @@ Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 The phone says what is wrong and what to do next. The usual causes:
 
 - **The Mac can't be reached**: it is asleep, or the devices are on different networks. Use the same Wi-Fi, or sign in to AppShare Network on both.
-- **The Mac is busy**: another device is connected. Disconnect it first.
+- **The Mac is busy**: try again in a little while.
 - **There is no picture, or control isn't offered**: check Screen Recording and Accessibility on the Mac, and unlock it.
 - **The shared window closed**: pick another one. AppShare doesn't switch to a different window by itself.
