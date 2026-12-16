@@ -29,6 +29,16 @@ export function appSharePairingErrorText(code: string): string | null {
       return m(msg("That code belongs to a different Mac."));
     case "identity-mismatch":
       return m(msg("The Mac's identity didn't match. Try again."));
+    case "duplicate":
+      return m(msg("Check Saved Macs for this Mac."));
+    case "re-pair-required":
+      return m(msg("Forget the old pairing on this device before pairing again."));
+    case "unconfirmed":
+      return m(
+        msg(
+          "Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.",
+        ),
+      );
     case "not-paired":
       return m(msg("The Mac isn't reachable. Make sure it shows the pairing screen."));
     case "proof-rejected":
