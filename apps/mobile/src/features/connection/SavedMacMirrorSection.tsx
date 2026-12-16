@@ -60,9 +60,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
-const GRID_GAP = 20;
+const GRID_GAP = 12;
 const NO_FAVORITES: ReadonlySet<string> = new Set();
-const GRID_CARD_BACKGROUND = "#0A0206";
 
 type SavedMacsPalette = {
   readonly background: string;
@@ -175,7 +174,6 @@ function usePressIntent(token: string, run: (fromTouch: boolean) => void) {
  * decorative glyph, and pressed/focus feedback that never moves the layout.
  */
 function SavedMacActionButton(props: {
-  readonly variant: SavedMacsLayout;
   readonly label: string;
   readonly spokenLabel: string;
   readonly name: QuickActionName;
@@ -209,14 +207,7 @@ function SavedMacActionButton(props: {
           borderRadius: 999,
           overflow: "hidden",
         },
-        pressed
-          ? {
-              backgroundColor:
-                props.variant === "grid"
-                  ? "rgba(255, 255, 255, 0.16)"
-                  : "rgba(127, 127, 127, 0.16)",
-            }
-          : null,
+        pressed ? { backgroundColor: "rgba(127, 127, 127, 0.16)" } : null,
         focused ? { borderWidth: 2, borderColor: props.tint } : null,
       ]}
     >
@@ -435,19 +426,10 @@ function SavedMacRow(props: {
   // Terminal needs a real transport as well as a viewable Mac; the star is a
   // display preference and stays available on its own.
   const canTerminal = props.canView && props.row.source !== "legacy";
-  const favoriteTint =
-    props.variant === "grid"
-      ? props.favorite
-        ? "#FFE3D8"
-        : "rgba(255, 255, 255, 0.85)"
-      : props.favorite
-        ? props.palette.foreground
-        : props.palette.muted;
-  const actionTint = props.variant === "grid" ? "#ffffff" : props.palette.muted;
+  const favoriteTint = props.favorite ? props.palette.foreground : props.palette.muted;
 
   const displayButton = props.canView ? (
     <SavedMacActionButton
-      variant={props.variant}
       token={actionToken(props.tab === "windows" ? "display-screen" : "display-window")}
       label={props.tab === "windows" ? gt`Mirror whole screen` : gt`Choose a window`}
       spokenLabel={spokenLabel}
@@ -456,19 +438,18 @@ function SavedMacRow(props: {
           ? { ios: "desktopcomputer", android: "desktop_windows" }
           : { ios: "macwindow", android: "window" }
       }
-      tint={actionTint}
+      tint={props.palette.muted}
       onPress={guarded(props.tab === "windows" ? props.onViewScreen : props.onViewWindow)}
     />
   ) : null;
 
   const terminalButton = canTerminal ? (
     <SavedMacActionButton
-      variant={props.variant}
       token={actionToken("terminal")}
       label={gt`Open Terminal`}
       spokenLabel={spokenLabel}
       name={{ ios: "terminal", android: "terminal" }}
-      tint={actionTint}
+      tint={props.palette.muted}
       onPress={guarded(() => props.onOpenTerminal(props.row))}
     />
   ) : null;
@@ -476,7 +457,6 @@ function SavedMacRow(props: {
   const favoriteButton =
     saved && props.onToggleFavorite ? (
       <SavedMacActionButton
-        variant={props.variant}
         token={actionToken(props.favorite ? "unfavorite" : "favorite")}
         label={props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`}
         spokenLabel={spokenLabel}
@@ -513,11 +493,16 @@ function SavedMacRow(props: {
     (favoriteButton ? STAR_TARGET : 0) +
     ACTION_GAP * Math.max(0, actionCount - 1);
   const measuredWidth = props.availableWidth ?? 0;
-  const fitsBeside = (extra: number) =>
-    measuredWidth === 0 ||
-    measuredWidth >= LIST_ROW_INSET + extra + LIST_TEXT_FLOOR + actionGroupWidth;
-  const showArtwork = !props.dense && fitsBeside(ARTWORK_WIDTH + ARTWORK_GAP);
-  const actionsBelow = measuredWidth > 0 && !fitsBeside(0);
+  // Reserve the same leading column even when a blocked row has no actions.
+  const fullGroupWidth = 2 * actionTargetSize() + STAR_TARGET + 2 * ACTION_GAP;
+  const showArtwork =
+    !props.dense &&
+    (measuredWidth === 0 ||
+      measuredWidth >=
+        LIST_ROW_INSET + ARTWORK_WIDTH + ARTWORK_GAP + LIST_TEXT_FLOOR + fullGroupWidth);
+  const actionsBelow =
+    props.dense ||
+    (measuredWidth > 0 && measuredWidth < LIST_ROW_INSET + LIST_TEXT_FLOOR + actionGroupWidth);
 
   const trash = props.canRemove ? (
     <View style={{ position: "absolute", top: 0, bottom: 0, end: 0, width: SWIPE_ACTION_WIDTH }}>
@@ -537,215 +522,91 @@ function SavedMacRow(props: {
 
   // Opaque, so the Forget panel under the card shows only when swiped open,
   // never as a stray red block through a see-through part of the card.
-  const animatedStyle: ViewStyle =
-    props.variant === "grid"
-      ? {
-          flexGrow: 1,
-          paddingTop: 52,
-          backgroundColor: GRID_CARD_BACKGROUND,
-          transform: [{ translateX }],
-        }
-      : { backgroundColor: props.palette.background, transform: [{ translateX }] };
-
-  if (props.variant === "list") {
-    return (
-      <View
-        ref={props.rowRef}
-        style={[
-          { position: "relative", backgroundColor: props.palette.background },
-          props.separated ? { borderTopWidth: 1, borderTopColor: props.palette.hairline } : null,
-        ]}
-      >
-        {trash}
-        <GestureDetector gesture={pan}>
-          <Animated.View style={animatedStyle}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                backgroundColor: props.palette.background,
-              }}
-            >
-              <Pressable
-                {...pressableProps}
-                className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
-              >
-                {showArtwork ? (
-                  <DeviceArtwork
-                    style={{
-                      width: ARTWORK_WIDTH,
-                      height: 55,
-                      borderRadius: 8,
-                      overflow: "hidden",
-                      flexShrink: 0,
-                    }}
-                  />
-                ) : null}
-                <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
-                  <View
-                    style={{
-                      minWidth: 0,
-                      flexDirection: "row",
-                      alignItems: "baseline",
-                      gap: 4,
-                    }}
-                  >
-                    <Text
-                      numberOfLines={props.dense ? 2 : 1}
-                      ellipsizeMode="middle"
-                      style={{
-                        flexShrink: 1,
-                        fontSize: 16,
-                        fontWeight: "600",
-                        color: props.palette.foreground,
-                      }}
-                    >
-                      {props.label}
-                    </Text>
-                    {props.ordinal ? (
-                      <Text
-                        numberOfLines={1}
-                        style={{
-                          flexShrink: 0,
-                          fontSize: 16,
-                          fontWeight: "600",
-                          color: props.palette.foreground,
-                        }}
-                      >
-                        {`· ${props.ordinal}`}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text
-                    numberOfLines={props.dense ? 4 : 2}
-                    style={{ fontSize: 14, color: props.palette.muted }}
-                  >
-                    {status}
-                  </Text>
-                  {networkNotice ? (
-                    <Text
-                      numberOfLines={props.dense ? 4 : 2}
-                      style={{ fontSize: 14, color: props.palette.muted }}
-                    >
-                      {networkNotice}
-                    </Text>
-                  ) : null}
-                  {unavailableNotice ? (
-                    <Text
-                      numberOfLines={props.dense ? 4 : 2}
-                      style={{ fontSize: 14, color: props.palette.muted }}
-                    >
-                      {unavailableNotice}
-                    </Text>
-                  ) : null}
-                </View>
-              </Pressable>
-              {actionsBelow ? null : actionGroup}
-            </View>
-            {actionsBelow ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "flex-end",
-                  paddingHorizontal: 8,
-                  paddingBottom: 8,
-                }}
-              >
-                {actionGroup}
-              </View>
-            ) : null}
-          </Animated.View>
-        </GestureDetector>
+  const animatedStyle: ViewStyle = {
+    flexGrow: 1,
+    backgroundColor: props.palette.background,
+    transform: [{ translateX }],
+  };
+  const grid = props.variant === "grid";
+  const nameStyle = { fontSize: 16, fontWeight: "600", color: props.palette.foreground } as const;
+  const detailStyle = { fontSize: 14, color: props.palette.muted };
+  const caption = (
+    <View style={{ minWidth: 0, gap: 3, flexGrow: 1, flexShrink: 1 }}>
+      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 4 }}>
+        <Text numberOfLines={props.dense ? undefined : 2} style={[nameStyle, { flexShrink: 1 }]}>
+          {props.label}
+        </Text>
+        {props.ordinal ? <Text style={nameStyle}>{`· ${props.ordinal}`}</Text> : null}
       </View>
-    );
-  }
-
-  const detail = [networkNotice, unavailableNotice].filter(Boolean).join(" ");
-  const captionMinHeight = props.cardWidth
-    ? Math.round(((props.cardWidth * 2) / 3) * 0.27)
-    : undefined;
+      <Text style={detailStyle}>{props.canView ? primaryAction : status}</Text>
+      {unavailableNotice ? <Text style={detailStyle}>{unavailableNotice}</Text> : null}
+      {networkNotice ? <Text style={detailStyle}>{networkNotice}</Text> : null}
+    </View>
+  );
+  const artwork = grid
+    ? !props.dense && (props.cardWidth ?? 0) >= fullGroupWidth + 96
+    : showArtwork;
+  const inlineActions = !grid && !actionsBelow;
   return (
     <View
       ref={props.rowRef}
-      style={{
-        width: props.cardWidth ?? "100%",
-        minHeight: props.cardWidth ? Math.round((props.cardWidth * 2) / 3) : 180,
-        borderRadius: 12,
-        overflow: "hidden",
-        borderWidth: 1,
-        borderColor: props.palette.hairline,
-        backgroundColor: GRID_CARD_BACKGROUND,
-      }}
+      style={[
+        {
+          overflow: "hidden",
+          backgroundColor: props.palette.background,
+          borderColor: props.palette.hairline,
+        },
+        grid
+          ? { width: props.cardWidth ?? "100%", borderRadius: 12, borderWidth: 1 }
+          : { borderTopWidth: props.separated ? 1 : 0 },
+      ]}
     >
       {trash}
       <GestureDetector gesture={pan}>
         <Animated.View style={animatedStyle}>
-          <Pressable {...pressableProps} style={{ position: "absolute", inset: 0 }}>
-            <DeviceArtwork style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
-          </Pressable>
-          <View
-            pointerEvents="box-none"
-            style={{
-              marginTop: "auto",
-              minHeight: captionMinHeight,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingLeft: 10,
-              paddingRight: 10,
-              paddingTop: 6,
-              paddingBottom: 8,
-              backgroundColor: "rgba(0, 0, 0, 0.62)",
-            }}
-          >
-            <View
-              pointerEvents="none"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              style={{ minWidth: 0, flex: 1, gap: 3 }}
+          <View style={{ flexDirection: "row", alignItems: "center", flexGrow: 1 }}>
+            <Pressable
+              {...pressableProps}
+              className="min-h-[72px] min-w-0 flex-1 gap-3 active:bg-subtle"
+              style={
+                grid
+                  ? {
+                      alignSelf: "stretch",
+                      padding: 16,
+                      paddingTop: actionGroup && !artwork ? 60 : 16,
+                    }
+                  : {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      paddingVertical: 12,
+                      paddingLeft: 16,
+                      paddingRight: 8,
+                    }
+              }
             >
-              <View style={{ minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 4 }}>
-                <Text
-                  numberOfLines={props.dense ? 3 : 2}
-                  ellipsizeMode="middle"
-                  style={{ flexShrink: 1, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
-                >
-                  {props.label}
-                </Text>
-                {props.ordinal ? (
-                  <Text
-                    numberOfLines={1}
-                    style={{ flexShrink: 0, fontSize: 15, fontWeight: "600", color: "#ffffff" }}
-                  >
-                    {`· ${props.ordinal}`}
-                  </Text>
-                ) : null}
-              </View>
-              <Text
-                numberOfLines={props.dense ? 4 : 2}
-                style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}
-              >
-                {status}
-              </Text>
-              {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
-            </View>
+              {artwork ? (
+                <DeviceArtwork
+                  style={{
+                    width: grid ? 60 : ARTWORK_WIDTH,
+                    height: grid ? 40 : 55,
+                    borderRadius: 8,
+                    overflow: "hidden",
+                    flexShrink: 0,
+                  }}
+                />
+              ) : null}
+              {caption}
+            </Pressable>
+            {inlineActions ? actionGroup : null}
           </View>
-          {actionGroup ? (
+          {!inlineActions && actionGroup ? (
             <View
               pointerEvents="box-none"
-              style={{
-                position: "absolute",
-                top: Platform.OS === "android" ? 0 : 2,
-                end: 2,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: ACTION_GAP,
-                padding: 2,
-                borderRadius: 999,
-                // The artwork under the band is arbitrary; the buttons keep a
-                // dark backing so every glyph stays legible.
-                backgroundColor: "rgba(0, 0, 0, 0.55)",
-              }}
+              style={
+                grid
+                  ? { position: "absolute", top: 12, end: 8 }
+                  : { alignSelf: "flex-end", paddingHorizontal: 8, paddingBottom: 8 }
+              }
             >
               {actionGroup}
             </View>
@@ -777,7 +638,6 @@ function SavedMacsHeader(props: { readonly collapsed: boolean; readonly onToggle
     >
       <Text
         accessibilityRole="header"
-        numberOfLines={1}
         style={{ fontSize: 20, fontWeight: "700" }}
         className="shrink text-foreground"
       >
@@ -874,7 +734,7 @@ function SavedMacsContent(props: {
   const dense = fontScale >= 1.5;
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const columns =
-    props.layout === "list" ? 1 : measuredWidth >= 1090 ? 3 : measuredWidth >= 520 ? 2 : 1;
+    props.layout === "list" || dense ? 1 : measuredWidth >= 1090 ? 3 : measuredWidth >= 520 ? 2 : 1;
   const cardWidth =
     measuredWidth > 0
       ? columns === 1
@@ -1199,7 +1059,6 @@ export function SavedMacMirrorSection({
     row.state === "saved" &&
     presentation.viewable === true;
 
-  // Every card reaches all three ways in: the tap and its More menu.
   function viewScreen(row: Row) {
     if (!available(row)) return;
     invalidate();

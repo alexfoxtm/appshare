@@ -507,6 +507,7 @@ it("runs each inline action on its own in both layouts and every tab", async () 
 
       harness.rows = [studio];
       using row = await setup({ layout, tab, favorites: tabFavorites });
+      expect(row.labelled(`${rowLabel} · Mac Studio`)?.textContent).toContain(rowLabel);
       // The native glyph for the display action follows the tab.
       expect(harness.symbols).toContainEqual(
         tab === "windows"

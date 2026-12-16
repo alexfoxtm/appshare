@@ -447,11 +447,11 @@ export function ConnectionsRouteScreen({
               onClearQuery={() => setQuery("")}
               emptyAction={
                 offerPairing ? (
-                  <View className="gap-2">
-                    <Text className="text-center text-sm leading-5 text-foreground-muted">
+                  <View className="px-1">
+                    <Text className="text-sm leading-5 text-foreground-muted">
                       {local
                         ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
-                        : gt`Wi-Fi pairing is unavailable in this build.`}
+                        : gt`Scan AppShare Network QR`}
                     </Text>
                   </View>
                 ) : undefined
