@@ -1,1 +1,12 @@
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/MacTerminal.swift
+Sources/StreamProtocol/Gesture.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/RemoteIdentity.swift
+Sources/SillHost/HostViewerModeSession.swift
+Sources/SillHost/MirrorControlPolicy.swift
 Sources/SillHost/MirrorHandoverPolicy.swift
+Sources/SillHost/ScopedPublication.swift
+flags: -package-name sill
