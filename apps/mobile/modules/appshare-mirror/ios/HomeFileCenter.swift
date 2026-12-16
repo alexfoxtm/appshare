@@ -106,7 +106,7 @@ final class HomeFileCenter {
     guard let entry = entries[String(owner)] else { return false }
     let remaining = HomeFilesLimits.maxFiles - entry.picks.count
     return picker.present(
-      kind: kind, from: presenter, store: entry.picks, remaining: remaining
+      owner: String(owner), kind: kind, from: presenter, store: entry.picks, remaining: remaining
     ) { [weak session = entry.session] outcome in
       session?.picked()
       completion(outcome)
