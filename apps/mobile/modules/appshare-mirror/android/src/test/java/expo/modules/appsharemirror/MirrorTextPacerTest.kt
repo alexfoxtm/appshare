@@ -143,6 +143,55 @@ class MirrorTextPacerTest {
     assertEquals("a", textOf(link.handed))
   }
 
+  @Test
+  fun aKeyPressedDuringAPasteKeepsItsReleaseInTheSameUnit() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    pacer.enqueue(MirrorCommittedText.events(paste))
+    pump(pacer, link)
+    val down = MirrorControlEvent.Key(MirrorHid.BACKSPACE, true, 0L)
+    val up = MirrorControlEvent.Key(MirrorHid.BACKSPACE, false, 0L)
+    // The down waits behind the text; its up joins that same unit.
+    pacer.enqueue(listOf(down))
+    assertTrue("the up joins its queued down", pacer.pairRelease(up))
+    assertFalse("a second up has no queued down", pacer.pairRelease(up))
+    link.settleAll()
+    val index = link.handed.indexOf(down)
+    assertTrue("the down arrived", index >= 0)
+    assertEquals("the up follows its down", up, link.handed[index + 1])
+    assertEquals("one up after one down", 1, link.handed.count { it == up })
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun aLateSettleUsesTheNewestLeaseCheckNotTheOneThatHandedIt() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    var lease = "old"
+    val handedFor = mutableListOf<String>()
+    fun pumpFor(tag: String) = pacer.pump(
+      freeWrites = { link.free },
+      isCurrent = { lease == tag },
+      hand = { event, settle ->
+        handedFor += tag
+        link.hand(event, settle)
+      },
+    )
+    pacer.enqueue(listOf(MirrorControlEvent.Text("old")))
+    pumpFor("old")
+    assertEquals(listOf("old"), handedFor)
+    // A new lease replaces the queue while the old unit is still in flight.
+    lease = "new"
+    pacer.drop()
+    pacer.enqueue(listOf(MirrorControlEvent.Text("new1"), MirrorControlEvent.Text("new2")))
+    pumpFor("new")
+    // The old unit settles: it must re-enter with the newest check and hand,
+    // or it would drop the replacement lease's text.
+    link.settleOne()
+    assertEquals(listOf("old", "new", "new"), handedFor)
+    assertEquals("new2", (link.handed.last() as MirrorControlEvent.Text).value)
+  }
+
   private companion object {
     fun tag(event: MirrorControlEvent): String = when (event) {
       is MirrorControlEvent.Text -> "t:${event.value}"

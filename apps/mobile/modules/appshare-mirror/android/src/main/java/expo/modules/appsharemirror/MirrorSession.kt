@@ -3470,7 +3470,8 @@ class MirrorSession internal constructor(
       isCurrent = { !controlRetiring && publishedLease === lease && link != null && pendingTextCurrent() },
       hand = { event, settle ->
         submitControlEvent(
-          event, lease, current = pendingTextCurrent, paced = true, onSettled = settle,
+          event, lease, current = pendingTextCurrent, paced = true,
+          release = event is MirrorControlEvent.Key && !event.down, onSettled = settle,
         )
       },
     )
@@ -3535,6 +3536,23 @@ class MirrorSession internal constructor(
     val count = usages.size
     if (count == 0 || controlRetiring || !current()) {
       sent?.complete(false)
+      return
+    }
+    // A committed string waiting for this lease owns the order: a tap joins
+    // its queue rather than landing between its pieces. A repeat needs its
+    // down on the wire now, so it is refused instead of split by the queue.
+    if (pendingTextLease === lease) {
+      if (sent != null) {
+        sent.complete(false)
+        return
+      }
+      val events = ArrayList<MirrorControlEvent>(count * 2)
+      for (usage in usages) {
+        events += MirrorControlEvent.Key(usage, true, modifiers)
+        events += MirrorControlEvent.Key(usage, false, modifiers)
+      }
+      textPacer.enqueue(events)
+      pumpText()
       return
     }
     val downs = ArrayList<ByteArray>(count)
@@ -3638,10 +3656,18 @@ class MirrorSession internal constructor(
           pumpText()
           return
         }
-        is MirrorControlEvent.Key -> if (event.down) {
-          textPacer.enqueue(listOf(event))
-          pumpText()
-          return
+        is MirrorControlEvent.Key -> {
+          if (event.down) {
+            textPacer.enqueue(listOf(event))
+            pumpText()
+            return
+          }
+          // Its down may still wait behind the string: the up joins that same
+          // unit, never goes out first, and a drop removes both or neither.
+          if (textPacer.pairRelease(event)) {
+            pumpText()
+            return
+          }
         }
         is MirrorControlEvent.Pointer ->
           if (event.action == "leftDown" || event.action == "rightDown") dropPendingText()
@@ -3651,6 +3677,11 @@ class MirrorSession internal constructor(
     // A release always balances, so it is never gated on the editor that
     // produced it; the other edges are dropped once that editor retires.
     val gated = !release
+    // A paced tap's up may only balance a down that reached the wire. A down
+    // the editor retirement skipped has nothing to release, and that quiet
+    // skip must not retire a healthy link.
+    val pacedRelease = paced && release
+    var quietSkip = false
     if (controlRetiring || (gated && !current())) {
       onSettled?.invoke()
       return
@@ -3739,6 +3770,9 @@ class MirrorSession internal constructor(
             if (!inputFence.admits(fenceTicket)) {
               fenceRefused = true
               false
+            } else if (pacedRelease && event is MirrorControlEvent.Key && event.hidUsage !in lease.heldKeys) {
+              quietSkip = true
+              false
             } else if (!leaseCurrentLocked(lease, releasing = release) || (gated && !current())) {
               false
             } else {
@@ -3757,7 +3791,7 @@ class MirrorSession internal constructor(
             }
           },
           onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
-          onSkipped = { if (!fenceRefused) releaseSkipped() },
+          onSkipped = { if (!fenceRefused && !quietSkip) releaseSkipped() },
           onFinished = ::finishWrite,
           move = move,
         )
