@@ -447,9 +447,12 @@ private final class Probe {
     keyboard.receiveFieldHint(
       fieldHint("text", seq: 1, tap: first), controlScope: "control-1")
     check(harness.intents.isEmpty, "a superseded tap enters nothing")
-    keyboard.commitTap(second)
     keyboard.receiveFieldHint(
       fieldHint("text", seq: 2, tap: second), controlScope: "control-1")
+    check(harness.intents.isEmpty, "committing the older token does not commit the latest")
+    keyboard.commitTap(second)
+    keyboard.receiveFieldHint(
+      fieldHint("text", seq: 3, tap: second), controlScope: "control-1")
     check(harness.intents == [.showKeyboard], "the latest committed tap enters")
   }
 
