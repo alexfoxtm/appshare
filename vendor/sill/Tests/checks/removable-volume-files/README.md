@@ -1,6 +1,6 @@
-# removable-volume-files
+# `removable-volume-files`
 
-Checks `RemovableVolumesAccess` (`Sources/SillMenuBar/RemovableVolumesAccess.swift`): TCC's
+**Checks:** `RemovableVolumesAccess` (`Sources/SillMenuBar/RemovableVolumesAccess.swift`): TCC's
 preflight answer read as an access, the row's words, whether a received-files folder is on
 another disk, and the warning Received Files shows while Removable Volumes is refused.
 
@@ -9,7 +9,7 @@ The warning is upstream Sill's (`RemovableVolumesPermission.filesWarning`, #491)
 that and where to allow it rather than only a generic writable-folder error. AppShare keeps its
 own access type (no status row) but the same rule and wording, with its product name.
 
-Compiled alone with swiftc, the standard library only (`build.sh`):
+**Compiles:** `Sources/SillMenuBar/RemovableVolumesAccess.swift` alone with swiftc, the standard library only (`build.sh`).
 
 ```
 Tests/checks/removable-volume-files/run.sh             compile and run the check
