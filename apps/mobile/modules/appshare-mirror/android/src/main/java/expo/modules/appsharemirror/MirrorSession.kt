@@ -783,16 +783,19 @@ class MirrorSession internal constructor(
     connection = Connection.Closed(macId, reason, failure.message.takeUnless { reason == "timeout" }, false)
   }
 
-  internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground) {
+  internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground, reason: String) {
     shareMutex.withLock {
       if (pendingRoute?.foreground === retired) pendingRoute = null
-      if (foreground === retired) closeConnectionLocked(null, "userDisconnected")
+      if (foreground === retired) closeConnectionLocked(null, reason)
     }
   }
 
   internal suspend fun releaseRoute(attempt: String) = withContext(NonCancellable) {
     val close = shareMutex.withLock {
       if (pendingRoute?.token == attempt) pendingRoute = null
+      // An exact release forgets the diagnosis pinned to that attempt.
+      if (homeFailure?.attempt == attempt) homeFailure = null
+      if (startOutcome?.attempt == attempt) startOutcome = null
       if (routeOwner == attempt) closeConnectionLocked(connectEpoch, "userDisconnected") else null
     }
     close?.join()
