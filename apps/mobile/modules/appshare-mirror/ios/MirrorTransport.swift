@@ -22,6 +22,8 @@ enum MirrorWireKind: Int {
   case goodbye = 22 // in: why the host is closing this session
   case hello = 23 // out, first: who this device is
   case macPointer = 26 // in: where the Mac's pointer is
+  /// Out: one exact Space or workspace gesture, the Mac's `TrackpadGesture`.
+  case trackpadGesture = 28
   case audio = 43
   case microphone = 48
   case scopedAudio = 204
@@ -318,6 +320,34 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   /// Mac 331: the approval state for input on this display. Absent from an
   /// older Mac, which therefore never offers control.
   var controlConsent: MirrorControlConsent?
+  /// The Mac's Spaces offer for the shown display. A malformed offer is no
+  /// offer (never a failed list): the phone then shows no desktop row.
+  var spaces: MirrorSpacesOffer?
+
+  private struct Field: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+  }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Field.self)
+    func key(_ name: String) -> Field { Field(stringValue: name) }
+    displays = try fields.decode([Display].self, forKey: key("displays"))
+    display = try fields.decode(String.self, forKey: key("display"))
+    canControl = try fields.decode(Bool.self, forKey: key("canControl"))
+    controlScope = try fields.decodeIfPresent(String.self, forKey: key("controlScope"))
+    inputPaused = try fields.decodeIfPresent(Bool.self, forKey: key("inputPaused"))
+    pictureScope = try fields.decodeIfPresent(String.self, forKey: key("pictureScope"))
+    automaticControl = try fields.decodeIfPresent(Bool.self, forKey: key("automaticControl"))
+    fieldTap = try fields.decodeIfPresent(Int.self, forKey: key("fieldTap"))
+    onlyDisplay = try fields.decodeIfPresent(Bool.self, forKey: key("onlyDisplay"))
+    controlConsent = try fields.decodeIfPresent(MirrorControlConsent.self, forKey: key("controlConsent"))
+    // The Mac's Spaces are a bonus on this grant: a bad one is dropped here,
+    // never turned into a closed link.
+    spaces = (try? fields.decodeIfPresent(MirrorSpacesOffer.self, forKey: key("spaces"))) ?? nil
+  }
 
   static let maxDisplays = 32
   static let virtualDisplayID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"

@@ -59,6 +59,9 @@ export type {
 export type ShareTarget = "screen" | "window";
 export type MirrorAudioFeature = "sound" | "mic";
 
+/** One Spaces switch's answer: sent is dispatch only; a switch is a later host offer. */
+export type MirrorSpaceSelectOutcome = "sent" | "stale" | "unavailable";
+
 /**
  * How touches become Mac input. Direct Touch maps the finger itself and is
  * the default; Touchpad moves a cursor with relative finger travel.
@@ -201,6 +204,19 @@ export type AppShareMirrorModule = {
     mode: MirrorInputMode,
     revision: string,
   ) => Promise<MirrorInputModeSnapshot>;
+  /**
+   * Select one desktop of the shown display under the exact ownership and
+   * offer revision the row displayed. Native rechecks the live whole-display
+   * grant and admits one switch at a time: no queue, no retry. Absent from
+   * native builds without Spaces.
+   */
+  selectSpace?: (
+    owner: string,
+    focus: string,
+    ownership: string,
+    revision: string,
+    space: string,
+  ) => Promise<{ readonly outcome: MirrorSpaceSelectOutcome }>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
   /**
@@ -389,6 +405,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
     },
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
+    selectSpace: (owner, focus, ownership, revision, space) =>
+      invoke("selectSpace", [owner, focus, ownership, revision, space]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
     getSlowLink: () => {

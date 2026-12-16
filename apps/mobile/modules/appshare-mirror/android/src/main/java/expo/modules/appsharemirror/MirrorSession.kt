@@ -76,6 +76,12 @@ class MirrorSession internal constructor(
     val controlKeyboard: Boolean = false,
     val onlyDisplay: Boolean? = null,
     val mirrorAudio: MirrorAudioStatus? = null,
+    /** The Mac's Spaces offer, only under a live whole-display control grant. */
+    val spaces: MirrorSpacesOffer? = null,
+    /** A valid offer, an ownership identity and a live whole-display lease. */
+    val canSelectSpaces: Boolean = false,
+    /** Opaque identity of one attachment (session, display, grant); never the grant. */
+    val spacesOwnership: String? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
     val deniedPermission: String? = null,
@@ -473,6 +479,8 @@ class MirrorSession internal constructor(
    * outlives its grant.
    */
   @Volatile private var inputMode: String = MirrorInputMode.DIRECT_TOUCH
+  /** Mirror Spaces: the Mac's offer, the attachment's opaque ownership and the one switch. */
+  private val spaces = MirrorSpacesState()
   private class PendingControlMove(
     val lease: MirrorControlLease,
     var pointer: MirrorControlEvent.Pointer,
@@ -1302,6 +1310,7 @@ class MirrorSession internal constructor(
     val eligibility = if (windowFocus != null) MirrorEligibility() else current ?: mirrorEligibility(list)
     refreshControlRevisionLocked()
     val offer = windowOfferLocked()
+    syncSpacesLocked()
     sources = Sources(
       screenOffered = eligibility.share == MirrorEligibility.Share.VIEWER_MODE,
       displayId = eligibility.displayId, displays = eligibility.displays,
@@ -1313,9 +1322,26 @@ class MirrorSession internal constructor(
       controlKeyboard = controlKeyboardLocked(),
       onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
       mirrorAudio = syncAudioLocked(),
+      spaces = spaces.offer,
+      canSelectSpaces = spaces.canSelect,
+      spacesOwnership = spaces.ownership,
       hostVersion = list.hostVersion,
       deniedPermission = list.viewerModes?.deniedPermission.takeUnless { reservedGeneration == list.viewerModes?.generation },
     )
+  }
+
+  /**
+   * Bind the Spaces state to one attachment and the Mac's current offer. Only
+   * a live whole-display control grant attaches: view-only sees nothing, and
+   * a dedicated window picture has no desktop authority.
+   */
+  private fun syncSpacesLocked() {
+    val lease = publishedLease?.takeIf { leaseCurrentLocked(it) }
+    val attachment = lease?.takeIf { it.picture.window == null }?.let {
+      MirrorSpacesAttachment(session = connectEpoch.toString(), display = it.display, grant = it.scope)
+    }
+    spaces.attach(attachment)
+    spaces.publish(if (attachment == null) null else windowList?.viewerModes?.mirror?.spaces)
   }
 
   private fun acceptWindowStateLocked(list: MirrorWindowList, owner: Int): Boolean {
@@ -1771,9 +1797,12 @@ class MirrorSession internal constructor(
     val state = controlStateLocked()
     val keyboard = controlKeyboardLocked()
     val offer = windowOfferLocked()
+    syncSpacesLocked()
     if (sources.controlState == state && sources.controlRevision == controlPresentationRevision.takeIf { state != null } &&
       sources.controlKeyboard == keyboard && sources.windowOffer == offer &&
-      sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked) && sources.mirrorAudio == syncAudioLocked()
+      sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked) && sources.mirrorAudio == syncAudioLocked() &&
+      sources.spaces == spaces.offer && sources.canSelectSpaces == spaces.canSelect &&
+      sources.spacesOwnership == spaces.ownership
     ) return
     publishSourcesLocked()
   }
@@ -1854,6 +1883,7 @@ class MirrorSession internal constructor(
     controlRevision += 1
     pendingControlMove = null
     publishedLease = null
+    spaces.clear()
     retireFocusKeyboard()
     hideControlKeyboardLocked()
     if (rotateRevision) {
@@ -2317,6 +2347,46 @@ class MirrorSession internal constructor(
       controlWrites += 1
     }
     sent.await()
+  }
+
+  /**
+   * Select one desktop of the shown display. The row already froze what it
+   * displayed; this rechecks ownership, revision, current desktop, the live
+   * whole-display lease and one-at-a-time before it writes the Mac's own kind
+   * 28. The answer is sent, stale or unavailable: sent is dispatch only, and a
+   * switch is only a later host offer. No queue, no retry.
+   */
+  internal suspend fun selectSpace(
+    owner: String,
+    focus: MirrorModuleLifetime.RouteFocus,
+    ownership: String,
+    revision: String,
+    spaceId: String,
+  ): MirrorSpaceAdmission = shareMutex.withLock {
+    coroutineContext.ensureActive()
+    val route = RouteShare(owner, focus)
+    requireRouteShareLocked(route)
+    requireSelectedHomeLocked()
+    val lease = publishedLease ?: return@withLock MirrorSpaceAdmission.UNAVAILABLE
+    val request = MirrorSpaceRequest(ownership, revision, spaceId)
+    val admission = spaces.begin(
+      request,
+      attached = leaseCurrentLocked(lease),
+      wholeDisplay = lease.picture.window == null,
+    )
+    if (admission != MirrorSpaceAdmission.SENT) return@withLock admission
+    val caller = coroutineContext[Job]
+    val queued = enqueueWriteLocked(
+      MirrorWireKind.TRACKPAD_GESTURE, mirrorSpaceGesture(spaceId, revision), route = route,
+      authorize = {
+        caller?.isActive != false && publishedLease === lease && leaseCurrentLocked(lease)
+      },
+      onSkipped = { spaces.settle(request) },
+      onFailure = { spaces.settle(request) },
+      onFinished = { spaces.settle(request) },
+    )
+    if (!queued) spaces.settle(request)
+    if (queued) MirrorSpaceAdmission.SENT else MirrorSpaceAdmission.UNAVAILABLE
   }
 
   internal suspend fun setControlKeyboardRoute(

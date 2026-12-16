@@ -1841,12 +1841,13 @@ export function MirrorStage(props: {
   // model is the single stage decision, so a test covers the policy, not just
   // arithmetic.
   const spacesOwnership = session.sources.screen.spacesOwnership;
+  const onSelectSpace = props.onSelectSpace ?? session.control.spaces?.select;
   const capsuleSpaces =
     capsuleSpacesModel({
       spaces: session.sources.screen.spaces,
       canSelect: session.sources.screen.canSelectSpaces,
       ownership: spacesOwnership,
-      receiver: props.onSelectSpace !== undefined,
+      receiver: onSelectSpace !== undefined,
       availableWidth: layout.capsule.maxWidth,
       labels: layout.capsule.labels,
       fontScale,
@@ -2216,7 +2217,7 @@ export function MirrorStage(props: {
                           spaces={session.sources.screen.spaces}
                           canSelect={session.sources.screen.canSelectSpaces}
                           ownership={spacesOwnership}
-                          onSelect={props.onSelectSpace}
+                          onSelect={onSelectSpace}
                           availableWidth={Math.max(0, menuWidth - 24)}
                         />
                       ),
