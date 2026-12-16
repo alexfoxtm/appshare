@@ -15,6 +15,7 @@ object NetworkCallPolicy {
 
   const val NOT_ALLOWED = "not-allowed"
   const val INVALID_REQUEST = "invalid-request"
+  const val STOP_FAILED = "stop-failed"
 
   /** A Stop or Sign out already owns the engine reset this request would join. */
   const val BUSY = "busy"
@@ -31,4 +32,12 @@ object NetworkCallPolicy {
     val allowed = fields.getValue(op)
     return if (allowed.containsAll(present)) null else INVALID_REQUEST
   }
+
+  /**
+   * The only Stop replies. Success is the engine's own acknowledgement, never
+   * just a saved preference or a matching generation.
+   */
+  fun stopReply(acknowledged: Boolean): Map<String, Any?> =
+    if (acknowledged) linkedMapOf("ok" to true, "acknowledged" to true)
+    else PairingCodes.failureMap(STOP_FAILED)
 }
