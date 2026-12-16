@@ -403,6 +403,9 @@ class AppShareMirrorModule : Module() {
       OnViewDidUpdateProps { view: AppShareMirrorView ->
         view.sendStreamPreferences()
       }
+      OnViewDestroys { view: AppShareMirrorView ->
+        view.resetForRecycle()
+      }
 
       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
       AsyncFunction("fit") { view: AppShareMirrorView -> view.fit() }

@@ -57,6 +57,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   var maxFrameRate: Int? = null
   var maxStreamLongEdge: Int? = null
 
+  /** React Native may reuse this view, and sets only the props the next component has. */
+  internal fun resetForRecycle() {
+    maxFrameRate = null
+    maxStreamLongEdge = null
+  }
+
   private val displayListener = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(displayId: Int) = Unit
     override fun onDisplayRemoved(displayId: Int) = Unit
