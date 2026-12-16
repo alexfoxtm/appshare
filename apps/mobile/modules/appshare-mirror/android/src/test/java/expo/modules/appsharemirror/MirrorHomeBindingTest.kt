@@ -1051,7 +1051,8 @@ class MirrorHomeBindingTest {
     val session get() = viewer.session
   }
 
-  private suspend fun armedDesktopControl(peer: Peer): DesktopControl = coroutineScope {
+  private suspend fun armedDesktopControl(peer: Peer, spaces: Boolean = false): DesktopControl =
+    coroutineScope {
     val packets = windowPackets.first()
     val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
     val session = viewer.session
@@ -1061,11 +1062,15 @@ class MirrorHomeBindingTest {
       val consent = JSONObject().put("version", 1).put("phase", phase)
       if (phase != "offered") consent.put("request", packets.waitingId)
       val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}",""" else ""
+      // The Mac marks this viewer for desktop switching in the same grant.
+      val spacesOffer = if (spaces && phase == "granted") """
+        "spaces":{"revision":"44444444-4444-4444-8444-444444444444","current":"1",
+        "ids":["1","2","3"],"consentSwitch":1},""" else ""
       peer.send(2, """
         {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
          "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
          "mirror":{"display":"$display","displays":[{"id":"$display","name":"Built-in"}],
-         "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+         "pictureScope":"${packets.scope}","canControl":true,${scope}${spacesOffer}"controlConsent":$consent}}}
       """.toByteArray())
     }
     suspend fun render(width: Double) {
@@ -1107,6 +1112,40 @@ class MirrorHomeBindingTest {
     )
     assertEquals(MirrorInputMode.TOUCHPAD, session.controlInputMode)
     DesktopControl(viewer, packets, lease, requireNotNull(viewer.binding.presentation))
+  }
+
+  /**
+   * A desktop tap is written even though the coroutine that admitted it ends
+   * at once: the write's own route and lease checks are the authority, not the
+   * caller's lifetime. The Mac receives kind 28 with its own field names.
+   */
+  @Test
+  fun aDesktopTapLeavesThePhoneAsKind28AfterItsCallerReturns() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer, spaces = true)
+      val session = control.session
+      val viewer = control.viewer
+      try {
+        val ownership = requireNotNull(session.sources.spacesOwnership)
+        val offer = requireNotNull(session.sources.spaces)
+        assertTrue(session.sources.canSelectSpaces)
+        // The caller is a child that is already finished when the write runs.
+        val admission = async {
+          session.selectSpace(viewer.owner, viewer.focus, ownership, offer.revision, "3")
+        }
+        assertEquals(MirrorSpaceAdmission.SENT, admission.await())
+        val gesture = JSONObject(
+          withContext(Dispatchers.IO) { peer.raw(MirrorWireKind.TRACKPAD_GESTURE.value) }
+            .second.toString(Charsets.UTF_8),
+        )
+        assertEquals("selectSpace", gesture.getString("gesture"))
+        assertEquals("3", gesture.getString("space"))
+        assertEquals(offer.revision, gesture.getString("spaceRevision"))
+        assertEquals(control.lease.scope, gesture.getString("scopedWindowSwitch"))
+      } finally {
+        session.disconnect()
+      }
+    }
   }
 
   /**

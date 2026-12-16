@@ -2672,11 +2672,13 @@ class MirrorSession internal constructor(
     )
     if (admission != MirrorSpaceAdmission.SENT) return@withLock admission
     val payload = mirrorSpaceGesture(spaceId, revision, lease.scope)
-    val caller = coroutineContext[Job]
     val queued = enqueueWriteLocked(
       MirrorWireKind.TRACKPAD_GESTURE, payload, route = route,
+      // The route write already proves the owner, focus and foreground, and
+      // this lease check proves the grant; the caller's own lifetime says
+      // nothing more and ends as soon as the tap is admitted.
       authorize = { committing ->
-        if (caller?.isActive == false || publishedLease !== lease || !leaseCurrentLocked(lease)) {
+        if (publishedLease !== lease || !leaseCurrentLocked(lease)) {
           false
         } else {
           if (committing) {
