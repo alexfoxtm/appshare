@@ -296,6 +296,17 @@ public final class AppShareNetworkModule: Module {
                 return "{\"ok\":true}"
             }
         }
+
+#if DEBUG
+        // r13 fake-Mac lane only (Debug builds): paste a home QR and pair with
+        // the loopback test door. Absent from every Release build.
+        AsyncFunction("debugPairTestMac") { (link: String, promise: Promise) in
+            self.debugPairTestMac(link, promise: promise)
+        }
+        Function("debugForgetTestMac") {
+            DebugTestMac.forget()
+        }
+#endif
     }
 
     private func startHomeDiscovery() -> String {
@@ -554,6 +565,15 @@ public final class AppShareNetworkModule: Module {
                                                  macLabel: label,
                                                  open: { [weak self] link, attempt in
                                                      guard let self else { throw DialError.cancelled }
+                                                     #if DEBUG
+                                                     // r13 fake-Mac lane only: a pasted home QR pairs
+                                                     // with the loopback test door; every other link
+                                                     // takes the production engine dial below.
+                                                     if let channel = try await DebugTestMac.openPairingChannel(
+                                                         module: self, link: link, attempt: attempt) {
+                                                         return channel
+                                                     }
+                                                     #endif
                                                      do {
                                                          return try await SessionDialer.openPairingChannel(
                                                              link: link,
@@ -647,6 +667,53 @@ public final class AppShareNetworkModule: Module {
             ?? Data("{\"ok\":false}".utf8)
         return String(data: data, encoding: .utf8) ?? "{\"ok\":false}"
     }
+
+#if DEBUG
+    // r13 fake-Mac lane only (Debug builds; none of this exists in Release).
+    // Pairs with a pasted home QR over the loopback test door and answers the
+    // compare card as this lane's own device would. The saved record is the
+    // real Network record the exchange verified; nothing is faked in the store.
+    func debugPairTestMac(_ text: String, promise: Promise) {
+        guard let parsed = DebugTestMac.parseHomeLink(text) else {
+            promise.resolve(["status": "failed", "code": "invalid-link"])
+            return
+        }
+        let requestId = "r13-" + UUID().uuidString
+        guard pairingRequests.admit(requestId) == .admitted else {
+            promise.resolve(["status": "failed", "code": "busy"])
+            return
+        }
+        let attempt = startNativePairing(link: parsed.link, selectedPeer: nil, requestId: requestId) { [weak self] reply in
+            self?.pairingRequests.release(requestId)
+            promise.resolve(DebugTestMac.reply(reply))
+        }
+        guard let attempt else {
+            pairingRequests.release(requestId)
+            promise.resolve(["status": "failed", "code": "busy"])
+            return
+        }
+        // Unattended: Codes Match for the compare card this lane itself shows.
+        observeCard(for: attempt) { [weak self] update in
+            guard case .card(let card) = update else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self?.answerCard(prompt: card.prompt, accepted: true)
+            }
+        }
+    }
+
+    /// The same boundary-owned mint the QR path does: current attempt, no
+    /// late key after a reset or replacement.
+    func debugMintIdentity(attempt: Int) throws -> RemoteIdentity {
+        try boundary.sync {
+            guard ownsPairingLocked, coordinator.isCurrent(attempt) else { throw DialError.cancelled }
+            do {
+                return try DeviceIdentity.loadOrCreate(beforeCreate: HomePairingStore.shared.checkCreation)
+            } catch {
+                throw DialError.identityUnavailable
+            }
+        }
+    }
+#endif
 
     private static func deviceModel() -> String? {
         var system = utsname()

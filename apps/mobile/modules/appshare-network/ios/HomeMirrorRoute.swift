@@ -109,6 +109,20 @@ public final class HomeMirrorRoute: @unchecked Sendable {
         let generation = NetworkEngine.currentGeneration
         let keep: @Sendable () -> Bool = { isCurrent() && saved.isCurrent }
         let networkCurrent: @Sendable () -> Bool = { keep() && NetworkEngine.generationIsCurrent(generation) }
+#if DEBUG
+        // r13 fake-Mac lane only (Debug builds; absent from Release): a Mac
+        // saved by the pasted home QR dials the loopback test door it paired
+        // with, instead of Bonjour or the embedded engine.
+        if let port = DebugTestMac.port(for: saved.record.macID) {
+            guard let identity = saved.identity() else { throw HomeMirrorRouteError.identityUnavailable }
+            let session = try await LANSessionOpener.openDebugLoopback(
+                port: port, pin: saved.record.pin, identity: identity, isCurrent: keep)
+            let pathToken = HomePathStatus.begin(HomePathObservation(
+                kind: .local, interface: "wifi", localAddress: "127.0.0.1",
+                peerAddress: "127.0.0.1", generation: generation))
+            return HomeMirrorConnection(session: session, pathToken: pathToken, releaseBrowser: {})
+        }
+#endif
         let use = UUID()
         let source = acquire(use)
         do {

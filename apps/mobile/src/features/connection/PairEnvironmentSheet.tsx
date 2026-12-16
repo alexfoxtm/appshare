@@ -24,11 +24,12 @@ import {
   View,
 } from "react-native";
 
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetOpenContext } from "../../components/ui/SheetOpenContext";
 import {
+  debugTestMac,
   home,
   readLocalNetworkAccess,
   unsupportedAndroid,
@@ -202,6 +203,14 @@ export function PairEnvironmentSheet(props: {
   const settingsFailure = gt`Couldn’t open Settings. Open your device settings and choose AppShare.`;
   const activitySubscription = useRef<EventSubscription | null>(null);
   const pendingAnnouncement = useRef<symbol | null>(null);
+
+  // r13 fake-Mac lane only: a Debug native build accepts a pasted home QR and
+  // pairs with its loopback test door. `__DEV__` is false in every production
+  // bundle, and the native function exists only in a Debug build.
+  const testMacAvailable = __DEV__ && Platform.OS === "ios" && debugTestMac.available();
+  const [testLink, setTestLink] = useState("");
+  const [testBusy, setTestBusy] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
 
   const presentRef = useRef<
     (prompt: PairingPrompt, answer: (outcome: "done" | "retry" | "later") => void) => void
@@ -563,6 +572,23 @@ export function PairEnvironmentSheet(props: {
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
+  const pairTestMac = async () => {
+    const link = testLink.trim();
+    if (!testMacAvailable || testBusy || link.length === 0) return;
+    setTestBusy(true);
+    setTestResult(null);
+    const result = await debugTestMac.pair(link);
+    if (!mountedRef.current) return;
+    setTestBusy(false);
+    if (result.status === "saved") {
+      setTestResult(gt`Saved ${result.macId}`);
+      setTestLink("");
+      props.onDevicesMayHaveChanged?.();
+    } else {
+      setTestResult(gt`Failed: ${result.code}`);
+    }
+  };
+
   // One guarded exit for the Android header, the Duo header and a saved Mac:
   // claim the mount synchronously so Find, Scan and a second press see it
   // before the next render, and let the native dismissal report back.
@@ -694,6 +720,33 @@ export function PairEnvironmentSheet(props: {
             )}
           </Text>
         )}
+        {testMacAvailable ? (
+          <View className="gap-3">
+            <Text accessibilityRole="header" className="font-t3-bold text-foreground">
+              {gt`Test Mac (Debug)`}
+            </Text>
+            <Text className="text-sm text-foreground-muted">
+              {gt`Paste the Pair Device QR link. It pairs with a loopback test door only.`}
+            </Text>
+            <AppTextInput
+              accessibilityLabel={gt`Pairing link`}
+              autoCapitalize="none"
+              autoCorrect={false}
+              className="min-h-11 rounded-xl px-3.5"
+              onChangeText={setTestLink}
+              placeholder="appshare://pair?…"
+              value={testLink}
+            />
+            <Button
+              disabled={testBusy || testLink.trim().length === 0}
+              fullWidth
+              label={testBusy ? gt`Pairing…` : gt`Pair test Mac`}
+              onPress={() => void pairTestMac()}
+              tone="secondary"
+            />
+            {testResult ? <Text className="text-sm text-foreground">{testResult}</Text> : null}
+          </View>
+        ) : null}
       </ConnectionScrollView>
     </Sheet>
   );

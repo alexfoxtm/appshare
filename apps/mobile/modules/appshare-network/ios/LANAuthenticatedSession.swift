@@ -448,3 +448,80 @@ struct LANLinkSource: Hashable {
         return sources
     }
 }
+
+#if DEBUG
+extension LANSessionOpener {
+    /// r13 fake-Mac lane only (Debug builds; absent from Release). Opens the
+    /// pinned `appshare/1` session to the loopback test door: TLS 1.3 pinned to
+    /// the saved record's key, this device's identity, no interface binding.
+    /// The path predicate stays exact: the ready connection must still be a
+    /// loopback path while the caller's owner is current.
+    static func openDebugLoopback(port: UInt16, pin: Data, identity: RemoteIdentity,
+                                  isCurrent: @escaping @Sendable () -> Bool) async throws -> LANAuthenticatedSession {
+        guard pin.count == 32, let endpointPort = NWEndpoint.Port(rawValue: port) else {
+            throw LANSessionOpenError.noPath
+        }
+        let deadline = DispatchTime.now() + .seconds(PairingWire.dialTimeout)
+        let pending = LANPendingOpen(deadline: deadline)
+        let queue = DispatchQueue(label: "dev.appshare.debug-loopback-session")
+        let verification = Verification()
+        let tls = SessionDialer.tlsOptions(identity: identity, pin: pin, verification: verification,
+                                            alpn: PairingWire.sessionALPN, requireChallenge: true, queue: queue)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        LANKeepalive.configure(tcp)
+        let parameters = NWParameters(tls: tls, tcp: tcp)
+        parameters.includePeerToPeer = false
+        parameters.preferNoProxies = true
+        parameters.serviceClass = .interactiveVideo
+        let connection = NWConnection(host: .ipv4(.loopback), port: endpointPort, using: parameters)
+        let session = LANAuthenticatedSession(
+            connection: connection, interfaceKind: "wifi",
+            localAddress: "127.0.0.1", peerAddress: "127.0.0.1"
+        ) { path in
+            isCurrent() && path?.status == .satisfied && path?.usesInterfaceType(.loopback) == true
+        }
+        return try await withCheckedThrowingContinuation { next in
+            pending.install(next)
+            DispatchQueue.global().asyncAfter(deadline: deadline) { [weak pending] in
+                pending?.fail(LANSessionOpenError.timeout)
+            }
+            connection.stateUpdateHandler = { [weak pending] state in
+                switch state {
+                case .ready:
+                    guard verification.matched, verification.presented != nil else {
+                        pending?.fail(LANSessionOpenError.pinMismatch)
+                        connection.cancel()
+                        return
+                    }
+                    guard SessionDialer.negotiatedALPN(connection) == PairingWire.sessionALPN else {
+                        pending?.fail(LANSessionOpenError.alpnMismatch)
+                        connection.cancel()
+                        return
+                    }
+                    guard isCurrent() else {
+                        pending?.fail(CancellationError())
+                        connection.cancel()
+                        return
+                    }
+                    session.markReady(nil)
+                    guard pending?.attach(session) == true else {
+                        session.close()
+                        return
+                    }
+                    pending?.succeed(session)
+                case .waiting, .failed:
+                    pending?.fail(LANSessionOpenError.transport)
+                    session.close()
+                case .cancelled:
+                    pending?.fail(CancellationError())
+                    session.close()
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+        }
+    }
+}
+#endif

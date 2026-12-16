@@ -21,6 +21,10 @@ type Result = { status: "saved"; macId: string } | { status: "cancelled" } |
   { status: "failed"; code: Failure };
 type Removal = { status: "forgotten" | "stale" | "managed-elsewhere" | "storage-failure" };
 type LocalNetworkAccess = "granted" | "denied" | "unknown";
+/** Debug builds only: pair with the loopback test Mac behind a pasted home QR. */
+export type DebugPairResult =
+  | { status: "saved"; macId: string }
+  | { status: "failed"; code: string };
 export interface Home {
   localNetworkAccess?(): LocalNetworkAccess;
   isHomePairingAvailable(): boolean;
@@ -28,6 +32,9 @@ export interface Home {
   cancelHomePairing(requestId: string): void;
   listHomeMacs(): Promise<Snapshot>;
   forgetHomeMac(macId: string, revision: string): Promise<Removal>;
+  /** Present only in a Debug native build (r13 fake-Mac lane). */
+  debugPairTestMac?(link: string): Promise<DebugPairResult>;
+  debugForgetTestMac?(): void;
 }
 const apple = Platform.OS === "ios";
 const android = Platform.OS === "android";
@@ -155,3 +162,21 @@ export const home: Home = {
       return {status:"storage-failure"};
     }
   };
+
+/** Debug native builds only (r13 fake-Mac lane): the loopback test-Mac entry. */
+export const debugTestMac = {
+  available(): boolean {
+    return typeof raw?.debugPairTestMac === "function";
+  },
+  async pair(link: string): Promise<DebugPairResult> {
+    try {
+      const r = await raw?.debugPairTestMac?.(link);
+      if (shape(r, "status macId") && r.status === "saved" && id(r.macId)) return r;
+      if (shape(r, "status code") && r.status === "failed" && typeof r.code === "string") return r;
+    } catch {}
+    return { status: "failed", code: "unconfirmed" };
+  },
+  forget() {
+    try { raw?.debugForgetTestMac?.(); } catch {}
+  },
+};

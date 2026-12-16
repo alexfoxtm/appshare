@@ -29,6 +29,22 @@ struct EmbeddedPairLink: Equatable {
         self.secret = secret
     }
 
+#if DEBUG
+    /// r13 fake-Mac lane only: the home QR carries a 16-byte one-use secret and
+    /// no network node, so a loopback test door takes the secret as it is and
+    /// a lane-chosen node ID. Never built outside a Debug configuration.
+    init?(testNode: String, fingerprint: Data, secret: Data) {
+        guard (1...128).contains(testNode.utf8.count),
+              testNode.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+              }),
+              fingerprint.count == 32, secret.count == 16 else { return nil }
+        self.node = testNode
+        self.fingerprint = fingerprint
+        self.secret = secret
+    }
+#endif
+
     var url: String {
         let pin = fingerprint.map { String(format: "%02x", $0) }.joined()
         let key = secret.map { String(format: "%02x", $0) }.joined()
