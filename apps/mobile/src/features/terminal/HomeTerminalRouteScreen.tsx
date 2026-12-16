@@ -1260,6 +1260,9 @@ function HomeTerminalSession({
       )}
       <View style={{ flex: 1 }}>
         <View
+          // The margins follow the insets, so a 180° rotation moves this view
+          // without resizing the area below: only this layout reports it.
+          onLayout={viewer ? measureArea : undefined}
           style={{
             flex: 1,
             paddingBottom: bottom,
