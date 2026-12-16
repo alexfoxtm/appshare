@@ -48,9 +48,11 @@ do {
     let sent = packet(first, bytes: png)!
     precondition(StreamMessage.parseHeader(sent)?.kind == .pickerPreview)
     precondition(sent.dropFirst(StreamMessage.headerLength) == Data((offer + first).utf8) + png)
+    precondition(session.iconsDue)                    // still waiting for the other choice's icon
     precondition(packet(last, bytes: png, ms: 259) == nil)
     precondition(packet(first, bytes: png, ms: 260) == nil)
     precondition(session.chooseWindow(last, offer: offer, at: 4, foreground: true) != nil)
+    precondition(!session.iconsDue)                   // a choice ends icon encoding
     precondition(packet(last, bytes: png, ms: 260) == nil)
 
     let many = HostViewerModeSession(singleWindow: 2)
@@ -70,6 +72,34 @@ do {
     }
     precondition(total == 15 * (72 + 16_384))
     print("Exact-window icons: unambiguous owners, one pending viewer, paced and bounded 215, pick and revoke fences.")
+}
+
+// A request's icons are due only while it is live: none once its deadline is gone, its list
+// rotates or its window is chosen. Without this the encoding loop would keep making icons.
+do {
+    func requesting() -> (HostViewerModeSession, ViewerSingleWindow.Choice, String) {
+        let session = HostViewerModeSession(singleWindow: 2)
+        let offer = session.offer([.windows], at: 4).generation
+        precondition(session.begin(.init(generation: offer, mode: .windows, singleWindow: 2), at: 4) != nil)
+        session.sentPending(session.offer([.windows], at: 4))
+        let choice = ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: "A", title: "")
+        precondition(session.publishChoices([choice]))
+        let list = session.offer([.windows], at: 4)
+        session.sentPending(list)
+        precondition(session.requestIcons(offer: offer, generation: list.generation, viewer: a,
+                                          at: 4, foreground: true) == [choice])
+        precondition(session.iconsDue)
+        return (session, choice, offer)
+    }
+    let (lapsed, _, _) = requesting()
+    lapsed.invalidateIcons()
+    precondition(!lapsed.iconsDue, "an invalidated request wants no icon")
+    let (rotated, _, _) = requesting()
+    rotated.reset()
+    precondition(!rotated.iconsDue, "a new generation retires the old request's icons")
+    let (picked, choice, offer) = requesting()
+    precondition(picked.chooseWindow(choice.id, offer: offer, at: 4, foreground: true) == choice)
+    precondition(!picked.iconsDue, "a choice ends icon encoding")
 }
 
 /// A request answered with the list at once: `lookup`, then the catalog fills it. No approval anywhere.
