@@ -159,6 +159,19 @@ class AppShareMirrorModule : Module() {
       session.connectRoute(macId, attempt, foreground)
     }.runOnQueue(Queues.MAIN)
 
+    // The exact terminal fact of one attempt, read after its close: Android
+    // now names a Home refusal or start outcome as iOS always could. Read on
+    // the JS queue like getSources/getConnectionState.
+    Function("currentHomeRouteFailure") { macId: String, attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.currentHomeRouteFailure(macId, attempt)
+      else null
+    }
+
+    Function("currentMirrorStartOutcome") { macId: String, attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.currentMirrorStartOutcome(macId, attempt)
+      else null
+    }
+
     AsyncFunction("releaseRoute").Coroutine { attempt: String ->
       if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.releaseRoute(attempt)
       Unit
