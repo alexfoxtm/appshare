@@ -32,6 +32,10 @@ struct Session {
   GhosttyRenderState render_state = nullptr;
   GhosttyRenderStateRowIterator row_iterator = nullptr;
   GhosttyRenderStateRowCells row_cells = nullptr;
+  GhosttyMouseEncoder mouse_encoder = nullptr;
+  GhosttyMouseEvent mouse_event = nullptr;
+  uint32_t cell_width = 1;
+  uint32_t cell_height = 1;
   std::vector<uint8_t> responses;
   std::mutex mutex;
 };
@@ -159,6 +163,8 @@ void ApplyTheme(Session* session, jint foreground, jint background, jint cursor,
 
 void FreeSession(Session* session) {
   if (session == nullptr) return;
+  ghostty_mouse_event_free(session->mouse_event);
+  ghostty_mouse_encoder_free(session->mouse_encoder);
   ghostty_render_state_row_cells_free(session->row_cells);
   ghostty_render_state_row_iterator_free(session->row_iterator);
   ghostty_render_state_free(session->render_state);
@@ -170,6 +176,17 @@ std::vector<uint8_t> DrainResponses(Session* session) {
   std::vector<uint8_t> responses;
   responses.swap(session->responses);
   return responses;
+}
+
+/** The current value of one DEC private mode, false when the query fails. */
+bool ModeEnabled(GhosttyTerminal terminal, uint16_t mode) {
+  GhosttyTerminalModeConfig config = {};
+  config.mode = ghostty_mode_new(mode, false);
+  config.value = false;
+  if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config) != GHOSTTY_SUCCESS) {
+    return false;
+  }
+  return config.value;
 }
 
 bool ViewportGridRef(Session* session, jint x, jint y, GhosttyGridRef* out) {
@@ -204,6 +221,8 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeCreate(
   auto* session = new Session();
   const auto terminal_cols = static_cast<uint16_t>(std::clamp(cols, 1, 65535));
   const auto terminal_rows = static_cast<uint16_t>(std::clamp(rows, 1, 65535));
+  session->cell_width = static_cast<uint32_t>(std::max(cell_width, 1));
+  session->cell_height = static_cast<uint32_t>(std::max(cell_height, 1));
   const size_t max_scrollback = kMaxScrollbackBytes;
   if (ghostty_terminal_new(nullptr, &session->terminal, terminal_cols, terminal_rows) !=
           GHOSTTY_SUCCESS ||
@@ -211,7 +230,9 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeCreate(
                            &max_scrollback) != GHOSTTY_SUCCESS ||
       ghostty_render_state_new(nullptr, &session->render_state) != GHOSTTY_SUCCESS ||
       ghostty_render_state_row_iterator_new(nullptr, &session->row_iterator) != GHOSTTY_SUCCESS ||
-      ghostty_render_state_row_cells_new(nullptr, &session->row_cells) != GHOSTTY_SUCCESS) {
+      ghostty_render_state_row_cells_new(nullptr, &session->row_cells) != GHOSTTY_SUCCESS ||
+      ghostty_mouse_encoder_new(nullptr, &session->mouse_encoder) != GHOSTTY_SUCCESS ||
+      ghostty_mouse_event_new(nullptr, &session->mouse_event) != GHOSTTY_SUCCESS) {
     FreeSession(session);
     return 0;
   }
@@ -219,10 +240,16 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeCreate(
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_USERDATA, session);
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                        reinterpret_cast<const void*>(OnWritePty));
+  // Swipes on the alternate screen become cursor keys, as in the Ghostty app
+  // and in the iOS viewport (DEC 1007).
+  GhosttyTerminalModeConfig alternate_scroll = {};
+  alternate_scroll.mode = ghostty_mode_new(1007, false);
+  alternate_scroll.value = true;
+  ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
+                       &alternate_scroll);
   ApplyTheme(session, foreground, background, cursor, env, palette);
   ghostty_terminal_resize(session->terminal, terminal_cols, terminal_rows,
-                          static_cast<uint32_t>(std::max(cell_width, 1)),
-                          static_cast<uint32_t>(std::max(cell_height, 1)));
+                          session->cell_width, session->cell_height);
   return static_cast<jlong>(reinterpret_cast<intptr_t>(session));
 }
 
@@ -252,11 +279,13 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeResize(
   auto* session = FromHandle(handle);
   if (session == nullptr) return env->NewByteArray(0);
   std::lock_guard<std::mutex> lock(session->mutex);
+  session->cell_width = static_cast<uint32_t>(std::max(cell_width, 1));
+  session->cell_height = static_cast<uint32_t>(std::max(cell_height, 1));
   ghostty_terminal_resize(session->terminal,
                           static_cast<uint16_t>(std::clamp(cols, 1, 65535)),
                           static_cast<uint16_t>(std::clamp(rows, 1, 65535)),
-                          static_cast<uint32_t>(std::max(cell_width, 1)),
-                          static_cast<uint32_t>(std::max(cell_height, 1)));
+                          session->cell_width,
+                          session->cell_height);
   return ToJavaBytes(env, DrainResponses(session));
 }
 
@@ -271,6 +300,99 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeScroll(JNIEnv*, jclass, jlong h
       .value = {.delta = rows},
   };
   ghostty_terminal_scroll_viewport(session->terminal, scroll);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_expo_modules_t3terminal_GhosttyBridge_nativeScrollToBottom(JNIEnv*, jclass,
+                                                                jlong handle) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr) return;
+  std::lock_guard<std::mutex> lock(session->mutex);
+  GhosttyTerminalScrollViewport scroll = {};
+  scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+  ghostty_terminal_scroll_viewport(session->terminal, scroll);
+}
+
+// The bits are TerminalScrollModes' constants in TerminalScroll.kt.
+constexpr jint kScrollMouseTracking = 1;
+constexpr jint kScrollAlternateScreen = 1 << 1;
+constexpr jint kScrollAlternateScroll = 1 << 2;
+constexpr jint kScrollApplicationCursor = 1 << 3;
+
+extern "C" JNIEXPORT jint JNICALL
+Java_expo_modules_t3terminal_GhosttyBridge_nativeScrollModes(JNIEnv*, jclass, jlong handle) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(session->mutex);
+  jint mask = 0;
+  bool mouse_tracking = false;
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                          &mouse_tracking) == GHOSTTY_SUCCESS &&
+      mouse_tracking) {
+    mask |= kScrollMouseTracking;
+  }
+  GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
+                          &screen) == GHOSTTY_SUCCESS &&
+      screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE) {
+    mask |= kScrollAlternateScreen;
+  }
+  if (ModeEnabled(session->terminal, 1007)) mask |= kScrollAlternateScroll;
+  if (ModeEnabled(session->terminal, 1)) mask |= kScrollApplicationCursor;
+  return mask;
+}
+
+// One wheel notch in the program's mouse format, or empty when the encoder
+// writes none. The Kotlin router repeats it once per row.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_expo_modules_t3terminal_GhosttyBridge_nativeWheelReport(JNIEnv* env, jclass,
+                                                              jlong handle, jboolean up,
+                                                              jfloat x, jfloat y) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr || session->mouse_encoder == nullptr ||
+      session->mouse_event == nullptr) {
+    return env->NewByteArray(0);
+  }
+  std::lock_guard<std::mutex> lock(session->mutex);
+  uint16_t cols = 0;
+  uint16_t rows = 0;
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) !=
+          GHOSTTY_SUCCESS ||
+      ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows) !=
+          GHOSTTY_SUCCESS ||
+      cols == 0 || rows == 0) {
+    return env->NewByteArray(0);
+  }
+  ghostty_mouse_encoder_set_from_terminal(session->mouse_encoder, session->terminal);
+  GhosttyMouseEncoderSize size = {};
+  size.size = sizeof(GhosttyMouseEncoderSize);
+  size.cell_width = session->cell_width;
+  size.cell_height = session->cell_height;
+  size.screen_width = size.cell_width * cols;
+  size.screen_height = size.cell_height * rows;
+  ghostty_mouse_encoder_set(session->mouse_encoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+  ghostty_mouse_event_set_action(session->mouse_event, GHOSTTY_MOUSE_ACTION_PRESS);
+  ghostty_mouse_event_set_button(session->mouse_event,
+                                 up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
+  ghostty_mouse_event_set_mods(session->mouse_event, 0);
+  GhosttyMousePosition position = {
+      .x = std::clamp(x, 0.0f, static_cast<float>(size.screen_width) - 1),
+      .y = std::clamp(y, 0.0f, static_cast<float>(size.screen_height) - 1),
+  };
+  ghostty_mouse_event_set_position(session->mouse_event, position);
+  uint8_t bytes[64];
+  size_t written = 0;
+  if (ghostty_mouse_encoder_encode(session->mouse_encoder, session->mouse_event, bytes,
+                                  sizeof(bytes), &written) != GHOSTTY_SUCCESS ||
+      written == 0) {
+    return env->NewByteArray(0);
+  }
+  auto result = env->NewByteArray(static_cast<jsize>(written));
+  if (result != nullptr) {
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(written),
+                            reinterpret_cast<const jbyte*>(bytes));
+  }
+  return result;
 }
 
 extern "C" JNIEXPORT void JNICALL
