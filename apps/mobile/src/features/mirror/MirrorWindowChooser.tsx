@@ -1,12 +1,7 @@
 /**
- * The stage's window chooser: the list a pending window request draws over the
- * picture. The Mac sends one frozen flat list, so there is nothing to page,
- * refresh or poll: a search field and one app filter narrow it, a count line
- * says how much is shown, and a fixed title row keeps Cancel reachable while
- * the list scrolls under it.
- *
- * It depends only on the pending request, never on the Display card's
- * reachability, so the keyboard a search opens cannot unmount it.
+ * The stage's window chooser. The Mac sends one frozen flat list, so nothing pages or polls. It
+ * depends only on the pending request, never on the Display card's reachability, so the keyboard
+ * a search opens cannot unmount it.
  */
 
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
@@ -72,6 +67,7 @@ export function MirrorWindowChooser(props: {
   const pending = props.state === "pending" && !props.choosing;
   // A wait over 8 s is usually the Mac's screen-recording permission, which
   // sends nothing: one line names it, and a list that arrives drops it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times a wait on the Mac, which sends nothing when it lacks permission
   useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(() => setSlowHint(true), SLOW_LIST_HINT_MS);

@@ -2466,11 +2466,8 @@ it("keeps the bar reachable in a compact landscape pane with the IME up", async 
   keyboard.visible = true;
   keyboard.height = 335;
   try {
-    // 844x390, safe bottom 20, IME 335: the keyboard top is y55 and the tuck
-    // handle is y8-56, so the revealed column above it is zero high. Safe
-    // top 0 puts the tuck handle at y8-56 with no column above it. No chip
-    // fits - the Keyboard/Hide chip is absent by measurement, and the 48x48
-    // handle is the accessible fallback instead of a zero-height surface.
+    // The keyboard top (y55) falls inside the tuck handle (y8-56), so the column above it is zero
+    // high and no chip fits: the 48x48 handle is the accessible fallback.
     await using ui = await openPopover({
       openDisplay: false,
       window: { width: 844, height: 390 },

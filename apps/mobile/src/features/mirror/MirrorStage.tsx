@@ -1,18 +1,7 @@
 /**
- * The Mirror stage: full-window letterbox, picture slot, deck slot, control
- * rail, display popover and posture observers — the tree from the design
- * receipt, drawn with AppShare's own tokens.
- *
- * Gesture ownership: the stage is `pointerEvents="box-none"` so only drawn
- * chrome takes touches; everything else goes to the native view, which owns
- * pinch and input (contract §1 rule 7).
- *
- * Round 2: the route owns Back lifecycle while its session is live — the
- * iOS edge swipe is disabled on this screen (it would steal one-finger Mac
- * drags), and any navigation away passes the same scoped Disconnect
- * confirmation. An already closed, failed or replaced session never blocks
- * escape. The picture and Fit unmount when the share is not active; closed
- * and ended states show a reason with an exit action.
+ * The Mirror stage. Only drawn chrome takes touches (`box-none`); the native view owns pinch and
+ * input. While a session is live the iOS edge swipe is off, since it would steal one-finger Mac
+ * drags, and leaving asks to disconnect. A closed, failed or replaced session never blocks escape.
  */
 
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -159,6 +148,7 @@ const MIRROR_MENU_IME_RECOVERY_MS = 500;
 
 function useScreenReaderEnabled() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the system screen reader state and follows its change event
   useEffect(() => {
     let alive = true;
     void AccessibilityInfo.isScreenReaderEnabled().then(
@@ -185,6 +175,7 @@ function useScreenReaderEnabled() {
  */
 function useLocalNetworkAccess() {
   const [access, setAccess] = useState(readLocalNetworkAccess);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the permission can change in Settings while the app is away, so it is read again on return
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") setAccess(readLocalNetworkAccess());
@@ -382,8 +373,10 @@ export function MirrorStage(props: {
   // One token per opening: the session's own retireRouteFocus bumps the
   // generation on the same events, so the opening must retire with it rather
   // than stay live under a token that can no longer be true.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the route leaving or going to the background
   useLayoutEffect(
     () =>
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- props is a new object every render and would resubscribe each time
       props.subscribeToRouteInactive(() => {
         retireOpening();
       }),
@@ -448,11 +441,9 @@ export function MirrorStage(props: {
   // The publication the session actually holds: a waiting line may name a
   // reason only from this, never from the substituted empty catalog.
   const waitingSources = session.sourcePublication;
-  // A share that ended on the lock screen recovers the same way a closed one
-  // does: the Mac holds no session for Retry to join until it is unlocked.
-  // The sources publication names the same person-side wait while a native
-  // retry is in flight: a retry cannot succeed on a locked Mac or under
-  // another account, so the instruction stays under the Reconnecting line.
+  // Retry cannot join a locked Mac or one under another account. So a share that ended there and
+  // a sources publication that says so both name the step a person must take on the Mac, also
+  // while a native retry shows its Reconnecting line.
   const recovery =
     !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ??
@@ -466,11 +457,8 @@ export function MirrorStage(props: {
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
     !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
-  // A live route that still waits names the reason from the sources
-  // publication the session holds — a locked or borrowed Mac, or a held
-  // catalog offering nothing to watch. No publication (pre-offer getters,
-  // a reconnect that cleared it) waits generically; a start already
-  // admitted keeps its generic line in the model.
+  // A waiting live route names its reason only from the publication the session holds. Without
+  // one, or once a start is admitted, it waits generically.
   const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const chromeInput: MirrorChromeInput = {
@@ -482,11 +470,8 @@ export function MirrorStage(props: {
     iphone,
     keyboardReservedHeight: keyboardReservedHeight,
     keysOpen,
-    // The same metrics every Duo screen resolves its rail with: the stage
-    // observer's when it has reported (its safe area, native right-bar limits
-    // and active reserved frames are the ones the rail draws in), else the
-    // app-level window metrics. deriveMirrorChrome ignores a stale frame size,
-    // so a stage that does not fill the window never moves the rail off it.
+    // The stage observer's metrics once it reports, else the window's: the rail must use the safe
+    // area and native limits it draws in. deriveMirrorChrome ignores a stale frame size.
     metrics,
     // The pinned Keyboard footer exists whenever the rail draws its controls.
     footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
@@ -738,6 +723,7 @@ export function MirrorStage(props: {
   // while the software keyboard is up, and it also closes the key row, so
   // the strip draws no Hide button of its own there.
   const railKeyboard =
+    // oxlint-disable-next-line react/refs -- the refs are read when the rail's Keyboard button is pressed, not here
     keyboardControl === undefined || keyboardControl === null
       ? null
       : keyboardVisible || keysOpen
@@ -1143,7 +1129,8 @@ export function MirrorStage(props: {
     ? windowShare.app.trim() || resolve(msg("Mac window"))
     : (session.shownScreen?.label ?? "Display");
   const currentWindowLabel = windowShare
-    ? [windowShare.app.trim(), windowShare.title.trim()].filter(Boolean).join(" — ") ||
+    ? // oxlint-disable-next-line t3code/no-em-dash-copy -- joins two Mac-supplied names, as the session's own window label does
+      [windowShare.app.trim(), windowShare.title.trim()].filter(Boolean).join(" — ") ||
       resolve(msg("Mac window"))
     : null;
   const shareTitle = session.shownScreen?.label;
@@ -1218,12 +1205,9 @@ export function MirrorStage(props: {
     sources: waitingSources,
   });
 
-  // One read of the state already on this route. Saved Macs and discovery are
-  // not mounted here, so they stay null instead of being probed; the Local
-  // Network answer is the existing getter, never a request for access. A
-  // native retry in flight is not a terminal problem: its own Reconnecting
-  // line is the honest state, and a diagnosis would replace it with a cause
-  // the retry is already handling.
+  // Reads only state already on this route: saved Macs and discovery stay null instead of being
+  // probed, and Local Network is never requested. A native retry in flight keeps its own
+  // Reconnecting line, so it is not diagnosed.
   const problem =
     session.loading || retrying || foreignMac || session.displaced === true
       ? null
@@ -1257,11 +1241,9 @@ export function MirrorStage(props: {
     session.share.displayId === session.sources.screen.currentDisplayId
       ? session.sources.screen.onlyDisplay
       : undefined;
-  // Match gathering is a per-attachment default with a per-route opt-out: a
-  // reconnect applies the saved preference again, while an explicit restore
-  // survives it. A confirmed physical display starts over, because the user
-  // left Match for a real screen. A Mac takeback within one attachment does
-  // not rearm anything.
+  // Match gathering is a per-attachment default with a per-route opt-out: a reconnect applies
+  // the preference again unless the person restored displays. A confirmed physical display
+  // starts over; a Mac takeback within one attachment rearms nothing.
   const gather = useRef({ generation: session.generation, handled: false, optedOut: false });
   const physical =
     session.share?.phase === "sharing" &&
@@ -1293,14 +1275,13 @@ export function MirrorStage(props: {
         setNotice(error);
       }
     });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new generation is a reconnect, which must apply the saved default again
   }, [onlyDisplay, preferencesReady, mirrorGatherOnMatch, session.generation]);
 
-  // Leaving the route while this route owns a live session goes through the
-  // same scoped Disconnect confirmation. The one navigation that follows a
-  // successful owned disconnect is allowed without re-confirmation, even
-  // before React updates. Leaving this Mac's connecting or reconnecting
-  // state cleans up quietly without a dialog; an idle, foreign, failed or
-  // already-closed session never blocks escape and never starts teardown.
+  // Leaving a live session asks to disconnect first; the navigation after that disconnect passes
+  // without asking again, even before React updates. Connecting or reconnecting cleans up
+  // quietly. An idle, foreign, failed or closed session never blocks escape or starts teardown.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- guards the navigator's beforeRemove event
   useEffect(() => {
     const unsubscribe = navigation.addListener("beforeRemove", (e) => {
       if (leavingRef.current) return;
@@ -1354,10 +1335,12 @@ export function MirrorStage(props: {
   // Losing the connection must not restore focus to a missing control.
   // An owner change keeps the card openable but retires its opening: the
   // token captured at open can no longer become true again.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native connection's owner and lifetime retire the card opened under them
   useEffect(() => {
     if (!actionable) {
       openingRef.current = null;
       pendingFocusRef.current = null;
+      // oxlint-disable-next-line react/set-state-in-effect -- the connection ended outside React; the refs and the card must retire together
       setPicker(null);
       return;
     }
@@ -1396,6 +1379,7 @@ export function MirrorStage(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- these two are the triggers: each change restarts the idle wait
   }, [session.share, showFit]);
 
   // While the software keyboard is up the chrome may not tuck: the Hide
@@ -1502,13 +1486,9 @@ export function MirrorStage(props: {
   };
 
   /**
-   * One dismissal path: the trigger, the scrim, Android back and
-   * the assistive escape gesture all land here with the opening they belong
-   * to. Each opening is dismissed at most once, and a callback from an older
-   * opening can neither dismiss nor focus a newer one. Focus returns only
-   * after the card is gone, to the same opening, while the route still owns
-   * the connection captured at open and the same native Display button is
-   * mounted.
+   * Every dismissal lands here with its own opening: each is dismissed at most once, and an older
+   * one can neither dismiss nor focus a newer one. Focus returns only after the card is gone, to
+   * the same opening, while its connection and Display button still hold.
    */
   const closePopover = useCallback((opening: PopoverOpening) => {
     if (!isLiveOpening(openingRef.current, opening)) return;
@@ -1521,6 +1501,7 @@ export function MirrorStage(props: {
   // The restore waits one frame: by then the overlay host has rendered the
   // removed entry, so focus never targets a card that is still present. Every
   // condition is rechecked at delivery; the frame is harmless otherwise.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns native screen reader focus after the card has left the screen
   useEffect(() => {
     if (pickerOpen) return;
     const pending = pendingFocusRef.current;
@@ -1528,6 +1509,7 @@ export function MirrorStage(props: {
     pendingFocusRef.current = null;
     const frame = requestAnimationFrame(() => {
       if (openingRef.current !== pending) return;
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- props is a new object every render and would cancel the pending frame
       if (!props.isRouteActive()) return;
       if (!sameToken(sessionRef.current.captureToken(), pending.token)) return;
       const originTag = controlTag(openingOriginRef.current);
@@ -1558,6 +1540,7 @@ export function MirrorStage(props: {
   // Close, escape and scrim all just unmounted it. When it closes and no
   // other anchored surface took over, hand focus back to the More trigger.
   const overflowWasOpen = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns native screen reader focus after the menu has left the screen
   useEffect(() => {
     const wasOpen = overflowWasOpen.current;
     overflowWasOpen.current = overflowOpen;
@@ -1608,11 +1591,10 @@ export function MirrorStage(props: {
     return () => clearTimeout(timer);
   }, [actionLine, notice, session.error, dropdownOpen, livePicture, screenReader]);
 
-  // Android hardware back closes the popover; the route itself is guarded by
-  // beforeRemove above. A listener left over from a blurred or hidden opening
-  // must not swallow Back, so consumption is decided at delivery against the
-  // opening that registered it. The window chooser is a separate native dialog
-  // window, so its Back never reaches this listener.
+  // Android Back closes the popover; beforeRemove above guards the route. A listener left from a
+  // blurred or hidden opening must not swallow Back, so delivery checks the opening that
+  // registered it. The window chooser is its own native dialog and never reaches this.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Android's hardware Back while the card is open
   useEffect(() => {
     if (!pickerOpen || !showChrome) return;
     const opening = openingRef.current;
@@ -1620,6 +1602,7 @@ export function MirrorStage(props: {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       const current = openingRef.current;
       if (current !== opening || current.dismissed) return false;
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- props is a new object every render and would re-add the Back listener
       if (!props.isRouteActive()) return false;
       closePopover(opening);
       return true;
@@ -1669,6 +1652,7 @@ export function MirrorStage(props: {
   // blurred route must not swallow Back, so delivery re-checks the live route
   // even though the menu closes when the route goes inactive.
   const isRouteActive = props.isRouteActive;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Android's hardware Back while the menu or help is open
   useEffect(() => {
     if ((!overflowOpen && !helpOpen) || !showChrome) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -1833,11 +1817,8 @@ export function MirrorStage(props: {
     chromeTop,
   ]);
 
-  // The capsule shortcut keeps the conservative R1 policy (labels shown,
-  // normal type scale) AND must prove from this pane's own width that the
-  // extra control does not crowd Disconnect, Display or the zoom switch. The
-  // model is the single stage decision, so a test covers the policy, not just
-  // arithmetic.
+  // The capsule shortcut keeps the conservative R1 policy (labels shown, normal type scale) and
+  // must prove from this pane's own width that it does not crowd Disconnect, Display or zoom.
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const capsuleSpaces =
     capsuleSpacesModel({
@@ -1849,6 +1830,7 @@ export function MirrorStage(props: {
       labels: layout.capsule.labels,
       fontScale,
       zoomSwitch: capsuleSlotFree,
+      // oxlint-disable-next-line react/refs -- only asks whether the control exists; its refs are read when a mode is picked
       inputMode: inputModeControl !== undefined,
     }) ?? undefined;
   const capsuleSpacesControl =
@@ -1862,6 +1844,7 @@ export function MirrorStage(props: {
           },
         };
 
+  /* oxlint-disable react/refs -- every write to openingRef comes with a state change that redraws, and each callback below must be bound to the opening this render drew; the other refs are only read when a control is pressed */
   const opening = openingRef.current;
   /**
    * The opening this render belongs to. Every closure below is bound to it:
@@ -2326,6 +2309,7 @@ export function MirrorStage(props: {
         }}
       >
         {mountPicture && MirrorView ? (
+          // oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life
           <MirrorView
             key={zoom.key}
             ref={zoom.ref}
@@ -2412,18 +2396,15 @@ export function MirrorStage(props: {
         ) : null}
       </View>
 
-      {/* Posture observers take no touches. Both mount at the stage root, so
-          their view-space coordinates are the stage's: the observers never sit
-          inside the picture slot that the hinge itself resizes, and a fold
-          cannot shift the origin of the next report. The Android observer
-          emits only while bent and clears on an empty event; the metrics
-          observer stays the iOS path (and the null stub on Android). */}
+      {/* Posture observers take no touches. They mount at the stage root, never in the picture
+          slot the hinge resizes, so a fold cannot shift the origin of the next report. */}
       <View collapsable={false} pointerEvents="none" className="absolute inset-0">
         <NativeLayoutObserver onChange={setLocalMetrics} />
         <AndroidHingeObserver onChange={(next) => setAndroidHinge(next)} />
       </View>
     </View>
   );
+  /* oxlint-enable react/refs */
 }
 
 export function InactiveMirrorPanel(props: {
@@ -2520,6 +2501,7 @@ export function InactiveMirrorPanel(props: {
             <View className="w-full max-w-[360px] gap-2">
               {problem.steps.slice(0, 3).map((step, index) => (
                 <View
+                  // oxlint-disable-next-line react/no-array-index-key -- steps have no id; their place in the fixed list is their identity
                   key={`${index}:${step.label}`}
                   accessible
                   accessibilityLabel={step.label}
