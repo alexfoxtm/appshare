@@ -33,4 +33,10 @@ final class MirrorSnapshotCover: UIView {
     guard sceneState == .foregroundActive else { return }
     isHidden = true
   }
+
+  /// A surface hosted again takes its new window's state: while it had no
+  /// window, no activation could lower the cover raised on the way out.
+  func rehosted(sceneState: UIScene.ActivationState?) {
+    isHidden = sceneState == .foregroundActive
+  }
 }
