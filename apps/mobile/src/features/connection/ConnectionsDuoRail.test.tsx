@@ -138,7 +138,7 @@ async function mount(overrides: Partial<Props> = {}) {
   };
 }
 
-test("puts Back, the tabs, the actions and Appearance on the rail in order", async () => {
+test("puts Back, the tabs, the actions and Settings on the rail in order", async () => {
   const ui = await mount();
   try {
     expect(ui.labels()).toEqual([

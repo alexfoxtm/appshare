@@ -12,6 +12,8 @@ const preferences = vi.hoisted(() => ({
   retryPreferencesLoad: vi.fn(),
   preferencesSaveState: { status: "idle", canRetry: false },
   retryPreferencesSave: vi.fn(),
+  appearance: { terminalFontSize: 14, isTerminalFontSizeCustom: false },
+  setTerminalFontSize: vi.fn(),
 }));
 
 vi.mock("./appearance/AppearancePreferencesProvider", () => ({
@@ -73,7 +75,12 @@ vi.mock("./components/SettingsRow", () => ({
 }));
 
 vi.mock("./components/SettingsScreen", () => ({
-  SettingsScreen: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SettingsScreen: ({ title, children }: { title?: string; children?: ReactNode }) => (
+    <div>
+      {title}
+      {children}
+    </div>
+  ),
 }));
 
 vi.mock("./components/SettingsSection", () => ({
@@ -90,16 +97,25 @@ vi.mock("./appearance/components/AppearanceScrollView", () => ({
 }));
 
 vi.mock("./appearance/sections/ThemeAppearanceSection", () => ({
-  ThemeAppearanceSection: () => null,
+  ThemeAppearanceSection: () => <div>Theme section</div>,
 }));
 vi.mock("./appearance/sections/TextAppearanceSection", () => ({
-  TextAppearanceSection: () => null,
-}));
-vi.mock("./appearance/sections/TerminalAppearanceSection", () => ({
-  TerminalAppearanceSection: () => null,
+  TextAppearanceSection: () => <div>Text section</div>,
+  MonospaceFontRow: () => <div>Monospace font</div>,
 }));
 vi.mock("./appearance/sections/MirrorAppearanceSection", () => ({
-  MirrorAppearanceSection: () => null,
+  MirrorAppearanceSection: () => <div>Mirror section</div>,
+}));
+// The Terminal section stays real so losing a row from it fails here.
+vi.mock("./components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: ({ label }: { label: string }) => <span>{label}</span>,
+}));
+vi.mock("./appearance/components/AppearancePreviews", () => ({
+  AppearancePreviewSeparator: () => null,
+  TerminalAppearancePreview: () => null,
+}));
+vi.mock("./appearance/components/FontSizeSliderRow", () => ({
+  FontSizeSliderRow: () => null,
 }));
 vi.mock("./appearance/sections/AndroidNavigationAppearanceSection", () => ({
   AndroidNavigationAppearanceSection: () => <div data-testid="android-navigation-section" />,
@@ -200,4 +216,40 @@ it("retries a failed initial read and clears the alert once settings are usable"
   expect(screen.container.textContent).not.toContain("Loading settings…");
   preferences.preferencesLoadState = { status: "idle", canRetry: false };
   await screen.unmount();
+});
+
+it("reads the page title and every group in the designed order", async () => {
+  native.OS = "android";
+  preferences.isReady = true;
+  preferences.preferencesSaveState = { status: "idle", canRetry: false };
+  preferences.preferencesLoadState = { status: "idle", canRetry: false };
+  const screen = await mount();
+  try {
+    const text = screen.container.textContent ?? "";
+    const order = [
+      "Settings",
+      "AppShare Network",
+      "Theme section",
+      "Text section",
+      "Terminal",
+      "Mirror section",
+      "About",
+    ];
+    const positions = order.map((part) => text.indexOf(part));
+    expect(positions).not.toContain(-1);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("keeps the Monospace font row in the Terminal section", async () => {
+  native.OS = "android";
+  preferences.isReady = true;
+  const screen = await mount();
+  try {
+    expect(screen.container.textContent).toContain("Monospace font");
+  } finally {
+    await screen.unmount();
+  }
 });
