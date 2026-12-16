@@ -12,7 +12,9 @@
 // are not); the switch off (nothing, ever); the wait (the last departure starts it, one registering ends it, the
 // switch turned off ends it, a quit ends it; 2 → 1 → 0, a move that never reaches 0, the wait's boundary); its end
 // (unlocked with a display: the lock; locked already, another user on the screen, a reading not established, no
-// display: no lock, each with its line, the display asked only when it matters); the confirmation (the reading says
+// display: no lock, each with its line, the display asked only when it matters; a file still being received holds
+// the lock, said once, through the sender's queue turnaround and at most 10 minutes, and what ends the wait ends the
+// hold); the confirmation (the reading says
 // locked, the screen locked or off console; unavailable; still unlocked after `lockConfirm`; a device back meanwhile,
 // whose display never sleeps); a lock at a time; Turn off its display too off (locked: its line, no display sleep; a
 // failure still sleeps it); Only after a device away from home (a visit with none away starts no wait and says so; one
@@ -65,6 +67,8 @@ same(P.grace, 30, "the wait is 30 s (the plan's open decision 4)")
 same(P.lockConfirm, 3, "a lock has 3 s to show in the reading")
 check(P.tick > 0 && P.tick * 2 <= P.lockConfirm, "the tick (\(P.tick) s) looks at least twice within a lock's confirmation")
 check(P.tick < G, "the tick is well inside the wait")
+same(P.fileTurnaround, 2.5, "a file's queue turnaround is 2.5 s: about 2 s between files, judged at a tick")
+same(P.fileHoldLimit, 600, "the lock waits for files 10 minutes at most")
 
 // MARK: - Who acts: Sill.app itself alone (the review of PR #402, finding 1)
 
@@ -229,6 +233,83 @@ do {
     _ = s.sessions(0, at: 10)
     same(s.tick(at: 40, mac: .unlocked, display: false), [.line(W.noDisplay)], "no display to type at (#298): no lock, its line")
     check(!s.pending && s.last == .noDisplay, "nothing pending, the outcome no display")
+}
+
+// MARK: - A file still being received holds the lock
+
+do {
+    var s = P.State(on: true)
+    _ = s.sessions(1, at: 0)
+    _ = s.sessions(0, at: 10)
+    let file = P.FileActivity(sending: true)
+    same(s.tick(at: 40, mac: .unlocked, display: true, files: file), [.line(W.waitingForFile)],
+         "a file still being received at the wait's end: the lock waits, said once")
+    check(s.pending && s.waitingSince == 10 && s.fileHoldSince == 40, "the wait stays, from the departure; the hold from the lock's first try")
+    same(s.tick(at: 41, mac: .unlocked, display: true, files: file), [], "still sending: nothing said again, no lock")
+    same(s.tick(at: 42, mac: .unlocked, display: true, files: .init(endedAgo: 1)), [],
+         "a file just ended and the next may come: still waiting")
+    same(s.tick(at: 43, mac: .unlocked, display: true, files: file), [], "the next queued file started: waiting on")
+    same(s.tick(at: 44, mac: .unlocked, display: true, files: .init(endedAgo: P.fileTurnaround)),
+         [.line(W.locking(G)), .lock], "no next file within the turnaround: the lock")
+    check(s.waitingSince == nil && s.fileHoldSince == nil, "the hold is over with the wait")
+}
+
+do {
+    // A trickle: bytes keep moving, so the receiver never ends the file; the hold still has a cap.
+    var s = P.State(on: true)
+    _ = s.sessions(1, at: 0)
+    _ = s.sessions(0, at: 10)
+    _ = s.tick(at: 40, mac: .unlocked, display: true, files: .init(sending: true))
+    same(s.tick(at: 40 + P.fileHoldLimit - 0.5, mac: .unlocked, display: true, files: .init(sending: true)), [],
+         "a trickle holds to the cap")
+    same(s.tick(at: 40 + P.fileHoldLimit, mac: .unlocked, display: true, files: .init(sending: true)),
+         [.line(W.locking(G)), .lock], "not past it: the lock at the cap, a trickle cannot keep the Mac open for ever")
+}
+
+do {
+    // Only this lock waits: a Mac locked already (by the person or macOS), another user on it, or no display.
+    for mac in [P.Mac.screenLocked, .offConsole, .unknown] {
+        var s = P.State(on: true)
+        _ = s.sessions(1, at: 0)
+        _ = s.sessions(0, at: 10)
+        let out = s.tick(at: 40, mac: mac, display: true, files: .init(sending: true))
+        check(!out.contains(.line(W.waitingForFile)) && !s.pending, "\(mac) is not held for a file: it behaves as today")
+    }
+    var s = P.State(on: true)
+    _ = s.sessions(1, at: 0)
+    _ = s.sessions(0, at: 10)
+    same(s.tick(at: 40, mac: .unlocked, display: false, files: .init(sending: true)), [.line(W.noDisplay)],
+         "no display: not held for a file either, its line at once")
+}
+
+do {
+    // What ends the wait ends the hold too: a device back, the switch off, a quit.
+    var back = P.State(on: true)
+    _ = back.sessions(1, at: 0)
+    _ = back.sessions(0, at: 10)
+    _ = back.tick(at: 40, mac: .unlocked, display: true, files: .init(sending: true))
+    same(back.sessions(1, at: 41), [.line(W.cameBack(G))], "a device back during the hold ends the wait as today")
+    check(!back.pending && back.fileHoldSince == nil, "and the hold with it")
+    var off = P.State(on: true)
+    _ = off.sessions(1, at: 0)
+    _ = off.sessions(0, at: 10)
+    _ = off.tick(at: 40, mac: .unlocked, display: true, files: .init(sending: true))
+    same(off.switched(false, at: 41), [.line(W.switchedOff)], "the switch off during the hold ends it")
+    check(!off.pending && off.fileHoldSince == nil, "nothing of the hold stays")
+    var quit = P.State(on: true)
+    _ = quit.sessions(1, at: 0)
+    _ = quit.sessions(0, at: 10)
+    _ = quit.tick(at: 40, mac: .unlocked, display: true, files: .init(sending: true))
+    same(quit.quit(), [.line(W.quitting)], "a quit during the hold says so once")
+    check(!quit.pending && quit.fileHoldSince == nil && quit.tick(at: 41, mac: .unlocked, display: true, files: .init(sending: true)).isEmpty,
+          "and nothing of the hold stays, nor locks after it")
+    var scope = P.State(on: true)
+    _ = scope.sessions(1, at: 0)
+    _ = scope.sessions(0, at: 10)
+    _ = scope.tick(at: 40, mac: .unlocked, display: true, files: .init(sending: true))
+    same(scope.setOnlyAway(true, at: 41), [.line(W.nowOnlyAway)],
+         "Only after a device away from home on during the hold ends it too")
+    check(!scope.pending && scope.fileHoldSince == nil, "nothing of it stays")
 }
 
 // MARK: - The confirmation
@@ -598,6 +679,7 @@ check(!W.footnoteOn(G, sleeps: false).contains("sleep") && W.footnoteOn(G, sleep
 check(W.footnoteOn(G, onlyAway: true).contains("away from home") && !W.footnoteOn(G).contains("away from home"),
       "the footnote says away from home only with that switch on")
 same(W.lastLeft(G), "Privacy: the last device left; this Mac locks in 30 s unless one connects again.", "the departure's line")
+same(W.waitingForFile, "Privacy: waiting for a file still being sent to this Mac; it locks when the file ends.", "the file hold's line")
 same(W.cameBack(G), "Privacy: a device connected again within 30 s; this Mac won’t be locked.", "a return's line")
 same(W.locking(G), "Privacy: locking this Mac: the last device left 30 s ago.", "the lock's line")
 same(W.lockedAndSleeps, "Privacy: this Mac is locked; its display sleeps.", "the confirmation's line")
@@ -610,7 +692,8 @@ same(W.couldNotLock("x", sleeps: false), "Privacy: couldn’t lock this Mac (x).
 check(W.startLine(G).contains("30 s") && W.startLine(G).contains("display to sleep"), "the start line says the wait and the sleep")
 same(W.toggle, "Lock this Mac when the last device leaves", "the switch's words (#283)")
 check(W.footnoteOn(G).contains("30 seconds") && W.footnoteOn(G).contains("drops and comes back") && W.footnoteOn(G).contains("sleep")
-      && W.footnoteOn(G).contains("paired device"), "the footnote with it on: the wait and why, the sleep, the way back")
+      && W.footnoteOn(G).contains("paired device") && W.footnoteOn(G).contains("finishes first"),
+      "the footnote with it on: the wait and why, the file that finishes first, the sleep, the way back")
 check(!W.footnoteOff.isEmpty && W.footnoteOff.contains("locks itself"), "the footnote with it off says what it does")
 same(W.failedWarning(W.unavailableReason), "AppShare couldn’t lock this Mac the last time: this version of macOS doesn’t let AppShare lock it.",
      "the warning after a missing call")

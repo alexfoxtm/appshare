@@ -11,7 +11,8 @@ import StreamProtocol
 /// `onClientCountChanged`), each session's route as it registers (`joined`, from `onClientConnected`, which the server
 /// calls after the count that took it: home or away, for Only after a device away from home), the three switches
 /// (`switched`, from `setTarget` at once, never a restart), a change of SessionLock's reading (`readingChanged`, from
-/// `lockChanged`) and Sill quitting (`quit`). While a wait or a confirmation runs it ticks every
+/// `lockChanged`), the file receiver's activity (`fileActivity`, set by the coordinator: a file still being received
+/// holds the lock) and Sill quitting (`quit`). While a wait or a confirmation runs it ticks every
 /// `PrivacyPolicy.tick` on a main-actor Task (the CLI's dispatchMain drains the main queue on a worker thread, so
 /// nothing here assumes isolation), reading the gate (`SessionLock.shared.gate`, which any thread may read, through
 /// `PrivacyPolicy.mac`) and, at a wait's end, this Mac's displays (`PrivacyPolicy.typesAt`, or a test host's
@@ -27,6 +28,9 @@ final class PrivacyLock {
     private let testDisplays: Int?
     /// TEST ONLY: a test host's wait (SILL_TEST_PRIVACY_GRACE), which takes the place of Wait before locking's too.
     private let testWait: Double?
+    /// What the file receiver is doing at a tick (HostFileReceiver): a file still being received holds
+    /// the lock. StreamCoordinator sets it; without one nothing holds.
+    var fileActivity: () -> PrivacyPolicy.FileActivity = { .init() }
     /// The lines `start` prints: a test host's hooks, then the switch when it is on.
     let startLines: [String]
     private var ticking: Task<Void, Never>?
@@ -147,7 +151,7 @@ final class PrivacyLock {
 
     private func tick() {
         let mac = PrivacyPolicy.mac(gate.reading, established: gate.established)
-        run(state.tick(at: now(), mac: mac, display: hasDisplay()))
+        run(state.tick(at: now(), mac: mac, display: hasDisplay(), files: fileActivity()))
     }
 
     // MARK: Readings

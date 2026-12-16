@@ -5,7 +5,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 sill="$(cd "$here/../../.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/appshare-upload.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for src in "$sill"/Sources/SillHost/{HostFileReceiver,HostFileStore,LockPolicy,HostIdentity,OriginPolicy}.swift "$sill/iOSClient/SharedInbox.swift"; do
+for src in "$sill"/Sources/SillHost/{HostFileReceiver,HostFileStore,LockPolicy,PrivacyPolicy,HostIdentity,OriginPolicy}.swift "$sill/iOSClient/SharedInbox.swift"; do
     sed '/^import StreamProtocol$/d' "$src" > "$work/$(basename "$src")"
 done
 # UIKit's announcement sink is a fixture here; the production Apple sender and pairing record are compiled unchanged.

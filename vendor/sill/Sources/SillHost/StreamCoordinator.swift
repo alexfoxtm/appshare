@@ -2261,6 +2261,8 @@ package final class StreamCoordinator {
         EncoderProbe.onStalledProbeBack = { [weak self] seconds in
             Task { @MainActor in self?.stalledProbeCameBack(after: seconds) }
         }
+        // Lock this Mac when the last device leaves waits for a file still being received: the lock would end it.
+        privacy.fileActivity = { [weak self] in self?.fileReceiver.fileActivity() ?? .init() }
     }
 
     /// How the Devices pane says a paired device last connected at home: "over the USB cable",
