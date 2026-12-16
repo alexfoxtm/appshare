@@ -3026,6 +3026,31 @@ it("closes an unusable More when Android reports the IME hid but the panel stays
   }
 });
 
+it("takes a session error off the live picture after its time and speaks it once", async () => {
+  vi.useFakeTimers();
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    await act(async () => ui.share({ ...sharing, displayId: "a" }));
+    await act(async () =>
+      ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+    );
+    native.stopRouteControl.mockRejectedValueOnce({ code: "busy", message: "raw" });
+    const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
+    await ui.press("Open display options");
+    await ui.press("Match this device");
+    await ui.dismissPicker();
+    expect(notice()?.textContent).toBe("The Mac is busy.");
+    await act(async () => vi.advanceTimersByTimeAsync(16000));
+    expect(notice()).toBeNull();
+    expect(
+      captured.announce.mock.calls.filter(([text]) => text === "The Mac is busy."),
+    ).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps More usable when the cramped menu's IME hide is refused", async () => {
   // 840x360 with the 248 dp IME up: the More band is 32 dp, less than its
   // 48 dp header plus a row. The one hide request is refused, so the menu

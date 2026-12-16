@@ -1572,8 +1572,12 @@ export function MirrorStage(props: {
       ? (notice ?? session.error)
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
+  // The Display card keeps the error; over the picture it has had its say.
+  const [spentError, setSpentError] = useState<string | null>(null);
+  if (spentError !== null && spentError !== session.error) setSpentError(null);
   const update = useMirrorUpdate({
-    action: actionLine,
+    // Without a picture the panel shows the error and the session speaks it.
+    action: notice === null && (!livePicture || actionLine === spentError) ? null : actionLine,
     pending: livePicture ? pendingStatus : null,
     slow: livePicture && session.slowLink && session.share?.phase === "sharing",
     hidden: dropdownOpen || waitingForWindow || !props.active || !props.foreground,
@@ -1581,10 +1585,16 @@ export function MirrorStage(props: {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restart the expiry timer when a covering panel closes
   useEffect(() => {
-    if (notice === null || dropdownOpen) return;
-    const timer = setTimeout(() => setNotice(null), screenReader ? 16000 : 8000);
+    if (actionLine === null || dropdownOpen || (notice === null && !livePicture)) return;
+    const timer = setTimeout(
+      () => {
+        if (notice === null) setSpentError(session.error);
+        else setNotice(null);
+      },
+      screenReader ? 16000 : 8000,
+    );
     return () => clearTimeout(timer);
-  }, [notice, dropdownOpen, screenReader]);
+  }, [actionLine, notice, session.error, dropdownOpen, livePicture, screenReader]);
 
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
