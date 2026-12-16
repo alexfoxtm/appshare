@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
 
 class MirrorSession internal constructor(
@@ -404,6 +405,17 @@ class MirrorSession internal constructor(
   private var retryTurn: Deferred<Result<Map<String, String>>>? = null
   private var retryClose: Job? = null
   private var stableJob: Job? = null
+  /** When the live link opened; a drop is stable only after the policy's window. */
+  private var linkOpenedAt: Long? = null
+  /** The retry's target, kept so a path change or a return to the app can re-arm it. */
+  private var retryMacId: String? = null
+  private var retryMacName: String? = null
+  /** This wait already fired a fast retry; one per armed wait. */
+  private var retryFastFired = false
+  /** A retry timer is armed and has not fired yet. */
+  private var retryWaiting = false
+  /** The last fast retry on [nanoTime]; the floor is measured from it. */
+  private var lastFastRetryAt: Long? = null
   private var stopRequested = false
   private var routeRevision: String? = null
   /** This retry window was started by a transport loss, so the route must still admit it. */
@@ -749,6 +761,7 @@ class MirrorSession internal constructor(
         // Observers may acquire the module lifetime lock, so notify after releasing the foreground lock.
         if (home != null && windowList == null) armFirstOfferLocked(owner)
         onConnection?.invoke(connected)
+        linkOpenedAt = nanoTime()
         if (retrying) armStableLocked()
         // A selected Home route withholds its pre-open catalog, so admission is
         // the one publication: screen and window eligibility decided together.
@@ -986,20 +999,29 @@ class MirrorSession internal constructor(
     retryNeedsRoute = routeRequired
     retryHostReason = hostReason
     retryAttempt = ++retryBudget
+    // A link up for the whole stable window retries its first drop at once;
+    // the Mac's own reason never does.
+    val stable = linkOpenedAt?.let { nanoTime() - it >= reconnect.stableAfter.inWholeNanoseconds } == true
+    val wait = reconnect.waitBefore(retryAttempt, stable && hostReason == null)
+    retryMacId = macId
+    retryMacName = macName
     val close = retireConnectionLocked(error("cancelled"), keepOwner = true)
     connection = Connection.Reconnecting(macId, retryAttempt)
     retryClose = close
-    armRetryLocked(epoch, macId, macName)
+    armRetryLocked(epoch, macId, macName, wait)
   }
 
-  private fun armRetryLocked(epoch: Int, macId: String, macName: String) {
+  private fun armRetryLocked(epoch: Int, macId: String, macName: String, wait: Duration) {
     retryJob?.cancel()
-    retryJob = launchRetry(epoch, macId, macName)
+    retryFastFired = false
+    retryWaiting = true
+    retryJob = launchRetry(epoch, macId, macName, wait)
   }
 
-  private fun launchRetry(epoch: Int, macId: String, macName: String): Job =
+  private fun launchRetry(epoch: Int, macId: String, macName: String, wait: Duration): Job =
     scope.launch(Dispatchers.Main) {
-      delay(reconnect.delay(retryAttempt).inWholeMilliseconds)
+      delay(wait.inWholeMilliseconds)
+      retryWaiting = false
       retryClose?.join()
       val blocked = if (connectEpoch == epoch) retryBlockedReason(macId) else null
       if (connectEpoch != epoch || blocked != null) {
@@ -1019,12 +1041,40 @@ class MirrorSession internal constructor(
         } else if (retryable(failure) && retryAttempt < reconnect.maxAttempts) {
           retryAttempt = ++retryBudget
           connection = Connection.Reconnecting(macId, retryAttempt)
-          retryJob = launchRetry(epoch, macId, macName)
+          armRetryLocked(epoch, macId, macName, reconnect.delay(retryAttempt))
         } else {
           finishRetryLocked(epoch, failure)
         }
       }
     }
+
+  /**
+   * A network path change or a return to the app while a retry waits: dial at
+   * once. A path change is held to the policy's floor and fires once per
+   * change; a return has no floor because the OS coalesces it.
+   */
+  internal fun onNetworkPathChanged() = fastRetry(floorApplies = true)
+
+  internal fun onAppReturnedToForeground() = fastRetry(floorApplies = false)
+
+  private fun fastRetry(floorApplies: Boolean) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        val macId = retryMacId ?: return@withLock
+        val macName = retryMacName ?: return@withLock
+        if (retryFastFired || !retryWaiting) return@withLock
+        // The Mac's own answer is never hurried; it stays the same retry.
+        if (retryHostReason != null) return@withLock
+        if (floorApplies) {
+          val now = nanoTime()
+          if (!reconnect.fastRetryAllowed(now, lastFastRetryAt)) return@withLock
+          lastFastRetryAt = now
+        }
+        armRetryLocked(connectEpoch, macId, macName, Duration.ZERO)
+        retryFastFired = true
+      }
+    }
+  }
 
   /** Capture a fresh route ticket and open one attempt, keeping Reconnecting public. */
   private fun startRetryOpenLocked(epoch: Int, macId: String, macName: String): Deferred<Result<Map<String, String>>> {
@@ -1110,6 +1160,11 @@ class MirrorSession internal constructor(
     retryClose = null
     retryNeedsRoute = false
     retryHostReason = null
+    retryMacId = null
+    retryMacName = null
+    retryFastFired = false
+    retryWaiting = false
+    linkOpenedAt = null
     stableJob?.cancel()
     stableJob = null
   }

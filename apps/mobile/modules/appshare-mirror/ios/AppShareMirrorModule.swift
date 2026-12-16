@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import Network
 import os
 import UIKit
 
@@ -23,6 +24,10 @@ public final class AppShareMirrorModule: Module {
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
   private let keyRepeat = OSAllocatedUnfairLock<String?>(initialState: nil)
+  // One default-path monitor per module instance: a coalesced path change is
+  // one fast retry, and the session's floor holds a storm.
+  private let pathSummary = OSAllocatedUnfairLock<String?>(initialState: nil)
+  private var pathMonitor: NWPathMonitor?
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
   @MainActor private var displayFPS: Int {
@@ -34,6 +39,32 @@ public final class AppShareMirrorModule: Module {
   @MainActor private var ownsSession: Bool {
     let store = MirrorSessionStore.shared
     return store.home == nil || (store.moduleOwner == ownerID && Self.lifecycle.isOwner(ownerID))
+  }
+
+  /// Watch the default network so a waiting retry dials at once on a path
+  /// change. The first snapshot is not a change; the session's floor holds a storm.
+  private func startPathWatch() {
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { [weak self] path in
+      guard let self else { return }
+      let summary = "\(path.status)|"
+        + path.availableInterfaces.map { String(describing: $0.type) }.sorted().joined(separator: ",")
+      let changed = self.pathSummary.withLock { last -> Bool in
+        defer { last = summary }
+        return last != nil && last != summary
+      }
+      // Dialing with no network would spend one of the few attempts.
+      guard changed, path.status == .satisfied else { return }
+      Task { @MainActor in MirrorSessionStore.shared.session.networkPathChanged() }
+    }
+    monitor.start(queue: DispatchQueue(label: "appshare.mirror.path"))
+    pathMonitor = monitor
+  }
+
+  private func stopPathWatch() {
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    pathSummary.withLock { $0 = nil }
   }
 
   public func definition() -> ModuleDefinition {
@@ -678,6 +709,7 @@ public final class AppShareMirrorModule: Module {
     OnCreate { [weak self] in
       guard let self else { return }
       let owner = self.ownerID
+      self.startPathWatch()
       Self.homeReader.withLock { reader in
         if reader?.owner != owner { reader = nil }
         Self.lifecycle.activate(owner)
@@ -712,6 +744,7 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnDestroy {
+      self.stopPathWatch()
       self.setRouteFocus(nil)
       let owner = self.ownerID
       Self.homeReader.withLock { reader in
@@ -748,6 +781,8 @@ public final class AppShareMirrorModule: Module {
 
     OnAppEntersForeground {
       Self.lifecycle.enterForeground(self.ownerID)
+      // A retry that survived a brief inactive period dials at once on return.
+      Task { @MainActor in MirrorSessionStore.shared.session.appReturnedToForeground() }
     }
   }
 

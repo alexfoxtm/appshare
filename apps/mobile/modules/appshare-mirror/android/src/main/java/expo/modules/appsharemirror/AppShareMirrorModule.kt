@@ -2,6 +2,8 @@ package expo.modules.appsharemirror
 
 import android.Manifest
 import android.hardware.display.DisplayManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.PowerManager
 import android.view.Display
 import android.os.Handler
@@ -27,6 +29,11 @@ class AppShareMirrorModule : Module() {
   private val keyRepeat = java.util.concurrent.atomic.AtomicReference<String?>()
   private val terminalDecorFocus = HomeTerminalDecorFocus(owner)
   private var terminalFocusContext: ReactContext? = null
+  // One default-network callback per module instance: a coalesced path change
+  // is one fast retry, delivered on the main looper like every session call.
+  private var pathConnectivity: ConnectivityManager? = null
+  private var pathCallback: ConnectivityManager.NetworkCallback? = null
+  private var pathNetwork: Network? = null
   // RN's forwarded focus value may be delayed. It is only a chance to discover
   // a newly created decor; the direct listener is the focus authority.
   // RN declares WindowFocusChangeListener as a Kotlin interface, so no SAM lambda.
@@ -55,6 +62,48 @@ class AppShareMirrorModule : Module() {
     else Handler(Looper.getMainLooper()).post(refresh)
   }
 
+  /**
+   * Watch the default network so a retry that waits can dial at once when the
+   * path changes. The initial snapshot is not a change; duplicates of one
+   * change are coalesced here and the session's floor holds the rest.
+   */
+  private fun startPathWatch() {
+    val connectivity = appContext.reactContext?.getSystemService(ConnectivityManager::class.java) ?: return
+    pathNetwork = connectivity.activeNetwork
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        if (pathNetwork == network) return
+        pathNetwork = network
+        MirrorSessionStore.existing()?.onNetworkPathChanged()
+      }
+
+      override fun onLost(network: Network) {
+        // Dialing with no network would spend one of the few attempts; onAvailable dials.
+        if (pathNetwork == network) pathNetwork = null
+      }
+    }
+    try {
+      connectivity.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+      pathConnectivity = connectivity
+      pathCallback = callback
+    } catch (_: SecurityException) {
+      // No ACCESS_NETWORK_STATE: the retry keeps its plain backoff.
+    }
+  }
+
+  private fun stopPathWatch() {
+    val connectivity = pathConnectivity ?: return
+    pathCallback?.let {
+      try {
+        connectivity.unregisterNetworkCallback(it)
+      } catch (_: IllegalArgumentException) {
+      }
+    }
+    pathConnectivity = null
+    pathCallback = null
+    pathNetwork = null
+  }
+
   override fun definition() = ModuleDefinition {
     Name("AppShareMirror")
 
@@ -70,6 +119,7 @@ class AppShareMirrorModule : Module() {
       refreshTerminalWindow()
       val stale = HomeTerminalRegistry.bindModule(owner, resumed)
       if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
+      startPathWatch()
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
@@ -77,6 +127,8 @@ class AppShareMirrorModule : Module() {
         refreshTerminalWindow()
         HomeTerminalAdmission.setForeground(owner, true)
         HomeTerminalRegistry.onForeground()
+        // A retry that survived a brief inactive period dials at once on return.
+        MirrorSessionStore.existing()?.onAppReturnedToForeground()
       }
     }
     OnActivityEntersBackground {
@@ -88,6 +140,7 @@ class AppShareMirrorModule : Module() {
       }
     }
     OnDestroy {
+      stopPathWatch()
       terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
       terminalFocusContext = null
       Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }

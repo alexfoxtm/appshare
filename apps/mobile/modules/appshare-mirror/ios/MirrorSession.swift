@@ -185,6 +185,17 @@ final class MirrorSession {
   private var retryClose: Task<Void, Never>?
   private var retryCancel: (() -> Void)?
   private var stableCancel: (() -> Void)?
+  /// When the live link opened; a drop is stable only after the policy's window.
+  private var linkOpenedAt: ContinuousClock.Instant?
+  /// The retry's target, kept so a path change or a return to the app can re-arm it.
+  private var retryMacId: String?
+  private var retryMacName: String?
+  /// This wait already fired a fast retry; one per armed wait.
+  private var retryFastFired = false
+  /// A retry timer is armed and has not fired yet.
+  private var retryWaiting = false
+  /// The last fast retry on `now`; the floor is measured from it.
+  private var lastFastRetryAt: ContinuousClock.Instant?
   private var stopRequested = false
   /// This retry window was started by a transport loss, so the route must still admit it.
   private var retryNeedsRoute = false
@@ -208,6 +219,8 @@ final class MirrorSession {
   private var picturePresentation: UUID?
   private var windowList: MirrorWindowList?
   private let offerNow: () -> ContinuousClock.Instant
+  /// The session clock for the fast-retry floor; injectable for the probe.
+  private let now: () -> ContinuousClock.Instant
   private var offerWait: (deadline: ContinuousClock.Instant, timeout: Task<Void, Never>)?
   private var reservedGeneration: String?
   private var pane: (size: MirrorGeometry.Size, localCursor: Bool)?
@@ -316,6 +329,7 @@ final class MirrorSession {
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
     singleWindowVersion: Int = 2,
     offerNow: @escaping () -> ContinuousClock.Instant = { .now },
+    now: @escaping () -> ContinuousClock.Instant = { .now },
     retrySchedule: @escaping (Duration, @escaping @MainActor () -> Void) -> (() -> Void) = { delay, fire in
       let task = Task { @MainActor in
         try? await Task.sleep(for: delay)
@@ -328,6 +342,7 @@ final class MirrorSession {
     self.viewOnly = viewOnly
     self.singleWindowVersion = singleWindowVersion
     self.offerNow = offerNow
+    self.now = now
     self.retrySchedule = retrySchedule
   }
 
@@ -666,6 +681,7 @@ final class MirrorSession {
         offerWait = (deadline, timeout)
       }
       connection = .connected(macId: macId, macName: macName)
+      linkOpenedAt = now()
       if retrying {
         armStable()
         retryHostReason = nil
@@ -902,21 +918,55 @@ final class MirrorSession {
     retryHostReason = hostReason
     retryBudget += 1
     retryAttempt = retryBudget
+    // A link up for the whole stable window retries its first drop at once;
+    // the Mac's own reason never does.
+    let stable = linkOpenedAt.map { $0.duration(to: now()) >= reconnect.stableAfter } ?? false
+    let wait = reconnect.waitBefore(attempt: retryAttempt, stableLink: stable && hostReason == nil)
+    retryMacId = macId
+    retryMacName = macName
     let close = retireConnection(error: .cancelled)
     connection = .reconnecting(macId: macId, attempt: retryAttempt)
     retryClose = close
-    armRetry(epoch: epoch, macId: macId, macName: macName)
+    armRetry(epoch: epoch, macId: macId, macName: macName, wait: wait)
   }
 
-  private func armRetry(epoch: Int, macId: String, macName: String) {
+  private func armRetry(epoch: Int, macId: String, macName: String, wait: Duration) {
     retryCancel?()
-    retryCancel = retrySchedule(reconnect.delay(retryAttempt)) { [weak self] in
+    retryFastFired = false
+    retryWaiting = true
+    retryCancel = retrySchedule(wait) { [weak self] in
       guard let self else { return }
       Task { @MainActor in await self.retryFired(epoch: epoch, macId: macId, macName: macName) }
     }
   }
 
+  /// A network path change or a return to the app while a retry waits: dial at
+  /// once. A path change is held to the policy's floor and fires once per
+  /// change; a return has no floor because the OS coalesces it.
+  func networkPathChanged() {
+    fastRetry(floorApplies: true)
+  }
+
+  func appReturnedToForeground() {
+    fastRetry(floorApplies: false)
+  }
+
+  private func fastRetry(floorApplies: Bool) {
+    guard !closing, retryWaiting, !retryFastFired else { return }
+    guard let macId = retryMacId, let macName = retryMacName else { return }
+    // The Mac's own answer is never hurried; it stays the same retry.
+    guard retryHostReason == nil else { return }
+    if floorApplies {
+      let at = now()
+      guard reconnect.fastRetryAllowed(now: at, lastFast: lastFastRetryAt) else { return }
+      lastFastRetryAt = at
+    }
+    armRetry(epoch: connectEpoch, macId: macId, macName: macName, wait: .zero)
+    retryFastFired = true
+  }
+
   private func retryFired(epoch: Int, macId: String, macName: String) async {
+    retryWaiting = false
     let blocked = connectEpoch == epoch ? retryBlockedReason() : nil
     guard connectEpoch == epoch, blocked == nil else {
       finishRetry(epoch: epoch, failure: nil, blocked: blocked)
@@ -946,7 +996,7 @@ final class MirrorSession {
         retryBudget += 1
         retryAttempt = retryBudget
         connection = .reconnecting(macId: macId, attempt: retryAttempt)
-        armRetry(epoch: epoch, macId: macId, macName: macName)
+        armRetry(epoch: epoch, macId: macId, macName: macName, wait: reconnect.delay(retryAttempt))
       } else {
         finishRetry(epoch: epoch, failure: failure)
       }
@@ -1024,6 +1074,11 @@ final class MirrorSession {
     retryClose = nil
     retryNeedsRoute = false
     retryHostReason = nil
+    retryMacId = nil
+    retryMacName = nil
+    retryFastFired = false
+    retryWaiting = false
+    linkOpenedAt = nil
   }
 
   @discardableResult

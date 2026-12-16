@@ -1,5 +1,6 @@
 package expo.modules.appsharemirror
 
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,10 +30,38 @@ class MirrorReconnectPolicyTest {
     val policy = MirrorReconnectPolicy()
     assertEquals(5, policy.maxAttempts)
     assertEquals(30.seconds, policy.stableAfter)
+    assertEquals(2.seconds, policy.fastFloor)
   }
 
   @Test
-  fun onlyAKnownMeteredOverlayIsDeniedByDefault() {
+  fun aStableLinkRetriesAtOnceThenKeepsTheOldCurve() {
+    val policy = MirrorReconnectPolicy(delay = { attempt -> attempt.seconds })
+    // A stable link's first drop is immediate; later tries are the old steps.
+    assertEquals(Duration.ZERO, policy.waitBefore(attempt = 1, stableLink = true))
+    assertEquals(2.seconds, policy.waitBefore(attempt = 2, stableLink = true))
+    assertEquals(3.seconds, policy.waitBefore(attempt = 3, stableLink = true))
+    // An unstable link keeps the plain backoff from its first try.
+    assertEquals(1.seconds, policy.waitBefore(attempt = 1, stableLink = false))
+    assertEquals(2.seconds, policy.waitBefore(attempt = 2, stableLink = false))
+  }
+
+  @Test
+  fun fastRetriesNeverComeSoonerThanTheFloor() {
+    val policy = MirrorReconnectPolicy()
+    assertTrue(policy.fastRetryAllowed(nowNanos = 0, lastFastNanos = null))
+    // Just under two seconds is refused; exactly two is allowed.
+    assertFalse(policy.fastRetryAllowed(nowNanos = 1_999_000_000, lastFastNanos = 0))
+    assertTrue(policy.fastRetryAllowed(nowNanos = 2_000_000_000, lastFastNanos = 0))
+    assertFalse(policy.fastRetryAllowed(nowNanos = 2_500_000_000, lastFastNanos = 1_000_000_000))
+    assertTrue(policy.fastRetryAllowed(nowNanos = 3_000_000_000, lastFastNanos = 1_000_000_000))
+  }
+
+  @Test
+  fun theFloorIsInjectableAndOnlyTheMeteredOverlayIsDenied() {
+    val patient = MirrorReconnectPolicy(fastFloor = 5.seconds)
+    assertFalse(patient.fastRetryAllowed(nowNanos = 4_999_000_000, lastFastNanos = 0))
+    assertTrue(patient.fastRetryAllowed(nowNanos = 5_000_000_000, lastFastNanos = 0))
+
     val policy = MirrorReconnectPolicy()
     assertEquals(MirrorOverlayCost.UNKNOWN, policy.overlayCost())
     assertTrue(policy.allowsOverlayRetry(MirrorOverlayCost.UNKNOWN))

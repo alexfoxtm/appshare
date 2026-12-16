@@ -52,6 +52,15 @@ private final class ManualRetryScheduler {
   }
 }
 
+/// A hand-moved clock for the fast-retry floor.
+private final class ManualClock {
+  var now = ContinuousClock.now
+
+  func advance(by duration: Duration) {
+    now = now.advanced(by: duration)
+  }
+}
+
 @MainActor
 private final class FakeLink: MirrorLink {
   let owner: Int
@@ -106,8 +115,14 @@ private final class FakeLink: MirrorLink {
     receive(MirrorInbound(owner: owner ?? self.owner, kind: .windowList, payload: Data(json.utf8)))
   }
 
-  func goodbye(mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil) {
-    onClose(MirrorGoodbye(message: message, mayReconnect: mayReconnect, transportLost: transportLost))
+  func goodbye(
+    mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil,
+    hostReason: String? = nil
+  ) {
+    onClose(
+      MirrorGoodbye(
+        message: message, mayReconnect: mayReconnect, transportLost: transportLost,
+        hostReason: hostReason))
   }
 }
 
@@ -188,10 +203,14 @@ struct MirrorOwnedLinkProbe {
     return (session, transport, transport.links[0])
   }
 
-  private static func makeReconnecting() -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+  private static func makeReconnecting(
+    clock: ManualClock? = nil
+  ) -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
     let transport = FakeTransport()
     let scheduler = ManualRetryScheduler()
-    let session = MirrorSession(retrySchedule: { delay, fire in scheduler.schedule(delay, fire) })
+    let session = MirrorSession(
+      now: { clock?.now ?? .now },
+      retrySchedule: { delay, fire in scheduler.schedule(delay, fire) })
     session.transport = transport
     var policy = MirrorReconnectPolicy()
     policy.delay = { _ in .seconds(1) }
@@ -199,8 +218,10 @@ struct MirrorOwnedLinkProbe {
     return (session, transport, scheduler)
   }
 
-  private static func reconnecting() async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
-    let made = makeReconnecting()
+  private static func reconnecting(
+    clock: ManualClock? = nil
+  ) async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+    let made = makeReconnecting(clock: clock)
     _ = try await made.0.connect(macId: "A", macName: "A")
     return made
   }
@@ -1058,6 +1079,92 @@ struct MirrorOwnedLinkProbe {
     check(transport.links.allSatisfy { $0.attempts.isEmpty && $0.closes == 1 }, "No stale writes or leaked links")
   }
 
+  /// The fast-return rules: a stable link's first drop is immediate, a path
+  /// change is held to the floor, a return to the app is immediate, and the
+  /// Mac's own answer or a metered path is never hurried.
+  private static func fastReturnRows() async throws {
+    // S11: a stable link's first drop retries at once.
+    do {
+      let clock = ManualClock()
+      let (session, transport, scheduler) = try await reconnecting(clock: clock)
+      // The link finishes its whole stable window without a drop.
+      clock.advance(by: .seconds(30))
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S11 attempt 1")
+      check(scheduler.pendingDelays == [.zero], "S11 no backoff after a stable link")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S11 dialed at once")
+    }
+
+    // S12: an unstable drop keeps the curve.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      check(scheduler.pendingDelays == [.seconds(1)], "S12 the curve is kept")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S12 dialed after 1 s")
+    }
+
+    // S13: a path change pulls the wait forward once per floor; a return has no floor.
+    do {
+      let clock = ManualClock()
+      let (session, transport, scheduler) = try await reconnecting(clock: clock)
+      session.reconnect.delay = { .seconds($0) }
+      transport.links[0].goodbye(mayReconnect: true)
+      check(scheduler.pendingDelays == [.seconds(1)], "S13 first wait")
+      clock.advance(by: .milliseconds(100))
+      session.networkPathChanged()
+      check(scheduler.pendingDelays == [.zero], "S13 a path change dials at once")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+
+      transport.links[1].goodbye(mayReconnect: true)
+      check(scheduler.pendingDelays == [.seconds(2)], "S13 next wait")
+      clock.advance(by: .milliseconds(100))
+      session.networkPathChanged()
+      check(scheduler.pendingDelays == [.seconds(2)], "S13 inside the floor nothing changes")
+      clock.advance(by: .milliseconds(1_900))
+      session.networkPathChanged()
+      check(scheduler.pendingDelays == [.zero], "S13 past the floor dials at once")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+
+      transport.links[2].goodbye(mayReconnect: true)
+      check(scheduler.pendingDelays == [.seconds(3)], "S13 third wait")
+      session.appReturnedToForeground()
+      check(scheduler.pendingDelays == [.zero], "S13 a return dials at once")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+    }
+
+    // S14: the Mac's own answer is never hurried, even after a stable window.
+    do {
+      let clock = ManualClock()
+      let (session, transport, scheduler) = try await reconnecting(clock: clock)
+      clock.advance(by: .seconds(30))
+      transport.links[0].goodbye(mayReconnect: true, hostReason: "busy")
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S14 attempt 1")
+      check(scheduler.pendingDelays == [.seconds(1)], "S14 a busy Mac keeps its backoff")
+      session.networkPathChanged()
+      session.appReturnedToForeground()
+      check(scheduler.pendingDelays == [.seconds(1)], "S14 no fast retry for a host reason")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+    }
+
+    // S15: a metered path still denies the retry.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      session.reconnect.overlayCost = { .metered }
+      transport.links[0].goodbye(mayReconnect: true)
+      await waitFor(session, isClosed)
+      check(!scheduler.isPending, "S15 no timer")
+      check(transport.openCount == 1, "S15 no dial")
+    }
+  }
+
   static func main() async throws {
     HomeRouteGate.shared.setInstalled(true)
     defer { HomeRouteGate.shared.setInstalled(false) }
@@ -1065,6 +1172,7 @@ struct MirrorOwnedLinkProbe {
     try await keyboardOwnerRule()
     try await retiredChoices()
     try await retryRows()
+    try await fastReturnRows()
     try await viewOnlyAdmission()
     try await screenGrantIdentity()
     try await viewOnlyRefusal()

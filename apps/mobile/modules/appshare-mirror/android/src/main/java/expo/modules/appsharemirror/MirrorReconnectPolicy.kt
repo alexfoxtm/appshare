@@ -17,6 +17,8 @@ class MirrorReconnectPolicy(
   var maxAttempts: Int = 5,
   /** How long a link must stay up before its drops start a fresh window. */
   var stableAfter: Duration = 30.seconds,
+  /** The shortest gap between two fast retries in one window. */
+  var fastFloor: Duration = 2.seconds,
   /** Backoff before attempt n; the jittered 1, 2, 4, 8, 15 s curve. */
   var delay: (Int) -> Duration = { attempt ->
     delayMillis(attempt, Random.nextDouble(-1.0, 1.0)).milliseconds
@@ -25,6 +27,20 @@ class MirrorReconnectPolicy(
   /** No OS metered source is wired yet; the default only denies a known metered path. */
   var allowsOverlayRetry: (MirrorOverlayCost) -> Boolean = { it != MirrorOverlayCost.METERED },
 ) {
+  /**
+   * The wait before retry [attempt]. A link that stayed up for [stableAfter]
+   * retries its first drop at once; every later try keeps the old curve.
+   */
+  fun waitBefore(attempt: Int, stableLink: Boolean): Duration =
+    if (stableLink && attempt == 1) Duration.ZERO else delay(attempt)
+
+  /**
+   * Whether a path change at [nowNanos] may fire an armed wait now: one fast
+   * retry per change and never more often than [fastFloor].
+   */
+  fun fastRetryAllowed(nowNanos: Long, lastFastNanos: Long?): Boolean =
+    lastFastNanos == null || nowNanos - lastFastNanos >= fastFloor.inWholeNanoseconds
+
   companion object {
     /**
      * The base curve 1, 2, 4, 8, 15 s with [jitter] in -1...1 scaling it by at
