@@ -56,6 +56,12 @@ data class MirrorViewportMessage(
   val localCursor: Boolean?,
   val fps: Int?,
   val maxStreamLongEdge: Int?,
+  /**
+   * True when [fps] is the display's rate, not a ceiling this device chose:
+   * the host follows the display. The wire omits it when false, so a manual
+   * rate equal to the display's number is still a different message.
+   */
+  val autoFPS: Boolean = false,
 )
 
 /** Composes the kind 9 the module sends. Null while the pane has no size. */
@@ -64,6 +70,7 @@ fun mirrorViewportMessage(
   localCursor: Boolean,
   fps: Int,
   maxStreamLongEdge: Int = 0,
+  autoFPS: Boolean = false,
 ): MirrorViewportMessage? {
   if (!pane.width.isFinite() || !pane.height.isFinite() || pane.width <= 0 || pane.height <= 0) {
     return null
@@ -77,6 +84,7 @@ fun mirrorViewportMessage(
       1280, 1920, 2560, 3840 -> maxStreamLongEdge
       else -> null
     },
+    autoFPS = autoFPS,
   )
 }
 
@@ -557,6 +565,8 @@ data class MirrorViewerModeRequest(
     val json = JSONObject().put("generation", generation).put("mode", mode)
     if (initialStream && mode == "mirror" && control != true) {
       json.put("fps", viewport?.fps ?: 30)
+      // Auto is a mode, not the number: the rate stays as the display value.
+      if (viewport?.autoFPS == true) json.put("autoFPS", true)
       json.put("maxStreamLongEdge", if (viewport == null) 1280 else viewport.maxStreamLongEdge)
       if (display == VIRTUAL_DISPLAY_ID && viewport != null) {
         json.put("w", viewport.width.roundToInt().coerceIn(1, 16384))

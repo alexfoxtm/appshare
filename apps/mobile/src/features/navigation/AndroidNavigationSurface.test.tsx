@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * Both Android navigation systems on their own: One UI floats an overlay pill
  * with a separate compose button, Material uses a bottom bar or a wide-screen
@@ -326,7 +324,8 @@ it("renders the Material side rail instead of the bar on a wide screen", async (
   expect(query(screen.container, "material-navigation-bar")).toBeNull();
 
   const rail = styleOf(screen.container, "material-navigation-rail");
-  expect(rail.width).toBe(78);
+  expect(rail.minWidth).toBe(78);
+  expect(rail.maxWidth).toBe(126);
   const fab = styleOf(screen.container, "material-extended-fab");
   // No bottom bar: the FAB clears the gesture inset itself.
   expect(fab.bottom).toBe(28);

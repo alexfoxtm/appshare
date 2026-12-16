@@ -2010,6 +2010,61 @@ it("keeps Match multi-display when gathering is off and still allows a manual ga
   expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);
 });
 
+it("re-applies the saved Match default after a reconnect", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(1);
+
+  // A reconnect is a new attachment: the saved default applies again.
+  await ui.closeConnection("cancelled");
+  native.getSources.mockResolvedValue(matchedControl);
+  await ui.retryConnection("fresh-owner");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an explicit Match opt-out across a reconnect", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: [matchDisplay] } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Restore Mac windows");
+  expect(native.setOnlyDisplay).toHaveBeenLastCalledWith(
+    "fixture-owner",
+    "fixture-focus",
+    matchedControl.screen.controlRevision,
+    false,
+  );
+
+  // The explicit restore is the user's answer; a reconnect must not undo it.
+  await ui.closeConnection("cancelled");
+  native.getSources.mockResolvedValue(matchedControl);
+  await ui.retryConnection("fresh-owner");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
+});
+
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
@@ -3116,19 +3171,32 @@ it("switches Fit and Fill in More on the mounted picture without dismissing it",
   native.fill.mockResolvedValue(viewport);
   await ui.press("More options");
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
+  expect(ui.button("Fit screen")?.getAttribute("aria-disabled")).toBe("false");
   expect(ui.button("Reset zoom")).toBeNull();
   await ui.press("Fit screen");
   expect(native.fit).not.toHaveBeenCalled();
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-  expect(ui.button("Reset zoom")).not.toBeNull();
+  expect(ui.button("Fill screen")?.getAttribute("aria-disabled")).toBe("false");
+  expect(ui.button("Fill screen")?.disabled).toBe(false);
+  expect(ui.button("Reset zoom")).toBeNull();
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledTimes(1);
   await ui.press("Fit screen");
   expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Reset zoom")).toBeNull();
+
+  await act(async () => ui.emitViewport({ ...fitted, coverZoom: 1, maxZoom: 5 }));
+  expect(ui.button("Fill screen")?.getAttribute("aria-disabled")).toBe("true");
+  await ui.press("Fill screen");
+  expect(native.fill).toHaveBeenCalledTimes(1);
+
+  await act(async () => ui.emitViewport({ ...viewport, isCover: false, zoom: 1.5 }));
+  await ui.press("Reset zoom");
+  expect(native.fit).toHaveBeenCalledTimes(2);
+  expect(ui.menu()).toBeNull();
 });
 
 it("closes an open menu when the connection retires the picture", async () => {

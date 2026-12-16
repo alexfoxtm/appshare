@@ -188,9 +188,7 @@ export function useMirrorZoomAccess({
   const fitLabel = windowShare ? resolve(msg("Fit window")) : resolve(msg("Fit screen"));
   const available = owned && !busy && viewport !== null;
   const fitAvailable = available && viewport.fitAvailable;
-  // The base, not the momentary zoom: Fill is offered whenever the picture
-  // could cover the pane and the base is not Fill already.
-  const fillAvailable = available && viewport.coverZoom > 1 && zoomSwitch.mode !== "fill";
+  const fillAvailable = available && viewport.coverZoom > 1;
   return {
     key: JSON.stringify([macId, owner, generation, focus]),
     mounted: owned,
@@ -212,7 +210,9 @@ export function useMirrorZoomAccess({
           { name: "zoomIn", label: resolve(msg("Zoom in")) },
           { name: "zoomOut", label: resolve(msg("Zoom out")) },
           ...(fitAvailable ? [{ name: "fit", label: fitLabel }] : []),
-          ...(fillAvailable ? [{ name: "fill", label: resolve(msg("Fill")) }] : []),
+          ...(fillAvailable && zoomSwitch.mode !== "fill"
+            ? [{ name: "fill", label: resolve(msg("Fill")) }]
+            : []),
         ]
       : undefined,
     record,

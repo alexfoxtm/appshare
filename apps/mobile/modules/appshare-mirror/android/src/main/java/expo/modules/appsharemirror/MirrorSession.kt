@@ -225,6 +225,8 @@ class MirrorSession internal constructor(
     val revision: Long,
     /** Advances only on a fresh render after a clean parameter-set change. */
     var readiness: Long,
+    /** A clean resize replaces the lease, but keeps this grant's selection. */
+    var selectedInputMode: String = MirrorInputMode.DIRECT_TOUCH,
   )
 
   /**
@@ -1694,8 +1696,8 @@ class MirrorSession internal constructor(
    * every grant, revoke, pause, replacement or mount change publishes here.
    */
   private fun refreshInputModeLocked() {
-    val singleWindow = publishedLease?.picture?.window != null
-    val next = MirrorInputMode.effective(inputMode, publishedLease != null, singleWindow)
+    val lease = controlLease
+    val next = MirrorInputMode.effective(controlGrant?.selectedInputMode, lease != null, lease?.picture?.window != null)
     if (next == inputMode) return
     inputMode = next
     onControlInputMode?.invoke(next)
@@ -2378,10 +2380,12 @@ class MirrorSession internal constructor(
         requireSelectedHomeLocked()
         requireControlRevisionLocked(revision)
         requireControlFocusLocked(focus)
-        val armed = publishedLease != null
-        val singleWindow = publishedLease?.picture?.window != null
+        val lease = controlLease
+        val armed = lease != null
+        val singleWindow = lease?.picture?.window != null
         val requested = MirrorInputMode.parse(mode)
         val next = MirrorInputMode.effective(requested, armed, singleWindow)
+        if (armed && !singleWindow) controlGrant?.selectedInputMode = next
         if (next != inputMode) {
           inputMode = next
           applied = next
@@ -3719,9 +3723,10 @@ class MirrorSession internal constructor(
 
   fun paneDidChange(
     pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean, maxStreamLongEdge: Int = 0,
+    autoFPS: Boolean = false,
   ) {
     val owner = connectEpoch
-    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge) ?: return
+    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge, autoFPS) ?: return
     scope.launch {
       shareMutex.withLock {
         if (connectEpoch != owner || desiredViewport == message) return@withLock
@@ -3902,9 +3907,11 @@ class MirrorSession internal constructor(
       .put("fps", message.fps)
       .put("maxStreamLongEdge", message.maxStreamLongEdge)
       .put("mirrorPictureScope", picture.scope)
-      .toString()
-      .toByteArray()
-    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->
+    // Auto is a mode, not the number: a manual rate equal to the display's
+    // is still a different viewport, so the flag alone makes it an update.
+    if (message.autoFPS) payload.put("autoFPS", true)
+    val bytes = payload.toString().toByteArray()
+    enqueueWriteLocked(MirrorWireKind.VIEWPORT, bytes, authorize = { committing ->
       if (pendingShare != null || pictureGrantLocked(picture.owner) != picture ||
         desiredViewport != message || committedViewport == message
       ) return@enqueueWriteLocked false

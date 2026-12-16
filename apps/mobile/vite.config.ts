@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/features/navigation/AndroidNavigationSurface.test.tsx",
   "index.test.tsx",
   "src/launch.test.tsx",
   "src/components/ui/EmptyState.test.tsx",
@@ -38,6 +39,7 @@ const reactTests = [
   "src/features/connection/ConnectionsRouteScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.test.tsx",
   "src/features/settings/components/SettingsScreen.pin.test.tsx",
+  "src/features/settings/appshare-network/SettingsAppShareNetworkRouteScreen.railwidth.test.tsx",
   "src/features/settings/appearance/sections/ThemeAppearanceSection.test.tsx",
   "src/components/ui/Sheet.test.tsx",
 ];

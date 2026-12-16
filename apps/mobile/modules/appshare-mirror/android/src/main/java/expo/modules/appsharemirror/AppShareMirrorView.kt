@@ -74,12 +74,18 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   internal fun sendStreamPreferences() {
     if (!isAttachedToWindow || pane.width <= 0 || pane.height <= 0) return
-    val frameRate = if (maxFrameRate > 0) maxFrameRate else {
+    val auto = maxFrameRate <= 0
+    val frameRate = if (!auto) maxFrameRate else {
       val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
       if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) minOf(refresh, 60)
       else refresh
     }
-    session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)
+    // Auto still sends the display's number: the host shows it and a manual
+    // choice uses it as the ceiling. The flag says which one it is.
+    session.paneDidChange(
+      pane, fps = frameRate, localCursor = true,
+      maxStreamLongEdge = maxStreamLongEdge, autoFPS = auto,
+    )
   }
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
