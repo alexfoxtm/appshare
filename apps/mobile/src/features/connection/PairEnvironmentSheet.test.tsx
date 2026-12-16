@@ -40,6 +40,9 @@ const harness = vi.hoisted(() => ({
   pending: undefined as Promise<unknown> | undefined,
   respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
   sheetDismissDisabled: [] as Array<boolean | undefined>,
+  // Every isOpen prop the native presentation received, in order. A `true`
+  // after a native dismissal is a re-presented (ghost) sheet.
+  formSheetOpen: [] as boolean[],
   right: 0,
   formSheet: null as null | { onDismiss?: () => void; onNativeDismiss?: () => void },
   focused: true,
@@ -268,6 +271,7 @@ vi.mock("react-native-screens", () => ({
     onNativeDismiss?: () => void;
   }) => {
     harness.sheetDismissDisabled.push(props.preventNativeDismiss);
+    harness.formSheetOpen.push(props.isOpen);
     harness.formSheet = { onDismiss: props.onDismiss, onNativeDismiss: props.onNativeDismiss };
     return <div data-open={props.isOpen}>{props.children}</div>;
   },
@@ -317,7 +321,9 @@ function setup(onClose: () => void = () => {}) {
   const container = document.createElement("div");
   const root = createRoot(container);
   const onSaved = vi.fn();
-  act(() => root.render(<PairEnvironmentSheet onClose={onClose} onSaved={onSaved} />));
+  const render = () =>
+    act(() => root.render(<PairEnvironmentSheet onClose={onClose} onSaved={onSaved} />));
+  render();
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find(
       (candidate) =>
@@ -327,6 +333,9 @@ function setup(onClose: () => void = () => {}) {
     container,
     onSaved,
     button,
+    // The parent renders again while a dismissal settles, before it unmounts.
+    rerender: render,
+    open: () => harness.formSheetOpen.at(-1),
     press: async (label: string) => {
       const target = button(label);
       if (target === null) throw new Error(`No button ${label}`);
@@ -362,6 +371,7 @@ afterEach(() => {
   harness.pending = undefined;
   harness.respond = undefined;
   harness.sheetDismissDisabled.length = 0;
+  harness.formSheetOpen.length = 0;
   harness.right = 0;
   harness.formSheet = null;
   harness.focused = true;
@@ -474,6 +484,9 @@ it("starts only the native local chooser on Find and retires its exact request o
   // The empty native chooser explains discovery and how to make the Mac visible.
   expect(request.copy.discovering).toContain("Pair Device");
   expect(sheet.onSaved).toHaveBeenCalledOnce();
+  // The save closes through the native dismissal, then the parent hears once.
+  expect(closed).not.toHaveBeenCalled();
+  await act(async () => harness.formSheet!.onDismiss!());
   expect(closed).toHaveBeenCalledOnce();
   expect(harness.scanCalls).toHaveLength(0);
   let settle!: (value: unknown) => void;
@@ -575,8 +588,11 @@ networkTest(
       await harness.pending;
     });
     expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
-    expect(closed).toBe(1);
+    // Saved, then closed through the native dismissal.
+    expect(closed).toBe(0);
     expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
+    await act(async () => harness.formSheet!.onDismiss!());
+    expect(closed).toBe(1);
   },
 );
 
@@ -652,6 +668,9 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
   await act(async () => {
     held[1]!(paired);
   });
+  // The newer sheet closes through its native dismissal, not by unmounting.
+  expect(closedB).toBe(0);
+  await act(async () => harness.formSheet!.onDismiss!());
   expect(closedB).toBe(1);
   b[Symbol.dispose]();
 });
@@ -681,6 +700,91 @@ it("blur and refocus cannot revive a held presentation", async () => {
   await act(async () => settle({ status: "saved", macId: "0123456789ABCDEF" }));
   expect(sheet.onSaved).not.toHaveBeenCalled();
   expect(closed).toBe(0);
+});
+
+// The Add Mac exit contract: however the presentation ends, the sheet retires
+// its open state first, the parent hears exactly once, and nothing re-presents
+// it. These run on both platforms; the Duo's Close is a separate case below.
+
+it("a native dismissal retires Add Mac so a re-render cannot re-present it", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  let closed = 0;
+  using sheet = setup(() => {
+    closed += 1;
+  });
+  expect(sheet.open()).toBe(true);
+  // Hardware Back (Android) and the swipe or backdrop (iOS) complete the
+  // native presentation before the event reaches JS.
+  await act(async () => harness.formSheet!.onNativeDismiss!());
+  expect(closed).toBe(1);
+  // The parent renders again while it processes the close, before unmounting.
+  sheet.rerender();
+  // The presentation is gone: the next render must not ask for it again.
+  expect(sheet.open()).toBe(false);
+  // A late programmatic completion of the same dismissal is not a second close.
+  await act(async () => harness.formSheet!.onDismiss!());
+  expect(closed).toBe(1);
+});
+
+it("a successful add dismisses Add Mac natively before the parent closes it", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  harness.present.mockResolvedValueOnce({ status: "saved", macId: "0123456789ABCDEF" });
+  let closed = 0;
+  using sheet = setup(() => {
+    closed += 1;
+  });
+  await sheet.press("Find nearby Macs");
+  expect(sheet.onSaved).toHaveBeenCalledOnce();
+  // The Mac is saved, but the sheet is still presented: it closes itself and
+  // the parent hears only once the dismissal completes.
+  expect(closed).toBe(0);
+  expect(sheet.open()).toBe(false);
+  await act(async () => harness.formSheet!.onDismiss!());
+  expect(closed).toBe(1);
+});
+
+it("cancel and backgrounding keep Add Mac open", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  harness.present.mockResolvedValueOnce({ status: "cancelled" });
+  let closed = 0;
+  using sheet = setup(() => {
+    closed += 1;
+  });
+  await sheet.press("Find nearby Macs");
+  expect(closed).toBe(0);
+  expect(sheet.open()).toBe(true);
+  // Leaving and returning to the app neither closes nor re-presents it.
+  await act(async () => {
+    for (const listener of harness.appState.listeners.slice()) listener("background");
+  });
+  await act(async () => {
+    for (const listener of harness.appState.listeners.slice()) listener("active");
+  });
+  expect(closed).toBe(0);
+  expect(sheet.open()).toBe(true);
+});
+
+it("Close retires Add Mac exactly once on Android, iOS and the Duo", async () => {
+  // On iOS the Duo keeps Close in the native header; elsewhere it is the same
+  // header action through the sheet's own close.
+  for (const hinge of harness.platform === "android" ? [false] : [false, true]) {
+    harness.hinge = hinge;
+    let closed = 0;
+    using sheet = setup(() => {
+      closed += 1;
+    });
+    await sheet.press(harness.platform === "android" ? "Close" : "Close Add Mac");
+    expect(sheet.open(), `hinge=${hinge}`).toBe(false);
+    expect(closed, `hinge=${hinge}`).toBe(0);
+    await act(async () => harness.formSheet!.onDismiss!());
+    expect(closed, `hinge=${hinge}`).toBe(1);
+    // A late native completion is not a second close.
+    await act(async () => harness.formSheet!.onNativeDismiss!());
+    expect(closed, `hinge=${hinge}`).toBe(1);
+  }
 });
 
 networkTest("stays silent on an interrupt and generic on a defect", async () => {
@@ -749,7 +853,10 @@ it("accepts exactly the bridge copy contract and refuses an unrecognized key", a
   expect(harness.present).toHaveBeenCalledOnce();
   // One extra key is outside the contract: it is refused before native sees it.
   expect(
-    await home.presentHomePairing({ ...request, copy: { ...copy, future: "x" } as unknown as Copy }),
+    await home.presentHomePairing({
+      ...request,
+      copy: { ...copy, future: "x" } as unknown as Copy,
+    }),
   ).toEqual({ status: "failed", code: "unavailable" });
   expect(harness.present).toHaveBeenCalledOnce();
 });

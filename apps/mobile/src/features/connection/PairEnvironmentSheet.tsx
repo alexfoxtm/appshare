@@ -345,10 +345,7 @@ export function PairEnvironmentSheet(props: {
     if (!mountedRef.current || request.current?.id !== requestId) return;
     if (result.status === "saved") {
       request.current = null;
-      if (navigation.isFocused()) {
-        props.onSaved();
-        props.onClose();
-      }
+      if (navigation.isFocused() && beginClose()) props.onSaved();
       return;
     }
     if (AppState.currentState === "active" && findButton.current) {
@@ -438,10 +435,7 @@ export function PairEnvironmentSheet(props: {
     if (AsyncResult.isSuccess(result)) {
       // Native saved the Mac; the row list refresh is the whole projection.
       request.current = null;
-      if (navigation.isFocused()) {
-        props.onSaved();
-        props.onClose();
-      }
+      if (navigation.isFocused() && beginClose()) props.onSaved();
       return;
     }
     // An interrupt settles nothing: the native screen may still be up.
@@ -532,12 +526,18 @@ export function PairEnvironmentSheet(props: {
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
-  // One guarded exit for the Android header and the Duo header: claim the mount
-  // synchronously so Find, Scan and a second press see it before the next render.
-  const requestClose = () => {
-    if (!mountedRef.current || busyRef.current) return;
+  // One guarded exit for the Android header, the Duo header and a saved Mac:
+  // claim the mount synchronously so Find, Scan and a second press see it
+  // before the next render, and let the native dismissal report back.
+  const beginClose = () => {
+    if (!mountedRef.current) return false;
     busyRef.current = true;
     setClosing(true);
+    return true;
+  };
+  const requestClose = () => {
+    if (busyRef.current) return;
+    beginClose();
   };
 
   return (

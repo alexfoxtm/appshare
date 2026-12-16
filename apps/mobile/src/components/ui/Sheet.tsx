@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Platform, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { FormSheet, ScreenStack } from "react-native-screens";
@@ -46,8 +46,20 @@ export function Sheet(props: SheetProps) {
       ? Math.min(0.75, 0.5 * Math.max(1, fontScale))
       : 0.5;
   const open = isOpen && !props.closing;
+  // The caller hears about a dismissal once per mount, after the native
+  // presentation is actually gone.
+  const reported = useRef(false);
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
+  };
+  // Every native dismissal retires the JS open state first. Android keeps
+  // presenting while `isOpen` stays true, so a re-render before the parent
+  // unmounts would otherwise bring the sheet back.
+  const dismissed = () => {
+    setIsOpen(false);
+    if (reported.current) return;
+    reported.current = true;
+    props.onClose();
   };
 
   // On the Duo, Close moves to the sheet's edge rail unless the caller opts into the header action.
@@ -66,8 +78,8 @@ export function Sheet(props: SheetProps) {
       // unless the caller opts into the header action.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
-      onDismiss={props.onClose}
-      onNativeDismiss={props.onClose}
+      onDismiss={dismissed}
+      onNativeDismiss={dismissed}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
       <View collapsable={false} className="absolute inset-0 bg-sheet" onLayout={measureSheet}>
