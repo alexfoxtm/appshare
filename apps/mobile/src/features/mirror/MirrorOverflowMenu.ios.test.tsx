@@ -1,10 +1,8 @@
 /**
- * The iOS overflow menu: the Neon §4 tree with current values, one nested
- * submenu, native checkmarks, and the anchored (never centered-modal)
- * iOS presentation of the shared RN menu component.
+ * The iOS overflow menu: the Neon §4 tree with current values, one nested submenu, native
+ * checkmarks, and the anchored (never centered-modal) iOS presentation of the shared RN menu
+ * component.
  */
-
-// @vitest-environment jsdom
 
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

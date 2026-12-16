@@ -1,12 +1,8 @@
 /**
- * The Mirror stage's guided diagnosis: one compact problem model over state
- * the route already holds.
- *
- * It is pure and never probes: no permission check, no discovery, no network
- * request, no retry. A fact the caller does not have stays null or unknown,
- * and a problem is named only when the supplied state proves it. Precedence
- * is permission, outdated host, engine, reachability, window, control: a root
- * cause the person can fix outranks the symptom it produces.
+ * The Mirror stage's guided diagnosis: one compact problem model over state the route already
+ * holds. It is pure and never probes (no permission check, discovery, request or retry): an
+ * unknown fact stays null, a problem is named only when the state proves it, and precedence is
+ * permission, outdated host, engine, reachability, window, control.
  */
 
 import { msg } from "gt-react-native";
@@ -211,11 +207,14 @@ function outdatedProblem(mac: string, client: string): MirrorProblem {
  * The normalized versions only when both sides parse and the Mac is strictly
  * older. A missing, unparseable or equal/newer version is never a guess.
  */
-function outdatedVersions(input: MirrorProblemInput): { mac: string; client: string } | null {
+function outdatedVersions(
+  input: MirrorProblemInput,
+): { mac: string; clientVersion: string } | null {
   const mac = parseVersion(input.macVersion);
-  const client = parseVersion(input.clientVersion);
-  if (mac === null || client === null || compareVersions(mac, client) >= 0) return null;
-  return { mac: formatVersion(mac), client: formatVersion(client) };
+  const clientVersion = parseVersion(input.clientVersion);
+  if (mac === null || clientVersion === null || compareVersions(mac, clientVersion) >= 0)
+    return null;
+  return { mac: formatVersion(mac), clientVersion: formatVersion(clientVersion) };
 }
 
 function engineProblem(closed: Extract<ConnectionState, { phase: "closed" }>): MirrorProblem {
@@ -315,11 +314,9 @@ function unreachableProblem(
 }
 
 /**
- * The window list's state for the diagnosis, or null when nothing is proved.
- * A pending offer is a wait, not a problem; a ready nonempty list is healthy.
- * A denial, an empty list, a lost list and a Mac-ended share are each named.
- * A failed request never reaches the sources publication, so the surfaces
- * that make the request name it themselves.
+ * The window list's state for the diagnosis, or null when nothing is proved: a pending offer
+ * is a wait, a ready nonempty list is healthy, and a denial, an empty list, a lost list or a
+ * Mac-ended share are each named. A failed request never reaches the sources publication.
  */
 function windowListProblemState(input: MirrorProblemInput): WindowListState | null {
   const shareEnded = input.share?.phase === "ended" ? input.share.reason : null;
@@ -402,11 +399,10 @@ export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem 
 
   // A live picture proves the pair works; an old host is a problem only while
   // the session has nothing to show.
-  const livePicture =
-    input.share?.phase === "sharing" || input.share?.phase === "starting";
+  const livePicture = input.share?.phase === "sharing" || input.share?.phase === "starting";
   if (!livePicture) {
     const outdated = outdatedVersions(input);
-    if (outdated !== null) return outdatedProblem(outdated.mac, outdated.client);
+    if (outdated !== null) return outdatedProblem(outdated.mac, outdated.clientVersion);
   }
 
   const connection = input.connection;

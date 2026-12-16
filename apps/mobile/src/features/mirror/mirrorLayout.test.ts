@@ -1,10 +1,7 @@
 /**
- * Vectors for `deriveMirrorLayout`: phone portrait and landscape, iPad full
- * and 1/3 split, Duo folded / flat / laptop (bent null, toggle on and off),
- * Galaxy folded / unfolded flat / tabletop / book, and keyboard up.
- *
- * Behaviour only: posture, which rects exist, crease clearance, capsule mode
- * and safe-area/ keyboard offsets. No source-text assertions.
+ * Vectors for `deriveMirrorLayout` across phone, iPad, Duo, Galaxy and keyboard-up postures:
+ * behaviour only, posture, which rects exist, crease clearance, capsule mode and safe-area/
+ * keyboard offsets, with no source-text assertions.
  */
 
 import { describe, expect, test } from "vite-plus/test";

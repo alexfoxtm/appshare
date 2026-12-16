@@ -99,11 +99,10 @@ const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
 const MIRROR_BAR_NAME_MIN = 64;
 
 /**
- * The room the display name can keep in the horizontal bar, measured from the
- * bar itself: its inner width after the edge insets, minus every round target
- * drawn beside the pill (each costs its target and one gap) and the pill's own
- * fixed parts. It reads what is drawn, never a device: a folded Help, Input or
- * Keyboard gives the name room, and any new round item takes it back.
+ * The room the display name can keep in the horizontal bar, measured from the bar itself:
+ * inner width after edge insets, minus every round target beside the pill (each costs its
+ * target and one gap) and the pill's fixed parts. It reads what is drawn, never a device, so a
+ * folded Help, Input or Keyboard gives the name room and a new round item takes it back.
  */
 function topBarNameRoom(options: {
   readonly width: number;
@@ -212,7 +211,7 @@ function RoundButton(props: {
   // ease-out, only when the platform has not asked for reduced motion: then
   // the press only deepens the tint and never moves the button.
   const reduceMotion = useReduceMotion();
-  const scale = useRef(new Animated.Value(1)).current;
+  const [scale] = useState(() => new Animated.Value(1));
   // A resize that unmounts the chrome must not keep animating a dead value.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the press animation with the unmounted chrome
   useEffect(() => () => scale.stopAnimation(), [scale]);
@@ -1102,6 +1101,7 @@ export function MirrorHelpPopover(props: {
   // sliver: the layout recomputes when it hides and the panel presents full.
   const cramped = room < minimums.readable;
   const imeDismissalAsked = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hiding the IME is an imperative native action, not state
   useEffect(() => {
     if (!cramped || props.imeVisible !== true) {
       imeDismissalAsked.current = false;
@@ -1109,6 +1109,7 @@ export function MirrorHelpPopover(props: {
     }
     if (imeDismissalAsked.current) return;
     imeDismissalAsked.current = true;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- onDismissIme is fresh each render and the once-guard makes re-asking pointless
     props.onDismissIme?.();
   }, [cramped, props.imeVisible, props.onDismissIme]);
   const rows = [

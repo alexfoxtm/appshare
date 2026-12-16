@@ -17,18 +17,15 @@ import {
 } from "./mirrorImmersive.ts";
 
 /**
- * Hides the phone's status bar while a live picture owns the focused Mirror
- * screen, and gives it back when the share ends, the app leaves the foreground
- * or the route leaves.
- *
- * iOS only for now. Android's hide goes through the activity window, and the
- * Mirror surface and window focus must survive that on a device before it is
- * enabled there (see this lane's receipt).
+ * Hides the phone's status bar while a live picture owns the focused Mirror screen, and gives
+ * it back when the share ends, the app leaves the foreground or the route leaves. iOS only for
+ * now: Android's hide goes through the activity window, which needs a device check first.
  */
 export function useMirrorImmersiveStatusBar(hidden: boolean): void {
   const navigation = useNavigation();
   const ios = Platform.OS === "ios";
   const applied = ios && hidden;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the navigation options live outside React; the status bar follows the live picture
   useLayoutEffect(() => {
     if (!ios) return;
     navigation.setOptions({ statusBarHidden: applied });
@@ -36,11 +33,9 @@ export function useMirrorImmersiveStatusBar(hidden: boolean): void {
 }
 
 /**
- * The insets and native metrics to lay out with: while the status bar is
- * hidden, the room it had in this window geometry is kept (the rules in
- * mirrorImmersive.ts), so the picture, the toolbar and the Duo rail never move
- * because of the hide. The options of a popped screen die with it, so nothing
- * has to be restored on unmount.
+ * The insets and native metrics to lay out with: while the status bar is hidden, the room it
+ * had in this window geometry is kept (the rules in mirrorImmersive.ts), so the picture, toolbar
+ * and Duo rail never move because of the hide. A popped screen's options die with it.
  */
 export function useMirrorInsetHold(input: {
   readonly geometry: string;

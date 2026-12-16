@@ -1,18 +1,8 @@
-// @vitest-environment jsdom
-
 /**
- * The Android rail's TalkBack contract: every rail item (X, Display,
- * Direct Touch, Help, More, Keyboard) exposes an accessible name, role and
- * selected/disabled/expanded state; every target is at least 48 dp; the
- * rail reads as one toolbar in order; anchored menu rows announce title +
- * current value; decorative icons stay out of the accessibility tree.
- *
- * The a11y-tree pattern here mirrors `MirrorChromeSurface.test.tsx`: the
- * React Native host is mocked and the assertions run against the
- * role/label/state/size attributes the TalkBack tree is built from. The
- * 48 dp size pins only run under the Android transform
- * (`T3_MOBILE_TEST_PLATFORM=android`), where `Platform.OS` inlines to
- * android and the `android:` uniwind variants apply.
+ * The Android rail's TalkBack contract: every rail item (X, Display, Direct Touch, Help, More,
+ * Keyboard) exposes a name, role and selected/disabled/expanded state, the rail reads as one
+ * toolbar in order, menu rows announce title + current value and decorative icons stay out of
+ * the tree. The 48 dp size pins only run under T3_MOBILE_TEST_PLATFORM=android.
  */
 
 import { act, type ReactNode } from "react";

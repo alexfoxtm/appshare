@@ -1,15 +1,11 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist outside this feature.
 // @vitest-environment jsdom
 
 /**
- * The keyboard accessory strip's own contract (Neon spec §5): seven named
- * keys in reading order on one horizontally scrolling row — never a second
- * row, never an orphaned return — with the hide action pinned far-right
- * outside the scroll content. Each key carries an accessible name and
- * reports its exact HID usage through the existing key path; without a
- * control grant every key is disabled and sends nothing.
- *
- * When the strip exists is not decided here: the chrome draws it only above
- * the open IME (or from the overflow Keys toggle) and never by default.
+ * The keyboard accessory strip's contract (Neon spec §5): seven named keys in reading order on
+ * one scrolling row, never a second row or an orphaned return, hide pinned far-right outside
+ * the content, each key named and sending its exact HID usage on the existing path (disabled
+ * without a grant). The chrome draws it only above the open IME or from the overflow toggle.
  */
 
 import { act, type ComponentProps, type ReactNode } from "react";
@@ -101,7 +97,7 @@ vi.mock("react-native", () => ({
   ScrollView: ({
     children,
     horizontal,
-    contentContainerStyle,
+    contentContainerStyle: _contentContainerStyle,
     keyboardShouldPersistTaps,
   }: {
     children?: ReactNode;
