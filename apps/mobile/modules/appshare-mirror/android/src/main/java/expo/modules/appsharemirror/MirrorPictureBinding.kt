@@ -232,6 +232,9 @@ internal class MirrorPictureBinding(
       view, decoder, attachments,
       onBorrowChanged = { attachment, borrowed -> borrowChanged(owner, attachment, borrowed) },
       canBorrow = { ownsMount(owner) },
+      // The surface's own timer must end this hold, not only its pixels.
+      onHoldExpired = { releaseHeldPicture() },
+      onHoldDrawn = { drawnHeldPicture() },
     )
   }
 

@@ -4,12 +4,16 @@ package expo.modules.appsharemirror
  * The one-frame hold a replaced picture leaves on its surface while the next
  * one opens.
  *
- * A window or display switch revokes the old grant before the new one draws.
- * Instead of hiding the surface, it keeps exactly the frame it already has -
- * dimmed, never interactive - until the first frame of the new picture
- * replaces it, or until the opening's own deadline passes. The hold is one
- * frame and one deadline: a repeat never extends it, and a lost grant, another
- * owner or a passed deadline releases it.
+ * A display switch revokes the old grant before the new one draws. Instead of
+ * hiding the surface, it keeps exactly the frame it already has - dimmed, never
+ * interactive - until the first frame of the new picture replaces it, or until
+ * the opening's own deadline passes. The hold is one frame and one deadline: a
+ * repeat never extends it, and a lost grant, another owner or a passed deadline
+ * releases it.
+ *
+ * A window switch never reaches this hold: a window can be asked for only
+ * while nothing is shared, so its connection is already closed and the old
+ * picture is gone before the new window opens.
  *
  * The same decisions are proven offline here and in the iOS
  * `MirrorOpeningHoldProbe`; time is injected so nothing sleeps.
