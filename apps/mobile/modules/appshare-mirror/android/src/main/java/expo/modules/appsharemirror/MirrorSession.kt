@@ -399,6 +399,15 @@ class MirrorSession internal constructor(
   private var routeRevision: String? = null
   /** This retry window was started by a transport loss, so the route must still admit it. */
   private var retryNeedsRoute = false
+  /** The Mac's own goodbye reason for this retry window, so its final close can still say why. */
+  private var retryHostReason: String? = null
+
+  /** One terminal fact JS may read back by the exact attempt, fenced by its epoch. */
+  private data class AttemptFailure(
+    val epoch: Int, val macId: String, val attempt: String, val code: String,
+  )
+  private var homeFailure: AttemptFailure? = null
+  private var startOutcome: AttemptFailure? = null
   /**
    * Best-effort admission preflight for a retry after a transport loss: the
    * saved Home row and its overlay path are still usable. The Home binding
@@ -675,14 +684,17 @@ class MirrorSession internal constructor(
               } else {
                 goodbye.mayReconnect
               }
+              val closeReason = goodbye.closeReason
               if (goodbye.windowClosed && !stopRequested && ownerToken != null &&
                 (pendingShare?.grant ?: runningPicture)?.window != null) {
                 closeConnectionLocked(owner, "windowClosed")
               } else if (mayRetry) {
-                closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
+                closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost,
+                  hostReason = closeReason)
+              } else if (closeReason != null) {
+                closeConnectionLocked(owner, closeReason, if (home == null) goodbye.message else null)
               } else {
-                closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
-                  if (home == null) goodbye.message else null)
+                closeConnectionLocked(owner, "networkLost", if (home == null) goodbye.message else null)
               }
             }
           }
@@ -909,15 +921,19 @@ class MirrorSession internal constructor(
   /**
    * A retryable drop: keep the route owner and admission, show
    * Reconnecting(n), and let the retry owner dial once the old link closed.
+   * [hostReason] is the Mac's own reason, kept so the final close still says
+   * why if the retry window ends without a link.
    */
-  private fun closeForRetryLocked(owner: Int, macId: String, macName: String, routeRequired: Boolean) {
+  private fun closeForRetryLocked(
+    owner: Int, macId: String, macName: String, routeRequired: Boolean, hostReason: String? = null,
+  ) {
     if (closing || connectEpoch != owner) return
     if (!reconnect.allowsOverlayRetry(reconnect.overlayCost())) {
       closeConnectionLocked(owner, "refused", METERED_RETRY_MESSAGE)
       return
     }
     if (retryBudget >= reconnect.maxAttempts) {
-      closeConnectionLocked(owner, "networkLost")
+      closeConnectionLocked(owner, hostReason ?: "networkLost")
       return
     }
     val route = routeOwner
@@ -926,6 +942,7 @@ class MirrorSession internal constructor(
     routeOwner = route
     val epoch = connectEpoch
     retryNeedsRoute = routeRequired
+    retryHostReason = hostReason
     retryAttempt = ++retryBudget
     val close = retireConnectionLocked(error("cancelled"), keepOwner = true)
     connection = Connection.Reconnecting(macId, retryAttempt)
@@ -1014,6 +1031,7 @@ class MirrorSession internal constructor(
 
   private fun armStableLocked() {
     stableJob?.cancel()
+    retryHostReason = null
     stableJob = scope.launch(Dispatchers.Main) {
       delay(reconnect.stableAfter.inWholeMilliseconds)
       retryAttempt = 0
@@ -1030,7 +1048,9 @@ class MirrorSession internal constructor(
       failure == null -> "networkLost"
       failure.code == "cancelled" || failure.code == "superseded" -> "userDisconnected"
       failure.code in setOf("homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable") -> "refused"
-      else -> "networkLost"
+      // A retry that began with the Mac's own reason ends still saying it,
+      // when the failure itself is only a lost path.
+      else -> retryHostReason ?: "networkLost"
     }
     closeConnectionLocked(
       epoch, reason, failure?.message?.takeIf { reason == "networkLost" },
@@ -1045,6 +1065,7 @@ class MirrorSession internal constructor(
     retryTurn = null
     retryClose = null
     retryNeedsRoute = false
+    retryHostReason = null
     stableJob?.cancel()
     stableJob = null
   }
