@@ -2930,6 +2930,13 @@ final class MirrorSession {
     hostFocus.bridge?.forgetTap()
     let owed = inputFence.modeChanged()
     guard !owed.isEmpty else { return }
+    // A suspended switch: the Mac released every held key and button when C
+    // died, and a release under the suspended lease would be refused and
+    // close the picture. Forget them without writing.
+    if controlSuspendedForSwitch {
+      owedKeyUps.removeAll()
+      return
+    }
     let at = lastPointerPoint ?? MirrorGeometry.Point(x: 0.5, y: 0.5)
     for release in owed {
       let lease = release.press.lease
@@ -3353,8 +3360,11 @@ final class MirrorSession {
           let payload = event.payload(scopedWindowSwitch: lease.controlScope, fieldTap: fieldTap)
     else {
       // A down may still be queued behind another write, before it owes an up.
+      // During a switch the Mac already released everything, so a refused
+      // release from the old lease is not a picture loss.
       let currentRelease = key?.down == false && keyboardEpoch == self.keyboardEpoch
-      if controlLease == lease && (currentRelease || balancing || releasingPointer) { closeControlLink() }
+      if controlLease == lease && !controlSuspendedForSwitch
+        && (currentRelease || balancing || releasingPointer) { closeControlLink() }
       return
     }
     let move: PendingControlMove?
@@ -3447,7 +3457,8 @@ final class MirrorSession {
         ticket.once { session.controlWritesPending -= 1 }
         if fenceRefused || retiredKey { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
-        if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
+        if session.controlLease == lease && !session.controlSuspendedForSwitch
+          && (owed || releasingPointer) { session.closeControlLink() }
       },
       onFailure: { session in
         ticket.once { session.controlWritesPending -= 1 }
