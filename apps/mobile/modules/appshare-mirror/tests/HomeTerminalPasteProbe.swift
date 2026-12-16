@@ -17,9 +17,11 @@ private struct HomeTerminalPasteProbe {
     admission()
     gate()
     confirmation()
+    bracketing()
     framing()
     tracker()
     privacy()
+    pasteLifecycle()
     print(
       "PASS home terminal paste: 32 KiB admission, cover/owner gate, grapheme framing, interrupted-paste closer, clipboard stays native"
     )
@@ -57,14 +59,28 @@ private struct HomeTerminalPasteProbe {
     expect(!allows(true, true, false, true, true, false), "a replaced owner")
   }
 
-  /// Only an unbracketed paste that runs more than one command asks first.
+  /// Only an unbracketed paste asks first - and any line break is enough.
   private static func confirmation() {
     expect(HomeTerminalPaste.commandsRun(in: Data("ls\r".utf8)) == 1)
     expect(HomeTerminalPaste.commandsRun(in: Data("ls\rpwd\r".utf8)) == 2)
     expect(HomeTerminalPaste.commandsRun(in: Data("ls\rpwd".utf8)) == 1)
-    expect(!HomeTerminalPaste.needsConfirmation(bracketed: false, encoded: Data("ls\r".utf8)))
+    expect(!HomeTerminalPaste.needsConfirmation(bracketed: false, encoded: Data("ls".utf8)))
+    // One line plus a newline runs when the prompt returns: it asks too.
+    expect(HomeTerminalPaste.needsConfirmation(bracketed: false, encoded: Data("ls\r".utf8)))
     expect(HomeTerminalPaste.needsConfirmation(bracketed: false, encoded: Data("ls\rpwd\r".utf8)))
     expect(!HomeTerminalPaste.needsConfirmation(bracketed: true, encoded: Data("ls\rpwd\r".utf8)))
+    // A Windows-style line is one line break by the time it is encoded.
+    expect(HomeTerminalPaste.normalizedText("ls\r\npwd\r") == "ls\npwd\r")
+  }
+
+  /// The encoder's framing is read back from its own bytes, never a second mode read.
+  private static func bracketing() {
+    var encoded = HomeTerminalPaste.bracketedOpener
+    encoded.append(Data("ls\r".utf8))
+    encoded.append(HomeTerminalPaste.bracketedCloser)
+    expect(HomeTerminalPaste.isBracketed(encoded))
+    expect(!HomeTerminalPaste.isBracketed(Data("ls\r".utf8)))
+    expect(!HomeTerminalPaste.isBracketed(HomeTerminalPaste.bracketedOpener))
   }
 
   /// Frames stay within the wire chunk, whole characters, opener first, closer last.
@@ -139,12 +155,12 @@ private struct HomeTerminalPasteProbe {
     for banned in ["onStatus", "print(", "NSLog", "UserDefaults", "FileManager"] {
       expect(!paste.contains(banned), "clipboard text must not reach \(banned)")
     }
-    let deliver =
-      paste.range(of: "let deliver").flatMap { start in
-        paste.range(of: "guard HomeTerminalPaste.admits", range: start.upperBound..<paste.endIndex)
-          .map { paste[start.lowerBound..<$0.lowerBound] }
-      } ?? ""
-    expect(!deliver.isEmpty && !deliver.contains("text"), "only the encoded bytes travel on")
+    expect(paste.contains("HomeTerminalPaste.normalizedText(text)"), "CRLF counts once")
+    expect(paste.contains("HomeTerminalPaste.isBracketed(encoded)"), "framing from the bytes")
+    expect(
+      !paste.contains("nativeBracketedPasteEnabled"),
+      "mode 2004 is read once, inside the encoder")
+    expect(paste.contains("confirmation.hold(readToken)"), "the prompt's loss is held as ours")
 
     expect(paste.contains("HomeTerminalPaste.allowsInput("))
     for label in ["viewerActive:", "ready:", "suspended:", "attached:", "appActive:", "ownerCurrent:"] {
@@ -156,12 +172,39 @@ private struct HomeTerminalPasteProbe {
     let send = memberBody(session, "func sendPaste(")
     expect(send.contains("HomeTerminalPaste.admits("))
     expect(!send.contains("end(.failed)"), "an oversized paste is refused whole, never fatal")
+    expect(send.contains("mark = .opener"), "the first frame opens the paste")
+    expect(send.contains("mark = .whole"), "a one-frame paste opens and closes at once")
+    expect(!send.contains("pasteTracker.began()"), "the tracker follows the wire, not the enqueue")
     let suspend = memberBody(session, "func suspendInput()")
     expect(suspend.contains("pasteTracker.closersForSuspension()"))
     expect(suspend.contains("isReply: true"), "the closer is protocol traffic under the cover")
     let drain = memberBody(session, "private func drainWrites() async")
-    expect(drain.contains("self.pasteTracker.frameSent(closesPaste: pasteMark == .closer)"))
+    expect(drain.contains("self.pasteTracker.began()"), "the opener commit begins the tracker")
+    expect(drain.contains("self.pasteTracker.frameSent(closesPaste: true)"))
     expect(drain.contains("requiresForeground: !isReply"), "a paste is user input, not a reply")
+  }
+
+  /// A prompt-interrupted paste is one-shot: the owned return finishes it, and
+  /// a real loss, a covered viewer or an end drops it.
+  private static func pasteLifecycle() {
+    let view = source("ios/HomeTerminalView.swift")
+    let gain = memberBody(view, "private func gainForeground()")
+    expect(gain.contains("deliverPendingPaste()"), "the owned return is the one delivery point")
+    expect(
+      memberBody(view, "private func loseForeground(").contains("pendingPaste = nil"),
+      "a real loss drops it")
+    expect(
+      memberBody(view, "private func applyViewerActive()").contains("pendingPaste = nil"),
+      "a covered viewer drops it")
+    expect(
+      memberBody(view, "private func end(").contains("pendingPaste = nil"),
+      "an ended session drops it")
+    expect(
+      memberBody(view, "private func deliverPendingPaste()").contains("pendingPaste = nil"),
+      "the one attempt forgets it first")
+    // The soft keyboard's armed Cmd+V pastes, exactly as on Android.
+    let sendText = memberBody(view, "private func sendUserText(")
+    expect(sendText.contains("pasteFromClipboard()"), "armed Cmd then v pastes on the keyboard")
   }
 
   private static func expect(_ condition: Bool, _ message: String = "") {

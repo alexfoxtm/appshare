@@ -29,6 +29,12 @@ enum HomeTerminalPaste {
     return encodedBytes <= max(0, maxBytes - pendingInputBytes)
   }
 
+  /// The clipboard text as the encoder should see it: a CRLF pair is one line
+  /// break, so a Windows-style line runs (and counts) once, not twice.
+  static func normalizedText(_ text: String) -> String {
+    text.replacingOccurrences(of: "\r\n", with: "\n")
+  }
+
   /// Commands an unbracketed paste would run: the encoder writes every line
   /// break as one CR (Enter), so each CR executes the line before it. The tail
   /// after the last CR only reaches the line editor.
@@ -36,10 +42,19 @@ enum HomeTerminalPaste {
     encoded.reduce(0) { $1 == 0x0D ? $0 + 1 : $0 }
   }
 
-  /// A bracketed paste is inert until Enter, so only an unbracketed one that
-  /// runs more than one command asks first.
+  /// A bracketed paste is inert until Enter, so only an unbracketed one asks
+  /// first - and any line break is enough: one line plus a newline runs the
+  /// moment the program's prompt returns, even though only one command runs.
   static func needsConfirmation(bracketed: Bool, encoded: Data) -> Bool {
-    !bracketed && commandsRun(in: encoded) > 1
+    !bracketed && commandsRun(in: encoded) > 0
+  }
+
+  /// Whether the encoder framed this paste because the program asked for it.
+  /// Read from the bytes so the answer can never disagree with what is sent.
+  static func isBracketed(_ encoded: Data) -> Bool {
+    encoded.count >= bracketedOpener.count + bracketedCloser.count
+      && encoded.starts(with: bracketedOpener)
+      && encoded.suffix(bracketedCloser.count) == bracketedCloser
   }
 
   /// Cuts one encoded paste into wire-sized frames, never inside a grapheme
@@ -85,7 +100,8 @@ enum HomeTerminalPaste {
   /// suspension drops the rest of the user input; if the opener was already
   /// written and the closer was not, the caller queues the closer as a reply so
   /// the remote program leaves paste mode. Frames are FIFO, so at most one
-  /// paste is ever open: a new one starts only after the previous closer.
+  /// paste is ever open: the writer calls `began()` when an opener commits, and
+  /// a paste queued behind another is not open yet.
   struct Tracker: Equatable {
     private var pending = false
     private var opened = false

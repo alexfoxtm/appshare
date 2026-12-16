@@ -208,10 +208,22 @@ final class HomeTerminalSession {
     guard !frames.isEmpty,
       frames.allSatisfy({ (1...HomeTerminalLimits.maxChunkBytes).contains($0.count) })
     else { return .refused }
-    if bracketed { pasteTracker.began() }
+    // The tracker is told by the writer when each frame commits, so a second
+    // paste queued behind the first opens only after the first closer.
     for (index, frame) in frames.enumerated() {
-      pendingInput.append(
-        frame, paste: bracketed ? (index == frames.count - 1 ? .closer : .frame) : .none)
+      let mark: HomeTerminalPendingInput.Entry.PasteMark
+      if !bracketed {
+        mark = .none
+      } else if frames.count == 1 {
+        mark = .whole
+      } else if index == 0 {
+        mark = .opener
+      } else if index == frames.count - 1 {
+        mark = .closer
+      } else {
+        mark = .frame
+      }
+      pendingInput.append(frame, paste: mark)
     }
     pumpWrites()
     return .sent
@@ -810,9 +822,22 @@ final class HomeTerminalSession {
                 self.inFlightResize = nil
               }
               // Marked with the write itself, before any later suspension can
-              // mistake a committed closer for a dropped one.
-              if pasteMark != .none {
-                self.pasteTracker.frameSent(closesPaste: pasteMark == .closer)
+              // mistake a committed closer for a dropped one. The tracker
+              // follows the wire: a paste queued behind another opens only
+              // when its own opener commits.
+              switch pasteMark {
+              case .none:
+                break
+              case .opener:
+                self.pasteTracker.began()
+                self.pasteTracker.frameSent(closesPaste: false)
+              case .frame:
+                self.pasteTracker.frameSent(closesPaste: false)
+              case .closer:
+                self.pasteTracker.frameSent(closesPaste: true)
+              case .whole:
+                self.pasteTracker.began()
+                self.pasteTracker.frameSent(closesPaste: true)
               }
             })
         })

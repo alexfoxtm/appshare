@@ -33,12 +33,18 @@ struct HomeTerminalPendingInput {
   /// user input: a suspension drops the latter but keeps the former.
   struct Entry: Equatable {
     /// Where this chunk sits in a bracketed paste. A suspension that drops the
-    /// tail still sends the closer for a paste that was opened.
+    /// tail still sends the closer for a paste that was opened. The session
+    /// marks at the wire, so a queued paste behind another one is never
+    /// mistaken for open.
     enum PasteMark: Equatable {
       case none
+      /// The paste's first frame: the write opens the program's paste mode.
+      case opener
       case frame
       /// The paste's last frame: the closer leaves the program's paste mode.
       case closer
+      /// The paste fits one frame: it opens and closes with the same write.
+      case whole
     }
 
     let bytes: Data
