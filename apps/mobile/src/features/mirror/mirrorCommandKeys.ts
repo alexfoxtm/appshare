@@ -1,9 +1,8 @@
 /**
- * The command strip's fixed keys - sticky modifiers, the function row and the
- * shortcut letters -
- * their USB HID usages and modifier bits, and the pure latch the next key
- * event carries. Usages and bits match MirrorHID (iOS) and MirrorHid
- * (Android) exactly: a modifier is a field, never a key code of its own.
+ * The command strip's fixed keys (sticky modifiers, the function row and the shortcut
+ * letters), their USB HID usages and modifier bits, and the pure latch the next key event
+ * carries. Usages and bits match MirrorHID (iOS) and MirrorHid (Android) exactly: a modifier
+ * is a field, never a key code of its own.
  */
 
 import { isMirrorKeyUsage } from "./mirrorKeys.ts";
@@ -122,12 +121,10 @@ export type MirrorShortcutKey = {
 };
 
 /**
- * The shortcut row: the letters of the everyday Mac shortcuts plus space, in
- * the order people reach for them (copy, paste, cut, undo, select all, save,
- * find, new tab, close, quit, new). USB HID: a is 4 through z at 29, space 44.
- * The row is drawn only while a modifier is latched, and a shortcut key never
- * rides the command path without one: a bare letter would be typing, which is
- * the keyboard's job, not the strip's.
+ * The shortcut row: the letters of the everyday Mac shortcuts plus space, in the order people
+ * reach for them (copy, paste, cut, undo, select all, save, find, new tab, close, quit, new).
+ * USB HID: a is 4 through z at 29, space 44. Drawn only while a modifier is latched: a bare
+ * letter would be typing, which is the keyboard's job, not the strip's.
  */
 export const MIRROR_SHORTCUT_KEYS: readonly MirrorShortcutKey[] = [
   { name: "c", usage: 6 },

@@ -1,14 +1,8 @@
 /**
- * The display popover's close driver: one opening is dismissed once, and a
- * delayed focus restore lands only while that opening, its owner and the
- * originating button are still live. The failure case is the lifecycle
- * guard: a dismissal that lands after a route change, an ownership change or
- * a reopen must not pull focus.
- *
- * Held-callback regressions: a handler captured under opening A must act for
- * A only. Once A is closed, its toggle closes nothing and opens nothing, its
- * pick is refused, and its failure notice still lands (same id) while a newer
- * opening gets neither the notice nor a close.
+ * The display popover's close driver: one opening is dismissed once, and a delayed focus
+ * restore lands only while that opening, its owner and the originating button are live. The
+ * failure case is the lifecycle guard: a dismissal landing after a route change, an ownership
+ * change or a reopen must not pull focus; a held callback acts for its own opening only.
  */
 
 import { describe, expect, test } from "vite-plus/test";

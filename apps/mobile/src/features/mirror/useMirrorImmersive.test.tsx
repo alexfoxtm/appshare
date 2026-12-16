@@ -1,9 +1,8 @@
 /**
- * The two immersive hooks: the status bar option follows the picture on iOS
- * and is never touched on Android, and the inset hold keeps the layout still
- * across a hide while letting a new geometry and the keyboard's edge through.
- * Rendered through react-dom with the repo's minimal DOM stub, like the other
- * mounted mobile tests.
+ * The two immersive hooks: the status bar option follows the picture on iOS and is never
+ * touched on Android, and the inset hold keeps the layout still across a hide while letting a
+ * new geometry and the keyboard's edge through. Rendered through react-dom with the repo's
+ * minimal DOM stub, like the other mounted mobile tests.
  */
 
 import { act, type ReactNode } from "react";
