@@ -15392,5 +15392,40 @@
       "minutes"
     ],
     " Min."
+  ],
+  "dbb4970dd513dfd6": "Dateien senden…",
+  "ee70e4025c5c5a93": "Dateien können nicht gesendet werden",
+  "6236209fb43b7f13": "Öffne einen gespeicherten Mac, um Dateien zu senden.",
+  "0003dbb664d3338a": "Senden stoppen?",
+  "9c00cabdbd7c96ad": [
+    "Bereits gesendete Dateien bleiben auf ",
+    [
+      "macName"
+    ],
+    ". Der Rest wird gestoppt."
+  ],
+  "c5fd741ffd610701": "Stoppen und verlassen",
+  "b892f8c605b3ed72": "Weiter senden",
+  "2511766c65226760": "Wird vorbereitet",
+  "5d91deb6e6c5cb88": "Bereit",
+  "e3ab2e2511c53475": "Wird gesendet",
+  "c930ca0e06c3a9c7": "Fotos wählen",
+  "e30b684aa708d39e": "Mehr hinzufügen",
+  "d7d74ac6a9f96f6a": "Stoppen",
+  "38aa4af8bed10605": "Rest senden",
+  "ca223b655af981e9": "Mehr senden",
+  "71c933dbab71e43c": [
+    "An ",
+    [
+      "macName"
+    ],
+    " senden"
+  ],
+  "9d51815f9a6276d9": "Erneut senden",
+  "ab40524c6421988a": [
+    [
+      "name"
+    ],
+    " erneut senden"
   ]
 }

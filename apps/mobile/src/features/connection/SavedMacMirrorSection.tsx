@@ -29,6 +29,8 @@ import type { AndroidSymbol, SFSymbol } from "expo-symbols";
 import { AsyncResult } from "effect/reactivity";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
+import { isSendFilesAvailable } from "../send-files/sendFilesNative";
+import { beginSend } from "../send-files/sendFilesSelection";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -236,6 +238,8 @@ function SavedMacRow(props: {
   readonly separated: boolean;
   readonly canView: boolean;
   readonly canRemove: boolean;
+  /** This build's native module can open a send-files run. */
+  readonly canSendFiles: boolean;
   readonly viewable: boolean | null;
   /** Usable list width after screen insets and the Duo rail; 0 until measured. */
   readonly availableWidth?: number;
@@ -251,6 +255,7 @@ function SavedMacRow(props: {
   readonly onlinePeers: ReadonlySet<string> | null;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onOpenTerminal: (row: Row) => void;
+  readonly onSendFiles: (row: Row) => void;
   readonly onOpen: () => void;
   readonly onClose: () => void;
   readonly onDismiss: () => void;
@@ -421,6 +426,9 @@ function SavedMacRow(props: {
     .join(" ");
 
   const accessibilityActions: PressableProps["accessibilityActions"] = [
+    ...(props.canSendFiles && props.canView
+      ? [{ name: "send-files", label: gt`Send files…` }]
+      : []),
     ...(props.canRemove ? [{ name: "delete", label: gt`Forget` }] : []),
     ...(props.showActions ? [{ name: "more", label: gt`More actions` }] : []),
   ];
@@ -432,7 +440,9 @@ function SavedMacRow(props: {
     accessibilityRole: props.canView ? "button" : "text",
     accessibilityState: { disabled: !rowEnabled && !props.canRemove && !props.showActions },
     onAccessibilityAction: (event) => {
-      if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget(true);
+      if (props.canSendFiles && props.canView && event.nativeEvent.actionName === "send-files")
+        props.onSendFiles(props.row);
+      else if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget(true);
       else if (props.showActions && event.nativeEvent.actionName === "more") props.onShowActions();
     },
     onLongPress: props.showActions ? props.onShowActions : undefined,
@@ -871,6 +881,8 @@ function SavedMacsContent(props: {
   readonly onViewScreen: (row: Row) => void;
   readonly onViewWindow: (row: Row) => void;
   readonly onOpenTerminal: (row: Row) => void;
+  readonly onSendFiles: (row: Row) => void;
+  readonly canSendFiles: boolean;
   readonly onToggleFavorite?: (row: Row) => void;
   readonly onForget: (row: Row, label: string, accessible: boolean) => void;
   readonly onClearQuery?: () => void;
@@ -990,6 +1002,13 @@ function SavedMacsContent(props: {
           label: gt`Open Terminal`,
           run: () => props.onOpenTerminal(row),
         });
+        if (props.canSendFiles) {
+          actions.push({
+            id: "send-files",
+            label: gt`Send files…`,
+            run: () => props.onSendFiles(row),
+          });
+        }
       }
     }
     if (row.state === "saved" && props.onToggleFavorite) {
@@ -1037,6 +1056,7 @@ function SavedMacsContent(props: {
         separated={props.layout === "list" && index > 0}
         canView={props.viewable === true && row.state === "saved"}
         canRemove={row.source !== "network"}
+        canSendFiles={props.canSendFiles}
         viewable={props.viewable}
         reduceMotion={props.reduceMotion}
         open={props.openKey === key}
@@ -1048,6 +1068,7 @@ function SavedMacsContent(props: {
         maySwipe={() => props.eligible(row) && row.source !== "network"}
         onToggleFavorite={props.onToggleFavorite ? toggleFavorite : undefined}
         onOpenTerminal={props.onOpenTerminal}
+        onSendFiles={() => props.onSendFiles(row)}
         onOpen={() => props.onOpen(row)}
         onClose={() => props.onClose(row)}
         onDismiss={() => props.onDismiss(row)}
@@ -1211,6 +1232,8 @@ export function SavedMacMirrorSection({
   }, [active]);
 
   const rows = snapshot?.status === "ready" ? snapshot.rows : [];
+  // A build without openHomeFiles gets no dead Send files entry.
+  const sendable = isSendFilesAvailable();
   // Pairing is available through either route: local Wi-Fi or the AppShare
   // Network scanner. The empty state otherwise leads with one instruction
   // and Add Mac; the checklist is recovery and shows only when a step
@@ -1353,6 +1376,12 @@ export function SavedMacMirrorSection({
       return;
     invalidate();
     launchTerminal(navigation, row);
+  }
+
+  function sendFiles(row: Row) {
+    if (!available(row) || !isSendFilesAvailable()) return;
+    invalidate();
+    navigation.navigate("SendFiles", { selection: beginSend(row) });
   }
 
   function forget(row: Row, label: string, accessible: boolean) {
@@ -1500,6 +1529,8 @@ export function SavedMacMirrorSection({
             onViewScreen={viewScreen}
             onViewWindow={viewWindow}
             onOpenTerminal={openTerminal}
+            onSendFiles={sendFiles}
+            canSendFiles={sendable}
             onToggleFavorite={
               onToggleFavorite &&
               ((row) => {

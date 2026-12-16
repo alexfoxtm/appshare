@@ -15354,5 +15354,40 @@
       "minutes"
     ],
     " min"
+  ],
+  "dbb4970dd513dfd6": "Enviar arquivos…",
+  "ee70e4025c5c5a93": "Não é possível enviar arquivos",
+  "6236209fb43b7f13": "Abra um Mac salvo para enviar arquivos.",
+  "0003dbb664d3338a": "Parar o envio?",
+  "9c00cabdbd7c96ad": [
+    "Os arquivos já enviados ficam em ",
+    [
+      "macName"
+    ],
+    ". O restante para."
+  ],
+  "c5fd741ffd610701": "Parar e sair",
+  "b892f8c605b3ed72": "Continuar enviando",
+  "2511766c65226760": "Preparando",
+  "5d91deb6e6c5cb88": "Pronto",
+  "e3ab2e2511c53475": "Enviando",
+  "c930ca0e06c3a9c7": "Escolher fotos",
+  "e30b684aa708d39e": "Adicionar mais",
+  "d7d74ac6a9f96f6a": "Parar",
+  "38aa4af8bed10605": "Enviar restantes",
+  "ca223b655af981e9": "Enviar mais",
+  "71c933dbab71e43c": [
+    "Enviar para ",
+    [
+      "macName"
+    ]
+  ],
+  "9d51815f9a6276d9": "Enviar de novo",
+  "ab40524c6421988a": [
+    "Enviar ",
+    [
+      "name"
+    ],
+    " de novo"
   ]
 }

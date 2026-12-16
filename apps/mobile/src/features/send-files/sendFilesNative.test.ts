@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 
+import type { HomeFilesEvent } from "./sendFilesContract";
+
 const expo = vi.hoisted(() => ({ native: null as unknown }));
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => expo.native }));
 
@@ -11,7 +13,9 @@ function nativeModule() {
     sendHomeFiles: vi.fn(),
     stopHomeFiles: vi.fn(),
     closeHomeFiles: vi.fn(),
-    addListener: vi.fn(() => ({ remove: vi.fn() })),
+    addListener: vi.fn(
+      (_event: string, _listener: (event: HomeFilesEvent) => void) => ({ remove: vi.fn() }),
+    ),
   };
 }
 
