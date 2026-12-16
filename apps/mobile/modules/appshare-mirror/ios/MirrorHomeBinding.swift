@@ -49,9 +49,10 @@ final class MirrorHomeBinding {
         revision: revision, current: { ticket.isCurrent },
         observe: { ticket.observe($0) }, removed: { ticket.removed() },
         savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork },
-        // A transport loss retries only while the exact saved row is still
-        // current. A stale true costs at most one bounded attempt.
-        canReconnect: { ticket.isCurrent })
+        // A transport loss retries only while the exact saved row is current
+        // and the embedded engine can take it. A stale true costs at most one
+        // bounded attempt.
+        canReconnect: { ticket.canRetry(macId: macId, revision: revision) })
     } catch let error as HomeMirrorRouteError { throw failure(error) }
   }
 

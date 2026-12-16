@@ -436,4 +436,17 @@ public final class HomeSelection: Sendable {
         saved.observeRevocation(close)
     }
     public func removed() { HomePairingStore.shared.removed(saved) }
+
+    /// Best-effort admission fact for a retry after a transport loss: this
+    /// exact saved owner is current, its durable Home row still exists, and
+    /// the embedded engine is running with no reset in flight. The engine is
+    /// read on its own queue (`NetworkEngine.retryEngineState`), never from a
+    /// cached main-thread status; a stale true costs at most one bounded
+    /// attempt.
+    public func canRetry(macId: String, revision: String) -> Bool {
+        HomeRetrySeam.admits(
+            ownerCurrent: saved.record.macID == macId && saved.revision == revision && saved.isCurrent,
+            durableRow: isSavedWiFi || isSavedNetwork,
+            engine: { NetworkEngine.retryEngineState() })
+    }
 }
