@@ -495,6 +495,16 @@ class MirrorSession internal constructor(
   )
   private var pendingControlMove: PendingControlMove? = null
   private var controlWrites = 0
+  /**
+   * Committed text waiting for the wire, paced: each unit is one text run or
+   * one key tap, handed over whole, and only a few units are in flight at
+   * once. Later text waits here instead of taking the queue's last places; a
+   * press, Stop, lease change, background, lock or keyboard close drops what
+   * is left.
+   */
+  private val textPacer = MirrorTextPacer()
+  private var pendingTextLease: MirrorControlLease? = null
+  private var pendingTextCurrent: () -> Boolean = { true }
   @Volatile internal var lastControlStopReason: ControlStopReason? = null
     private set
   /** Latched on Main while one lease retirement is being published. */
@@ -1988,6 +1998,7 @@ class MirrorSession internal constructor(
   }
 
   private fun retireControlLinkLocked(owner: Int): Boolean {
+    dropPendingText()
     withdrawControlLocked()
     clearWithdrawalLocked()
     closeConnectionLocked(owner, "refused", failure = error("notOffered"))
@@ -2014,6 +2025,7 @@ class MirrorSession internal constructor(
   private fun stopControlLocked(
     route: RouteShare?, reason: ControlStopReason, admitted: MirrorModuleLifetime.Foreground? = null,
   ): Boolean {
+    dropPendingText()
     val ask = controlAsk
     val grant = controlGrant
     if (grant == null && ask != null && !ask.sent) {
@@ -2616,6 +2628,7 @@ class MirrorSession internal constructor(
    */
   private fun fenceInputLocked() {
     pendingControlMove = null
+    dropPendingText()
     publishedLease?.pendingFieldTap = null
     val owed = inputFence.modeChanged()
     if (owed.isEmpty()) return
@@ -2677,6 +2690,7 @@ class MirrorSession internal constructor(
     val resigned = controlKeyboardVisible
     if (resigned) publishedLease?.pendingFieldTap = null
     controlKeyboardVisible = false
+    dropPendingText()
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
         if (resigned) hostFocus.bridge?.recordBlur()
@@ -2900,6 +2914,49 @@ class MirrorSession internal constructor(
     submitControlEvent(MirrorControlEvent.Text(value), lease, current = current)
   }
 
+  /**
+   * One committed string as ordered events, queued and paced onto the wire by
+   * [MirrorTextPacer]: a few units in flight, the queue's reserve never
+   * taken, so keys and releases still fit. Later text waits behind it; a
+   * press, Stop, lease change, background, lock or keyboard close drops what
+   * is left.
+   */
+  internal fun sendCommittedText(
+    events: List<MirrorControlEvent>, lease: MirrorControlLease, current: () -> Boolean = { true },
+  ) {
+    if (events.isEmpty()) return
+    if (pendingTextLease !== lease) dropPendingText()
+    pendingTextLease = lease
+    pendingTextCurrent = current
+    textPacer.enqueue(events)
+    pumpText()
+  }
+
+  /**
+   * Hands the next units of a committed string over while a few are in
+   * flight and the queue keeps its reserve. Runs on Main only; the volatile
+   * lease is a hint, and each write checks the lease again under the lock.
+   */
+  private fun pumpText() {
+    val lease = pendingTextLease ?: return
+    textPacer.pump(
+      freeWrites = { MAX_CONTROL_WRITES - controlWrites },
+      isCurrent = { !controlRetiring && publishedLease === lease && link != null && pendingTextCurrent() },
+      hand = { event, settle ->
+        submitControlEvent(
+          event, lease, current = pendingTextCurrent, paced = true, onSettled = settle,
+        )
+      },
+    )
+    if (textPacer.isEmpty && textPacer.inFlightUnits == 0) pendingTextLease = null
+  }
+
+  /** Drops what is left of a committed string; units already on the wire keep their releases. */
+  private fun dropPendingText() {
+    textPacer.drop()
+    pendingTextLease = null
+  }
+
   internal fun sendControlKey(
     hidUsage: Int, down: Boolean, modifiers: Long, lease: MirrorControlLease,
     current: () -> Boolean = { true },
@@ -3043,27 +3100,55 @@ class MirrorSession internal constructor(
 
   private fun submitControlEvent(
     event: MirrorControlEvent, lease: MirrorControlLease, release: Boolean = false,
-    current: () -> Boolean = { true },
+    current: () -> Boolean = { true }, paced: Boolean = false, onSettled: (() -> Unit)? = null,
   ) {
+    // A committed string in flight owns the order: a later text or key press
+    // joins its queue, a press takes the wire and drops the rest, a release
+    // still goes so a key already on the wire is never stranded.
+    if (!paced && pendingTextLease != null) {
+      when (event) {
+        is MirrorControlEvent.Text -> {
+          textPacer.enqueue(listOf(event))
+          pumpText()
+          return
+        }
+        is MirrorControlEvent.Key -> if (event.down) {
+          textPacer.enqueue(listOf(event))
+          pumpText()
+          return
+        }
+        is MirrorControlEvent.Pointer ->
+          if (event.action == "leftDown" || event.action == "rightDown") dropPendingText()
+        is MirrorControlEvent.Scroll -> {}
+      }
+    }
     // A release always balances, so it is never gated on the editor that
     // produced it; the other edges are dropped once that editor retires.
     val gated = !release
-    if (controlRetiring || (gated && !current())) return
+    if (controlRetiring || (gated && !current())) {
+      onSettled?.invoke()
+      return
+    }
     // Validate before scheduling: a bad payload must never throw inside the
     // Main coroutine. An uncertain release revokes the exact link instead.
     val payload = try {
       event.payload(lease.scope)
     } catch (_: IllegalArgumentException) {
       if (release) revokeControl(lease, ControlStopReason.INVALID_INPUT)
+      onSettled?.invoke()
       return
     }
     val pointer = event as? MirrorControlEvent.Pointer
     val move = if (pointer?.action == "move") {
-      if (publishedLease !== lease) return
+      if (publishedLease !== lease) {
+        onSettled?.invoke()
+        return
+      }
       val pending = pendingControlMove
       if (pending != null && pending.lease === lease) {
         pending.pointer = pointer
         pending.payload = payload
+        onSettled?.invoke()
         return
       }
       PendingControlMove(lease, pointer, payload)
@@ -3071,6 +3156,7 @@ class MirrorSession internal constructor(
     if (controlWrites >= MAX_CONTROL_WRITES) {
       // Never queue without bound: revoke rather than lose a key pair or text.
       revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
+      onSettled?.invoke()
       return
     }
     // A press, release, scroll or key seals the preceding position in wire order.
@@ -3094,6 +3180,8 @@ class MirrorSession internal constructor(
     fun finishWrite() {
       controlWrites -= 1
       if (move != null && pendingControlMove === move) pendingControlMove = null
+      onSettled?.invoke()
+      pumpText()
     }
     fun releaseSkipped() {
       if (!release || publishedLease !== lease) return
@@ -3158,6 +3246,7 @@ class MirrorSession internal constructor(
    */
   private fun revokeControl(lease: MirrorControlLease, reason: ControlStopReason) {
     if (controlRetiring) return
+    dropPendingText()
     controlRetiring = true
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {

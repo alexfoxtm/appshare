@@ -45,8 +45,10 @@ private struct MirrorCommittedTextProbe {
         "k:43:1:0", "k:43:0:0", "k:42:1:0", "k:42:0:0", "k:76:1:0", "k:76:0:0",
       ])
 
-    // A unit the Mac refuses is dropped, not the run around it.
+    // A unit the Mac refuses is dropped, not the run around it: even inside
+    // one cluster (a private-use function key beside a letter) only it goes.
     check(texts(MirrorCommittedText.events("a\u{0}b\u{2028}c")) == ["abc"])
+    check(texts(MirrorCommittedText.events("a\u{F700}b")) == ["ab"])
 
     // Interleaving keeps wire order: run, key pair, run...
     check(

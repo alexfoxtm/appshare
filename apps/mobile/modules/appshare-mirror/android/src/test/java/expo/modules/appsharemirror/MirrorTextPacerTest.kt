@@ -1,0 +1,154 @@
+package expo.modules.appsharemirror
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The pacer on a slow fake link: a few units in flight, the queue's reserve
+ * never taken, everything in order, and the link never closed by the paste.
+ */
+class MirrorTextPacerTest {
+  private val paste = (0..<200).joinToString("") { "line $it\n" }
+
+  /** A link with the control write budget (MirrorSession.MAX_CONTROL_WRITES) that settles only when told to. */
+  private class SlowLink(private val budget: Int = 16) {
+    val handed = mutableListOf<MirrorControlEvent>()
+    private val settling = ArrayDeque<() -> Unit>()
+    var writes = 0
+      private set
+    var closed = false
+      private set
+    var minFree = budget
+      private set
+
+    val free: Int get() = budget - writes
+
+    fun hand(event: MirrorControlEvent, settle: () -> Unit) {
+      if (writes >= budget) {
+        closed = true
+        return
+      }
+      writes += 1
+      minFree = minOf(minFree, budget - writes)
+      handed += event
+      settling.addLast {
+        writes -= 1
+        settle()
+      }
+    }
+
+    fun settleOne() {
+      settling.removeFirst().invoke()
+    }
+
+    fun settleAll() {
+      while (settling.isNotEmpty()) settleOne()
+    }
+  }
+
+  private fun pump(pacer: MirrorTextPacer, link: SlowLink, current: () -> Boolean = { true }) {
+    pacer.pump(freeWrites = { link.free }, isCurrent = current, hand = link::hand)
+  }
+
+  private fun textOf(events: List<MirrorControlEvent>): String =
+    events.filterIsInstance<MirrorControlEvent.Text>().joinToString("") { it.value }
+
+  @Test
+  fun twoHundredLinesArePacedWithinTheBudgetAndInOrder() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    val events = MirrorCommittedText.events(paste)
+    pacer.enqueue(events)
+    pump(pacer, link)
+    assertFalse("the paste never closes the link", link.closed)
+    assertTrue("only a few units in flight: ${link.writes}", link.writes <= 4)
+    assertTrue("the last places stay free: ${link.minFree}", link.minFree >= MirrorTextPacer.RESERVE)
+    link.settleAll()
+    assertEquals("every piece arrives", events.size, link.handed.size)
+    assertEquals("in order", events.map(::tag), link.handed.map(::tag))
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun sixtyFourKibibytesWithLineBreaksAllArrive() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    val big = ("a".repeat(8_191) + "\n").repeat(8)
+    assertTrue("the 64 KiB text is exact", big.toByteArray(Charsets.UTF_8).size == 64 shl 10)
+    val events = MirrorCommittedText.events(big)
+    pacer.enqueue(events)
+    pump(pacer, link)
+    assertFalse(link.closed)
+    link.settleAll()
+    assertEquals(events.size, link.handed.size)
+    assertEquals("a".repeat(8 * 8_191), textOf(link.handed))
+    assertEquals(8, link.handed.count { it is MirrorControlEvent.Key && it.down })
+    assertEquals(8, link.handed.count { it is MirrorControlEvent.Key && !it.down })
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun laterTypingWaitsBehindThePaste() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    pacer.enqueue(MirrorCommittedText.events(paste))
+    pump(pacer, link)
+    repeat(30) { link.settleOne() }
+    pacer.enqueue(MirrorCommittedText.events("typed"))
+    link.settleAll()
+    val typed = link.handed.indexOfLast { it is MirrorControlEvent.Text && it.value == "typed" }
+    assertTrue("typed last", typed == link.handed.size - 1)
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun aPressDropsWhatIsLeft() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    pacer.enqueue(MirrorCommittedText.events(paste))
+    pump(pacer, link)
+    repeat(20) { link.settleOne() }
+    val before = link.handed.size
+    pacer.drop()
+    link.settleAll()
+    assertTrue("nothing after the drop: ${link.handed.size} vs $before", link.handed.size - before <= 4)
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun aStopDropsWhatIsLeft() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    var current = true
+    pacer.enqueue(MirrorCommittedText.events(paste))
+    pump(pacer, link, current = { current })
+    repeat(20) { link.settleOne() }
+    val before = link.handed.size
+    current = false
+    link.settleAll()
+    assertTrue("nothing after the stop: ${link.handed.size} vs $before", link.handed.size - before <= 4)
+    assertFalse(link.closed)
+  }
+
+  @Test
+  fun oneCharacterStaysWhole() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    pacer.enqueue(MirrorCommittedText.events("a"))
+    pump(pacer, link)
+    link.settleAll()
+    assertEquals(1, link.handed.size)
+    assertEquals("a", textOf(link.handed))
+  }
+
+  private companion object {
+    fun tag(event: MirrorControlEvent): String = when (event) {
+      is MirrorControlEvent.Text -> "t:${event.value}"
+      is MirrorControlEvent.Key -> "k:${event.hidUsage}:${event.down}"
+      is MirrorControlEvent.Pointer -> "p:${event.action}"
+      is MirrorControlEvent.Scroll -> "s"
+    }
+  }
+}
