@@ -1492,7 +1492,6 @@ class MirrorSession internal constructor(
   }
 
   /**
-  /**
    * One drawn row's still ask, kind 202 with kind "still": only while the
    * exact live list is on screen, before choose. A doubt anywhere returns
    * without sending; a repeat for the same row is ignored.

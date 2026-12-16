@@ -243,6 +243,7 @@ class MirrorWindowArtworkStore {
      * and no shared image cache is involved.
      */
     fun decodeIcon(image: ByteArray): Boolean {
+      if (!isPng(image)) return false
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeByteArray(image, 0, image.size, bounds)
       if (bounds.outWidth != 96 || bounds.outHeight != 96) return false
@@ -261,11 +262,12 @@ class MirrorWindowArtworkStore {
 
     /**
      * Decodes one window still off the main thread. The caller already bounded
-     * the bytes; the picture must fit the 208 by 132 thumbnail box. A JPEG
-     * carries a single frame, so the bounds check is the whole gate before
-     * the real decode proves the body is whole.
+     * the bytes; only a JPEG is a still, and the picture must fit the 208 by
+     * 132 thumbnail box. A JPEG carries a single frame, so the bounds check is
+     * the whole gate before the real decode proves the body is whole.
      */
     fun decodeStill(image: ByteArray): Boolean {
+      if (!isJpeg(image)) return false
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeByteArray(image, 0, image.size, bounds)
       if (bounds.outWidth !in 1..STILL_MAX_WIDTH || bounds.outHeight !in 1..STILL_MAX_HEIGHT) {

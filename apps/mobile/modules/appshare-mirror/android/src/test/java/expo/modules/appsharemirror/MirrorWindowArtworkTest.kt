@@ -249,13 +249,15 @@ class MirrorWindowArtworkTest {
   private fun fakeJpeg(extra: Int = 64): ByteArray =
     MirrorWindowArtworkStore.JPEG_SIGNATURE + ByteArray(extra) { 0x5A }
 
-  /** A real RGB JPEG of one exact size, minted on the JVM for the bounded-decode cases. */
+  /** A real RGB JPEG of one exact size, minted by the graphics the test already runs. */
   private fun realJpeg(width: Int, height: Int): ByteArray {
-    val image = java.awt.image.BufferedImage(
-      width, height, java.awt.image.BufferedImage.TYPE_INT_RGB,
+    val bitmap = android.graphics.Bitmap.createBitmap(
+      width, height, android.graphics.Bitmap.Config.ARGB_8888,
     )
+    bitmap.eraseColor(android.graphics.Color.rgb(120, 30, 200))
     val out = java.io.ByteArrayOutputStream()
-    assertTrue(javax.imageio.ImageIO.write(image, "jpeg", out))
+    assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out))
+    bitmap.recycle()
     return out.toByteArray()
   }
 }
