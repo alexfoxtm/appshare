@@ -613,7 +613,6 @@ class AppShareMirrorModule : Module() {
         "macId" to current.macId,
         "reason" to current.reason,
         "message" to current.message,
-        "willRetry" to current.willRetry,
       ) + if (current.reason == "windowClosed") {
         mapOf("endedOwner" to (currentSession.share as? MirrorSession.Share.Ended)?.endedOwner)
       } else emptyMap()

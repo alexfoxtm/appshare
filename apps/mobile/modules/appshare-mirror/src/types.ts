@@ -29,7 +29,6 @@ export type ConnectionState =
       macId: MacId;
       reason: CloseReason;
       message?: string;
-      willRetry: boolean;
       endedOwner?: string;
     };
 

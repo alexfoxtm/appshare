@@ -91,7 +91,6 @@ const closedA: ConnectionState = {
   phase: "closed",
   macId: MAC_A,
   reason: "userDisconnected",
-  willRetry: false,
 };
 const foreignB: ConnectionState = {
   phase: "connected",
@@ -1539,7 +1538,6 @@ it("ends the preserved session when the host revokes it inside the interval", as
       phase: "closed",
       macId: MAC_A,
       reason: "removed",
-      willRetry: false,
     } satisfies ConnectionState),
   );
   // The route still observes the native end while it is interrupted.
@@ -2106,7 +2104,6 @@ it("keeps one quality change and drops an answer that outlived its connection", 
       phase: "closed",
       macId: MAC_A,
       reason: "networkLost",
-      willRetry: true,
     }),
   );
   await act(async () => answers[1]!.reject({ code: "notOffered" }));

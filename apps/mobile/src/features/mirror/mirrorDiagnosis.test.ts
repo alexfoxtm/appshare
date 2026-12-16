@@ -28,7 +28,7 @@ const connected: ConnectionState = {
 };
 
 function closed(reason: CloseReason): ConnectionState {
-  return { phase: "closed", macId: MAC, reason, willRetry: false };
+  return { phase: "closed", macId: MAC, reason };
 }
 
 const base: MirrorProblemInput = {

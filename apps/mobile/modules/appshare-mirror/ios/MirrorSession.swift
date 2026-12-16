@@ -8,7 +8,7 @@ final class MirrorSession {
     case connecting(macId: String)
     case connected(macId: String, macName: String)
     case reconnecting(macId: String, attempt: Int)
-    case closed(macId: String, reason: String, message: String?, willRetry: Bool)
+    case closed(macId: String, reason: String, message: String?)
   }
 
   enum Share: Equatable {
@@ -712,7 +712,7 @@ final class MirrorSession {
         }
       default: break
       }
-      connection = .closed(macId: macId, reason: failure.connectionReason, message: failure.message, willRetry: false)
+      connection = .closed(macId: macId, reason: failure.connectionReason, message: failure.message)
       return .failure(failure)
     }
   }
@@ -782,7 +782,7 @@ final class MirrorSession {
       }
       self.pendingStartOutcome = nil
       self.closing = false
-      self.connection = .closed(macId: macId, reason: reason, message: message, willRetry: false)
+      self.connection = .closed(macId: macId, reason: reason, message: message)
     }
   }
 

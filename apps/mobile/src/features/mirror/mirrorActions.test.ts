@@ -32,7 +32,7 @@ describe("isConnectionActionable", () => {
     expect(isConnectionActionable({ phase: "connecting", macId: MAC_A }, MAC_A)).toBe(false);
     expect(
       isConnectionActionable(
-        { phase: "closed", macId: MAC_A, reason: "timeout", willRetry: false },
+        { phase: "closed", macId: MAC_A, reason: "timeout" },
         MAC_A,
       ),
     ).toBe(false);
@@ -61,7 +61,7 @@ describe("shouldInvalidatePending", () => {
     expect(
       shouldInvalidatePending(
         connectedA,
-        { phase: "closed", macId: MAC_A, reason: "userDisconnected", willRetry: false },
+        { phase: "closed", macId: MAC_A, reason: "userDisconnected" },
         MAC_A,
       ),
     ).toBe(true);
@@ -81,7 +81,7 @@ describe("shouldInvalidatePending", () => {
     expect(
       shouldInvalidatePending(
         null,
-        { phase: "closed", macId: MAC_A, reason: "timeout", willRetry: false },
+        { phase: "closed", macId: MAC_A, reason: "timeout" },
         MAC_A,
       ),
     ).toBe(true);

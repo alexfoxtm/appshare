@@ -49,7 +49,7 @@ const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = 
     "closed",
     {
       ...base,
-      connection: { phase: "closed", macId: MAC, reason: "timeout", willRetry: false },
+      connection: { phase: "closed", macId: MAC, reason: "timeout" },
       closedReason: "The Mac did not answer in time.",
     },
   ],
@@ -132,14 +132,6 @@ describe("mirrorStatusModel", () => {
           sources,
         }).title,
       ).toBe("Reconnecting… (attempt 2)");
-      expect(
-        mirrorStatusModel({
-          ...base,
-          connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
-          closedReason: "Lost the connection to the Mac.",
-          sources,
-        }).title,
-      ).toBe("Reconnecting…");
     }
     expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
     // An admitted start is in flight, not a wait, so it never takes the cause.
@@ -158,17 +150,6 @@ describe("mirrorStatusModel", () => {
     expect(reconnecting.title).toContain("Reconnecting");
     expect(reconnecting.title).toContain("2");
     expect(reconnecting.title).not.toContain("Waiting");
-
-    // A close that carries willRetry is the retry owner speaking, not a
-    // terminal reason: no reason line and no manual-Retry framing.
-    const willRetry = mirrorStatusModel({
-      ...base,
-      connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
-      closedReason: describeCloseReason("networkLost"),
-    });
-    expect(willRetry.kind).toBe("reconnecting");
-    expect(willRetry.title).toContain("Reconnecting");
-    expect(willRetry.title).not.toContain("Lost the connection");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {
@@ -179,7 +160,6 @@ describe("mirrorStatusModel", () => {
         macId: MAC,
         reason: "timeout",
         message: "raw bridge detail",
-        willRetry: false,
       },
       closedReason: describeCloseReason("timeout"),
     });
