@@ -109,6 +109,7 @@ function makeApi() {
     onSourcesChanged: [],
     onShareStateChanged: [],
     onSlowLinkChanged: [],
+    onMacClipboard: [],
   };
   /** Native subscriptions: a remove that actually detaches, so a leak shows. */
   const listenerStats = { added: 0, removed: 0 };
@@ -221,6 +222,8 @@ function makeApi() {
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
     dismissKeyboard: vi.fn(async () => {}),
+    requestMacClipboard: vi.fn(async (_owner: string, _focus: string) => {}),
+    cancelMacClipboard: vi.fn(async (_owner: string, _focus: string) => {}),
     sendRouteKey: vi.fn(
       async (
         _owner: string,
@@ -660,6 +663,58 @@ it("shows the native slow-link line only while the link is live", async () => {
     }),
   );
   expect(harness.latest().slowLink).toBe(false);
+  await harness.dispose();
+});
+
+it("copies the Mac's clipboard with one tap: subscribe once, confirm, stop", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  // The row shows only with a live Mirror picture.
+  expect(harness.latest().macClipboard).toBeNull();
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  // No offer yet: the tap names the older Mac instead of subscribing.
+  expect(harness.latest().macClipboard?.available).toBe(false);
+  let line: string | null = null;
+  await act(async () => {
+    line = harness.latest().macClipboard?.toggle() ?? null;
+  });
+  expect(line).toBe("This Mac doesn't offer its clipboard.");
+  expect(harness.api.requestMacClipboard).not.toHaveBeenCalled();
+  // The Mac offers its clipboard to this control phone.
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", { ...screenSources({}), clipboard: 1 }),
+  );
+  expect(harness.latest().macClipboard?.available).toBe(true);
+  expect(harness.latest().macClipboard?.waiting).toBe(false);
+  await act(async () => {
+    line = harness.latest().macClipboard?.toggle() ?? null;
+  });
+  expect(line).toBe("Waiting for a copy on the Mac — copy there now.");
+  expect(harness.latest().macClipboard?.waiting).toBe(true);
+  expect(harness.api.requestMacClipboard).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+  );
+  // The Mac's pushed copy arrives as an outcome only: no text crosses to JS.
+  await act(async () => {
+    harness.api.emit("onMacClipboard", { status: "copied", chars: 5 });
+  });
+  expect(harness.latest().macClipboard?.waiting).toBe(false);
+  expect(harness.latest().macClipboard?.outcome).toBe(
+    "The Mac's copy is on this phone's clipboard.",
+  );
+  // One shot: no second subscribe, and no cancel — native stops itself.
+  expect(harness.api.requestMacClipboard).toHaveBeenCalledTimes(1);
+  expect(harness.api.cancelMacClipboard).not.toHaveBeenCalled();
   await harness.dispose();
 });
 

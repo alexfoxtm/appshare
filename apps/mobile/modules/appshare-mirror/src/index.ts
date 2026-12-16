@@ -289,7 +289,7 @@ export type AppShareMirrorModule = {
   changeQualityField?: (field: QualityField, value: number | null) => Promise<QualityChange>;
   addListener: <E extends keyof MirrorNativeEvents>(
     eventName: E,
-    listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
+    listener: (event: Parameters<NonNullable<MirrorNativeEvents[E]>>[0]["nativeEvent"]) => void,
   ) => { remove: () => void };
 };
 
@@ -468,7 +468,7 @@ export function getAppShareMirror(): AppShareMirrorModule {
     changeQualityField: (field, value) => invoke("changeQualityField", [field, value]),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
-      listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
+      listener: (event: Parameters<NonNullable<MirrorNativeEvents[E]>>[0]["nativeEvent"]) => void,
     ) => {
       const native = optionalNativeModule();
       if (native === null || typeof native.addListener !== "function") {

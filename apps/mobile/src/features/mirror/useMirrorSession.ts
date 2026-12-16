@@ -1680,7 +1680,7 @@ export function useMirrorSession(
       macClipboardOp.current += 1;
       if (wait !== null) {
         clearTimeout(wait.timer);
-        void getAppShareMirror().cancelMacClipboard(wait.owner, wait.focus).catch(() => {});
+        void getAppShareMirror().cancelMacClipboard?.(wait.owner, wait.focus)?.catch(() => {});
       }
       feedbackRef.current = null;
       // Invalidate pending work synchronously at unmount: a check captured
@@ -2711,7 +2711,7 @@ export function useMirrorSession(
       clearTimeout(wait.timer);
       setMacClipboard({ waiting: false, outcome });
       if (cancelNative) {
-        void getAppShareMirror().cancelMacClipboard(wait.owner, wait.focus).catch(() => {});
+        void getAppShareMirror().cancelMacClipboard?.(wait.owner, wait.focus)?.catch(() => {});
       }
     },
     [],
@@ -2779,7 +2779,7 @@ export function useMirrorSession(
     setMacClipboard({ waiting: true, outcome: null });
     void (async () => {
       try {
-        await getAppShareMirror().requestMacClipboard(owner, focus);
+        await getAppShareMirror().requestMacClipboard?.(owner, focus);
       } catch {
         // The subscribe never reached the wire: the wait is over, and the
         // Mac's offer going away names the refusal from the same list.

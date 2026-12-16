@@ -339,6 +339,34 @@ it("switches inline choices in one press and ignores the current pick", async ()
   }
 });
 
+it("draws Copy from Mac after Keys, names the wait, and stays tappable while unavailable", async () => {
+  const ui = setup();
+  const onPress = vi.fn();
+  try {
+    await ui.render({ clipboard: { available: true, waiting: false, onPress } });
+    const labels = ui.labels();
+    expect(labels).toContain("Copy from Mac");
+    expect(labels.indexOf("Copy from Mac")).toBeGreaterThan(labels.indexOf("Keys"));
+    expect(ui.row("Copy from Mac")!.getAttribute("aria-valuetext")).toBeNull();
+    await ui.press("Copy from Mac");
+    expect(onPress).toHaveBeenCalledTimes(1);
+    // The wait shows in place; the row stays tappable to cancel.
+    await ui.render({ clipboard: { available: true, waiting: true, onPress } });
+    expect(ui.row("Copy from Mac")!.getAttribute("aria-valuetext")).toBe("Waiting for a copy…");
+    expect(ui.row("Copy from Mac")!.hasAttribute("disabled")).toBe(false);
+    await ui.press("Copy from Mac");
+    expect(onPress).toHaveBeenCalledTimes(2);
+    // An older Mac, or sharing off: named, still tappable for the reason.
+    await ui.render({ clipboard: { available: false, waiting: false, onPress } });
+    expect(ui.row("Copy from Mac")!.getAttribute("aria-valuetext")).toBe("Unavailable");
+    expect(ui.row("Copy from Mac")!.hasAttribute("disabled")).toBe(false);
+    await ui.press("Copy from Mac");
+    expect(onPress).toHaveBeenCalledTimes(3);
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("disables an inline choice that cannot act and says why for frame rate", async () => {
   const ui = setup();
   const onInput = vi.fn();
