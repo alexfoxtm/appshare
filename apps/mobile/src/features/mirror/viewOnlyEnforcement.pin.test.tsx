@@ -414,7 +414,8 @@ it("input requires the armed active grant and retires with it", async () => {
   expect(harness.latest().control.keys).toBeNull();
   expect(harness.latest().control.inputMode?.mode).toBe("directTouch");
   // The stale row and switch are fenced by their presentation: nothing from
-  // the old grant is sent, and nothing is asked again on its own.
+  // the old grant is sent. The phone re-asks by itself, but only after the
+  // backoff, so nothing has been asked again in this tick.
   await act(async () => {
     expect(await keys.send(41)).toBeNull();
   });

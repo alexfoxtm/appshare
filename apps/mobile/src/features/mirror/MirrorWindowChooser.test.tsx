@@ -53,7 +53,6 @@ const sourcesA = {
 function session(overrides: Record<string, unknown> = {}) {
   return {
     acting: false,
-    canRequestMirrorControl: false,
     canRequestWindow: true,
     cancelWindow: () => {
       harness.cancelled += 1;
@@ -94,7 +93,6 @@ function session(overrides: Record<string, unknown> = {}) {
     restarting: false,
     windowRestart: null,
     windowDeadEnd: false,
-    requestMirrorControl: async () => null,
     selectDisplay: async () => null,
     setMirrorAudio: async () => null,
     setOnlyDisplay: async () => null,

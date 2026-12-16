@@ -1280,7 +1280,6 @@ it("treats an old bridge without a retry fact as a plain close", async () => {
   expect(ui.button("Retry")).not.toBeNull();
 });
 
-
 it("keeps Display and Input on the rail without repeating them in More", async () => {
   await using ui = await openPopover({
     window: { width: 951, height: 669 },
@@ -1416,6 +1415,16 @@ it("keeps the key row off a live window share even with an armed control grant",
   expect(ui.button("Escape key")).toBeNull();
   expect(ui.button("Return key")).toBeNull();
   expect(native.sendRouteKey).not.toHaveBeenCalled();
+  // A Mac takeback on a window share asks nothing: only a whole display
+  // controls by default, and a window has no control until its grant is armed.
+  native.requestRouteControl.mockClear();
+  await act(async () =>
+    ui.emit({
+      ...windowControl,
+      screen: { ...windowControl.screen, controlState: "available" },
+    }),
+  );
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
 it("keeps the native picture mounted through a foreground interruption", async () => {
@@ -4597,7 +4606,7 @@ it.skipIf(!isAndroid)(
   },
 );
 
-it("routes audio and control requests through More without opening Display", async () => {
+it("routes audio through More without opening Display and offers no control request", async () => {
   await using ui = await openPopover();
   await startSharedControl(ui);
   await act(async () => ui.share({ ...sharing, displayId: "a" }));
@@ -4615,24 +4624,38 @@ it("routes audio and control requests through More without opening Display", asy
     [owner, "fixture-focus", revision, "sound", true],
     [owner, "fixture-focus", revision, "mic", true],
   ]);
+  native.requestRouteControl.mockClear();
+  // A Mac takeback offers control again. The phone asks by itself: no button
+  // and no menu row comes back, and the just-lost grant backs off first.
   await act(async () =>
     ui.emit({
       ...activeControl,
       screen: { ...activeControl.screen, controlState: "available", controlRevision: revision },
     }),
   );
-  native.requestRouteControl.mockClear();
-  expect(ui.container.querySelectorAll('[aria-label="Request control"]')).toHaveLength(1);
-  await ui.press("Request control");
-  expect(native.requestRouteControl).toHaveBeenCalledWith(owner, "fixture-focus", revision);
+  expect(controlRequestLabels(ui.container)).toEqual([]);
+  expect(menuRequestLabels(ui)).toEqual([]);
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
+
+/** Any drawn control-request affordance: the removed ones all began "Request". */
+function controlRequestLabels(container: HTMLElement): string[] {
+  return [...container.querySelectorAll<HTMLElement>("[aria-label]")]
+    .map((node) => node.getAttribute("aria-label") ?? "")
+    .filter((label) => label.startsWith("Request"));
+}
+
+function menuRequestLabels(ui: Awaited<ReturnType<typeof openPopover>>): string[] {
+  return [...(ui.menu()?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+    .map((row) => row.getAttribute("aria-label") ?? "")
+    .filter((label) => label.startsWith("Request"));
+}
 
 async function takeBackControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await startSharedControl(ui);
   const granted = { ...activeControl.screen, currentDisplayId: "a" };
   await act(async () => ui.emit({ ...activeControl, screen: granted }));
   expect(ui.button("Show keyboard")?.disabled).toBe(false);
-  expect(ui.button("Request control")).toBeNull();
   const screen = { ...granted, controlRevision: "22222222-2222-4222-8222-222222222222" };
   await act(async () =>
     ui.emit({ ...activeControl, screen: { ...screen, controlState: "available" } }),
@@ -4641,43 +4664,19 @@ async function takeBackControl(ui: Awaited<ReturnType<typeof openPopover>>) {
 }
 
 it.skipIf(!isAndroid)(
-  "offers one explicit request after Mac takeback and waits for a new grant before typing",
+  "asks again by itself after a Mac takeback and waits for a new grant before typing",
   async () => {
     await using ui = await openPopover();
     const screen = await takeBackControl(ui);
-    const requests = () => ui.container.querySelectorAll('[aria-label="Request control"]');
-    expect(requests()).toHaveLength(1);
-    expect(ui.button("Request control")?.textContent).toBe("Request control");
+    // No control-request button comes back: the session asks on its own.
+    expect(controlRequestLabels(ui.container)).toEqual([]);
     expect(ui.button("Show keyboard")?.disabled).toBe(true);
     await ui.press("Show keyboard");
     expect(native.requestRouteControl).not.toHaveBeenCalled();
     expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-
-    native.requestRouteControl.mockResolvedValueOnce(undefined);
-    await ui.press("Request control");
-    expect(native.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
-      owner,
-      "fixture-focus",
-      screen.controlRevision,
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await act(async () =>
-      ui.emit({ ...activeControl, screen: { ...screen, controlState: "pending" } }),
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
+    // A new grant arms typing; nothing was typed on the way there.
     await act(async () => ui.emit({ ...activeControl, screen }));
     expect(ui.button("Show keyboard")?.disabled).toBe(false);
     expect(native.setRouteKeyboard).not.toHaveBeenCalled();
   },
 );
-
-it.skipIf(!isAndroid)("ignores a Galaxy control request delivered after route blur", async () => {
-  await using ui = await openPopover({ window: { width: 844, height: 390 } });
-  await takeBackControl(ui);
-  environment.routeActive = false;
-  await ui.press("Request control");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-  expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-});
