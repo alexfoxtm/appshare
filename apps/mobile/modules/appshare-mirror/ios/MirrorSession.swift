@@ -1037,7 +1037,7 @@ final class MirrorSession {
 
   private func isRetryable(_ failure: MirrorModuleError) -> Bool {
     switch failure {
-    case .cancelled, .superseded, .notOffered, .offerExpired, .noPicture,
+    case .cancelled, .superseded, .notOffered, .notOfferedNote, .offerExpired, .noPicture,
       .homeIdentityUnavailable, .homePinMismatch, .homeProtocolMismatch,
       .appBackgrounded, .moduleInactive, .moduleReplaced, .moduleDestroyed:
       return false
@@ -1598,17 +1598,19 @@ final class MirrorSession {
     if let pending = pendingShare, pending.grant == nil, pending.sent,
       ContinuousClock.now < pending.deadline, modes.generation != pending.request.generation
     {
+      // A note is the Mac's own explanation; it rides into the failure.
+      let noteFailure: MirrorModuleError = modes.spokenNote.map { .notOfferedNote($0) } ?? .notOffered
       if modes.note != nil {
         guard mirror?.pictureScope == runningPicture?.scope,
           mirror?.display == runningPicture?.display, mirror == nil || runningPicture != nil
         else {
-          closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+          closeConnection(expectedEpoch: owner, reason: "refused", error: noteFailure)
           return
         }
-        settleShare(.notOffered)
+        settleShare(noteFailure)
         if let runningPicture {
           if updatePictureBinding?(runningPicture) == false {
-            closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+            closeConnection(expectedEpoch: owner, reason: "refused", error: noteFailure)
             return
           }
           enqueueViewport(replay: true)
@@ -1634,7 +1636,7 @@ final class MirrorSession {
       if let mirror, mirror.names(pending.picture), matches(mirror, request: pending.request) {
         settleRegrant(nil)
       } else if modes.note != nil {
-        settleRegrant(.notOffered)
+        settleRegrant(modes.spokenNote.map { .notOfferedNote($0) } ?? .notOffered)
       }
     }
     // Before positive acceptance, both identities of the previous picture
@@ -4185,6 +4187,8 @@ enum MirrorModuleError: Error {
   case moduleReplaced
   case moduleDestroyed
   case notOffered
+  /// A refusal the Mac explained in its own words; the message is that note.
+  case notOfferedNote(String)
   case offerExpired
   case noPicture
   case superseded
@@ -4229,6 +4233,7 @@ enum MirrorModuleError: Error {
     case .moduleReplaced: return "moduleReplaced"
     case .moduleDestroyed: return "moduleDestroyed"
     case .notOffered: return "notOffered"
+    case .notOfferedNote: return "notOfferedNote"
     case .offerExpired: return "offerExpired"
     case .noPicture: return "noPicture"
     case .superseded: return "superseded"
@@ -4254,6 +4259,7 @@ enum MirrorModuleError: Error {
     case .moduleReplaced: return "Mirror restarted in the app."
     case .moduleDestroyed: return "This app session ended."
     case .notOffered: return "This Mac is not offering that."
+    case let .notOfferedNote(note): return note
     case .offerExpired: return "That list is no longer live."
     case .noPicture: return "There is no picture to zoom."
     case .superseded: return "A newer connect took its place."

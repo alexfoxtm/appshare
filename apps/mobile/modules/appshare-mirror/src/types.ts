@@ -239,6 +239,8 @@ export type MirrorError = {
     | "timeout"
     | "cancelled"
     | "notOffered"
+    /** A refusal the Mac explained: `message` is its note, for `describeMirrorError` to bound. */
+    | "notOfferedNote"
     | "offerExpired"
     | "denied"
     | "macLocked"

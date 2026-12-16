@@ -99,9 +99,35 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   moduleDestroyed: () => m(msg("This app session ended.")),
 };
 
-/** One line for a native error code, never its bridge message. */
-export function describeMirrorError(code: string): string {
+/** One line for a native error code, never its bridge message. `note` is the
+ * Mac's own explanation, shown only for `notOfferedNote`: one bounded
+ * plain-text line, or the ordinary not-offered copy when there is none. */
+export function describeMirrorError(code: string, note?: string): string {
+  if (code === "notOfferedNote") {
+    const line = macNoteLine(note);
+    if (line !== null) return line;
+    return errorCopy.notOffered?.() ?? m(msg("Something went wrong."));
+  }
   return errorCopy[code as MirrorError["code"]]?.() ?? m(msg("Something went wrong."));
+}
+
+/** The most of a Mac note ever shown, in UTF-16 units. */
+export const MAC_NOTE_LIMIT = 200;
+
+/**
+ * The Mac's own note as one plain-text line, or null when it has nothing to
+ * say. Control, zero-width and direction characters are dropped, whitespace
+ * collapses and the line is bounded, so a broken host cannot flood the screen
+ * or reorder what is drawn.
+ */
+export function macNoteLine(note: string | null | undefined): string | null {
+  if (typeof note !== "string") return null;
+  const line = note
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (line.length === 0) return null;
+  return line.length > MAC_NOTE_LIMIT ? `${line.slice(0, MAC_NOTE_LIMIT - 1)}…` : line;
 }
 
 /**
