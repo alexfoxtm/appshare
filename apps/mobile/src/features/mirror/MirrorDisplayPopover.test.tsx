@@ -4648,3 +4648,17 @@ it.skipIf(!isAndroid)(
     expect(native.setRouteKeyboard).not.toHaveBeenCalled();
   },
 );
+
+it("announces Display disabled when the pane has no room for its card", async () => {
+  // 240 x 240 leaves the top bar drawn but cannot hold the smallest card.
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 240, height: 240 },
+  });
+  const display = ui.button("Open display options");
+  expect(display).not.toBeNull();
+  expect(display?.disabled).toBe(true);
+  expect(display?.getAttribute("aria-disabled")).toBe("true");
+  await ui.press("Open display options");
+  expect(ui.card()).toBeNull();
+});
