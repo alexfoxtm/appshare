@@ -261,6 +261,10 @@ class LanAuthenticatedSessionTest {
       try {
         assertTrue(heldRead.await(10, TimeUnit.SECONDS))
         store.publish(pair.copy(name = "Updated"))
+        // The owning abort closes the raw socket on the abort worker, so join
+        // it before reading the socket; the blocked saved-record read must not
+        // be what lets the close happen.
+        CompletableFuture.runAsync { attempt.close() }.get(10, TimeUnit.SECONDS)
         assertEquals(true, raw?.isClosed)
         assertFalse(pending.isCurrent)
       } finally {
