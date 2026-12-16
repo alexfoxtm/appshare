@@ -73,6 +73,8 @@ const harness = vi.hoisted(() => ({
   panHandlers: {} as Record<string, (...args: never[]) => void>,
   /** A finger is down: the next click is a touch release, not an activation. */
   touchHeld: false,
+  /** Platform Back listeners registered while a menu is open. */
+  backHandlers: [] as Array<() => boolean>,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -101,6 +103,16 @@ vi.mock("react-native", async () => {
   let nodeTag = 0;
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+    BackHandler: {
+      addEventListener: (_event: string, handler: () => boolean) => {
+        harness.backHandlers.push(handler);
+        return {
+          remove: () => {
+            harness.backHandlers = harness.backHandlers.filter((entry) => entry !== handler);
+          },
+        };
+      },
+    },
     AccessibilityInfo: {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
@@ -134,16 +146,26 @@ vi.mock("react-native", async () => {
       readonly accessibilityState?: { readonly selected?: boolean };
       readonly onPressIn?: () => void;
       readonly onPress?: (event?: PressEvent) => void;
+      readonly onLongPress?: () => void;
       readonly accessibilityActions?: ReadonlyArray<{ readonly name: string }>;
       readonly onAccessibilityAction?: (event: {
         readonly nativeEvent: { readonly actionName: string };
       }) => void;
     }) => {
       if (!props.accessibilityLabel) return React.createElement("div", null, props.children);
-      const deleteAction = props.accessibilityActions?.some((action) => action.name === "delete")
+      const hasAction = (name: string) =>
+        props.accessibilityActions?.some((action) => action.name === name) === true;
+      const customAction = (name: string) =>
+        React.createElement("button", {
+          "aria-label": props.accessibilityLabel + " " + name,
+          onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: name } }),
+        });
+      const deleteAction = hasAction("delete") ? customAction("delete") : null;
+      const moreAction = hasAction("more") ? customAction("more") : null;
+      const longPress = props.onLongPress
         ? React.createElement("button", {
-            "aria-label": props.accessibilityLabel + " delete",
-            onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: "delete" } }),
+            "aria-label": props.accessibilityLabel + " long press",
+            onClick: () => props.onLongPress?.(),
           })
         : null;
       // Pressability hands onPress the gesture event of a touch release; its
@@ -187,9 +209,13 @@ vi.mock("react-native", async () => {
           props.children,
         ),
         deleteAction,
+        moreAction,
+        longPress,
       );
     },
     Platform: { OS: "ios" },
+    ScrollView: (props: { readonly children?: React.ReactNode }) =>
+      React.createElement("div", null, props.children),
     useWindowDimensions: () => harness.dimensions,
     View: (props: {
       readonly children?: React.ReactNode;
@@ -221,6 +247,9 @@ vi.mock("react-native", async () => {
   };
 });
 
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 vi.mock("react-native-gesture-handler", () => {
   const pan: Record<string, (value?: unknown) => unknown> = {};
   for (const method of [
@@ -258,6 +287,14 @@ vi.mock("../../components/ui/AppText", async () => {
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/OverlayPortal", async () => {
+  const React = await import("react");
+  // The portal host lives at the app root, not in this section mount.
+  return {
+    OverlayPortal: (props: { readonly children?: React.ReactNode }) =>
+      React.createElement(React.Fragment, null, props.children),
+  };
+});
 vi.mock("../../components/ui/Button", async () => {
   const React = await import("react");
   return {
@@ -290,8 +327,7 @@ vi.mock("./savedMacsNative", () => ({
   },
   readSavedMacPeers: () => {
     harness.peerReads += 1;
-    if (harness.holdPeerRead)
-      return new Promise((resolve) => harness.peerResolvers.push(resolve));
+    if (harness.holdPeerRead) return new Promise((resolve) => harness.peerResolvers.push(resolve));
     return Promise.resolve(harness.peerOnline);
   },
 }));
@@ -425,6 +461,7 @@ afterEach(() => {
   harness.onLayout = null;
   harness.panHandlers = {};
   harness.touchHeld = false;
+  harness.backHandlers = [];
   vi.mocked(home.forgetHomeMac).mockReset();
   vi.mocked(confirm).mockReset();
 });
@@ -1218,4 +1255,79 @@ it("cancels a Network row's press on a short drag and keeps a later non-touch ac
     expect(harness.launchTerminal).toHaveBeenCalledOnce();
     await section[Symbol.dispose]();
   }
+});
+
+it("opens every row action from a long press and keeps Forget behind its confirmation", async () => {
+  harness.rows = [studio];
+  vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
+  vi.mocked(harness.savePreferences).mockResolvedValueOnce(AsyncResult.success({}));
+  let confirmed: (() => void) | null = null;
+  vi.mocked(confirm).mockImplementationOnce((request) => {
+    confirmed = request.onConfirm;
+  });
+  using section = await setup({ layout: "list" });
+
+  // Nothing is revealed until the row is asked for its actions.
+  expect(section.labelled("Forget")).toBeNull();
+  await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+  // Focus moves into the menu, and every action the row has is named there.
+  expect(harness.focus).toHaveBeenCalledOnce();
+  expect(section.labelled("Start screen mirror")).not.toBeNull();
+  expect(section.labelled("Open Terminal")).not.toBeNull();
+  expect(section.labelled("Add to Favorites")).not.toBeNull();
+  expect(section.labelled("Cancel")).not.toBeNull();
+
+  await act(async () => section.labelled("Forget")?.click());
+  // The menu closes and the confirmation opens; the pairing is still there.
+  expect(section.labelled("Cancel")).toBeNull();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(home.forgetHomeMac).not.toHaveBeenCalled();
+  await act(async () => {
+    await confirmed?.();
+  });
+  expect(home.forgetHomeMac).toHaveBeenCalledWith(studio.macId, studio.revision);
+});
+
+it("gives a Network row its menu without a Forget", async () => {
+  harness.rows = [{ ...studio, source: "network" }];
+  using section = await setup();
+
+  // The row's spoken name carries its Network notice, and the long press rides on it.
+  await act(async () =>
+    section
+      .labelled("Start screen mirror · Mac Studio Manage this Mac in AppShare Network. long press")
+      ?.click(),
+  );
+  expect(section.labelled("Open Terminal")).not.toBeNull();
+  expect(section.labelled("Add to Favorites")).not.toBeNull();
+  // A Network Mac is managed in AppShare Network, so the row cannot remove it.
+  expect(section.labelled("Forget")).toBeNull();
+});
+
+it("opens the same menu from the More actions action and closes it on Back", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio more")?.click());
+  expect(section.labelled("Cancel")).not.toBeNull();
+
+  harness.focus.mockClear();
+  await act(async () => {
+    harness.backHandlers.at(-1)?.();
+  });
+  expect(section.labelled("Cancel")).toBeNull();
+  // Focus goes back to the row the menu belonged to, not nowhere.
+  expect(harness.focus).toHaveBeenCalledOnce();
+});
+
+it("retires the menu when the tab under it changes", async () => {
+  harness.rows = [studio];
+  using section = await setup({ layout: "list" });
+
+  await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+  expect(section.labelled("Cancel")).not.toBeNull();
+
+  await section.rerender({ layout: "list", tab: "windows" });
+  expect(section.labelled("Cancel")).toBeNull();
+  expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
 });
