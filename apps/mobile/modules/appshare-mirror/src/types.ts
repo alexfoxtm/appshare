@@ -14,18 +14,6 @@ export type Size = { width: number; height: number };
 export type Point = { x: number; y: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 
-export type Mac = {
-  id: MacId;
-  /** A label, not an authorization. */
-  name: string;
-  /** This device holds the Mac's pinned key. */
-  paired: boolean;
-  online: boolean;
-  routes: Array<"nearby" | "network" | "address">;
-  /** ms since 1970. */
-  lastConnectedAt?: number;
-};
-
 export type ConnectionState =
   | { phase: "idle" }
   | { phase: "connecting"; macId: MacId; owner?: string }

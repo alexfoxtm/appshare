@@ -40,7 +40,6 @@ public final class AppShareMirrorModule: Module {
     Name("AppShareMirror")
 
     Events(
-      "onMacsChanged",
       "onConnectionStateChanged",
       "onSourcesChanged",
       "onShareStateChanged",
@@ -52,17 +51,6 @@ public final class AppShareMirrorModule: Module {
 
     AsyncFunction("isHomeMirrorAvailable") { (promise: Promise) in
       Task { @MainActor in promise.resolve(MirrorSessionStore.shared.home != nil) }
-    }
-
-    AsyncFunction("startDiscovery") {
-      // Nearby browsing and the Network peer list land with the transport
-      // in a later round. Safe to call twice.
-    }
-
-    AsyncFunction("stopDiscovery") { }
-
-    AsyncFunction("getMacs") { () -> [[String: Any]] in
-      [] // Saved Macs first, then found Macs, each Mac once (round 3).
     }
 
     // The session observer below is the sole publisher of transitions: these

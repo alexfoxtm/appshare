@@ -107,24 +107,12 @@ class AppShareMirrorModule : Module() {
     }
 
     Events(
-      "onMacsChanged",
       "onConnectionStateChanged",
       "onSourcesChanged",
       "onShareStateChanged",
       "onHostSettingsChanged",
       "onSlowLinkChanged",
     )
-
-    // MARK: - Choose a Mac (§4.1)
-
-    AsyncFunction("startDiscovery") {
-      // Nearby browsing and the Network peer list land with the transport
-      // in a later round. Safe to call twice.
-    }
-
-    AsyncFunction("stopDiscovery") { }
-
-    AsyncFunction("getMacs") { emptyList<Map<String, Any>>() }
 
     // MARK: - Connect (§4.2)
 
