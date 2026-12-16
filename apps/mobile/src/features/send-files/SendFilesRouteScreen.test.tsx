@@ -413,6 +413,20 @@ it("Stop and leave still leaves once when sending ends while the dialog is open"
   await unmount();
 });
 
+it("Try Again reconnects the same run instead of closing it", async () => {
+  const { native, selection, unmount } = await mount();
+  await act(async () => {
+    for (const listener of state.events)
+      listener({ owner: selection.owner, link: "unreachable", sending: false, items: [] });
+  });
+  expect(state.viewProps?.primary.label).toBe("Try Again");
+  await act(async () => state.viewProps?.primary.onPress());
+  // iOS retires a closed owner for good, so a retry never closes first.
+  expect(native.closeHomeFiles).not.toHaveBeenCalled();
+  expect(native.openHomeFiles).toHaveBeenCalledTimes(2);
+  await unmount();
+});
+
 it("Send Remaining retries a refusal or a missing answer, never an unconfirmed item", async () => {
   const { native, selection, unmount } = await mount();
   await act(async () => {
