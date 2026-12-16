@@ -34,7 +34,7 @@ M = [
     ("a dropped hint still counts as sent", F, WITHDRAW, "        return true\n"),
     ("a dropped hint still suppresses the same state", F, "current == focus, !withdrawn {", "current == focus {"),
     ("a drop reported after a later hint withdraws that one", F, STALE, "guard hint != nil else { return false }"),
-    ("a new hint keeps the withdrawal", F, "        withdrawn = false\n", ""),
+    ("a new hint keeps the withdrawal", F, "        hint = next\n        withdrawn = false\n", "        hint = next\n"),
     ("a drop report asks the observer for no sample (2569eef4)", F, WITHDRAW,
      "        withdrawn = true\n        return false\n"),
     ("a drop reported after a later hint asks for a sample", F, STALE,

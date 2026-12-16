@@ -74,7 +74,7 @@ M = [
      "            if canLock, false, holds(files) {"),
     ("a file that ended long ago still holds", F, "(files.endedAgo.map { $0 < PrivacyPolicy.fileTurnaround } ?? false)",
      "(files.endedAgo.map { _ in true } ?? false)"),
-    ("a file holds the lock for 10 minutes only", F, "            if canLock, holds(files) {",
+    ("a file still moving cut after 10 minutes", F, "            if canLock, holds(files) {",
      "            if canLock, now - since < grace + 600, holds(files) {"),
     ("the hold's line at every tick", F, "                if !fileHoldSaid {", "                if true {"),
     ("the hold's line never said", F, "                    out.append(.line(Words.waitingForFile))", ""),

@@ -27,8 +27,8 @@ MUTANTS = [
     ("the settle window's end inside it", P, "types.isEmpty && now - firstLook < settleWindow", "types.isEmpty && now - firstLook <= settleWindow"),
     ("Universal Clipboard's copies sent", P, "        if types.contains(remoteClipboardType) { return .skip(.remote) }\n", ""),
     ("the text read before the markers", P,
-     "        if types.contains(remoteClipboardType) { return .skip(.remote) }\n        if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }\n        guard let text = text() else {\n",
-     "        let read = text()\n        if types.contains(remoteClipboardType) { return .skip(.remote) }\n        if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }\n        guard let text = read else {\n"),
+     "        if types.contains(remoteClipboardType) { return .skip(.remote) }\n        if !privateTypes.isDisjoint(with: types) { return .skip(.privateContent) }\n        if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }\n        guard let text = text() else {\n",
+     "        let read = text()\n        if types.contains(remoteClipboardType) { return .skip(.remote) }\n        if !privateTypes.isDisjoint(with: types) { return .skip(.privateContent) }\n        if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }\n        guard let text = read else {\n"),
     ("any launch's marker is its own", P, "if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }", "if types.contains(ownType), ownMarker() != nil { return .skip(.own) }"),
     ("its marker read without its type", P, "if types.contains(ownType), ownMarker() == launchID { return .skip(.own) }", "if ownMarker() == launchID { return .skip(.own) }"),
     # macOS's paste privacy (the review's finding: the host read whatever macOS said).

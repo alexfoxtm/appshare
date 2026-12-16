@@ -41,7 +41,7 @@ module.mutate("inline-field", [
     ("flag always advertised", E, "backspace: supportsBackspace ? InlineFieldEdit.backspaceGeneration : nil,", "backspace: InlineFieldEdit.backspaceGeneration,"),
     ("rotation publishes twice", E, "        binding = nil\n        if hadGrant, inflight != nil { publishDeferred = true }\n", "        binding = nil\n        if hadGrant { onChange?() }\n        if hadGrant, inflight != nil { publishDeferred = true }\n"),
     ("replaces on click", E, "        install(field, epoch: epoch, replacing: nil, fieldTap: fieldTap)", "        install(field, epoch: epoch, replacing: binding, fieldTap: fieldTap)"),
-    ("replaces not negotiated", E, "                                replaces: supportsBackspace ? binding.replaces : nil)", "                                replaces: binding.replaces)"),
+    ("replaces not negotiated", E, "                                replaces: supportsBackspace ? binding.replaces : nil,\n", "                                replaces: binding.replaces,\n"),
     ("in-flight click revoked", E, "        if self.generation == generation { revoke() }\n        return reply(.unknown)", "        revoke()\n        return reply(.unknown)"),
     ("AX focus: reread editor protections after cannotComplete", F,
      "            // The reference matched the previously verified binding. Do no more AX messaging.",

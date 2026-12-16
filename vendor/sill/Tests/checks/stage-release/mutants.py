@@ -10,29 +10,29 @@ os.makedirs(OUT, exist_ok=True)
 RULE = "Sources/SillHost/StageRelease.swift"
 STAGE = "Sources/SillHost/VirtualStage.swift"
 COORD = "Sources/SillHost/StreamCoordinator.swift"
-LEFT_NIL = "        guard let listed else { return true }\n        if same(listed, home) { return true }\n"
+LEFT_NIL = "        guard let listed else { return !requireListedDeparture }\n        if requireListedDeparture, listed.isEmpty { return false }\n        if !requireListedDeparture, same(listed, home) { return true }\n"
 OVERLAP = "        return overlap.isNull || overlap.width <= 0 || overlap.height <= 0\n"
-DECIDE = "        if leftStage(listed: listed, home: home, stage: stage) { return .remove(left: true) }\n        return elapsed >= commitDeadline ? .remove(left: false) : .wait\n"
-AFTER = "        guard let listed else { return .gone }\n        return same(listed, settled ?? home) ? .stay : .putBack\n"
+DECIDE = "        if leftStage(listed: listed, home: home, stage: stage,\n                     requireListedDeparture: requireListedDeparture) { return .remove(left: true) }\n        return elapsed >= commitDeadline ? .remove(left: false) : .wait\n"
+AFTER = "        guard let listed else { return waitForListing ? .stay : .gone }\n        return same(listed, settled ?? home) ? .stay : .putBack\n"
 MUTANTS = [
     # The rule
     (RULE, "S1 the display removed at once (the order before 2026-11-12)", "    static let commitDeadline: Double = 1.0\n", "    static let commitDeadline: Double = 0\n"),
     (RULE, "S2 a 5 s deadline", "    static let commitDeadline: Double = 1.0\n", "    static let commitDeadline: Double = 5\n"),
     (RULE, "S3 the list read every 50 ms", "    static let pollInterval: Double = 0.01\n", "    static let pollInterval: Double = 0.05\n"),
-    (RULE, "S4 a closed window waited for", LEFT_NIL, "        guard let listed else { return false }\n        if same(listed, home) { return true }\n"),
-    (RULE, "S5 home not enough when the home reaches over the display", LEFT_NIL, "        guard let listed else { return true }\n"),
+    (RULE, "S4 a closed window waited for", LEFT_NIL, "        guard let listed else { return false }\n        if requireListedDeparture, listed.isEmpty { return false }\n        if !requireListedDeparture, same(listed, home) { return true }\n"),
+    (RULE, "S5 home not enough when the home reaches over the display", LEFT_NIL, "        guard let listed else { return !requireListedDeparture }\n        if requireListedDeparture, listed.isEmpty { return false }\n"),
     (RULE, "S6 an edge touching the display counted as on it", OVERLAP, "        return overlap.isNull\n"),
     (RULE, "S7 any frame but home counted as on the display", OVERLAP, "        return false\n"),
-    (RULE, "S8 the window never waited for (removed whatever it shows)", DECIDE, "        return .remove(left: leftStage(listed: listed, home: home, stage: stage))\n"),
-    (RULE, "S9 the deadline always waited out", DECIDE, "        return elapsed >= commitDeadline ? .remove(left: leftStage(listed: listed, home: home, stage: stage)) : .wait\n"),
+    (RULE, "S8 the window never waited for (removed whatever it shows)", DECIDE, "        return .remove(left: leftStage(listed: listed, home: home, stage: stage,\n                     requireListedDeparture: requireListedDeparture))\n"),
+    (RULE, "S9 the deadline always waited out", DECIDE, "        return elapsed >= commitDeadline ? .remove(left: leftStage(listed: listed, home: home, stage: stage,\n                     requireListedDeparture: requireListedDeparture)) : .wait\n"),
     (RULE, "S10 the deadline taken for the window's leaving", DECIDE,
-     "        if leftStage(listed: listed, home: home, stage: stage) { return .remove(left: true) }\n        return elapsed >= commitDeadline ? .remove(left: true) : .wait\n"),
+     "        if leftStage(listed: listed, home: home, stage: stage,\n                     requireListedDeparture: requireListedDeparture) { return .remove(left: true) }\n        return elapsed >= commitDeadline ? .remove(left: true) : .wait\n"),
     (RULE, "S11 a deadline missed by a hair", DECIDE,
-     "        if leftStage(listed: listed, home: home, stage: stage) { return .remove(left: true) }\n        return elapsed > commitDeadline ? .remove(left: false) : .wait\n"),
+     "        if leftStage(listed: listed, home: home, stage: stage,\n                     requireListedDeparture: requireListedDeparture) { return .remove(left: true) }\n        return elapsed > commitDeadline ? .remove(left: false) : .wait\n"),
     (RULE, "S12 a closed window after the removal watched on", AFTER, "        guard let listed else { return .stay }\n        return same(listed, settled ?? home) ? .stay : .putBack\n"),
-    (RULE, "S13 expected at its home even when kept elsewhere", AFTER, "        guard let listed else { return .gone }\n        return same(listed, home) ? .stay : .putBack\n"),
-    (RULE, "S14 never put back", AFTER, "        guard let listed else { return .gone }\n        return .stay\n"),
-    (RULE, "S15 always put back", AFTER, "        guard let listed else { return .gone }\n        return .putBack\n"),
+    (RULE, "S13 expected at its home even when kept elsewhere", AFTER, "        guard let listed else { return waitForListing ? .stay : .gone }\n        return same(listed, home) ? .stay : .putBack\n"),
+    (RULE, "S14 never put back", AFTER, "        guard let listed else { return waitForListing ? .stay : .gone }\n        return .stay\n"),
+    (RULE, "S15 always put back", AFTER, "        guard let listed else { return waitForListing ? .stay : .gone }\n        return .putBack\n"),
     (RULE, "S16 no look after the removal", "    static let afterLook: Double = 1.5\n", "    static let afterLook: Double = 0\n"),
     (RULE, "S17 a 10 s look after", "    static let afterLook: Double = 1.5\n", "    static let afterLook: Double = 10\n"),
     (RULE, "S18 exact frames only", "    static let tolerance: CGFloat = 2\n", "    static let tolerance: CGFloat = 0\n"),
@@ -44,7 +44,7 @@ MUTANTS = [
      "                await stage.leaveFullScreenIfNeeded()\n                stage.release()\n            }"),
     (COORD, "W2 Virtual Display off back to removing at once", "await stage.leaveFullScreenIfNeeded(); await stage.releaseHome()\n                if case .window = source",
      "await stage.leaveFullScreenIfNeeded(); stage.release()\n                if case .window = source"),
-    (COORD, "W3 Quit waits", "        restoreFits(keeping: nil)\n        stage.release()\n", "        restoreFits(keeping: nil)\n        Task { await stage.releaseHome() }\n"),
+    (COORD, "W3 Quit waits", "        restoreFits(keeping: nil)\n        displayLedger.tearDownAll(.quit)\n        headlessClaim = nil\n        headlessOwnedStage = false\n        stage.release()\n", "        restoreFits(keeping: nil)\n        displayLedger.tearDownAll(.quit)\n        headlessClaim = nil\n        headlessOwnedStage = false\n        Task { await stage.releaseHome() }\n"),
     (COORD, "W4 a pick of another window removes the display", "                    await stage.leaveFullScreenIfNeeded()\n                    stage.releaseWindow()\n                }",
      "                    await stage.leaveFullScreenIfNeeded()\n                    await stage.releaseHome()\n                }"),
     (STAGE, "W5 releaseWindow forgets the display it left", "            homeward = (p, display?.displayID)", "            homeward = (p, nil)"),

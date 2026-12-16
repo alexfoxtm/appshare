@@ -22,7 +22,7 @@ MUTANTS = [
     ("clipboard never stored", "Switcher.swift", "        self.clipboard = clipboard\n", "        self.clipboard = nil\n"),
     ("kind 32 as 31", "StreamMessage.swift", "case clipboard = 32", "case clipboard = 31"),
     ("gestures never stored", "Switcher.swift", "self.protocol = `protocol`; self.gestures = gestures", "self.protocol = `protocol`; self.gestures = nil"),
-    ("fingers 3 by default", "Gesture.swift", "public init(gesture: String, fingers: Int? = nil) {", "public init(gesture: String, fingers: Int? = 3) {"),
+    ("fingers 3 by default", "Gesture.swift", "public init(gesture: String, fingers: Int? = nil,", "public init(gesture: String, fingers: Int? = 3,"),
     ("a name misspelt", "Gesture.swift", 'public static let swipeLeft = "swipeLeft"', 'public static let swipeLeft = "swipeleft"'),
     ("spread left out of the names", "Gesture.swift", "public static let names = [swipeUp, swipeDown, swipeLeft, swipeRight, pinch, spread]", "public static let names = [swipeUp, swipeDown, swipeLeft, swipeRight, pinch]"),
     ("kind 28 as 250", "StreamMessage.swift", "case gesture = 28", "case gesture = 250"),

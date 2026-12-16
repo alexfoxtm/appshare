@@ -42,12 +42,12 @@ MUTANTS = [
     ("the old nightly takes itself for the update that worked", APP, "        guard let p = pending, p.count >= 3, Policy.isToken(p[0]), Policy.noteNames(p, key: runningKey, nightly: runningIsNightly) else {", "        guard let p = pending, p.count >= 3, Policy.isToken(p[0]), p[1] == runningKey else {"),
     ("an undone release over a nightly of its version goes unsaid", APP, "                              byBuild: p.count > 3 && p[3] == UpdateManifest.nightlyTag, overNightly: runningIsNightly) {", "                              byBuild: true) {"),
     ("what a nightly remembers written as a release's", APP, "running: running, runningBuild: runningBuild, runningIsNightly: runningIsNightly) },", "running: running, runningBuild: runningBuild) },"),
-    ("the nightly that is back named as a release", POL, "return putBack ? \"Sill \\(offered) didn’t start, so \\(have) is back.\"", "return putBack ? \"Sill \\(offered) didn’t start, so Sill \\(running) is back.\""),
+    ("the nightly that is back named as a release", POL, "return putBack ? \"AppShare \\(offered) didn’t start, so \\(have) is back.\"", "return putBack ? \"AppShare \\(offered) didn’t start, so AppShare \\(running) is back.\""),
     ("the nightly that is unchanged named as a release", POL, "        let have = name(version: running, build: runningBuild)\n", "        let have = name(version: running, build: nil)\n"),
     ("the pane's failure names a nightly as a release", POL, "offeredBuild: offeredBuild,\n                          runningBuild: runningBuild)", "offeredBuild: offeredBuild)"),
     ("the menu names a nightly as a release", POL, "let have = runningBuild.map { \"nightly \\(running) (\\($0))\" } ?? \"\\(running)\"", "let have = \"\\(running)\""),
     ("the menu never told this Sill is a nightly", "StatusItemController.swift", "                                                        runningBuild: install.runningBuild)", "                                                        runningBuild: nil)"),
-    ("the off note's old promise", POL, "Sill updates to the next release that is at least as new.\"\n    }", "Sill updates to the next release after \\(version).\"\n    }"),
+    ("the off note's old promise", POL, "AppShare updates to the next release that is at least as new.\"\n    }", "AppShare updates to the next release after \\(version).\"\n    }"),
     # One update at a time (the nightly rehearsal, 2026-11-15).
     ("a second update while the first proves itself", POL, "        if s.finishingUpdate { return .finishingUpdate }\n", ""),
     ("the wait after an update said after the space", POL, "        if s.finishingUpdate { return .finishingUpdate }\n        if let free = s.freeBytes, free < s.neededBytes {\n            return .lowSpace(volume: s.volumeName, neededMB: mebibytesRoundedUp(s.neededBytes))\n        }\n", "        if let free = s.freeBytes, free < s.neededBytes {\n            return .lowSpace(volume: s.volumeName, neededMB: mebibytesRoundedUp(s.neededBytes))\n        }\n        if s.finishingUpdate { return .finishingUpdate }\n"),
@@ -68,7 +68,7 @@ MUTANTS = [
     ("the green line after an update Sill installed by itself", POL, "automatic ? nil : \"\\(name) was installed successfully.\"", "\"\\(name) was installed successfully.\""),
     ("the green line's words", POL, "automatic ? nil : \"\\(name) was installed successfully.\"", "automatic ? nil : \"\\(name) is installed.\""),
     ("the green line kept over an update under way", APP, "if pane.line == nil { pane.installed = installedLine }", "pane.installed = installedLine"),
-    ("the line not green", "SettingsPanes.swift", "                        Text(installed)\n                            .foregroundStyle(Color.green)", "                        Text(installed)\n                            .foregroundStyle(Color.primary)"),
+    ("the line not green", "SettingsPanes.swift", "                        Label(installed, systemImage: \"checkmark.circle.fill\")\n                            .foregroundStyle(AppShareAppearance.ink)", "                        Text(installed)\n                            .foregroundStyle(AppShareAppearance.ink)"),
     # The launch wait: whether the other Sill has gone (ProcessLife; the rehearsal's first update, 2026-11-15).
     ("the launch wait asks AppKit alone (the fault as it was)", APP, "if lives.allSatisfy({ $0.app.isTerminated || ($0.life?.gone ?? true) }) {", "if lives.allSatisfy({ $0.app.isTerminated }) {"),
     ("no process with the pid counts as still there", LIFE, "guard let now else { return true }", "guard let now else { return false }"),
@@ -146,7 +146,7 @@ MUTANTS = [
     ("16 digits of the SHA-256 in the prompt", MAN, "        var rest = Substring(hex)\n", "        var rest = Substring(hex.prefix(16))\n"),
     ("links outside", ARC, "guard let resolved = resolve(target, from: Array(e.components.dropLast())), resolved.count > 1,", "guard let resolved = Optional(Array(e.components)), resolved.count > 1,"),
     # Review 3: the prompt, the signed date, the stop.
-    ("the prompt's digest shortened", MAN, '"sign Sill \\(tag) for Update Now: \\(asset), \\(size) bytes, SHA-256 \\(grouped(sha256))"', '"sign Sill \\(tag) for Update Now: \\(asset), \\(size) bytes, SHA-256 \\(grouped(String(sha256.prefix(16))))"'),
+    ("the prompt's digest shortened", MAN, '"sign AppShare \\(tag) for Update Now: \\(asset), \\(size) bytes, SHA-256 \\(grouped(sha256))"', '"sign AppShare \\(tag) for Update Now: \\(asset), \\(size) bytes, SHA-256 \\(grouped(String(sha256.prefix(16))))"'),
     ("any date read", MAN, "              dateText(date) == text else { return nil }", "              true else { return nil }"),
     ("the date left unsigned", MAN, 'return text + "signed \\(dateText(signedAt))\\nkey \\(keyID)\\n"', 'return text + "key \\(keyID)\\n"'),
     ("a stop's signature unchecked", MAN, "        if let problem = check(Data(bytes[0..<signedEnd]), signature, keyID: keyID, keys: keys) { return .failure(problem) }\n", ""),
@@ -214,8 +214,8 @@ MUTANTS = [
     ("N10 l: stops by the tag's text", AUTO, "        return m.stopped.contains { UpdateInstallPolicy.strictTag($0) == v }\n", "        return m.stopped.contains(tag)\n"),
     ("N10 l: a stop beside the release by its text", POL, "        strictTag(stopTag) == release.version && stopSHA256 == manifestSHA256\n", "        stopTag == release.tag && stopSHA256 == manifestSHA256\n"),
     ("N10 n: the nightly asked at launch with the daily check off", APP, "        if nightliesOn, !atLaunch || checkOn() { lookAtNightly", "        if nightliesOn { lookAtNightly"),
-    ("N10 n: once a day only, with nightlies too", POL, '        let ask = (nightly ? "Once a day, and with nightly builds on each time Sill opens, Sill asks GitHub whether a newer version is out."', '        let ask = (nightly ? "Once a day, Sill asks GitHub whether a newer version is out."'),
-    ("NB1: the nightly words as two checks", POL, "Nightly builds are built and signed by GitHub from Sill’s newest code; nobody looks at them first.", "Nightly builds are checked two ways: Apple’s signature and notarization, and Sill’s nightly key."),
+    ("N10 n: once a day only, with nightlies too", POL, '        let ask = (nightly ? "Once a day, and with nightly builds on each time AppShare opens, AppShare asks GitHub whether a newer version is out."', '        let ask = (nightly ? "Once a day, AppShare asks GitHub whether a newer version is out."'),
+    ("NB1: the nightly words as two checks", POL, "Nightly builds are built and signed by GitHub from AppShare’s newest code; nobody looks at them first.", "Nightly builds are checked two ways: Apple’s signature and notarization, and Sill’s nightly key."),
     # Option 4 (Noah's decision of 2026-11-12): no automatic path for a nightly.
     ("option 4: a nightly started by itself", AUTO, "        if offeredBuild != nil { return .no(nightlyNever) }\n", ""),
     ("option 4: a nightly's dates go", AUTO, "        if nightly { return .refuse(nightlyNever) }\n", ""),
@@ -223,7 +223,7 @@ MUTANTS = [
     ("option 4: the automatic update begun on the pane's choice", APP, "        guard available, memory.on, let offer = automaticOffer, mayBeginAutomatic else { return }", "        guard available, memory.on, let offer = chosen, mayBeginAutomatic else { return }"),
     ("option 4: a nightly's attempts kept", AUTO, "            guard let (v, b) = parseKey(text), b == nil else { return false }", "            guard let (v, _) = parseKey(text) else { return false }"),
     ("option 4: a stopped release named beside a nightly", AUTO, "        guard let r = release, !isStopped(m, tag: r.tag),", "        guard let r = release,"),
-    ("option 4: the nightly note says it installs by itself", POL, "a nightly never installs by itself, even with Automatically update Sill on.", "with Automatically update Sill on, each one installs by itself."),
+    ("option 4: the nightly note says it installs by itself", POL, "a nightly never installs by itself, even with Automatically update AppShare on.", "with Automatically update AppShare on, each one installs by itself."),
     ("option 4: the footnote without Update Now for a nightly", POL, '            let nightlies = nightly ? " A nightly build installs only when you click Update Now." : ""', '            let nightlies = ""'),
     # The fourth security pass: AU2, N11 a and W4.
     ("AU2: sightings by tag and zip alone", AUTO, "        guard let i = n.seen.firstIndex(where: { $0.tag == tag && $0.sha256 == sha256 && $0.release == release }) else {", "        guard let i = n.seen.firstIndex(where: { $0.tag == tag && $0.sha256 == sha256 }) else {"),

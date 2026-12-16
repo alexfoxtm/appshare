@@ -30,7 +30,7 @@ M = [
      "    public static func parameters(tls: NWProtocolTLS.Options, tcp: NWProtocolTCP.Options, peerToPeer: Bool) -> NWParameters {\n        let p = NWParameters(tls: tls, tcp: tcp)\n"),
     ("the remote door becomes peer-to-peer", T, "parameters(tls: tls, tcp: tcpOptions(dialing: dialing), peerToPeer: false)", "parameters(tls: tls, tcp: tcpOptions(dialing: dialing), peerToPeer: true)"),
     ("the overload takes the remote door's TCP", T, "        let p = NWParameters(tls: tls, tcp: tcp)\n", "        let p = NWParameters(tls: tls, tcp: tcpOptions(dialing: false))\n"),
-    ("message not kept by the init", R, "        self.message = message\n    }", "    }"),
+    ("message not kept by the init", R, "        self.message = message; self.compared = compared; self.pake = pake\n", "        self.compared = compared; self.pake = pake\n"),
     ("a known reason shows the Mac's message", R, "guard !ok, !(reason.map { Self.knownReasons.contains($0) } ?? false) else { return nil }",
      "guard !ok else { return nil }"),
     ("an ok shows its message", R, "guard !ok, !(reason.map { Self.knownReasons.contains($0) } ?? false) else { return nil }",

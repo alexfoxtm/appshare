@@ -366,7 +366,7 @@ M = [
     ("the lock waits with its switch off", P, "guard on, !onlyAway || awaySeen else {", "guard !onlyAway || awaySeen else {"),
     ("the lock's only away ignored at the departure", P, "guard on, !onlyAway || awaySeen else {", "guard on else {"),
     ("the lock takes a session's route the wrong way round", P, "if away { awaySeen = true }", "if !away { awaySeen = true }"),
-    ("only away turned on keeps a visit at home's wait", P, "            waitingSince = nil\n            return [.line(Words.nowOnlyAway)]",
+    ("only away turned on keeps a visit at home's wait", P, "            endWait()\n            return [.line(Words.nowOnlyAway)]",
      "            return [.line(Words.nowOnlyAway)]"),
     ("the display sleeps whatever its switch says", P, "                    if !sleeps {\n", "                    if false {\n"),
 ]
