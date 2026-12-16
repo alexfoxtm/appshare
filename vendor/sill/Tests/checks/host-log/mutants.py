@@ -22,6 +22,14 @@ MUTANTS = [
      "if existing >= Self.rotateAt { moveAside() }", "if existing > Self.rotateAt { moveAside() }"),
     ("R3 the file moved aside one line late (once a line has passed 10 MB)",
      "} else if size + UInt64(data.count) > Self.rotateAt {", "} else if size > Self.rotateAt {"),
+    ("D1 the file never opened again once its folder was removed",
+     "if retryIn > 0 { retryIn -= 1 } else { reopen() }", "retryIn = 0"),
+    ("D2 the file opened on every line while it could not be (a retry storm)",
+     "if retryIn > 0 { retryIn -= 1 } else { reopen() }", "reopen()"),
+    ("D3 the wait between tries never grows (an open every other line)",
+     "retryWait = min(retryWait * 2, Self.maxRetryWait)", "retryWait = 1"),
+    ("D4 the wait between tries never stops growing (no try again for a long time)",
+     "retryWait = min(retryWait * 2, Self.maxRetryWait)", "retryWait *= 2"),
 ]
 caught = 0
 for name, old, new in MUTANTS:

@@ -130,14 +130,19 @@ package final class HostLog: @unchecked Sendable {
 /// `Tests/checks/host-log` runs two writers on one file.
 ///
 /// Threading: `write` is called from any thread; everything else runs on `queue`, which owns the
-/// handle, the size and the formatter.
+/// handle, the size, the retry counters and the formatter.
 private final class FileSink: @unchecked Sendable {
     private static let rotateAt: UInt64 = 10_000_000
+    /// Most writes between tries to open the file again while it cannot be opened: a cleanup that
+    /// removes its folder costs a few opens, not one per line, and it is back within this many lines.
+    private static let maxRetryWait = 32
     private let url: URL
     private let queue = DispatchQueue(label: "sill.log.file", qos: .utility)
     private let stamp: DateFormatter
     private var handle: FileHandle?
     private var size: UInt64 = 0
+    private var retryIn = 0        // writes left before trying again; 0 tries on this one
+    private var retryWait = 1      // writes to wait after the next failure: doubles, up to maxRetryWait
 
     init(url: URL) {
         self.url = url
@@ -153,6 +158,10 @@ private final class FileSink: @unchecked Sendable {
             let data = Data((stamp.string(from: line.date) + line.text + "\n").utf8)
             if let handle, !Self.same(handle.fileDescriptor, url.path) {
                 reopen()        // another Sill moved the file aside, or it is gone: the path's file from here on
+            } else if handle == nil {
+                // No file, most likely because its folder was removed: try again now and then, so the
+                // sink comes back once the folder is, without an open on every line meanwhile.
+                if retryIn > 0 { retryIn -= 1 } else { reopen() }
             } else if size + UInt64(data.count) > Self.rotateAt {
                 rotate()
             }
@@ -182,11 +191,21 @@ private final class FileSink: @unchecked Sendable {
     }
 
     /// The file at the path, made when missing, opened for appending; `size` is its length. Queue only.
+    /// When it cannot be opened (a full disk, or a removed folder) the next try waits: 1, 2, 4… lines,
+    /// up to maxRetryWait, so a long outage costs a few opens rather than one per line.
     private func reopen() {
         try? handle?.close()
+        handle = nil
         let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
-        handle = fd >= 0 ? FileHandle(fileDescriptor: fd, closeOnDealloc: true) : nil
-        size = (try? handle?.seekToEnd()) ?? 0
+        if fd >= 0 {
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            size = (try? handle?.seekToEnd()) ?? 0
+            retryIn = 0
+            retryWait = 1
+        } else {
+            retryIn = retryWait
+            retryWait = min(retryWait * 2, Self.maxRetryWait)
+        }
     }
 
     /// Whether the open file `fd` is the file now at `path` (false when either can't be read).

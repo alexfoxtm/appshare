@@ -1,7 +1,8 @@
 // The log file (Sources/SillHost/HostLog.swift) written by two Sills at once, as at an update's hand-over (the
 // new copy starts while the old one still runs) and at a second launch that waits and leaves: every line of
 // both whole, in the order written, at the file's end; a file one of them moved aside followed by the other;
-// a deleted file written again at its path. The writers are this binary run again (`check writer LOG TAG`),
+// a deleted file written again at its path; a folder removed under it, its file made again once it is back. The
+// writers are this binary run again (`check writer LOG TAG`),
 // each with its own HostLog, told when to write over its stdin, so the order is the same every run.
 import Foundation
 
@@ -14,7 +15,7 @@ func text(_ tag: String, _ n: Int) -> String { "\(tag) \(String(format: "%04d", 
 
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "writer" {
     let tag = CommandLine.arguments[3]
-    HostLog.shared.configure(keepLines: 0, fileURL: URL(fileURLWithPath: CommandLine.arguments[2]))
+    HostLog.shared.configure(keepLines: 5, fileURL: URL(fileURLWithPath: CommandLine.arguments[2]))
     HostLog.shared.flush()
     say("ready")
     var n = 0
@@ -24,6 +25,10 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "writer" {
             for _ in 0..<count { n += 1; HostLog.shared.append(text(tag, n)) }
             HostLog.shared.flush()
             say("done")
+        } else if command == "ring" {
+            let kept = HostLog.shared.lines(after: 0).map(\.text)
+            let last = kept.last?.split(separator: " ").prefix(2).joined(separator: " ") ?? "-"
+            say("ring \(kept.count) \(last)")
         } else { break }
     }
     exit(0)
@@ -70,6 +75,12 @@ final class Writer {
     func write(_ count: Int) {
         input.fileHandleForWriting.write(Data("write \(count)\n".utf8))
         expect("done")
+    }
+
+    /// Asks the writer's ring (its last 5 lines) and expects `word`: "ring 5 A 0043".
+    func ring(_ word: String) {
+        input.fileHandleForWriting.write(Data("ring\n".utf8))
+        expect(word)
     }
 
     func quit() {
@@ -183,6 +194,29 @@ do {
     a.quit()
     check(read(aside)?.bytes == 10_000_000, "launch: Sill.1.log changed after the start")
     check((read(log)?.lines ?? []).map { writerLine($0) ?? "torn" } == expected("A", 1...2), "launch: the new Sill.log does not hold the two lines written")
+}
+
+// 5. The whole folder removed under a running Sill (an external cleanup, as of the logs): its lines are lost
+//    meanwhile, the ring keeps them, and the file is made again at its path once the folder is back, bounded:
+//    the file is not opened on every line while the folder is gone.
+do {
+    let (log, _) = folder("folder-gone", filler: 0)
+    let a = Writer(log, "A")
+    a.write(3)
+    check(read(log)?.lines.count == 3, "folder gone: the first three lines are not in the file")
+    let dir = log.deletingLastPathComponent()
+    try? FileManager.default.removeItem(at: dir)
+    a.write(80)
+    check(read(log) == nil, "folder gone: a file appeared while its folder was gone")
+    a.ring("ring 5 A 0083")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    a.write(40)
+    a.ring("ring 5 A 0123")
+    a.quit()
+    let got = (read(log)?.lines ?? []).map { writerLine($0) ?? "torn: \($0.prefix(60))" }
+    check(!got.isEmpty, "folder gone: no line after the folder came back reached the file")
+    check(got == Array(expected("A", 84...123).suffix(got.count)), "folder gone: the file at the path holds \(got.count) lines, not the last written after the folder came back, in order; the first that differs: \(zip(got, Array(expected("A", 84...123).suffix(got.count))).first { $0 != $1 }.map { "\($0.0), not \($0.1)" } ?? "-")")
+    check(got.count < 40, "folder gone: all \(got.count) lines after the folder came back were written: the file was opened on every line while it was gone")
 }
 
 say(failures == 0 ? "host-log: \(checks) checks passed" : "host-log: \(failures) of \(checks) checks FAILED")
