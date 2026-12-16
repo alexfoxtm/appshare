@@ -56,6 +56,129 @@ extension FileUploadTransportTests {
         XCTAssertNil(refresh(missing: false).note)
     }
 
+    func testExactIconAskRequiresThePublishedGenerationAndDoesNotConsumeChoose() throws {
+        let session = HostViewerModeSession(singleWindow: 2)
+        let offer = session.offer([.windows], at: 4).generation
+        let viewer = ObjectIdentifier(session)
+        XCTAssertNotNil(session.begin(.init(generation: offer, mode: .windows, singleWindow: 2), at: 4))
+        let loading = session.offer([.windows], at: 4)
+        session.sentPending(loading)
+        let choice = ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: "A", title: "One")
+        XCTAssertTrue(session.publishChoices([choice]))
+        let list = session.offer([.windows], at: 4)
+        let ask = """
+        {"action":"artwork","kind":"icon","offer":"\(offer)","generation":"\(list.generation)"}
+        """
+        let payload = Data(ask.utf8)
+        func oldRoute(_ body: Data) -> VirtualDesktopMode.PickerRoute {
+            VirtualDesktopMode.scopedPickerRoute(.init(
+                windowPicker: true, viewport: false, pinned: true, locked: false, hasModes: true,
+                hasCallback: true, hasWitness: true, hasSelection: true, lockMatches: true,
+                windowsMode: false, permits: WindowPickerMessage.parseExactChoice(body) != nil))
+        }
+        XCTAssertEqual(oldRoute(payload), .drop)
+        let choose = Data(#"{"action":"choose","offer":"\#(offer)","id":"\#(choice.id)"}"#.utf8)
+        XCTAssertEqual(oldRoute(choose), .scoped(selection: true, witness: true))
+        XCTAssertNil(WindowPickerMessage.parse(payload))
+        for invalid in [ask.replacingOccurrences(of: "icon", with: "still"),
+                        ask.replacingOccurrences(of: "icon", with: "icon\",\"kind\":\"icon"),
+                        ask.replacingOccurrences(of: "icon", with: "icon\",\"extra\":\"x"),
+                        ask.replacingOccurrences(of: offer, with: list.generation),
+                        ask.replacingOccurrences(of: offer, with: "00000000-0000-0000-0000-000000000000")] {
+            XCTAssertNil(WindowPickerMessage.parseExactIcons(Data(invalid.utf8)))
+        }
+        let parsed = try XCTUnwrap(WindowPickerMessage.parseExactIcons(payload))
+        func request(_ generation: String, foreground: Bool = true) -> [ViewerSingleWindow.Choice]? {
+            session.requestIcons(offer: parsed.offer, generation: generation, viewer: viewer, at: 4,
+                                 foreground: foreground)
+        }
+        XCTAssertNil(request(parsed.generation))
+        session.sentPending(list)
+        XCTAssertNil(request(loading.generation))
+        XCTAssertNil(request(parsed.generation, foreground: false))
+        XCTAssertNil(session.requestIcons(offer: loading.generation, generation: parsed.generation,
+                                          viewer: viewer, at: 4, foreground: true))
+        XCTAssertEqual(request(parsed.generation), [choice])
+        XCTAssertNil(request(parsed.generation))
+        XCTAssertEqual(session.chooseWindow(choice.id, offer: offer, at: 4, foreground: true), choice)
+    }
+
+    func testExactIconReachesOnlyItsPairedSocketAndNeverAfterRevocation() throws {
+        let server = try StreamServer(advertise: false)
+        server.scopedPublication = ScopedPublication()
+        var negotiated: HostViewerModeSession?
+        server.onClientHello = { _, _, modes in if let modes { negotiated = modes } }
+        server.onViewerMode = { request, modes, _, lock, _, _, done in
+            _ = modes.begin(request, at: lock.revision)
+            done()
+        }
+        var arrivals = 0, asks: [(offer: String, generation: String)] = [], witness: (@Sendable () -> Bool)?
+        server.onScopedPicker = { message, _, _, _, foreground in
+            arrivals += 1
+            if let ask = WindowPickerMessage.parseExactIcons(message.payload) { asks.append(ask); witness = foreground }
+        }
+        let png = Data([137, 80, 78, 71, 13, 10, 26, 10, 1])
+        try withPeer(reverseFiles: false, server: server, viewerModeVersion: 1, mirrorControlConsent: true,
+                     singleWindow: 2, credit: false) { _, host, viewer in
+            try pong(viewer)
+            let modes = try XCTUnwrap(negotiated), lock = server.lockGate.snapshot
+            func publish() throws -> ViewerModeState {
+                let state = modes.offer([.windows], at: lock.revision)
+                let list = try XCTUnwrap(HostViewerModeSession.singleWindowList(
+                    state, macName: "Fixture", launchID: UUID().uuidString, info: nil))
+                server.sendScoped(.init(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list)),
+                                  to: host, generation: nil, listLock: lock, modeState: state)
+                let received = try message(viewer)
+                XCTAssertEqual(received.0, .windowList)
+                return try XCTUnwrap(Wire.decode(WindowList.self, from: received.1)?.viewerModes)
+            }
+            let offer = try publish().generation
+            send(.viewerMode, Wire.encode(ViewerModeRequest(generation: offer, mode: .windows, singleWindow: 2)), on: viewer)
+            try pong(viewer)
+            _ = try publish()
+            let choices = ["A", "B"].map {
+                ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: $0, title: "One")
+            }
+            XCTAssertTrue(modes.publishChoices(choices))
+            let generation = try publish().generation
+            for kind in ["still", "icon"] {
+                send(.windowPicker, Data(#"{"action":"artwork","kind":"\#(kind)","offer":"\#(offer)","generation":"\#(generation)"}"#.utf8), on: viewer)
+            }
+            try pong(viewer)
+            XCTAssertEqual(arrivals, 1, "Any kind but icon is dropped without an answer")
+            let ask = try XCTUnwrap(asks.first), foreground = try XCTUnwrap(witness)
+            XCTAssertEqual(modes.requestIcons(offer: ask.offer, generation: ask.generation, viewer: ObjectIdentifier(host),
+                                              at: lock.revision, foreground: foreground()), choices)
+            func write(_ choice: Int, pin: UInt8 = 7, session: HostViewerModeSession? = nil) {
+                let written = expectation(description: "icon writer returned")
+                Task {
+                    await server.sendWindowIcon(png, choice: choices[choice].id, to: host, pin: Data(repeating: pin, count: 32),
+                                                session: session ?? modes, lock: lock, foreground: foreground)
+                    written.fulfill()
+                }
+                wait(for: [written], timeout: 4)
+            }
+            write(0, pin: 8)
+            write(0, session: HostViewerModeSession(singleWindow: 2))
+            try pong(viewer)
+            write(0)
+            let icon = try message(viewer)
+            XCTAssertEqual(icon.0, .pickerPreview)
+            XCTAssertEqual(icon.1, Data((offer + choices[0].id).utf8) + png)
+            try pong(viewer)
+            // Past the pacing interval, so only the revocation can stop the second icon.
+            Thread.sleep(forTimeInterval: 0.3)
+            server.closeSessions("revoked", matching: { _ in true })
+            write(1)
+            XCTAssertEqual(try message(viewer).0, .goodbye)
+            let end = expectation(description: "the link ends")
+            var late: Data?
+            viewer.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, _ in late = data; end.fulfill() }
+            wait(for: [end], timeout: 4)
+            XCTAssertNil(late, "No icon follows the revocation")
+        }
+    }
+
     func testConfirmedWindowCloseFencesFramesUntilTheWatchRetiresThatSelection() throws {
         let modes = HostViewerModeSession(singleWindow: 1)
         let offer = modes.offer([.windows], at: 9)

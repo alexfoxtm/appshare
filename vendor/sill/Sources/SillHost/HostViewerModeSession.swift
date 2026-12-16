@@ -99,6 +99,12 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var pendingSent = false
     /// Generation 2: the one choose this pending window takes. A second is never another selection.
     private var chosenWindowID: String?
+    private var iconViewer: ObjectIdentifier?
+    private var iconGeneration: UUID?
+    private var iconDeadline: ContinuousClock.Instant?
+    private var nextIcon = ContinuousClock.now
+    private var sentIcons = Set<String>()
+    private var iconBytes = 0
     /// The dedicated Terminal consent this link negotiated (`Hello.terminalConsent`): the state
     /// published in `ViewerModeState.terminalConsent`, and the only flow it may run.
     private let terminalConsent: Int?
@@ -286,6 +292,48 @@ final class HostViewerModeSession: @unchecked Sendable {
             pendingSent = false
             window = .init(phase: .pending, request: request, version: 2, choices: choices)
             return true
+        }
+    }
+
+    func requestIcons(offer: String, generation: String, viewer: ObjectIdentifier, at revision: UInt64,
+                      foreground: Bool) -> [ViewerSingleWindow.Choice]? {
+        lock.withLock {
+            guard isSingleWindowV2, dedicated, foreground, self.revision == revision,
+                  selection?.singleRequest == offer, selection?.lockRevision == revision,
+                  let deadline = selection?.deadline, .now < deadline,
+                  self.generation.uuidString.lowercased() == generation, pendingSent,
+                  window?.phase == .pending, window?.request == offer, chosenWindowID == nil,
+                  let choices = window?.choices, !choices.isEmpty, iconViewer == nil else { return nil }
+            iconViewer = viewer
+            iconGeneration = self.generation
+            iconDeadline = min(deadline, .now + .seconds(20))
+            return choices
+        }
+    }
+
+    func invalidateIcons() {
+        lock.withLock { iconDeadline = nil }
+    }
+
+    /// Serialize the last check and the nonblocking handoff with choose/reset. One image per
+    /// 260 ms bounds even maximum-sized packets to <64 KiB/s, with a one-packet burst. This link
+    /// has no receiver credit, so the total bounds what a slow one can buffer ahead of a picture.
+    func writeIcon(_ png: Data, choice: String, to viewer: ObjectIdentifier, at revision: UInt64,
+                   revoked: Bool, foreground: Bool, pendingBytes: Int, now: ContinuousClock.Instant = .now,
+                   write: (Data) -> Void) {
+        lock.withLock {
+            guard iconViewer == viewer, !revoked, foreground, pendingBytes == 0,
+                  iconGeneration == generation, self.revision == revision,
+                  let deadline = iconDeadline, now < deadline, now >= nextIcon,
+                  chosenWindowID == nil, window?.phase == .pending, pendingSent,
+                  let offer = window?.request, window?.choices?.contains(where: { $0.id == choice }) == true,
+                  let payload = ExactWindowIcon.encode(offer: offer, choice: choice, png: png),
+                  iconBytes + payload.count <= ExactWindowIcon.maxTotalBytes,
+                  sentIcons.insert(choice).inserted else { return }
+            iconBytes += payload.count
+            nextIcon = now + .milliseconds(260)
+            write(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
+                                isKeyframe: false, payload: payload).serialized())
         }
     }
 
@@ -833,8 +881,8 @@ final class HostViewerModeSession: @unchecked Sendable {
     func permitsPicker(_ action: WindowPickerMessage.Action, under candidate: Selection) -> Bool {
         lock.withLock {
             guard selection == candidate else { return false }
-            // Generation 2 takes exactly one choose while its list is pending: never a generic
-            // request, a page, previews, or a chooser interaction at the Mac.
+            // Generation 2 takes one choose and a separately parsed one-shot app icon request.
+            // Never a generic request, a page, window previews or a chooser interaction at the Mac.
             if isSingleWindowV2 {
                 return action == .choose && window?.phase == .pending
             }

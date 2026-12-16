@@ -10,14 +10,15 @@ import StreamProtocol
 final class FileUploadTransportTests: XCTestCase {
     private struct FixtureError: Error {}
     func withPeer(reverseFiles: Bool, bindsGrant: Bool = false, server existing: StreamServer? = nil,
-                  viewerModeVersion: Int? = nil, mirrorControlConsent: Bool = false, credit: Bool = true,
+                  viewerModeVersion: Int? = nil, mirrorControlConsent: Bool = false, singleWindow: Int = 1,
+                  credit: Bool = true,
                   run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
         let server = try existing ?? StreamServer(advertise: false)
         // The ordinary identity every real Home Hello carries, marked or not.
         var hello = Hello(appVersion: "0.7.0", build: "1", protocol: SillProtocol.current, device: "Fixture")
         // A consent-marked Hello is the exact Home shape the Mac negotiates consent on:
-        // singleWindow 1 and no mixed feature. A marker is never combined with file or terminal.
-        hello.singleWindow = mirrorControlConsent ? 1 : nil
+        // singleWindow 1 or 2 and no mixed feature. A marker is never combined with file or terminal.
+        hello.singleWindow = mirrorControlConsent ? singleWindow : nil
         hello.fileSend = mirrorControlConsent ? nil : UploadWire.generation
         hello.uploadGrantBinding = bindsGrant ? UploadWire.grantBindingGeneration : nil
         hello.fileReceive = mirrorControlConsent ? nil : (reverseFiles ? FileTransfer.generation : nil)

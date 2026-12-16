@@ -1,4 +1,7 @@
 Sources/SillHost/RunningApps.swift
+Sources/SillHost/HostViewerModeSession.swift
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/MacTerminal.swift
 Sources/SillHost/ScopedReveal.swift
 Sources/SillHost/WindowPickerBroker.swift
 Sources/SillHost/LastSharedAppStore.swift

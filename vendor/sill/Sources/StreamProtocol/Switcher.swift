@@ -1380,9 +1380,34 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
         return message
     }
 
+    /// Only the dedicated v2 link understands this action. The rotated generation witnesses
+    /// receipt of the frozen list; the offer alone is known before enumeration.
+    public static func parseExactIcons(_ payload: Data) -> (offer: String, generation: String)? {
+        guard payload.count <= maxPayloadBytes, payload.filter({ $0 == 58 }).count == 4,
+              let fields = try? JSONSerialization.jsonObject(with: payload) as? [String: String],
+              fields.count == 4, fields["action"] == "artwork", fields["kind"] == "icon",
+              let offer = fields["offer"], let generation = fields["generation"], offer != generation,
+              ViewerMirrorState.isDisplayID(offer), ViewerMirrorState.isDisplayID(generation) else { return nil }
+        return (offer, generation)
+    }
+
     public static func isLowercaseUUID(_ text: String) -> Bool {
         guard text.count == 36, let uuid = UUID(uuidString: text) else { return false }
         return uuid.uuidString.lowercased() == text
+    }
+}
+
+/// Dedicated v2 kind 215. The ordinary picker's JPEG codec is deliberately separate.
+public enum ExactWindowIcon {
+    public static let pixels = 96
+    public static let maxPNGBytes = 16_384
+    /// Every icon payload of one list together.
+    public static let maxTotalBytes = 262_144
+
+    public static func encode(offer: String, choice: String, png: Data) -> Data? {
+        guard ViewerMirrorState.isDisplayID(offer), ViewerMirrorState.isDisplayID(choice), offer != choice,
+              png.count <= maxPNGBytes, png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { return nil }
+        return Data((offer + choice).utf8) + png
     }
 }
 

@@ -75,6 +75,7 @@ package final class StreamCoordinator {
     private var dismissSingleWindow: (() -> Void)?
     private var singleWindowWatch: Task<Void, Never>?
     private var singleWindowStart: Task<Void, Never>?
+    private var singleWindowIcons: Task<Void, Never>?
     /// Generation 2's exact window list, by connection and selection: every opaque id as it was
     /// published, with the Mac window it names, retained until one choose or the session ends.
     /// Never replaced and never reused across owners or offers.
@@ -7786,6 +7787,10 @@ extension StreamCoordinator {
         case .notAllowed: return false
         case .revoked:
             print("Screen Recording: macOS no longer reports access; sharing stops until access is checked again.")
+            if let id = viewerModeOwner, singleWindowIcons != nil {
+                viewerModes[id]?.invalidateIcons()
+                singleWindowIcons?.cancel()
+            }
             if scopedShare != nil || mirrorCapture != nil || !independentMirrors.isEmpty { publication.revokeCurrent() }
             return false
         }
@@ -12871,6 +12876,8 @@ extension StreamCoordinator {
             singleWindowWatch = nil
             singleWindowStart?.cancel()
             singleWindowStart = nil
+            singleWindowIcons?.cancel()
+            singleWindowIcons = nil
             singleWindowChoices[id] = nil
             if scopedShare?.publication.recipient == id {
                 stopScopedShare(reason: "singleWindow.ended", windowSwitch: false,
@@ -13192,6 +13199,42 @@ extension StreamCoordinator {
         publishPicker(id)
     }
 
+    private func sendSingleWindowIcons(offer: String, generation: String, to connection: NWConnection,
+                                       session: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection), lock = lockGate.snapshot
+        guard lock.reading == .unlocked, viewerModeOwner == id,
+              let retained = singleWindowChoices[id], retained.selection == session.selected?.id,
+              retained.request == offer, retained.recipient.connection === connection,
+              scopedRecipientIsCurrent(retained.recipient),
+              let choices = session.requestIcons(offer: offer, generation: generation, viewer: id,
+                                                 at: lock.revision, foreground: foreground()) else { return }
+        let recipient = retained.recipient
+        let sources = WindowIconSource.representatives(choices) { key in
+            retained.choices[key].map { .init(pid: $0.owner.processIdentifier, launch: $0.launched) }
+        }
+        singleWindowIcons = Task(priority: .utility) { @MainActor [weak self] in
+            guard let self else { return }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && foreground() && self.lockGate.snapshot == lock &&
+                    self.viewerModeOwner == id && self.viewerModes[id] === session &&
+                    self.scopedRecipientIsCurrent(recipient) && self.captureAllowed()
+            }
+            for source in sources {
+                guard current() else { return }
+                let png = await Task.detached(priority: .utility) { () -> Data? in
+                    guard let app = NSRunningApplication(processIdentifier: source.owner.pid),
+                          !app.isTerminated, source.owner.launch.matches(app), let image = app.icon else { return nil }
+                    return WindowCatalog.png(image, size: ExactWindowIcon.pixels)
+                }.value
+                guard current() else { return }
+                guard let png, png.count <= ExactWindowIcon.maxPNGBytes else { continue }
+                await self.server.sendWindowIcon(png, choice: source.id, to: connection, pin: recipient.fingerprint,
+                                                 session: session, lock: lock, foreground: foreground)
+                try? await Task.sleep(for: .milliseconds(260))
+            }
+        }
+    }
+
     /// Generation 2's one choose: the exact offer and opaque id the pending list published, from its
     /// live owner in the foreground, taken once. Nothing else on this transport is a selection.
     private func handleSingleWindowChoice(_ message: StreamMessage, from connection: NWConnection,
@@ -13210,6 +13253,8 @@ extension StreamCoordinator {
               session.chooseWindow(choiceID, offer: offer, at: selection.lockRevision, foreground: true) != nil
         else { return }
         // One list, one choose: the retained windows go with it, never to another owner.
+        singleWindowIcons?.cancel()
+        singleWindowIcons = nil
         singleWindowChoices[id] = nil
         let lock = lockGate.snapshot
         let recipient = retained.recipient
@@ -15206,8 +15251,13 @@ extension StreamCoordinator {
     private func handlePicker(_ message: StreamMessage, from connection: NWConnection,
                               foreground: (@Sendable () -> Bool)?) {
         let id = ObjectIdentifier(connection)
-        // Generation 2's dedicated transport: the only message is its one exact choose.
+        // The optional icon request never enters the generic picker or changes the selection.
         if let modes = viewerModes[id], modes.isSingleWindowV2 {
+            if let icons = WindowPickerMessage.parseExactIcons(message.payload), let foreground {
+                sendSingleWindowIcons(offer: icons.offer, generation: icons.generation, to: connection,
+                                      session: modes, foreground: foreground)
+                return
+            }
             handleSingleWindowChoice(message, from: connection, session: modes, foreground: foreground)
             return
         }
