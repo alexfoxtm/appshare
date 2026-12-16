@@ -112,9 +112,9 @@ function useReduceMotion() {
 
 const ACTION_GAP = 2;
 // List rows must keep the name, status and notices readable beside the action
-// group. The group's own width is measured from its real targets instead of
-// guessed, and the text keeps this much room before the artwork is dropped and
-// then the group moves below the text.
+// group. Its width is measured from the real targets, and this text floor
+// (scaled by the system font size) decides when the artwork is dropped and
+// then when the group moves below the text.
 const LIST_TEXT_FLOOR = 132;
 const LIST_ROW_INSET = 16 + 8; // the row's pl-4 and pr-2
 const ARTWORK_WIDTH = 86;
@@ -236,6 +236,8 @@ function SavedMacRow(props: {
   readonly label: string;
   readonly ordinal: string | null;
   readonly dense: boolean;
+  /** The system font scale: the text floor below grows with it. */
+  readonly fontScale: number;
   readonly tab: SavedMacsTab;
   readonly variant: SavedMacsLayout;
   readonly cardWidth?: number;
@@ -513,9 +515,13 @@ function SavedMacRow(props: {
     (favoriteButton ? STAR_TARGET : 0) +
     ACTION_GAP * Math.max(0, actionCount - 1);
   const measuredWidth = props.availableWidth ?? 0;
+  // A fixed floor at accessibility sizes leaves the ordinal alone in the text
+  // slot, so the name would be squeezed out while the group stays inline. The
+  // floor follows the type scale and the group moves below instead.
+  const textFloor = LIST_TEXT_FLOOR * Math.max(1, props.fontScale);
   const fitsBeside = (extra: number) =>
     measuredWidth === 0 ||
-    measuredWidth >= LIST_ROW_INSET + extra + LIST_TEXT_FLOOR + actionGroupWidth;
+    measuredWidth >= LIST_ROW_INSET + extra + textFloor + actionGroupWidth;
   const showArtwork = !props.dense && fitsBeside(ARTWORK_WIDTH + ARTWORK_GAP);
   const actionsBelow = measuredWidth > 0 && !fitsBeside(0);
 
@@ -949,6 +955,7 @@ function SavedMacsContent(props: {
         label={label}
         ordinal={ordinal}
         dense={dense}
+        fontScale={fontScale}
         tab={props.tab}
         variant={props.layout}
         cardWidth={cardWidth}

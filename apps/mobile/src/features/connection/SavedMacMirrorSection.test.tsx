@@ -84,6 +84,27 @@ vi.mock("react-native", async () => {
     stopAnimation() {}
   }
   let nodeTag = 0;
+  // The style is what the layout proof reads: targets keep their exact size
+  // and the group keeps its gap, so tests can check them without a renderer.
+  const flattenStyle = (style: unknown): Record<string, unknown> | undefined => {
+    if (typeof style === "function") {
+      return flattenStyle((style as (state: { readonly pressed: boolean }) => unknown)({
+        pressed: false,
+      }));
+    }
+    if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
+    if (style && typeof style === "object") return style as Record<string, unknown>;
+    return undefined;
+  };
+  const styleAttribute = (style: unknown) => {
+    const flat = flattenStyle(style);
+    if (!flat) return undefined;
+    try {
+      return JSON.stringify(flat);
+    } catch {
+      return undefined;
+    }
+  };
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     AccessibilityInfo: {
@@ -116,6 +137,7 @@ vi.mock("react-native", async () => {
       readonly children?: React.ReactNode;
       readonly accessibilityLabel?: string;
       readonly accessibilityState?: { readonly selected?: boolean };
+      readonly style?: unknown;
       readonly onPressIn?: () => void;
       readonly onPress?: (event?: PressEvent) => void;
       readonly accessibilityActions?: ReadonlyArray<{ readonly name: string }>;
@@ -151,6 +173,7 @@ vi.mock("react-native", async () => {
           {
             "aria-label": props.accessibilityLabel,
             "aria-pressed": props.accessibilityState?.selected,
+            "data-style": styleAttribute(props.style),
             onClick: release,
             // The press lifecycle starts before the release, as on device.
             onMouseDown: () => {
@@ -173,11 +196,16 @@ vi.mock("react-native", async () => {
         deleteAction,
       );
     },
-    Platform: { OS: "ios" },
+    Platform: {
+      OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as
+        | "ios"
+        | "android",
+    },
     useWindowDimensions: () => harness.dimensions,
     View: (props: {
       readonly children?: React.ReactNode;
       readonly ref?: unknown;
+      readonly style?: unknown;
       readonly onLayout?: (event: {
         readonly nativeEvent: {
           readonly layout: { readonly width: number; readonly height: number };
@@ -200,7 +228,11 @@ vi.mock("react-native", async () => {
         };
       }, [node, props.ref]);
       if (props.onLayout) harness.onLayout = props.onLayout;
-      return React.createElement("div", null, props.children);
+      return React.createElement(
+        "div",
+        { "data-style": styleAttribute(props.style) },
+        props.children,
+      );
     },
   };
 });
@@ -930,6 +962,76 @@ it("keeps duplicate Mac ordinals visible and stable across layout, tabs and type
   expect(harness.navigation.navigate).toHaveBeenLastCalledWith("Mirror", {
     selection: expect.objectContaining({ macId: longB.macId, intent: "window" }),
   });
+});
+
+const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
+
+function readStyle(element: Element | null): Record<string, unknown> {
+  const raw = element?.getAttribute("data-style");
+  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+}
+
+it("keeps every quick action its own platform-sized target in both layouts", async () => {
+  // Material 3 icon buttons are 48 dp; SF Symbol buttons are 44 pt. The star
+  // keeps its existing 48 on both.
+  const side = testPlatform === "android" ? 48 : 44;
+  harness.rows = [studio];
+  for (const layout of ["list", "grid"] as const) {
+    using section = await setup({ layout });
+    const display = section.labelled("Choose a window · Mac Studio");
+    const terminal = section.labelled("Open Terminal · Mac Studio");
+    const star = section.labelled("Add to Favorites · Mac Studio");
+    expect([display, terminal, star].every((target) => target !== null)).toBe(true);
+
+    for (const target of [display, terminal]) {
+      expect(readStyle(target)).toMatchObject({ width: side, height: side });
+    }
+    expect(readStyle(star)).toMatchObject({ width: 48, height: 48 });
+
+    // One row, in reading order, with a real gap: separate siblings never
+    // share a hit area.
+    const group = terminal!.parentElement!;
+    expect([...group.children].map((child) => child.getAttribute("aria-label"))).toEqual([
+      "Choose a window · Mac Studio",
+      "Open Terminal · Mac Studio",
+      "Add to Favorites · Mac Studio",
+    ]);
+    expect(readStyle(group)).toMatchObject({ flexDirection: "row", gap: 2 });
+
+    // The row's own press target neither wraps an action target nor comes
+    // after it: the actions win the hit test where they sit.
+    const row = section.labelled("Start screen mirror · Mac Studio")!;
+    for (const target of [display!, terminal!, star!]) {
+      expect(row.contains(target)).toBe(false);
+      expect(row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  }
+});
+
+it("moves the action group below a long name at accessibility type instead of squeezing it", async () => {
+  harness.rows = [longA, longB];
+  const cases = [
+    { width: 375, fontScale: 1, below: false },
+    { width: 375, fontScale: 1.5, below: false },
+    { width: 375, fontScale: 2, below: true },
+    { width: 375, fontScale: 3.1, below: true },
+    { width: 320, fontScale: 1, below: false },
+    { width: 320, fontScale: 1.5, below: true },
+  ];
+  for (const { width, fontScale, below } of cases) {
+    harness.dimensions.width = width;
+    harness.dimensions.fontScale = fontScale;
+    using section = await setup({ layout: "list" });
+    await act(async () => {
+      harness.onLayout?.({ nativeEvent: { layout: { width, height: 640 } } });
+    });
+    const terminal = section.labelled(`Open Terminal · ${longName} · 1`);
+    expect(terminal).not.toBeNull();
+    const wrapper = terminal!.parentElement!.parentElement!;
+    const placement = readStyle(wrapper);
+    if (below) expect(placement.justifyContent).toBe("flex-end");
+    else expect(placement.alignItems).toBe("center");
+  }
 });
 
 it("keeps a filtered duplicate's stale press fenced and the survivor's ordinal", async () => {
