@@ -130,7 +130,7 @@ canonical_probe() {
 
 is_session_probe() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe) return 0 ;;
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe) return 0 ;;
   esac
   return 1
 }
