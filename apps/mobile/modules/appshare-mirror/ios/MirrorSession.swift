@@ -3325,7 +3325,10 @@ final class MirrorSession {
     _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false,
     repeatTap: RepeatingTap? = nil, paced: Bool = false, onSettled: (() -> Void)? = nil
   ) {
-    if !paced, pendingTextLease != nil, pendingTextLease != lease || pendingTextEpoch != keyboardEpoch {
+    // A pointer stroke carries no keyboard lifetime: it neither owns nor ends
+    // the waiting string, so only an event with one can retire it.
+    if !paced, pendingTextLease != nil,
+      pendingTextLease != lease || (keyboardEpoch != nil && pendingTextEpoch != keyboardEpoch) {
       dropPendingText()
     }
     if !paced, pendingTextLease != nil {
@@ -3337,11 +3340,27 @@ final class MirrorSession {
         pumpPendingText()
         return
       case let .key(_, down, _) where down:
+        // A repeat needs its down on the wire now to acknowledge it; behind
+        // the string it would go out later while the caller already saw a
+        // refusal. Refuse the repeat instead of queueing half of it.
+        if repeatTap != nil { return }
         // A new press waits behind the committed string. Its release does
         // not: it balances a key already on the wire or is refused.
         pendingTextUnits.append([event])
         pumpPendingText()
         return
+      case let .key(usage, false, _):
+        // The matching down may still wait behind the string. The up joins
+        // that same unit, never goes out first, and a drop removes both or
+        // neither.
+        if let index = pendingTextUnits.lastIndex(where: { unit in
+          guard let last = unit.last, case let .key(queued, true, _) = last else { return false }
+          return queued == usage
+        }) {
+          pendingTextUnits[index].append(event)
+          pumpPendingText()
+          return
+        }
       case let .pointer(action, _, _) where action == "leftDown" || action == "rightDown":
         // A press takes the wire; what is left of the string is dropped.
         dropPendingText()
