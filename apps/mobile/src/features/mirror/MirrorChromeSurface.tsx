@@ -80,6 +80,43 @@ const DISABLED_ICON_TINT = Platform.OS === "ios" ? "accent-[#8E8E93]" : "accent-
 /** Neon spec §3.1: bar edge inset — 12 dp Android, 16 pt iPad. */
 const BAR_INSET = Platform.OS === "ios" ? "px-4" : "px-3";
 
+/** The bar row's item gap (`gap-1`) and the target it draws, in points. */
+const BAR_GAP = 4;
+const BAR_ROUND = Platform.OS === "android" ? 48 : 44;
+const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
+
+/**
+ * The display pill's fixed width: `px-2` on both sides, the 28 pt avatar, the
+ * 12 pt chevron and the two 6 pt gaps between them. Only the name flexes.
+ */
+const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
+
+/**
+ * The narrowest name that still reads as a display title: the same 120 pt the
+ * bar's folding rule already treats as the floor of one (mirrorChrome.ts).
+ * Below it the pill keeps the icon and chevron only.
+ */
+const MIRROR_BAR_NAME_MIN = 120;
+
+/**
+ * The room the display name can keep in the horizontal bar, measured from the
+ * bar itself: its inner width after the edge insets, minus every round target
+ * drawn beside the pill (each costs its target and one gap) and the pill's own
+ * fixed parts. It reads what is drawn, never a device: a folded Help, Input or
+ * Keyboard gives the name room, and any new round item takes it back.
+ */
+export function topBarNameRoom(options: {
+  readonly width: number;
+  readonly roundTargets: number;
+  readonly round: number;
+  readonly inset: number;
+}): number {
+  const { width, roundTargets, round, inset } = options;
+  return (
+    width - 2 * inset - roundTargets * round - DISPLAY_PILL_FIXED - (roundTargets + 1) * BAR_GAP
+  );
+}
+
 /**
  * Neon spec §6.1: the tonal circle both grammars rest on
  * (`#222326` surfaceContainerHigh, no heavy border).
@@ -240,7 +277,12 @@ function RoundButton(props: {
 }
 
 function DisplayButton(
-  props: MirrorChromeActions & { readonly iconOnly: boolean; readonly floating?: boolean },
+  props: MirrorChromeActions & {
+    readonly iconOnly: boolean;
+    /** The bar has room for a readable name; false keeps icon and chevron. */
+    readonly nameVisible?: boolean;
+    readonly floating?: boolean;
+  },
 ) {
   const gt = useGT();
   if (props.iconOnly) {
@@ -280,13 +322,17 @@ function DisplayButton(
           <SymbolView name="desktopcomputer" size={16} tintColorClassName={CHROME_BODY_TINT} />
         </View>
       </HiddenIcon>
-      <AppText
-        numberOfLines={1}
-        ellipsizeMode="middle"
-        className={`max-w-[240px] shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
-      >
-        {props.displayName}
-      </AppText>
+      {/* The name gives way first: `min-w-0` lets a long name or large type
+          shrink inside the measured room instead of pushing the buttons. */}
+      {props.nameVisible === true ? (
+        <AppText
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          className={`max-w-[240px] min-w-0 shrink text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}
+        >
+          {props.displayName}
+        </AppText>
+      ) : null}
       <HiddenIcon>
         <SymbolView name="chevron.down" size={12} tintColorClassName={CHROME_BODY_TINT} />
       </HiddenIcon>
@@ -305,6 +351,21 @@ export function MirrorTopBar(
   const slots =
     3 + (props.inputMode ? 1 : 0) + (props.helpVisible ? 1 : 0) + (props.keyboard ? 1 : 0);
   const scroll = Platform.OS === "android" && galaxyTopBarSlots(props.rect.width) < slots;
+  // The round targets sharing the row: Disconnect, the optional three and More.
+  const roundTargets =
+    1 +
+    (props.inputMode ? 1 : 0) +
+    (props.keyboard !== null ? 1 : 0) +
+    (props.helpVisible ? 1 : 0) +
+    1;
+  const nameVisible =
+    Platform.OS === "ios" &&
+    topBarNameRoom({
+      width: props.rect.width,
+      roundTargets,
+      round: BAR_ROUND,
+      inset: BAR_EDGE,
+    }) >= MIRROR_BAR_NAME_MIN;
   const row = `flex-row items-center gap-1 ${BAR_INSET}`;
   const buttons = (
     <>
@@ -314,7 +375,7 @@ export function MirrorTopBar(
         onPress={props.onDisconnect}
         destructive
       />
-      <DisplayButton {...props} iconOnly={Platform.OS === "android"} />
+      <DisplayButton {...props} iconOnly={Platform.OS === "android"} nameVisible={nameVisible} />
       <View pointerEvents="none" className="flex-1" />
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
