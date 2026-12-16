@@ -14,6 +14,21 @@ package enum WindowOwnerLaunch: Equatable, Sendable {
     }
 }
 
+struct WindowIconSource: Equatable, Sendable {
+    let pid: Int32
+    let launch: WindowOwnerLaunch
+
+    static func representatives(_ choices: [ViewerSingleWindow.Choice],
+                                source: (String) -> Self?) -> [(id: String, owner: Self)] {
+        let groups = Dictionary(grouping: choices, by: \.app)
+        return choices.compactMap { choice in
+            guard let group = groups[choice.app], group.first?.id == choice.id,
+                  let owner = source(choice.id), group.allSatisfy({ source($0.id) == owner }) else { return nil }
+            return (choice.id, owner)
+        }
+    }
+}
+
 /// What a device's pick (kind 202) may do in the one window it streams. Never asked at the Mac per pick:
 /// pairing authorizes choosing an app (Alex, 2026-11-21), and the coordinator derives these from the Mac's
 /// stored settings (`StreamCoordinator.pickerControls`): pointer and keyboard in that exact window, terminal

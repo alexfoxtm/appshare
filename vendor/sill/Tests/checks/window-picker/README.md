@@ -30,8 +30,13 @@ A window switch's handoff of the exact window can be claimed once, by the same k
 within its lifetime. The wire parses only bounded requests: a page below the cap, a lowercase offer on a
 request, and two lowercase UUIDs on a choose. Every new field is optional both ways.
 
-**Compiles:** `WindowPickerBroker.swift`, `ScopedPublication.swift`, and the window list and kind 202
-types in `Switcher.swift`.
+The dedicated one-window link has its own list and may ask once for app icons (never a picture of a
+window). `HostViewerModeSession.writeIcon` is the last check before kind 215: only the viewer that asked,
+only an id in its pending list, at a bounded rate, size and total, and nothing after a pick or a revoke.
+An app name that two different processes share gets no icon.
+
+**Compiles:** `WindowPickerBroker.swift`, `ScopedPublication.swift`, `HostViewerModeSession.swift`, and the
+window list and kind 202 types in `Switcher.swift`.
 
 ## Galaxy and iPad sibling fixture
 

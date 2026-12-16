@@ -2668,6 +2668,7 @@ final class StreamServer {
                 guard whileUploadAuthorized(uploadGrant, for: id, at: currentLock, { send(data, to: client) }) != nil else { return }
             } else {
                 let sent = send(data, to: client)
+                if modeState?.singleWindow?.choices != nil, !sent { return }
                 if sent, let modeState, modeState.mirror != nil { client.viewerModes?.sentPictureOffer(modeState) }
             }
             published = true
@@ -3060,14 +3061,15 @@ final class StreamServer {
                                 if let modes = client.viewerModes {
                                     if let foreground = client.pickerForeground(), let selected = modes.selected,
                                        selected.lockRevision == lockAtArrival.revision {
-                                        // Generation 2's dedicated transport takes only its exact choose;
+                                        // Generation 2 takes only its exact choose and optional icon ask;
                                         // generation 1 keeps the existing request/choose/preview rules.
                                         let permitted: Bool
                                         if header.kind == .viewport {
                                             permitted = modes.activeMode == .windows
                                         } else if modes.isSingleWindowV2 {
-                                            permitted = WindowPickerMessage.parseExactChoice(payload) != nil
-                                                && modes.permitsPicker(.choose, under: selected)
+                                            permitted = modes.permitsPicker(.choose, under: selected)
+                                                && (WindowPickerMessage.parseExactChoice(payload) != nil
+                                                    || WindowPickerMessage.parseExactIcons(payload) != nil)
                                         } else {
                                             permitted = WindowPickerMessage.parse(payload)
                                                 .map { modes.permitsPicker($0.action, under: selected) } == true
@@ -4534,6 +4536,29 @@ final class StreamServer {
         }
     }
 
+    /// This dedicated writer accepts no prebuilt message. Only the socket's own pending session
+    /// can construct a 215 here; generic previews still fail the dedicated send allowlist.
+    func sendWindowIcon(_ png: Data, choice: String, to connection: NWConnection, pin: Data,
+                        session: HostViewerModeSession, lock: LockGate.Snapshot,
+                        foreground: @escaping @Sendable () -> Bool) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async(execute: DispatchWorkItem { [self] in
+                defer { done.resume() }
+                let id = ObjectIdentifier(connection)
+                guard let client = clients[id], client.viewerModes === session, !client.evicted,
+                      connection.state == .ready, client.route.encrypted, client.route.fingerprint == pin,
+                      client.route.pairedName != nil, client.route.admitsNewViewerProfile else { return }
+                _ = lockGate.whileUnlocked(at: lock) {
+                    session.writeIcon(png, choice: choice, to: id, at: lock.revision, revoked: client.revoked,
+                                      foreground: foreground(), pendingBytes: client.pendingBytes) { data in
+                        handOff(data, to: client, isKeyframe: false, frameAt: nil, indivisible: false,
+                                now: Date().timeIntervalSince1970)
+                    }
+                }
+            })
+        }
+    }
+
     /// Hands one message to a client. The Bool is whether it was handed over: a picture for a
     /// window that is temporarily off screen is not, and neither is one pacing refuses. Only a
     /// confirmed end cancels the connection.
@@ -4569,12 +4594,18 @@ final class StreamServer {
             default: return false
             }
         }
+        let now = Date().timeIntervalSince1970
+        guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return false }
+        handOff(data, to: client, isKeyframe: isKeyframe, frameAt: frameAt, indivisible: indivisible, now: now)
+        return true
+    }
+
+    private func handOff(_ data: Data, to client: Client, isKeyframe: Bool, frameAt: TimeInterval?,
+                         indivisible: Bool, now: TimeInterval) {
         let isFrame = frameAt != nil
         let legacyGeneration = isFrame && client.credit == nil ? client.scopedPictureGeneration : nil
-        let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
         let legacyHome = !remote && client.credit == nil
-        guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return false }
         client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil,
                               keyframe: isKeyframe)
         if isFrame, isKeyframe, let credit = client.credit {
@@ -4629,7 +4660,6 @@ final class StreamServer {
             // message's bytes and keyframe are off the books.
             if client.pendingImage != nil { self?.pumpImage(client) }
         })
-        return true
     }
 }
 

@@ -9,6 +9,69 @@ let two = WindowPickerBroker.Source(windowID: 12, pid: 8, launched: date,
                                     app: String(repeating: "A", count: 400), title: "Synthetic\u{7}two", bundleID: "x.b")
 let home = "home|lan|", away = "remote|internet|over the internet"
 
+do {
+    let session = HostViewerModeSession(singleWindow: 2)
+    let offer = session.offer([.windows], at: 4).generation
+    precondition(session.begin(.init(generation: offer, mode: .windows, singleWindow: 2), at: 4) != nil)
+    session.sentPending(session.offer([.windows], at: 4))
+    let choices = ["A", "B", "A", "B", "C"].map {
+        ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: $0, title: "")
+    }
+    let icons = WindowIconSource.representatives(choices) { id in
+        .init(pid: id == choices[3].id ? 8 : 7, launch: date)
+    }
+    precondition(icons.map(\.id) == [choices[0].id, choices[4].id])
+    precondition(session.publishChoices(choices))
+    let list = session.offer([.windows], at: 4)
+    session.sentPending(list)
+    let png = Data([137, 80, 78, 71, 13, 10, 26, 10]) + Data(repeating: 0, count: 16_384 - 8)
+    let now = ContinuousClock.now
+    func packet(_ id: String, viewer: ObjectIdentifier = a, bytes: Data, revision: UInt64 = 4,
+                foreground: Bool = true, revoked: Bool = false, pending: Int = 0, ms: Int = 0) -> Data? {
+        var data: Data?
+        session.writeIcon(bytes, choice: id, to: viewer, at: revision, revoked: revoked,
+                          foreground: foreground, pendingBytes: pending, now: now + .milliseconds(ms)) { data = $0 }
+        return data
+    }
+    let first = choices[0].id, last = choices[4].id
+    precondition(packet(first, bytes: png) == nil)
+    precondition(session.requestIcons(offer: offer, generation: list.generation, viewer: a,
+                                      at: 4, foreground: true) == choices)
+    precondition(packet(first, viewer: b, bytes: png) == nil)
+    precondition(packet(UUID().uuidString.lowercased(), bytes: png) == nil)
+    precondition(packet(first, bytes: png, revoked: true) == nil)
+    precondition(packet(first, bytes: png, revision: 5) == nil)
+    precondition(packet(first, bytes: png, foreground: false) == nil)
+    precondition(packet(first, bytes: png, pending: 1) == nil)
+    precondition(packet(first, bytes: png + Data([0])) == nil)
+    precondition(packet(first, bytes: png, ms: 21_000) == nil)
+    let sent = packet(first, bytes: png)!
+    precondition(StreamMessage.parseHeader(sent)?.kind == .pickerPreview)
+    precondition(sent.dropFirst(StreamMessage.headerLength) == Data((offer + first).utf8) + png)
+    precondition(packet(last, bytes: png, ms: 259) == nil)
+    precondition(packet(first, bytes: png, ms: 260) == nil)
+    precondition(session.chooseWindow(last, offer: offer, at: 4, foreground: true) != nil)
+    precondition(packet(last, bytes: png, ms: 260) == nil)
+
+    let many = HostViewerModeSession(singleWindow: 2)
+    let manyOffer = many.offer([.windows], at: 4).generation
+    precondition(many.begin(.init(generation: manyOffer, mode: .windows, singleWindow: 2), at: 4) != nil)
+    many.sentPending(many.offer([.windows], at: 4))
+    let apps = (0..<20).map { ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: "App \($0)", title: "") }
+    precondition(many.publishChoices(apps))
+    let manyList = many.offer([.windows], at: 4)
+    many.sentPending(manyList)
+    precondition(many.requestIcons(offer: manyOffer, generation: manyList.generation, viewer: a,
+                                   at: 4, foreground: true) == apps)
+    var total = 0
+    for (n, app) in apps.enumerated() {
+        many.writeIcon(png, choice: app.id, to: a, at: 4, revoked: false, foreground: true, pendingBytes: 0,
+                       now: now + .milliseconds(260 * n)) { total += $0.count - StreamMessage.headerLength }
+    }
+    precondition(total == 15 * (72 + 16_384))
+    print("Exact-window icons: unambiguous owners, one pending viewer, paced and bounded 215, pick and revoke fences.")
+}
+
 /// A request answered with the list at once: `lookup`, then the catalog fills it. No approval anywhere.
 func ready(_ session: ObjectIdentifier, _ key: Data, at now: TimeInterval,
            sources: [WindowPickerBroker.Source] = [one, two]) -> WindowPickerState {
