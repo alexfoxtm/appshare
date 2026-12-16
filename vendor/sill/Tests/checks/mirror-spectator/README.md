@@ -4,6 +4,9 @@
 and window list. Two viewers can select the same display with separate generations
 and capture epochs. Neither can use the owner's input scope or receive private
 messages. Leaving, rejoining and replacing the owner's publication preserve other
-captures. Global Stop revokes them all.
+captures. Global Stop revokes them all. When a departed owner leaves a viewer still
+mirroring, that viewer is promoted in place: its own frames and list keep passing, the
+primary grant lets the normal owner path mint input, the scope rotates, and the old
+owner's generation and scope are refused.
 
 **Compiles:** `SillHost/ScopedPublication.swift` and `StreamProtocol/StreamMessage.swift`.

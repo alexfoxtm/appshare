@@ -99,5 +99,65 @@ check(!fence.allows(.frame, to: watcher, generation: replacementGeneration), "gl
 check(!fence.allowsMirror(display: 2, generation: siblingGeneration, epoch: siblingEpoch, to: sibling),
       "global Stop also blocks sibling capture")
 
+// MARK: A departed owner hands its slot to the viewer still mirroring
+//
+// The survivor keeps its own capture (its frames and list still pass) and gains the
+// primary grant, so the normal owner path can offer and mint input. The old owner's
+// generation and scope are refused at once: nothing it queued can land after the move.
+
+let oldOwnerObject = NSObject()
+let waitingObject = NSObject()
+let guestObject = NSObject()
+let oldOwner = ObjectIdentifier(oldOwnerObject)
+let waiting = ObjectIdentifier(waitingObject)
+let guest = ObjectIdentifier(guestObject)
+let ownerGeneration = UUID(), ownerEpoch = UUID()
+let waitingGeneration = UUID(), waitingEpoch = UUID()
+let handover = ScopedPublication()
+let ownerGrant = ScopedPublication.Grant(generation: ownerGeneration, recipient: oldOwner,
+                                         clipboard: false, microphone: false, mirrorDisplay: 1)
+handover.prepare(ownerGrant)
+check(handover.bindCapture(ownerEpoch, generation: ownerGeneration), "the owner's capture binds")
+check(handover.activateCapture(ownerEpoch, generation: ownerGeneration), "the owner's capture activates")
+check(handover.setMirrorInput(true, generation: ownerGeneration, epoch: ownerEpoch), "the owner's scope is minted")
+let oldOwnerScope = handover.mirrorInputScope(for: oldOwner, generation: ownerGeneration)
+check(oldOwnerScope != nil, "the owner holds the scope")
+check(handover.addIndependentMirror(waiting, display: 1, generation: waitingGeneration, epoch: waitingEpoch),
+      "a second device mirrors the same display")
+check(!handover.isPromoted(waiting), "a spectator is not the owner")
+check(!handover.allows(.scopedFieldFocus, to: waiting, generation: waitingGeneration),
+      "a spectator gets no input-adjacent kind")
+check(handover.revoke(ownerGeneration), "the owner departs")
+let promotedGrant = ScopedPublication.Grant(generation: waitingGeneration, recipient: waiting,
+                                            clipboard: false, microphone: false, mirrorDisplay: 1)
+check(!handover.promoteIndependentMirror(waiting, grant: promotedGrant, epoch: UUID()),
+      "a promotion cannot name another epoch")
+check(handover.promoteIndependentMirror(waiting, grant: promotedGrant, epoch: waitingEpoch),
+      "the survivor takes the owner slot")
+check(handover.isPromoted(waiting), "the survivor is promoted")
+check(handover.allows(.frame, to: waiting, generation: waitingGeneration), "its own frames still pass")
+check(handover.allows(.windowList, to: waiting, generation: waitingGeneration), "its list passes as the owner's")
+check(handover.mirrorInputScope(for: waiting, generation: waitingGeneration) == nil,
+      "no input before the Mac grants it")
+check(!handover.setMirrorInput(true, generation: waitingGeneration, epoch: ownerEpoch),
+      "the old epoch cannot mint input")
+check(handover.setMirrorInput(true, generation: waitingGeneration, epoch: waitingEpoch),
+      "the promoted capture mints input")
+let promotedScope = handover.mirrorInputScope(for: waiting, generation: waitingGeneration)
+check(promotedScope != nil && promotedScope != oldOwnerScope, "the scope rotates at the move")
+check(handover.mirrorInputScope(for: oldOwner, generation: ownerGeneration) == nil,
+      "the old owner's scope is gone")
+check(!handover.allows(.input, to: oldOwner, generation: ownerGeneration),
+      "the old generation is refused after the move")
+check(!handover.promoteIndependentMirror(waiting, grant: promotedGrant, epoch: waitingEpoch),
+      "a second promotion is refused while one is live")
+check(!handover.promoteIndependentMirror(guest, grant: .init(generation: UUID(), recipient: guest,
+                                                            clipboard: false, microphone: false), epoch: UUID()),
+      "a connection with no running capture is never promoted")
+handover.removeIndependentMirror(waiting, generation: waitingGeneration)
+check(!handover.isPromoted(waiting) && handover.grant == nil, "the promoted grant ends with its capture")
+check(handover.mirrorInputScope(for: waiting, generation: waitingGeneration) == nil,
+      "no scope outlives the capture")
+
 print("Independent Mirror viewers: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

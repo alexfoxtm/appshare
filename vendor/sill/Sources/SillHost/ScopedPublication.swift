@@ -192,8 +192,42 @@ final class ScopedPublication: @unchecked Sendable {
     func removeIndependentMirror(_ id: ObjectIdentifier, generation: UUID? = nil) {
         lock.withLock {
             guard generation == nil || independentMirrors[id]?.generation == generation else { return }
+            if let removed = independentMirrors[id], value?.generation == removed.generation, value?.recipient == id {
+                // A promoted Mirror's owner grant ends with the capture it was minted for.
+                value = nil
+                live = false
+                listening = nil
+                captureEpoch = nil
+                captureInterrupted = true
+                mirrorInput = nil
+            }
             independentMirrors[id] = nil
         }
+    }
+
+    /// Gives one running independent Mirror the primary slot without ending its capture:
+    /// the owner left and this device keeps its picture. The caller has already retired
+    /// the old owner's grant, consent and input scope. False when the capture moved or a
+    /// newer grant is already live: a promotion never displaces one.
+    @discardableResult
+    func promoteIndependentMirror(_ id: ObjectIdentifier, grant: Grant, epoch: UUID) -> Bool {
+        lock.withLock {
+            guard let mirror = independentMirrors[id], value == nil,
+                  mirror.generation == grant.generation, mirror.epoch == epoch,
+                  mirror.display == grant.mirrorDisplay else { return false }
+            value = grant
+            live = true
+            captureEpoch = epoch
+            captureInterrupted = false
+            mirrorInput = nil
+            return true
+        }
+    }
+
+    /// Whether this connection is a promoted independent Mirror: its own capture keeps
+    /// sending while it holds the primary grant for the normal owner path.
+    func isPromoted(_ id: ObjectIdentifier) -> Bool {
+        lock.withLock { independentMirrors[id] != nil && value?.recipient == id }
     }
 
     func independentMirror(for id: ObjectIdentifier) -> IndependentMirror? {
@@ -226,35 +260,46 @@ final class ScopedPublication: @unchecked Sendable {
     func allows(_ kind: StreamMessageKind, to recipient: ObjectIdentifier, generation: UUID? = nil) -> Bool {
         lock.withLock {
             if let mirror = independentMirrors[recipient] {
+                if let grant = value, live, grant.recipient == recipient, grant.generation == generation,
+                   grant.mirrorDisplay != nil {
+                    // A promoted Mirror keeps its own capture but holds the owner's grant: what
+                    // that grant carries (input-adjacent state included) is judged as the primary's.
+                    return allowsPrimaryLocked(kind, grant: grant, generation: generation)
+                }
                 return generation == mirror.generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
             guard live, let grant = value, grant.recipient == recipient else { return false }
-            if grant.singleWindowID != nil {
-                return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
-            }
-            if grant.mirrorDisplay != nil {
-                if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
-                if kind == .scopedFieldFocus { return grant.generation == generation && mirrorInput != nil }
-                // The settings answer (kind 16) to a kind-17 change the mirror grant permits.
-                if kind == .hostSettings { return grant.generation == generation }
-                return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
-            }
-            switch kind {
-            case .frame, .parameterSets, .windowList, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
-                return grant.generation == generation
-            case .sessionCheck, .sessionThumbnail:
-                return grant.generation == generation
-            case .clipboard:
-                return grant.clipboard && grant.generation == generation
-            case .scopedFieldFocus, .scopedSlider, .unlockDialog:
-                return grant.control && grant.generation == generation
-            case .microphone:
-                return grant.microphone && grant.generation == generation
-            case .audio:
-                return grant.appAudio && grant.generation == generation && listening?.generation == generation
-            default:
-                return false
-            }
+            return allowsPrimaryLocked(kind, grant: grant, generation: generation)
+        }
+    }
+
+    /// Kinds one live primary grant carries. Call with the lock held.
+    private func allowsPrimaryLocked(_ kind: StreamMessageKind, grant: Grant, generation: UUID?) -> Bool {
+        if grant.singleWindowID != nil {
+            return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
+        }
+        if grant.mirrorDisplay != nil {
+            if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
+            if kind == .scopedFieldFocus { return grant.generation == generation && mirrorInput != nil }
+            // The settings answer (kind 16) to a kind-17 change the mirror grant permits.
+            if kind == .hostSettings { return grant.generation == generation }
+            return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
+        }
+        switch kind {
+        case .frame, .parameterSets, .windowList, .hostSettings, .macMenu, .scopedFieldEdit, .inlineFieldEdit:
+            return grant.generation == generation
+        case .sessionCheck, .sessionThumbnail:
+            return grant.generation == generation
+        case .clipboard:
+            return grant.clipboard && grant.generation == generation
+        case .scopedFieldFocus, .scopedSlider, .unlockDialog:
+            return grant.control && grant.generation == generation
+        case .microphone:
+            return grant.microphone && grant.generation == generation
+        case .audio:
+            return grant.appAudio && grant.generation == generation && listening?.generation == generation
+        default:
+            return false
         }
     }
 

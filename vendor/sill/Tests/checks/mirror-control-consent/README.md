@@ -14,7 +14,9 @@ Each fact denied alone is refused, with its reason. A Stop Control by the person
 one connection's hold: the marked ask is refused with its own reason, the hold survives a
 display change and every other retirement (pause, Space, loss, prompt), another connection's
 Allow is refused, and only Allow on that same connection clears it, after which control is
-available again. A retirement that is not a Stop never marks the connection.
+available again. A retirement that is not a Stop never marks the connection. A newer connection
+of the same device that replaces the older one while it is still present carries the hold; a
+fresh reconnect or another device's session never does.
 
 **Compiles:** the real `Switcher.swift` (the consent wire types live beside the Mirror state they
 extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDivider.swift`,
