@@ -66,6 +66,7 @@ export function ConnectionsTabBar(props: {
             <SymbolView name={item.icon} size={22} tintColor={color} />
             <Text
               className={selected ? "font-t3-semibold" : undefined}
+              numberOfLines={1}
               style={{ fontSize: 12, color }}
             >
               {item.label}
