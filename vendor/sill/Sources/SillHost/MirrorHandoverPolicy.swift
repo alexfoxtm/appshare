@@ -16,16 +16,10 @@ enum MirrorHandoverPolicy {
         let mirroring: Bool
         let controlConsent: Bool
         let automaticControl: Bool
+        /// The person at the Mac stopped this device: it is never moved up into the slot.
+        let controlStopped: Bool
         /// When it last asked for anything: the order waiting devices take the slot in.
         let askedAt: Double
-    }
-
-    /// Which way the slot is being handed over.
-    enum Handover: Equatable {
-        /// A newer connection of the same paired device while the older one is still present.
-        case sameDeviceReplacement
-        /// The owner's connection ended and a waiting Mirror survives it.
-        case ownerDeparted
     }
 
     /// The newer connection replaces the older owner only for the same paired device:
@@ -37,22 +31,15 @@ enum MirrorHandoverPolicy {
             && newcomer.fingerprint != nil && newcomer.fingerprint == owner.fingerprint
     }
 
-    /// Stop Control is a mark on one connection. A same-device replacement carries it
-    /// because the person's answer was about that device and the old connection was
-    /// still there; a normal reconnect after it is gone clears it, and a departing
-    /// owner's mark never follows the slot to a survivor.
-    static func carriesStopControl(_ handover: Handover) -> Bool {
-        handover == .sameDeviceReplacement
-    }
-
     /// The waiting Mirror that takes the owner's place: paired, encrypted, local,
-    /// already mirroring, able to be offered control, newest ask first. Guests and
-    /// unpaired spectators never move up.
+    /// already mirroring, able to be offered control, newest ask first. Guests,
+    /// unpaired spectators and stopped devices never move up: a stopped one would hold
+    /// the slot with no control and no offer.
     static func promoted(_ waiting: [Viewer], replacing departed: ObjectIdentifier) -> ObjectIdentifier? {
         waiting
             .filter {
                 $0.connection != departed && $0.paired && $0.encrypted && $0.local && $0.mirroring
-                    && $0.controlConsent && !$0.automaticControl
+                    && $0.controlConsent && !$0.automaticControl && !$0.controlStopped
             }
             .max { $0.askedAt < $1.askedAt }?
             .connection
@@ -89,12 +76,12 @@ enum MirrorHandoverPolicy {
             && (claim.tookAt.map { claim.now - $0 >= takeoverSpacing } ?? true)
     }
 
-    /// Why a live Mirror carries no control offer. A Stop is named to its own connection whoever
+    /// Why a live Mirror carries no control offer. A Stop is named to its own device whoever
     /// owns the slot; `taken` only to a device whose touch could be granted.
-    static func hold(_ viewer: Viewer, owner: ObjectIdentifier?, controlStopped: Bool,
+    static func hold(_ viewer: Viewer, owner: ObjectIdentifier?,
                      accessibility: Bool) -> MirrorControlHold? {
         guard viewer.controlConsent, !viewer.automaticControl else { return nil }
-        if controlStopped { return .stopped }
+        if viewer.controlStopped { return .stopped }
         guard let owner, owner != viewer.connection, accessibility, mayControl(viewer) else { return nil }
         return .taken
     }

@@ -45,8 +45,8 @@ enum MirrorControlPolicy {
         var accessibility = false
         var captureAllowed = false
         var paused = false
-        /// The person at the Mac pressed Stop Control for this connection: it holds until
-        /// Allow Control or a reconnect.
+        /// The person at the Mac pressed Stop Control for this device: it holds until
+        /// Allow Control, across reconnects of the same pairing identity.
         var controlStopped = false
         var activeMirror = false
         var offeredMirror = false
@@ -182,5 +182,17 @@ enum MirrorControlPolicy {
     /// What is left of the deadline, or nil once it is reached.
     static func remaining(_ deadline: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Duration? {
         now < deadline ? now.duration(to: deadline) : nil
+    }
+
+    /// The person's Stop Control answers, kept by pairing identity rather than by connection:
+    /// a Wi-Fi drop and reconnect of the same device is still the device they said no to, and
+    /// another device is never affected. Cleared only by Allow Control for that device or by
+    /// removing its pairing. In memory only: quitting AppShare forgets it.
+    struct StopHolds: Equatable {
+        private var stopped: Set<Data> = []
+        mutating func stop(_ key: Data) { stopped.insert(key) }
+        mutating func allow(_ key: Data) { stopped.remove(key) }
+        mutating func pairingRemoved(_ key: Data) { stopped.remove(key) }
+        func holds(_ key: Data) -> Bool { stopped.contains(key) }
     }
 }

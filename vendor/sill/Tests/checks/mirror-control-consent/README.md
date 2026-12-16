@@ -14,9 +14,11 @@ Each fact denied alone is refused, with its reason. A Stop Control by the person
 one connection's hold: the marked ask is refused with its own reason, the hold survives a
 display change and every other retirement (pause, Space, loss, prompt), another connection's
 Allow is refused, and only Allow on that same connection clears it, after which control is
-available again. A retirement that is not a Stop never marks the connection. A newer connection
-of the same device that replaces the older one while it is still present carries the hold; a
-fresh reconnect or another device's session never does.
+available again. A retirement that is not a Stop never marks the connection. The Stop outlives
+the connection when the device has a pairing key: it is kept by that key in the coordinator
+(`MirrorControlPolicy.StopHolds`), so a reconnect is still stopped, another device is never
+affected, Allow clears only that device, removing the pairing starts it clean, and it is in
+memory only.
 
 **Compiles:** the real `Switcher.swift` (the consent wire types live beside the Mirror state they
 extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDivider.swift`,
@@ -25,4 +27,5 @@ extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDiv
 
 `run.sh --mutants` changes one decision at a time (the mark not set, not cleared by Allow, set by
 a Space change's retirement, cleared by a display change, Allow acting on another connection, a
-stopped ask admitted) and requires the check to fail for each.
+stopped ask admitted, the device's Stop not kept, not cleared by Allow, kept after its pairing is
+removed, or read for the wrong device) and requires the check to fail for each.

@@ -15,6 +15,7 @@ let N = "2b3c4d5e-6f70-4b8c-9dae-1f2a3b4c5d6e"
 let D = "4d5e6f70-8192-4dae-bfc0-3b4c5d6e7f80"
 let P = "5e6f7081-92a3-4ebf-80d1-4c5d6e7f8091"
 let C = "6f708192-a3b4-4fc0-91e2-5d6e7f809102"
+let kA = Data("device-A".utf8), kB = Data("device-B".utf8)
 
 // MARK: The consent object (kind 2)
 
@@ -276,21 +277,25 @@ check(held.allowMirrorControl(heldConnection), "this connection's Allow clears i
 check(!held.mirrorControlIsStopped, "Allow leaves control available again")
 check(!held.allowMirrorControl(heldConnection), "a second Allow has nothing to clear")
 
-// A newer connection of the same device replaces the older one while it is still present:
-// the person's answer was about the device, so the hold carries. A reconnect after the old
-// connection is gone carries nothing, and another device's session is never touched.
-let olderConnection = HostViewerModeSession(mirrorControlConsent: true)
-olderConnection.markMirrorControlStopped()
-let newerConnection = HostViewerModeSession(mirrorControlConsent: true)
-newerConnection.carryMirrorControlStopped(from: olderConnection)
-check(newerConnection.mirrorControlIsStopped, "a replaced connection carries the Stop hold")
-check(HostViewerModeSession(mirrorControlConsent: true).mirrorControlIsStopped == false,
-      "a fresh reconnect after the old connection is gone starts unstopped")
-let untouchedConnection = HostViewerModeSession(mirrorControlConsent: true)
-untouchedConnection.carryMirrorControlStopped(from: HostViewerModeSession(mirrorControlConsent: true))
-check(!untouchedConnection.mirrorControlIsStopped, "nothing carries from a connection that was not stopped")
-check(newerConnection.allowMirrorControl(newerConnection.identity), "the new connection's Allow clears the carried hold")
-check(!newerConnection.mirrorControlIsStopped, "the carried hold is gone after Allow")
+// A connection's Allow is its own: another stopped connection is never touched by it.
+let stoppedConnection = HostViewerModeSession(mirrorControlConsent: true)
+stoppedConnection.markMirrorControlStopped()
+check(!stoppedConnection.allowMirrorControl(UUID()), "another connection's Allow is refused even while stopped")
+check(stoppedConnection.mirrorControlIsStopped, "and leaves the Stop")
+
+// The person's Stop outlives one connection: it is kept by pairing identity, so a Wi-Fi drop
+// and reconnect of the same device is still stopped, while another device is never affected.
+var stops = MirrorControlPolicy.StopHolds()
+stops.stop(kA)
+check(stops.holds(kA), "Stop Control holds that device")
+check(!stops.holds(kB), "another device is not affected")
+stops.stop(kA)
+check(stops.holds(kA), "a reconnect of the same device is still stopped")
+stops.allow(kA)
+check(!stops.holds(kA), "Allow Control clears it")
+stops.stop(kA)
+stops.pairingRemoved(kA)
+check(!stops.holds(kA), "removing the pairing starts that device clean")
 
 // A retirement that is not a Stop never marks the connection: pause, Space, loss and prompts
 // all let control come back by itself.
