@@ -235,7 +235,8 @@ compile_log_is_offline_skip() {
     lineno=0
     [[ "$rest" == [0-9]* ]] && lineno="${rest%%:*}"
     case "$msg" in
-      "cannot find type 'AppShareMirrorView' in scope")
+      "cannot find type 'AppShareMirrorView' in scope"|\
+      "cannot find 'AppShareMirrorView' in scope")
         missing_view=1
         anchors+=("$file:$lineno")
         ;;
