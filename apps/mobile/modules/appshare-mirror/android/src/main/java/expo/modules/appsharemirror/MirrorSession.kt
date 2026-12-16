@@ -37,7 +37,7 @@ class MirrorSession internal constructor(
       val macId: String
     }
     data class Connecting(override val macId: String) : Live
-    data class Connected(override val macId: String, val macName: String, val route: String) : Live
+    data class Connected(override val macId: String, val macName: String) : Live
     data class Reconnecting(override val macId: String, val attempt: Int) : Live
     data class Closed(
       val macId: String,
@@ -729,7 +729,7 @@ class MirrorSession internal constructor(
     return withContext(NonCancellable) {
       val failure = shareMutex.withLock {
         if (connectEpoch != owner || revokedEpoch == owner) return@withLock error("superseded")
-        val connected = Connection.Connected(macId, macName, "nearby")
+        val connected = Connection.Connected(macId, macName)
         val publish = {
           pendingHome = null
           link = opened

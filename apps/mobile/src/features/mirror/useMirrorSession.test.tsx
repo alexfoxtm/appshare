@@ -86,7 +86,6 @@ const connectedA: ConnectionState = {
   macId: MAC_A,
   macName: "Studio",
   owner: "attempt-a",
-  route: "network",
 };
 const closedA: ConnectionState = {
   phase: "closed",
@@ -99,7 +98,6 @@ const foreignB: ConnectionState = {
   macId: "mac-b",
   macName: "Other",
   owner: "owner-b",
-  route: "network",
 };
 const emptySources: Sources = {
   screen: { offered: false, displays: [], canControl: false },

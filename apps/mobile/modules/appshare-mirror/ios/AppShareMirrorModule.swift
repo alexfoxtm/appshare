@@ -808,8 +808,8 @@ public final class AppShareMirrorModule: Module {
     switch connection {
     case .idle: return ["phase": "idle"]
     case let .connecting(macId): payload = ["phase": "connecting", "macId": macId]
-    case let .connected(macId, macName, route):
-      payload = ["phase": "connected", "macId": macId, "macName": macName, "route": route]
+    case let .connected(macId, macName):
+      payload = ["phase": "connected", "macId": macId, "macName": macName]
     case let .reconnecting(macId, attempt):
       payload = ["phase": "reconnecting", "macId": macId, "attempt": attempt]
     case let .closed(macId, reason, message, willRetry):

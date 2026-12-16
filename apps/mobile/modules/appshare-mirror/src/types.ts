@@ -34,7 +34,6 @@ export type ConnectionState =
       macId: MacId;
       owner?: string;
       macName: string;
-      route: "nearby" | "network" | "address";
     }
   | { phase: "reconnecting"; macId: MacId; owner?: string; attempt: number }
   | {
