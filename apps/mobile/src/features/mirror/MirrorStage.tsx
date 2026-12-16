@@ -1884,9 +1884,10 @@ export function MirrorStage(props: {
     setPicker(null);
   }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
-  // Same condition as the opening guard: the button is announced disabled
-  // exactly while a press could not open the card.
-  const displayDisabled = session.acting || session.disconnecting || displayOpeningBlocked;
+  // Same condition as the opening guard, except that an open card can always be
+  // closed from the button that opened it.
+  const displayDisabled =
+    session.acting || session.disconnecting || (displayOpeningBlocked && !popoverOpen);
   const menuOwner = useRef<symbol | null>(null);
   const menuToken = overflowOpen ? session.captureToken() : null;
   const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
