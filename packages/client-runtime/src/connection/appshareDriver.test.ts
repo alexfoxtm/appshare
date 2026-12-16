@@ -126,7 +126,7 @@ describe("AppShare connection driver", () => {
       if (error._tag === "ConnectionBlockedError") {
         expect(error.reason).toBe("unsupported");
         expect(error.userActionRequired).toBe(true);
-        expect(error.detail).toContain("can’t open a workspace session in AppShare");
+        expect(error.detail).toContain("does not serve T3 Code sessions yet");
       }
       // The bridge is never called, so there is no dial, status or close, and
       // the link module never opens a session.
