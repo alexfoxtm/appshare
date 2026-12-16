@@ -60,7 +60,7 @@ function WindowIconSlot(props: {
 }) {
   const { artwork, choices, choice, offerId } = props;
   const snapshot = useSyncExternalStore(artwork.subscribe, () => {
-    const held = artwork.icons();
+    const held = artwork.pictures();
     return `${windowArtworkUri(held, choices, choice) ?? ""}\n${windowStillUri(held, choice) ?? ""}`;
   });
   const [iconUri, stillUri] = snapshot.split("\n");

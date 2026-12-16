@@ -26,6 +26,16 @@ const harness = vi.hoisted(() => ({
   /** What native already holds for the live list when the chooser mounts. */
   heldArtwork: [] as WindowArtwork[],
   artworkListeners: new Set<(icon: WindowArtwork) => void>(),
+  /** One stable native module per test, so a test can hide one method. */
+  nativeModule: {} as {
+    getWindowArtwork?: () => Promise<WindowArtwork[]>;
+    addListener?: (name: string, listener: (icon: WindowArtwork) => void) => { remove: () => void };
+    requestWindowStill?: (opts: { offerId: string; choiceId: string }) => Promise<void>;
+  },
+  /** Every still ask the chooser made, in order. */
+  stillAsks: [] as { offerId: string; choiceId: string }[],
+  /** Every Image render, so a test can count which slots drew again. */
+  imageRenders: [] as { uri: string; contentFit?: string }[],
 }));
 
 const choice = (id: string, app: string, title: string, detail?: string): WindowChoice => ({
@@ -288,24 +298,23 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
-  requireOptionalNativeModule: () => ({
-    getWindowArtwork: async () => harness.heldArtwork,
-    addListener: (name: string, listener: (icon: WindowArtwork) => void) => {
-      if (name === "onWindowArtwork") harness.artworkListeners.add(listener);
-      return { remove: () => harness.artworkListeners.delete(listener) };
-    },
-  }),
+  requireOptionalNativeModule: () => harness.nativeModule,
 }));
 vi.mock("expo-image", () => ({
   Image: ({
     source,
+    contentFit,
     onDisplay,
     onError,
   }: {
     source: { uri: string };
+    contentFit?: string;
     onDisplay: () => void;
     onError?: () => void;
-  }) => <img alt="" src={source.uri} onLoad={onDisplay} onError={onError} />,
+  }) => {
+    harness.imageRenders.push({ uri: source.uri, contentFit });
+    return <img alt="" src={source.uri} onLoad={onDisplay} onError={onError} />;
+  },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("../../lib/useHoverGesture", () => ({
@@ -380,12 +389,17 @@ async function renderStage() {
     icon: button(label)!.querySelector("img")?.getAttribute("src") ?? null,
     placeholder: button(label)!.querySelector('[data-symbol="macwindow"]') !== null,
   });
+  /** Every picture in one row's slot, in drawing order. */
+  const pictures = (label: string) => [
+    ...button(label)!.querySelectorAll("img"),
+  ].map((image) => image.getAttribute("src"));
   const field = () =>
     container.querySelector<HTMLInputElement>('input[aria-label="Search windows"]');
   return {
     container,
     button,
     slot,
+    pictures,
     async arrive(icon: WindowArtwork) {
       await act(async () => {
         for (const listener of harness.artworkListeners) listener(icon);
@@ -403,6 +417,15 @@ async function renderStage() {
     async failArtwork(label: string) {
       await act(async () => {
         const image = button(label)!.querySelector("img");
+        image?.dispatchEvent(new Event("error"));
+      });
+    },
+    /** Native reports one exact picture as undecodable. */
+    async failPicture(label: string, uri: string) {
+      await act(async () => {
+        const image = [...button(label)!.querySelectorAll("img")].find(
+          (candidate) => candidate.getAttribute("src") === uri,
+        );
         image?.dispatchEvent(new Event("error"));
       });
     },
@@ -440,6 +463,17 @@ beforeEach(() => {
   harness.cancelled = 0;
   harness.heldArtwork = [];
   harness.artworkListeners.clear();
+  harness.stillAsks = [];
+  harness.imageRenders = [];
+  // The same object all along: the facade resolves the native module once.
+  harness.nativeModule.getWindowArtwork = async () => harness.heldArtwork;
+  harness.nativeModule.addListener = (name, listener) => {
+    if (name === "onWindowArtwork") harness.artworkListeners.add(listener);
+    return { remove: () => harness.artworkListeners.delete(listener) };
+  };
+  harness.nativeModule.requestWindowStill = async (opts) => {
+    harness.stillAsks.push(opts);
+  };
   current = session();
 });
 
@@ -637,6 +671,13 @@ const icon = (choiceId: string, uri: string, offerId = "offer-a"): WindowArtwork
   uri,
 });
 
+const still = (choiceId: string, uri: string, offerId = "offer-a"): WindowArtwork => ({
+  offerId,
+  choiceId,
+  kind: "still",
+  uri,
+});
+
 it("draws an app’s icon on each of its rows once it paints, and only there", async () => {
   await using ui = await renderStage();
   const labels = [...ui.container.querySelectorAll("button")].map((row) => row.ariaLabel);
@@ -709,4 +750,109 @@ it("drops the icons on a pick and stops listening when the chooser goes", async 
   current = session({ pendingWindow: null, pendingOffer: undefined });
   await ui.rerender();
   expect(harness.artworkListeners.size).toBe(0);
+});
+
+it("asks each drawn row once for its still, and again only for a new offer", async () => {
+  await using ui = await renderStage();
+  expect(harness.stillAsks).toEqual([
+    { offerId: "offer-a", choiceId: "w1" },
+    { offerId: "offer-a", choiceId: "w2" },
+    { offerId: "offer-a", choiceId: "w3" },
+    { offerId: "offer-a", choiceId: "w4" },
+  ]);
+  // A redraw of the same list asks nothing again: one ask per mounted row.
+  await ui.rerender();
+  expect(harness.stillAsks.length).toBe(4);
+
+  const offerB = { ...offerA, offerId: "offer-b" };
+  current = session({
+    pendingOffer: offerB,
+    sources: { ...sourcesA, window: { offered: false, offer: offerB } },
+  });
+  await ui.rerender();
+  expect(harness.stillAsks.slice(4)).toEqual([
+    { offerId: "offer-b", choiceId: "w1" },
+    { offerId: "offer-b", choiceId: "w2" },
+    { offerId: "offer-b", choiceId: "w3" },
+    { offerId: "offer-b", choiceId: "w4" },
+  ]);
+});
+
+it("draws a still aspect-fit in its own row and keeps the icon under it", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "safari.png"));
+  await ui.arrive(still("w1", "still-w1"));
+  await ui.arrive(still("w3", "still-w3"));
+  // The icon is shared by app name; a still never is.
+  expect(ui.pictures("Safari, Pull request #294")).toEqual(["safari.png", "still-w1"]);
+  expect(ui.pictures("Safari, Docs")).toEqual(["safari.png"]);
+  expect(ui.pictures("Xcode, MirrorStage.tsx")).toEqual(["still-w3"]);
+  expect(ui.pictures("Xcode, MirrorStage.tsx · 2, Minimized")).toEqual([]);
+
+  await ui.paint();
+  expect(ui.slot("Safari, Pull request #294").placeholder).toBe(false);
+  expect(ui.slot("Xcode, MirrorStage.tsx").placeholder).toBe(false);
+  expect(ui.slot("Xcode, MirrorStage.tsx · 2, Minimized").placeholder).toBe(true);
+  // The still is drawn aspect-fit; the icon keeps filling the slot.
+  expect(
+    harness.imageRenders.filter((render) => render.uri === "still-w1").every(
+      (render) => render.contentFit === "contain",
+    ),
+  ).toBe(true);
+  expect(
+    harness.imageRenders.filter((render) => render.uri === "safari.png").every(
+      (render) => render.contentFit === undefined,
+    ),
+  ).toBe(true);
+});
+
+it("redraws only the slot that received its still", async () => {
+  await using ui = await renderStage();
+  harness.imageRenders = [];
+  await ui.arrive(still("w3", "still-w3"));
+  expect(harness.imageRenders).toEqual([{ uri: "still-w3", contentFit: "contain" }]);
+});
+
+it("keeps the symbol when a still fails to decode, and the icon stays", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "safari.png"));
+  await ui.arrive(still("w1", "broken-still"));
+  await ui.failPicture("Safari, Pull request #294", "broken-still");
+  expect(ui.pictures("Safari, Pull request #294")).toEqual(["safari.png"]);
+  await ui.paint();
+  expect(ui.slot("Safari, Pull request #294").placeholder).toBe(false);
+});
+
+it("clears stills on a pick and for a new offer", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(still("w1", "still-w1"));
+  expect(ui.pictures("Safari, Pull request #294")).toEqual(["still-w1"]);
+
+  current = session({ choosing: true });
+  await ui.rerender();
+  expect(harness.artworkListeners.size).toBe(0);
+  current = session();
+  await ui.rerender();
+  expect(ui.pictures("Safari, Pull request #294")).toEqual([]);
+
+  // A new offer starts empty and ignores the old list's late still.
+  await ui.arrive(still("w1", "still-w1"));
+  const offerB = { ...offerA, offerId: "offer-b" };
+  current = session({
+    pendingOffer: offerB,
+    sources: { ...sourcesA, window: { offered: false, offer: offerB } },
+  });
+  await ui.rerender();
+  expect(ui.pictures("Safari, Pull request #294")).toEqual([]);
+  await ui.arrive(still("w1", "late.png"));
+  expect(ui.pictures("Safari, Pull request #294")).toEqual([]);
+  await ui.arrive(still("w1", "fresh.png", "offer-b"));
+  expect(ui.pictures("Safari, Pull request #294")).toEqual(["fresh.png"]);
+});
+
+it("asks nothing when the native build has no requestWindowStill", async () => {
+  delete harness.nativeModule.requestWindowStill;
+  await using ui = await renderStage();
+  expect(harness.stillAsks).toEqual([]);
+  expect(ui.button("Safari, Pull request #294")).not.toBeNull();
 });
