@@ -296,7 +296,6 @@ import {
   MirrorMenuRow,
   MirrorTopBar,
   helpPanelMinimums,
-  topBarNameRoom,
 } from "./MirrorChromeSurface";
 import {
   MIRROR_CHROME_BODY,
@@ -410,12 +409,12 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
     await screen.mount(
       <MirrorTopBar
         {...actions}
-        rect={{ x: 0, y: 28, width: 744, height: 56 }}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
         keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
       />,
     );
     const bar = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
-    expect(screen.styleOf(bar)).toMatchObject({ left: 0, top: 28, width: 744, height: 56 });
+    expect(screen.styleOf(bar)).toMatchObject({ left: 0, top: 28, width: 390, height: 56 });
     // One line: 4 dp chrome gap, 12 dp Android / 16 pt iOS edge inset.
     expect(screen.cls(bar)).toContain("flex-row");
     expect(screen.cls(bar)).toContain("gap-1");
@@ -491,19 +490,13 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
 });
 
 test("a narrow bar drops the display name first and keeps icon, chevron and spoken name", async () => {
-  // The room is measured from the bar, never a device: with Disconnect,
-  // Keyboard, Help and More drawn, 412 pt leaves 116 and 430 pt leaves 134, so
-  // the 120 pt floor is the only thing that decides. One folded item returns
-  // 48 more.
-  expect(topBarNameRoom({ width: 412, roundTargets: 4, round: 44, inset: 16 })).toBe(116);
-  expect(topBarNameRoom({ width: 430, roundTargets: 4, round: 44, inset: 16 })).toBe(134);
-  expect(topBarNameRoom({ width: 412, roundTargets: 3, round: 44, inset: 16 })).toBe(164);
-
+  // With Disconnect, Keyboard, Help and More drawn, 375 pt leaves the name 79
+  // and 350 pt leaves it 54; one folded item returns 48.
   const screen = setup();
   try {
     for (const [width, drawn] of [
-      [412, false],
-      [430, true],
+      [350, false],
+      [375, true],
     ] as const) {
       await screen.mount(
         <MirrorTopBar
@@ -528,12 +521,12 @@ test("a narrow bar drops the display name first and keeps icon, chevron and spok
       }
     }
 
-    // A folded Keyboard is room the name gets back, same 412 pt bar.
+    // A folded Keyboard is room the name gets back, same 350 pt bar.
     if (platform === "ios") {
       await screen.mount(
         <MirrorTopBar
           {...actions}
-          rect={{ x: 0, y: 28, width: 412, height: 56 }}
+          rect={{ x: 0, y: 28, width: 350, height: 56 }}
           keyboard={null}
         />,
       );

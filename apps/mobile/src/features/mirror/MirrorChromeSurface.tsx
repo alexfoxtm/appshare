@@ -92,11 +92,11 @@ const BAR_EDGE = Platform.OS === "android" ? 12 : 16;
 const DISPLAY_PILL_FIXED = 2 * 8 + 28 + 2 * 6 + 12;
 
 /**
- * The narrowest name that still reads as a display title: the same 120 pt the
- * bar's folding rule already treats as the floor of one (mirrorChrome.ts).
- * Below it the pill keeps the icon and chevron only.
+ * The narrowest name worth drawing: about eight letters, so a short name fits
+ * whole and a long one still shows both ends. A portrait iPhone keeps its name;
+ * a short landscape with every button in the bar drops it.
  */
-const MIRROR_BAR_NAME_MIN = 120;
+const MIRROR_BAR_NAME_MIN = 64;
 
 /**
  * The room the display name can keep in the horizontal bar, measured from the
@@ -105,7 +105,7 @@ const MIRROR_BAR_NAME_MIN = 120;
  * fixed parts. It reads what is drawn, never a device: a folded Help, Input or
  * Keyboard gives the name room, and any new round item takes it back.
  */
-export function topBarNameRoom(options: {
+function topBarNameRoom(options: {
   readonly width: number;
   readonly roundTargets: number;
   readonly round: number;
