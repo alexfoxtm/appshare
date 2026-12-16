@@ -8,17 +8,11 @@ internal class PairingModuleEvents(private val enqueue: (() -> Unit) -> Unit) {
 
   fun owns(owner: Any): Boolean = listener?.owner === owner
 
-  fun replace(owner: Any, deliver: (Map<String, Any?>) -> Unit, handoff: () -> Unit) = enqueue {
-    handoff()
+  fun replace(owner: Any, deliver: (Map<String, Any?>) -> Unit) = enqueue {
     listener = Listener(owner, deliver)
   }
 
-  fun remove(owner: Any, retire: () -> Unit) = enqueue {
-    if (owns(owner)) {
-      listener = null
-      retire()
-    }
-  }
+  fun remove(owner: Any) = enqueue { if (owns(owner)) listener = null }
 
   fun publish(state: PairingState) {
     val recipient = listener ?: return

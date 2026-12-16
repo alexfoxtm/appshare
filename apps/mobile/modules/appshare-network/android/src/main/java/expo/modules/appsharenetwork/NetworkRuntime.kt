@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.common.LifecycleState
@@ -31,13 +30,13 @@ import sill.protocol.str
 
 /**
  * The one embedded node for this process: the engine, the pairing coordinator,
- * the saved Macs and the device key.
+ * the old saved-Mac store and the device key. A Mac paired here is saved by
+ * [NetworkPairingHome], never in the old store.
  *
  * JavaScript reaches only the safe surface: `call` (the management
  * allowlist), `getMacs` and `pairingState`, plus `forgetPairing` and
- * `resetPairings`. QR intake and the comparison votes are native-only:
- * the scanner/confirmation screen calls [startNativePairing],
- * [acceptComparison], [declineComparison] and [cancelPairing] in-process.
+ * `resetPairings`. QR intake and the comparison votes are native-only and go
+ * through the scanner's own lease ([PairingScanAdmission]).
  * No pairing URL, secret, bridge token or handle enters JavaScript.
  */
 class NetworkRuntime private constructor(context: Context) : PairingEngine {
@@ -92,19 +91,16 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     exchange = { invite, compare, persist, io ->
       PairingExchange(
         engine = this,
-        deviceName = deviceName,
-        model = model,
+        deviceName = pairingDeviceName(app.resources.configuration.smallestScreenWidthDp),
       ).redeem(invite, compare, persist, io)
     },
-    persist = { mac -> store.save(mac) },
-    identity = { keys.identity() },
+    home = { NetworkPairingHome.current },
     publish = { state -> pairingEvents.publish(state) },
     releaseBridge = { bridge ->
       bridge.wipe()
       release(bridge.handle)
     },
     answers = answerExecutor,
-    lock = scanner.lock,
   )
 
   /**
@@ -150,17 +146,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     controller.onLoginUrl = { url, ticket -> signInDriver.onLoginUrl(url, ticket) }
   }
 
-  private val deviceName: String
-    get() = try {
-      Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)
-        ?.takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-      null
-    } ?: Build.MODEL
-
-  private val model: String
-    get() = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
-
   internal fun pairedFallback(): HomePairedFallback =
     HomePairedRoute(this, dialer, { controller.routeGeneration })
 
@@ -174,17 +159,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     controller.dial(peerId, timeoutMs, settlement)
 
   override fun release(handle: String) = controller.release(handle)
-
-  // MARK: - Native scanner / confirmation interface (never JavaScript)
-
-  /** Codes Match for the displayed attempt; true only once the decision is recorded. */
-  fun acceptComparison(attemptId: Long): Boolean = coordinator.accept(attemptId)
-
-  /** Don't Match for the displayed attempt; the decision is recorded before the ack. */
-  fun declineComparison(attemptId: Long): Boolean = coordinator.decline(attemptId)
-
-  /** Cancels one displayed attempt (or the current one when null). */
-  fun cancelPairing(attemptId: Long? = null): Boolean = coordinator.cancel(attemptId)
 
   // MARK: - JavaScript surface
 
@@ -217,12 +191,16 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   fun forgetPairing(peer: String): String =
     Json.write(scanner.forget(coordinator, peer) { store.forget(peer) })
 
-  fun resetPairings(): String {
-    dialer.cancelPending()
-    return Json.write(
-      scanner.reset(coordinator, clear = { store.forgetAll() }, forgetKey = { keys.delete() }),
-    )
-  }
+  fun resetPairings(): String = Json.write(
+    scanner.reset(
+      coordinator,
+      clear = {
+        dialer.cancelPending()
+        store.forgetAll()
+      },
+      forgetKey = { keys.delete() },
+    ),
+  )
 
   /** Mirror's native seam: pinned session to [peer], released exactly once by the caller. */
   fun dialSession(peer: String): DialedSession = try {
@@ -368,18 +346,22 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
     internal fun ownsPairingModule(owner: Any): Boolean = pairingEvents.owns(owner)
 
-    internal fun registerPairingModule(owner: Any, listener: (Map<String, Any?>) -> Unit) =
-      pairingEvents.replace(owner, listener) { scanner.replaceModule(owner) }
+    // The pairing ends before these return; only event delivery waits for the main queue.
+    internal fun registerPairingModule(owner: Any, listener: (Map<String, Any?>) -> Unit) {
+      scanner.replaceModule(owner)
+      pairingEvents.replace(owner, listener)
+    }
 
-    internal fun unregisterPairingModule(owner: Any) =
-      pairingEvents.remove(owner) { scanner.removeModule(owner) }
+    internal fun unregisterPairingModule(owner: Any) {
+      scanner.removeModule(owner)
+      pairingEvents.remove(owner)
+    }
+
+    internal fun capturePairing(): () -> Unit = scanner.capture()
 
     internal fun scannerProvider(owner: Any, context: Context): PairingScanProvider {
       val app = context.applicationContext
-      return scanner.provider(owner) { peer ->
-        val runtime = get(app)
-        PairingScanAdmission.Target(runtime.coordinator, runtime.store.find(peer)?.name)
-      }
+      return scanner.provider(owner) { get(app).coordinator }
     }
 
     /** Throws [NetError] with `unsupported-os` before accessing runtime dependencies. */
@@ -394,25 +376,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     /** Module loss from a lifecycle hook that may no longer have a React context. */
     internal fun cancelPendingSignIn(owner: Any) {
       instance?.cancelSignInForOwner(owner)
-    }
-
-    /**
-     * Takes ownership of the scanned invite after native consent. Returns false
-     * for an expired or misaddressed invite. Throws [NetError] with
-     * `unsupported-os` or `storage` if admission is unavailable.
-     */
-    fun startNativePairing(context: Context, invite: NetworkPairInvite, selectedPeer: String): Boolean {
-      val runtime: NetworkRuntime
-      val label: String?
-      try {
-        runtime = get(context)
-        label = runtime.store.find(selectedPeer)?.name
-      } catch (error: Throwable) {
-        invite.close()
-        if (error is StorageUnreadable) throw NetError(PairingCodes.failure(error))
-        throw error
-      }
-      return runtime.coordinator.start(invite, selectedPeer, label)
     }
   }
 }

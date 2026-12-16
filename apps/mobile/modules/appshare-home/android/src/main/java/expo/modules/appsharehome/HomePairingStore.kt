@@ -53,9 +53,40 @@ internal data class HomeRecord(
   }
 }
 
-internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
+/** What the store needs from this phone. Read lazily: the store exists before its storage does. */
+internal interface HomeDevice {
+  val file: File
+  val unlocked: Boolean
+  fun identity(createIfAbsent: Boolean = false): DeviceIdentity?
+}
+
+private class AndroidHomeDevice(private val context: Context) : HomeDevice {
   private val keys by lazy { DeviceKeyStore(context) }
-  private val file by lazy { File(context.noBackupFilesDir, "appshare-home/paired-macs-v1.json") }
+  override val file by lazy { File(context.noBackupFilesDir, "appshare-home/paired-macs-v1.json") }
+  override val unlocked get() = context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+  override fun identity(createIfAbsent: Boolean) = keys.checkedHomeIdentity(createIfAbsent)
+}
+
+/** Why this Mac can't be added to [rows], or null. [device] is this phone's key, if it has one. */
+internal fun admissionRefusal(
+  rows: List<HomeRecord>, macID: String, pin: String, node: String?, device: String?,
+): String? {
+  val old = rows.singleOrNull { it.macID == macID }
+  return when {
+    old != null -> if (old.retired || old.pin != pin || old.device != device) "re-pair-required" else "duplicate"
+    // The Mac at this peer has a new key. The row it left behind must be forgotten first.
+    node != null && rows.any { it.node == node } -> "re-pair-required"
+    rows.size >= 16 -> "unavailable"
+    // Rows without the key they were made with: a new key would not revive them.
+    device == null && rows.isNotEmpty() -> "re-pair-required"
+    else -> null
+  }
+}
+
+internal class HomePairingStore(private val phone: HomeDevice) : WifiHomeOwners {
+  constructor(context: Context) : this(AndroidHomeDevice(context))
+
+  private val file get() = phone.file
   private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private class Published(val record: HomeRecord) {
     val revision = UUID.randomUUID().toString()
@@ -115,13 +146,13 @@ internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
   }
 
   private fun unlocked() {
-    if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) throw HomeFailure("locked")
+    if (!phone.unlocked) throw HomeFailure("locked")
   }
 
   private fun refresh(): DeviceIdentity? {
     unlocked()
     val records = read()
-    val identity = keys.checkedHomeIdentity()
+    val identity = phone.identity()
     val digest = identity?.fingerprint?.let(B64u::encode)
     val next = records.map {
       if (!it.retired && (it.device != digest || it.version in removedVersions)) it.copy(retired = true)
@@ -158,15 +189,19 @@ internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
 
   class Admission(val identity: DeviceIdentity, val generation: Long)
 
-  @Synchronized fun prepare(link: HomePairLink, current: () -> Boolean): Admission {
+  /** The refusals [prepare] would give now. Makes no key and changes no saved Mac. */
+  @Synchronized fun check(macID: String, pin: ByteArray, node: String?) {
+    unlocked()
+    val device = phone.identity()?.fingerprint?.let(B64u::encode)
+    admissionRefusal(read(), macID, B64u.encode(pin), node, device)?.let { throw HomeFailure(it) }
+  }
+
+  @Synchronized fun prepare(macID: String, pin: ByteArray, node: String?, current: () -> Boolean): Admission {
     val identity = checked()
-    val old = rows.singleOrNull { it.record.macID == link.id }
-    if (old != null) throw HomeFailure(if (old.record.retired || old.record.pin != B64u.encode(link.pin))
-      "re-pair-required" else "duplicate")
-    if (rows.size >= 16) throw HomeFailure("unavailable")
+    val device = identity?.fingerprint?.let(B64u::encode)
+    admissionRefusal(rows.map { it.record }, macID, B64u.encode(pin), node, device)?.let { throw HomeFailure(it) }
     if (!current()) throw HomeFailure("route-lost")
-    if (identity == null && rows.isNotEmpty()) throw HomeFailure("re-pair-required")
-    return Admission(identity ?: checkNotNull(keys.checkedHomeIdentity(createIfAbsent = true)), generation)
+    return Admission(identity ?: checkNotNull(phone.identity(createIfAbsent = true)), generation)
   }
 
   @Synchronized fun save(admission: Admission, record: HomeRecord, admit: () -> Boolean) {
@@ -178,7 +213,7 @@ internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
     try {
       replace(old, old + record) {
         unlocked()
-        keys.checkedHomeIdentity()?.let { Crypto.equal(it.fingerprint, device.fingerprint) } == true && admit()
+        phone.identity()?.let { Crypto.equal(it.fingerprint, device.fingerprint) } == true && admit()
       }
       checked()
       check(rows.singleOrNull { it.record == record }?.owner?.isCurrent == true)

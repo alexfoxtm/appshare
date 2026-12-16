@@ -60,7 +60,8 @@ internal object PairingScanPolicy {
   fun safeFailure(reason: String): String = when (reason) {
     "unsupported-os", "pairing-unavailable" -> "pairing-unavailable"
     "cancelled", "superseded", "stopped", "logged-out", "forgotten", "reset" -> "cancelled"
-    "timeout", "identity-mismatch", "identity-unavailable", "not-paired" -> reason
+    "timeout", "identity-mismatch", "identity-unavailable", "not-paired", "unconfirmed",
+    PairingRefused.DUPLICATE, PairingRefused.RE_PAIR_REQUIRED, PairingRefused.UNAVAILABLE -> reason
     "no-path", "not-running", "peer-offline" -> "bridge-unavailable"
     "code", "closed", "expired", "busy", "declined" -> "refused-$reason"
     "refused-stopped" -> reason
