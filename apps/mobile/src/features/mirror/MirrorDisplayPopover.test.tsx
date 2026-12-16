@@ -573,6 +573,7 @@ vi.mock("@react-navigation/native", () => {
   const navigation = { addListener: () => () => {}, setOptions: () => {} };
   return { useNavigation: () => navigation };
 });
+vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => environment.insets,

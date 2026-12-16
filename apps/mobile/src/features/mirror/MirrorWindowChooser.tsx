@@ -4,13 +4,14 @@
  * a search opens cannot unmount it.
  */
 
+import { Image } from "expo-image";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import type { WindowChoice } from "../../../modules/appshare-mirror/src/index.ts";
+import { windowArtworkUri, type WindowChoice } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   windowAppFilters,
   windowChooserColumns,
@@ -22,6 +23,7 @@ import {
   type WindowAppFilter,
 } from "./mirrorWindowFilter.ts";
 import type { WindowListState } from "./mirrorOffers.ts";
+import { useWindowArtwork, type WindowArtworkStore } from "./useWindowArtwork.ts";
 
 /** How long a list may take before one line names the usual Mac cause. */
 const SLOW_LIST_HINT_MS = 8_000;
@@ -34,6 +36,53 @@ function rowLabel(choice: WindowChoice, title: string): string {
   return title === app ? `${app}${detail}` : `${app}, ${title}${detail}`;
 }
 
+/**
+ * A row's fixed 40 pt slot: the Mac's app icon, or the window symbol until one
+ * paints. Both share the slot while the icon decodes, so it is never blank.
+ */
+function WindowIconSlot(props: {
+  readonly artwork: WindowArtworkStore;
+  readonly choices: readonly WindowChoice[];
+  readonly choice: WindowChoice;
+}) {
+  const { artwork, choices, choice } = props;
+  const uri = useSyncExternalStore(artwork.subscribe, () =>
+    windowArtworkUri(artwork.icons(), choices, choice),
+  );
+  const [paintedUri, setPaintedUri] = useState(() =>
+    uri !== undefined && artwork.painted.has(uri) ? uri : undefined,
+  );
+  const painted = uri !== undefined && paintedUri === uri;
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      className={
+        painted
+          ? "size-10 items-center justify-center"
+          : "size-10 items-center justify-center rounded-xl bg-foreground/10"
+      }
+    >
+      {painted ? null : (
+        <SymbolView name="macwindow" size={22} tintColorClassName="accent-secondary-foreground" />
+      )}
+      {uri !== undefined ? (
+        <Image
+          accessibilityIgnoresInvertColors
+          // Window icons stay in memory for the live list only: the default writes to disk.
+          cachePolicy="none"
+          onDisplay={() => {
+            artwork.painted.add(uri);
+            setPaintedUri(uri);
+          }}
+          source={{ uri }}
+          style={{ position: "absolute", width: 40, height: 40 }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 export function MirrorWindowChooser(props: {
   /** The one window-list state the stage already resolves. */
   readonly state: WindowListState;
@@ -42,6 +91,8 @@ export function MirrorWindowChooser(props: {
   readonly choosing: boolean;
   /** Ready windows, or null while the Mac prepares them. */
   readonly choices: readonly WindowChoice[] | null;
+  /** The live list's request, which its app icons must name; null once picked or gone. */
+  readonly artworkOfferId: string | null;
   readonly disconnecting: boolean;
   /** What the stage reserves: the safe edges and the capsule band below. */
   readonly padding: {
@@ -63,6 +114,7 @@ export function MirrorWindowChooser(props: {
   const [query, setQuery] = useState("");
   const [app, setApp] = useState<string | null>(null);
   const [slowHint, setSlowHint] = useState(false);
+  const artwork = useWindowArtwork(props.artworkOfferId);
 
   const pending = props.state === "pending" && !props.choosing;
   // A wait over 8 s is usually the Mac's screen-recording permission, which
@@ -285,13 +337,7 @@ export function MirrorWindowChooser(props: {
                       : "flex-row items-center gap-3 rounded-2xl bg-secondary px-3 py-2.5 active:opacity-70"
                   }
                 >
-                  <View className="size-10 items-center justify-center rounded-xl bg-foreground/10">
-                    <SymbolView
-                      name="macwindow"
-                      size={22}
-                      tintColorClassName="accent-secondary-foreground"
-                    />
-                  </View>
+                  <WindowIconSlot artwork={artwork} choices={choices} choice={row.choice} />
                   <View className={stacked ? "gap-0.5" : "flex-1 gap-0.5"}>
                     <AppText
                       numberOfLines={stacked ? 3 : 2}

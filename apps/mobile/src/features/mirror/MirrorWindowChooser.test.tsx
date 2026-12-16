@@ -9,7 +9,11 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  WindowArtwork,
+  WindowChoice,
+  WindowOffer,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 
 const harness = vi.hoisted(() => ({
@@ -19,6 +23,9 @@ const harness = vi.hoisted(() => ({
   keyboardHeight: 0,
   picked: [] as string[],
   cancelled: 0,
+  /** What native already holds for the live list when the chooser mounts. */
+  heldArtwork: [] as WindowArtwork[],
+  artworkListeners: new Set<(icon: WindowArtwork) => void>(),
 }));
 
 const choice = (id: string, app: string, title: string, detail?: string): WindowChoice => ({
@@ -259,7 +266,18 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("expo", () => ({
   Platform: { OS: "ios" },
   requireNativeView: () => () => null,
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: () => ({
+    getWindowArtwork: async () => harness.heldArtwork,
+    addListener: (name: string, listener: (icon: WindowArtwork) => void) => {
+      if (name === "onWindowArtwork") harness.artworkListeners.add(listener);
+      return { remove: () => harness.artworkListeners.delete(listener) };
+    },
+  }),
+}));
+vi.mock("expo-image", () => ({
+  Image: ({ source, onDisplay }: { source: { uri: string }; onDisplay: () => void }) => (
+    <img alt="" src={source.uri} onLoad={onDisplay} />
+  ),
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));
 vi.mock("../../lib/useHoverGesture", () => ({
@@ -268,7 +286,9 @@ vi.mock("../../lib/useHoverGesture", () => ({
 vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
 vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
 vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: ({
@@ -328,11 +348,29 @@ async function renderStage() {
   });
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const slot = (label: string) => ({
+    icon: button(label)!.querySelector("img")?.getAttribute("src") ?? null,
+    placeholder: button(label)!.querySelector('[data-symbol="macwindow"]') !== null,
+  });
   const field = () =>
     container.querySelector<HTMLInputElement>('input[aria-label="Search windows"]');
   return {
     container,
     button,
+    slot,
+    async arrive(icon: WindowArtwork) {
+      await act(async () => {
+        for (const listener of harness.artworkListeners) listener(icon);
+      });
+    },
+    /** Native reports every icon on screen as painted. */
+    async paint() {
+      await act(async () => {
+        for (const image of container.querySelectorAll("img")) {
+          image.dispatchEvent(new Event("load"));
+        }
+      });
+    },
     field,
     text: () => container.textContent ?? "",
     async press(label: string) {
@@ -365,6 +403,8 @@ beforeEach(() => {
   harness.keyboardHeight = 0;
   harness.picked = [];
   harness.cancelled = 0;
+  harness.heldArtwork = [];
+  harness.artworkListeners.clear();
   current = session();
 });
 
@@ -517,4 +557,74 @@ it("offers Try again after the shared window closed", async () => {
   expect(ui.text()).toContain("The shared window closed.");
   await ui.press("Try again");
   expect(restarts.count).toBe(1);
+});
+
+const icon = (choiceId: string, uri: string, offerId = "offer-a"): WindowArtwork => ({
+  offerId,
+  choiceId,
+  kind: "icon",
+  uri,
+});
+
+it("draws an app’s icon on each of its rows once it paints, and only there", async () => {
+  await using ui = await renderStage();
+  const labels = [...ui.container.querySelectorAll("button")].map((row) => row.ariaLabel);
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: null, placeholder: true });
+
+  // The Mac names the first Safari window; the second one shares its icon.
+  await ui.arrive(icon("w1", "safari.png"));
+  expect(ui.slot("Safari, Pull request #294").icon).toBe("safari.png");
+  // Still decoding: the placeholder holds the slot, so it never goes blank.
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: "safari.png", placeholder: true });
+
+  await ui.paint();
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: "safari.png", placeholder: false });
+  expect(ui.slot("Xcode, MirrorStage.tsx")).toEqual({ icon: null, placeholder: true });
+  expect([...ui.container.querySelectorAll("button")].map((row) => row.ariaLabel)).toEqual(labels);
+
+  // A row that search removes and brings back does not blink to the placeholder.
+  await ui.type("xcode");
+  await ui.type("");
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: "safari.png", placeholder: false });
+});
+
+it("shows icons native held before the chooser mounted", async () => {
+  harness.heldArtwork = [icon("w3", "xcode.png")];
+  await using ui = await renderStage();
+  expect(ui.slot("Xcode, MirrorStage.tsx").icon).toBe("xcode.png");
+});
+
+it("ignores an icon for another list and drops icons with their list", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "stale.png", "offer-old"));
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: null, placeholder: true });
+
+  await ui.arrive(icon("w1", "safari.png"));
+  const offerB = { ...offerA, offerId: "offer-b" };
+  current = session({
+    pendingOffer: offerB,
+    sources: { ...sourcesA, window: { offered: false, offer: offerB } },
+  });
+  await ui.rerender();
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: null, placeholder: true });
+  await ui.arrive(icon("w1", "late.png"));
+  expect(ui.slot("Safari, Docs").icon).toBeNull();
+  await ui.arrive(icon("w1", "fresh.png", "offer-b"));
+  expect(ui.slot("Safari, Docs").icon).toBe("fresh.png");
+});
+
+it("drops the icons on a pick and stops listening when the chooser goes", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "safari.png"));
+  current = session({ choosing: true });
+  await ui.rerender();
+  expect(harness.artworkListeners.size).toBe(0);
+  current = session();
+  await ui.rerender();
+  expect(ui.slot("Safari, Docs")).toEqual({ icon: null, placeholder: true });
+
+  // Stop, a lost link and leaving all retire the pending window.
+  current = session({ pendingWindow: null, pendingOffer: undefined });
+  await ui.rerender();
+  expect(harness.artworkListeners.size).toBe(0);
 });
