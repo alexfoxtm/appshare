@@ -13,8 +13,8 @@
 // switch turned off ends it, a quit ends it; 2 → 1 → 0, a move that never reaches 0, the wait's boundary); its end
 // (unlocked with a display: the lock; locked already, another user on the screen, a reading not established, no
 // display: no lock, each with its line, the display asked only when it matters; a file still being received holds
-// the lock, said once, through the sender's queue turnaround and at most 10 minutes, and what ends the wait ends the
-// hold); the confirmation (the reading says
+// the lock, said once, through the sender's queue turnaround and for as long as it moves, and what ends the wait
+// ends the hold); the confirmation (the reading says
 // locked, the screen locked or off console; unavailable; still unlocked after `lockConfirm`; a device back meanwhile,
 // whose display never sleeps); a lock at a time; Turn off its display too off (locked: its line, no display sleep; a
 // failure still sleeps it); Only after a device away from home (a visit with none away starts no wait and says so; one

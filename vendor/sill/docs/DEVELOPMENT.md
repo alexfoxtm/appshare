@@ -1567,8 +1567,8 @@ Settings › Devices' Lock this Mac when the last device leaves (off by default;
 30 seconds after the last session of any kind ends, unless one comes back, Sill locks the Mac (login.framework's
 `SACLockScreenImmediate`, the call macOS's own Lock Screen makes) and puts its display to sleep (`pmset
 displaysleepnow`). A file still being received holds the lock until it ends, so a transfer is not cut off: the
-sender's next queued file is covered too (a couple of seconds), a file that stops moving ends at the receiver's
-30 s without bytes, and the hold is capped at 10 minutes past the wait. A paired device unlocks it again by typing
+sender's next queued file is covered too (a couple of seconds), a moving file is never cut, and one
+that stops moving ends at the receiver's 30 s without bytes. A paired device unlocks it again by typing
 the password at the lock screen (A locked Mac, above).
 Two switches show under it while it is on: Turn off its display too (`lockSleepsDisplay`, on by default; off, the lock
 screen stays lit until macOS turns the display off) and Only after a device away from home (`lockOnlyAfterAway`, off
