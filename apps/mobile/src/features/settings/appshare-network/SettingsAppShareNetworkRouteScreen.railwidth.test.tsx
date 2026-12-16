@@ -228,19 +228,20 @@ function cardRight(container: HTMLElement) {
 }
 
 test("Network cards end at the single Duo rail, never at the rail plus the right inset", async () => {
-  // [width, safe right, native right-bar inset]. 951x669 with a 0 bar right is
-  // the saved Duo; the rest are narrower bands, no bar geometry, a bar that
-  // excludes the band, and a plain column.
-  const cases: ReadonlyArray<readonly [number, number, number | undefined]> = [
-    [951, 84, 0],
-    [951, 84, undefined],
-    [673, 47, 0],
-    [951, 84, 84],
-    [951, 56, 0],
-    [951, 0, 0],
-    [951, 20, 0],
+  // [width, safe right, native right-bar inset, content reservation]. 951x669
+  // with a 0 bar right is the saved Duo; the rest are narrower bands, no bar
+  // geometry, a bar that excludes the band (one relocated 56 pt column, not a
+  // second rail), and a plain column.
+  const cases: ReadonlyArray<readonly [number, number, number | undefined, number]> = [
+    [951, 84, 0, 84],
+    [951, 84, undefined, 84],
+    [673, 47, 0, 56],
+    [951, 84, 84, 140],
+    [951, 56, 0, 56],
+    [951, 0, 0, 56],
+    [951, 20, 0, 56],
   ];
-  for (const [width, safeRight, barRight] of cases) {
+  for (const [width, safeRight, barRight, reservation] of cases) {
     env.width = width;
     env.safe = { top: 60, bottom: 34, left: 0, right: safeRight };
     env.barRight = barRight;
@@ -259,9 +260,13 @@ test("Network cards end at the single Duo rail, never at the rail plus the right
           padding: Math.max(safeRight, 20),
           edge: width - Math.max(safeRight, 20),
         });
+        expect(card.edge).toBeGreaterThan(20);
         continue;
       }
       const railLeft = Number.parseFloat(ui.rail()!.style.left);
+      // The band is the design column or the system band, never their sum: an
+      // 84 pt safe right reserves 84, not 140.
+      expect(railLeft).toBe(width - reservation);
       // The rail reserves the band once; the content keeps only its 20 pt gutter.
       expect({
         width,
@@ -272,6 +277,8 @@ test("Network cards end at the single Duo rail, never at the rail plus the right
       }).toEqual({ width, safeRight, barRight, padding: 20, gap: 20 });
       // The body reservation is exactly the rail's own panel width.
       expect(card.reserved).toBe(width - railLeft);
+      // The cards keep a positive content width inside their 20 pt left gutter.
+      expect(card.edge - 20).toBeGreaterThan(0);
     } finally {
       await ui.dispose();
     }
@@ -296,6 +303,35 @@ test("Network cards end at the single Duo rail, never at the rail plus the right
     }
   } finally {
     await ui.dispose();
+  }
+});
+
+test("the cover shows the same single rail and card boundary", async () => {
+  // The saved cover: 466x678 with an 84 pt right band. The bar's own limits
+  // (24, 0 or none) never add a second column beside the one rail.
+  env.hinge = true;
+  env.width = 466;
+  env.safe = { top: 60, bottom: 34, left: 0, right: 84 };
+  for (const barRight of [24, 0, undefined]) {
+    env.barRight = barRight;
+    const ui = await render(<SettingsAppShareNetworkRouteScreen />);
+    try {
+      if (isAndroid) {
+        // No Duo rail on Android: the window's right band pads the cards once.
+        expect(ui.rail()).toBeNull();
+        expect(cardRight(ui.container)).toEqual({
+          reserved: 0,
+          padding: 84,
+          edge: 466 - 84,
+        });
+        continue;
+      }
+      const railLeft = Number.parseFloat(ui.rail()!.style.left);
+      expect(railLeft).toBe(382);
+      expect(cardRight(ui.container)).toEqual({ reserved: 84, padding: 20, edge: 362 });
+    } finally {
+      await ui.dispose();
+    }
   }
 });
 

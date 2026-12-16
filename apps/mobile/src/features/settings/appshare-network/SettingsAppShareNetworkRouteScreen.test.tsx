@@ -930,6 +930,33 @@ it("renders one deterministic account identity on Wi-Fi and on cellular", async 
   }
 });
 
+it("keeps the generated node hostname out of the account row", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        account: "Unknown",
+        tailnet: "example.ts.net",
+        displayName: "iphone",
+        name: "appshare-ipad-iphone-0123456789abcdef",
+        selfID: "node-abc123",
+      },
+    });
+    const row = page.rowByIcon("person.crop.circle");
+    expect(row).toContain("Tailnet · example.ts.net");
+    expect(row).toContain("This device · iPhone");
+    expect(row).not.toContain("appshare-ipad-iphone");
+    expect(row).not.toContain("Unknown");
+  } finally {
+    await page.dispose();
+  }
+});
+
 it("rereads on a native status event so a link change replaces the cached path", async () => {
   const page = setup();
   const statusBox: { emit: (() => void) | null } = { emit: null };

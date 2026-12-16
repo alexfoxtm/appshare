@@ -635,6 +635,14 @@ const GENERIC_DEVICE_LABELS: Readonly<Record<string, string>> = {
   android: "Android",
 };
 
+/**
+ * The engine names this installation `appshare-<role>-<label>-<16 hex>`. That
+ * is an identifier carrying the installation suffix, never a display name:
+ * it must not reach the row or mask the safe label reported beside it.
+ */
+const GENERATED_HOSTNAME =
+  /^appshare-(?:mac|ipad|android)-(?:[a-z0-9](?:[a-z0-9-]{0,26}[a-z0-9])?-)?[0-9a-f]{16}$/;
+
 export interface AppShareAccountPresentation {
   readonly login: string | null;
   readonly tailnet: string | null;
@@ -657,7 +665,8 @@ export function presentAppShareAccount(
   const tailnet = reportedTailnet === login ? null : reportedTailnet;
   // A node id is the stable identifier behind a device, never its visible name.
   const named = [presentLabel(status.displayName), presentLabel(status.name)].filter(
-    (label): label is string => label !== null && label !== status.selfID,
+    (label): label is string =>
+      label !== null && label !== status.selfID && !GENERATED_HOSTNAME.test(label),
   );
   // A generic host token never masks a better label; alone it becomes the
   // product spelling ("iPhone") instead of a lowercase host name.
