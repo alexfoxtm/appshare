@@ -1,0 +1,363 @@
+import { describe, expect, test } from "vite-plus/test";
+
+import type { HomeFilesEvent, SendItem } from "./sendFilesContract";
+import {
+  applySendFilesTap,
+  clearSendFilesAnnouncement,
+  createSendFilesModel,
+  receiveHomeFiles,
+  sendFilesView,
+  type SendFilesModel,
+} from "./sendFiles";
+
+const OWNER = 7;
+const MAC = "Studio";
+const NOW = 1_000_000;
+
+function item(overrides: Partial<SendItem> & { id: string }): SendItem {
+  return { name: `${overrides.id}.mov`, bytes: 100, state: "ready", sentBytes: 0, ...overrides };
+}
+
+function event(overrides: Partial<HomeFilesEvent> = {}): HomeFilesEvent {
+  return { owner: OWNER, link: "ready", sending: false, items: [], ...overrides };
+}
+
+function view(model: SendFilesModel, nowMs = NOW) {
+  return sendFilesView(model, { macName: MAC, nowMs });
+}
+
+function receive(model: SendFilesModel, next: HomeFilesEvent, nowMs = NOW) {
+  return receiveHomeFiles(model, next, nowMs);
+}
+
+describe("send and send remaining ids", () => {
+  test("an unconfirmed item is in neither Send nor Send Remaining", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        items: [
+          item({ id: "ready" }),
+          item({ id: "uncertain", state: "unconfirmed" }),
+          item({ id: "done", state: "sent" }),
+        ],
+      }),
+    );
+    const shown = view(model);
+    expect(shown.sendIds).toEqual(["ready"]);
+    expect(shown.sendRemainingIds).toEqual(["ready"]);
+  });
+
+  test("a confirmed item never goes again", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "done", state: "sent" }), item({ id: "new" })] }),
+    );
+    expect(view(model).sendIds).toEqual(["new"]);
+    expect(view(model).sendRemainingIds).toEqual(["new"]);
+  });
+
+  test("Send Remaining retries a missing answer but not an unreadable file", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        items: [
+          item({ id: "silent", state: "failed", reason: "no-answer" }),
+          item({ id: "bad", state: "failed", reason: "unreadable" }),
+          item({ id: "next" }),
+        ],
+      }),
+    );
+    expect(view(model).sendRemainingIds).toEqual(["silent", "next"]);
+  });
+
+  test("Send Again passes only the unconfirmed id", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "maybe", state: "unconfirmed" }), item({ id: "ready" })] }),
+    );
+    expect(applySendFilesTap(model, { kind: "send-again", id: "maybe" }).call).toEqual({
+      kind: "send",
+      ids: ["maybe"],
+    });
+    expect(applySendFilesTap(model, { kind: "send-again", id: "ready" }).call).toBeNull();
+  });
+});
+
+describe("a double tap sends once", () => {
+  test("Send", () => {
+    const model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
+    const first = applySendFilesTap(model, { kind: "send" });
+    expect(first.call).toEqual({ kind: "send", ids: ["a"] });
+    expect(applySendFilesTap(first.model, { kind: "send" }).call).toBeNull();
+  });
+
+  test("Send Remaining shares the same lock", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "a" })], stop: "lost" }),
+    );
+    const first = applySendFilesTap(model, { kind: "send" });
+    expect(applySendFilesTap(first.model, { kind: "send-remaining" }).call).toBeNull();
+  });
+
+  test("Send Again", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "maybe", state: "unconfirmed" })] }),
+    );
+    const first = applySendFilesTap(model, { kind: "send-again", id: "maybe" });
+    expect(first.call).toEqual({ kind: "send", ids: ["maybe"] });
+    expect(applySendFilesTap(first.model, { kind: "send-again", id: "maybe" }).call).toBeNull();
+  });
+
+  test("a new event opens the lock again", () => {
+    const model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
+    const first = applySendFilesTap(model, { kind: "send" });
+    const after = receive(first.model, event({ items: [item({ id: "a" })] }));
+    expect(applySendFilesTap(after, { kind: "send" }).call).toEqual({
+      kind: "send",
+      ids: ["a"],
+    });
+  });
+});
+
+describe("owner scope", () => {
+  test("an event from another owner is ignored", () => {
+    const model = createSendFilesModel(OWNER);
+    expect(receive(model, event({ owner: OWNER + 1, items: [item({ id: "a" })] }))).toBe(model);
+  });
+
+  test("the first event for this owner is taken", () => {
+    const model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
+    expect(view(model).rows.map((row) => row.id)).toEqual(["a"]);
+  });
+});
+
+describe("a stop keeps the list", () => {
+  test("cancelled shows the rows it had", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        items: [item({ id: "a", state: "sent" }), item({ id: "b" })],
+        stop: "cancelled",
+      }),
+    );
+    const shown = view(model);
+    expect(shown.state).toBe("stopped");
+    expect(shown.rows.map((row) => row.id)).toEqual(["a", "b"]);
+    expect(shown.sentence).toBe("Stopped. Sent 1 of 2.");
+  });
+
+  test("a later close still shows the rows", () => {
+    let model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
+    model = receive(model, event({ items: [item({ id: "a" })], stop: "lost" }));
+    model = receive(model, event({ link: "closed", items: [item({ id: "a" })] }));
+    const shown = view(model);
+    expect(shown.state).toBe("broken-off");
+    expect(shown.rows.map((row) => row.id)).toEqual(["a"]);
+  });
+});
+
+describe("time left", () => {
+  test("is hidden before 5 s and shown from acknowledged bytes after it", () => {
+    let model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        sending: true,
+        items: [item({ id: "a", bytes: 1_000, state: "sending", sentBytes: 200 })],
+      }),
+      NOW,
+    );
+    expect(view(model, NOW + 4_999).timeLeft).toBeNull();
+    model = receive(
+      model,
+      event({
+        sending: true,
+        items: [item({ id: "a", bytes: 1_000, state: "sending", sentBytes: 400 })],
+      }),
+      NOW + 6_000,
+    );
+    expect(view(model, NOW + 6_000).timeLeft).toBe("About 1 min left");
+  });
+
+  test("a new file starts the measure again", () => {
+    let model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        sending: true,
+        items: [item({ id: "a", bytes: 1_000, state: "sending", sentBytes: 500 })],
+      }),
+      NOW,
+    );
+    model = receive(
+      model,
+      event({
+        sending: true,
+        items: [
+          item({ id: "a", state: "sent" }),
+          item({ id: "b", bytes: 1_000, state: "sending", sentBytes: 500 }),
+        ],
+      }),
+      NOW + 10_000,
+    );
+    expect(view(model, NOW + 10_000).timeLeft).toBeNull();
+  });
+
+  test("no size means no time left", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        sending: true,
+        items: [item({ id: "a", bytes: null, state: "sending", sentBytes: 500 })],
+      }),
+      NOW,
+    );
+    expect(view(model, NOW + 10_000).timeLeft).toBeNull();
+  });
+});
+
+describe("announcements as data", () => {
+  test("start", () => {
+    let model = receive(createSendFilesModel(OWNER), event({ items: [item({ id: "a" })] }));
+    model = receive(model, event({ sending: true, items: [item({ id: "a", state: "sending" })] }));
+    expect(model.announcement).toEqual({ kind: "start", count: 1 });
+    expect(view(model).announcement).toBe("Sending 1 item to Studio.");
+    expect(view(model).announcement).not.toContain("%");
+  });
+
+  test("a failed item", () => {
+    let model = receive(
+      createSendFilesModel(OWNER),
+      event({ sending: true, items: [item({ id: "a", state: "sending" })] }),
+    );
+    model = clearSendFilesAnnouncement(model);
+    model = receive(
+      model,
+      event({ items: [item({ id: "a", state: "failed", reason: "unreadable" })] }),
+    );
+    expect(model.announcement).toEqual({ kind: "failed", name: "a.mov" });
+    expect(view(model).announcement).toBe("a.mov can't be sent.");
+  });
+
+  test("the end", () => {
+    let model = receive(
+      createSendFilesModel(OWNER),
+      event({ sending: true, items: [item({ id: "a", state: "sending" })] }),
+    );
+    model = clearSendFilesAnnouncement(model);
+    model = receive(model, event({ items: [item({ id: "a", state: "sent" })] }));
+    expect(model.announcement).toEqual({ kind: "end", sent: 1, total: 1 });
+    expect(view(model).announcement).toBe("Sent 1 of 1 to Studio.");
+  });
+
+  test("a refusal", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({ items: [item({ id: "a" })], stop: "no-room" }),
+    );
+    expect(model.announcement).toEqual({ kind: "refusal", stop: "no-room" });
+    expect(view(model).announcement).toBe("Not enough free space on Studio.");
+  });
+
+  test("clearing removes it", () => {
+    const model = receive(createSendFilesModel(OWNER), event({ stop: "no-room" }));
+    expect(clearSendFilesAnnouncement(model).announcement).toBeNull();
+  });
+});
+
+describe("what the screen shows", () => {
+  test("connecting before the first event", () => {
+    const shown = view(createSendFilesModel(OWNER));
+    expect(shown.state).toBe("connecting");
+    expect(shown.sentence).toBe("Connecting to Studio…");
+    expect(shown.buttons).toEqual(["cancel"]);
+  });
+
+  test("each link state has its words", () => {
+    const link = (value: HomeFilesEvent["link"]) =>
+      view(receive(createSendFilesModel(OWNER), event({ link: value }))).state;
+    expect(link("not-allowed")).toBe("not-allowed");
+    expect(link("locked")).toBe("locked");
+    expect(link("unreachable")).toBe("unreachable");
+    expect(link("outdated")).toBe("outdated");
+    expect(link("blocked-by-mirror")).toBe("blocked-by-mirror");
+    expect(link("blocked-by-terminal")).toBe("blocked-by-terminal");
+    expect(link("closed")).toBe("closed");
+  });
+
+  test("ready shows the Mac's folder and both pickers", () => {
+    const shown = view(
+      receive(createSendFilesModel(OWNER), event({ folder: "Downloads/AppShare" })),
+    );
+    expect(shown.state).toBe("ready");
+    expect(shown.sentence).toBe("Files go to Downloads/AppShare on Studio.");
+    expect(shown.buttons).toEqual(["choose-photos", "choose-files"]);
+  });
+
+  test("picked shows the total and mobile data", () => {
+    const model = receive(
+      createSendFilesModel(OWNER),
+      event({
+        items: [item({ id: "a", bytes: 500_000 }), item({ id: "b", bytes: 500_000 })],
+      }),
+    );
+    const shown = sendFilesView(model, { macName: MAC, nowMs: NOW, mobileData: true });
+    expect(shown.state).toBe("picked");
+    expect(shown.total).toBe("2 items · 1 MB");
+    expect(shown.detail).toBe("You're on mobile data.");
+    expect(shown.buttons).toEqual(["send", "add-more"]);
+  });
+
+  test("sending names the file and its percent", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          sending: true,
+          items: [item({ id: "a", bytes: 100, state: "sending", sentBytes: 50 })],
+        }),
+      ),
+    );
+    expect(shown.state).toBe("sending");
+    expect(shown.sentence).toBe("Sending 1 of 1 · a.mov · 50%");
+    expect(shown.detail).toBe("Keep AppShare open.");
+    expect(shown.buttons).toEqual(["stop"]);
+  });
+
+  test("done shows the receipt folder", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({ folder: "Downloads/AppShare", items: [item({ id: "a", state: "sent" })] }),
+      ),
+    );
+    expect(shown.state).toBe("done");
+    expect(shown.sentence).toBe("Sent 1 item to Studio.");
+    expect(shown.detail).toBe("Saved in Downloads/AppShare.");
+  });
+
+  test("a renamed file says its new name", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({ items: [item({ id: "a", state: "sent", savedName: "a (2).mov" })] }),
+      ),
+    );
+    expect(shown.rows[0]?.sentence).toBe("Saved as a (2).mov.");
+  });
+
+  test("an unconfirmed row carries the warning and Send Again", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({ items: [item({ id: "a", state: "unconfirmed" })] }),
+      ),
+    );
+    expect(shown.state).toBe("broken-off");
+    expect(shown.rows[0]?.sentence).toBe(
+      "Check Studio for a.mov. Sending again may save a second copy.",
+    );
+    expect(shown.rows[0]?.canSendAgain).toBe(true);
+    expect(shown.sendAgainIds).toEqual(["a"]);
+  });
+});

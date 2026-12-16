@@ -14952,5 +14952,407 @@
   "44f2fbf62c10710a": "Código encontrado.",
   "3365f5fbe26b052d": "Compare o código com o Mac.",
   "31631beb732e8bd7": "Segue o Mac",
-  "0bddd2027d42d478": "Salvo neste dispositivo · Online agora"
+  "0bddd2027d42d478": "Salvo neste dispositivo · Online agora",
+  "e52b1d5a813c1f05": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Enviando ",
+          [
+            "count"
+          ],
+          " item para ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Enviando ",
+          [
+            "count"
+          ],
+          " itens para ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "3291cbb291e8dfe0": [
+    "Não foi possível enviar ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "a0dbe4eb659b2d72": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    " para ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "38dd86dce75c6dc6": [
+    "Conectando a ",
+    [
+      "macName"
+    ],
+    "…"
+  ],
+  "274ad411f0b55eec": [
+    "Os arquivos vão para ",
+    [
+      "folder"
+    ],
+    " em ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "c4b3009792424d77": [
+    "Os arquivos vão para a pasta escolhida em ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "521a6975ec97cd5d": [
+    "Em ",
+    [
+      "macName"
+    ],
+    ", abra Ajustes do AppShare → Dispositivos e ative “Permitir envio de arquivos para este Mac”."
+  ],
+  "718d9bc56d244c4a": "Já está ativado? Verifique Compartilhamento → Arquivos recebidos.",
+  "aad95893686e36cc": [
+    [
+      "macName"
+    ],
+    " está bloqueado. Desbloqueie para enviar arquivos."
+  ],
+  "6626bced797b9e70": [
+    "Não foi possível alcançar ",
+    [
+      "macName"
+    ],
+    ". Verifique se ele está acordado e se o AppShare está aberto."
+  ],
+  "677b379b57d21ee8": [
+    "Atualize o AppShare em ",
+    [
+      "macName"
+    ],
+    " para enviar arquivos."
+  ],
+  "bccd8045ba316122": "Feche o Mirror primeiro.",
+  "3d84bc4d99c1b319": "Encerre o Terminal primeiro.",
+  "03291935aa506f85": [
+    "A conexão com ",
+    [
+      "macName"
+    ],
+    " foi fechada."
+  ],
+  "56cdb70b6993b949": "Você está usando dados móveis.",
+  "e0116a408b6a8ec1": [
+    "Preparando ",
+    [
+      "name"
+    ],
+    "…"
+  ],
+  "9fba726eee2a29ab": "Preparando seus arquivos…",
+  "9f6576dedcad48ef": [
+    "Enviando ",
+    [
+      "index"
+    ],
+    " de ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ]
+  ],
+  "4d5c4bdb7bcd38e0": [
+    "Enviando ",
+    [
+      "index"
+    ],
+    " de ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ],
+    " · ",
+    [
+      "percent"
+    ],
+    "%"
+  ],
+  "a5d379b0bd4616c4": "Mantenha o AppShare aberto.",
+  "e70dea02f2fcda8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Enviado ",
+          [
+            "count"
+          ],
+          " item para ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Enviados ",
+          [
+            "count"
+          ],
+          " itens para ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "f57610cf9903f996": [
+    "Salvo em ",
+    [
+      "folder"
+    ],
+    "."
+  ],
+  "75144d33db6cc7f7": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "79d3e6ccbcd1095c": "Interrompido.",
+  "1af2c197f1ba5242": [
+    "Interrompido. Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    "."
+  ],
+  "9d5fd551a1a0de99": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    ". O envio parou quando você saiu do AppShare."
+  ],
+  "65adc27c17d0237e": [
+    [
+      "name"
+    ],
+    " recomeça do início."
+  ],
+  "3801c462e1078574": [
+    "Enviados ",
+    [
+      "sent"
+    ],
+    " de ",
+    [
+      "total"
+    ],
+    ". A conexão caiu."
+  ],
+  "024654bb3091d0a5": [
+    "Interrompido em ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "db31012bb4a6e7ea": "A conexão caiu.",
+  "8cf8a5f47921ec17": [
+    [
+      "macName"
+    ],
+    " está bloqueado. A transferência parou."
+  ],
+  "496d2747b7b96f36": [
+    [
+      "macName"
+    ],
+    " não está aceitando arquivos deste dispositivo."
+  ],
+  "105151225e7c205f": [
+    "Espaço livre insuficiente em ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "cca56e9dc451bb69": [
+    [
+      "macName"
+    ],
+    " não consegue salvar na pasta escolhida."
+  ],
+  "6a8461cfb1169d75": [
+    [
+      "macName"
+    ],
+    " está recebendo outro arquivo. Tente de novo quando terminar."
+  ],
+  "57621fc3dad12a10": "O envio parou quando você saiu do AppShare.",
+  "742668363cc6fee9": [
+    "Verifique ",
+    [
+      "name"
+    ],
+    " em ",
+    [
+      "macName"
+    ],
+    ". Enviar de novo pode salvar uma segunda cópia."
+  ],
+  "278ecbdab4b35ec3": [
+    "Salvo como ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "d49cecea8a68350c": [
+    "Não foi possível ler ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ad8b5d2f40ad4983": [
+    [
+      "name"
+    ],
+    " mudou durante o envio."
+  ],
+  "f5217eb1f89b05e3": [
+    [
+      "name"
+    ],
+    " é grande demais."
+  ],
+  "532816f45871fcd3": [
+    [
+      "macName"
+    ],
+    " recusou ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "ca95a6c5a9c6f3da": [
+    [
+      "macName"
+    ],
+    " não respondeu por ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "015f04be63e2eda8": [
+    "Não foi possível enviar ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " item"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " itens"
+        ]
+      }
+    ]
+  ],
+  "96f1ddc7b6cda8cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " item · ",
+          [
+            "size"
+          ]
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " itens · ",
+          [
+            "size"
+          ]
+        ]
+      }
+    ]
+  ],
+  "e871dc45010bd53c": [
+    "Faltam cerca de ",
+    [
+      "minutes"
+    ],
+    " min"
+  ]
 }

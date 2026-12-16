@@ -15000,5 +15000,397 @@
   "44f2fbf62c10710a": "Code gefunden.",
   "3365f5fbe26b052d": "Vergleiche den Code mit dem auf deinem Mac.",
   "31631beb732e8bd7": "Folgt dem Mac",
-  "0bddd2027d42d478": "Auf diesem Gerät gespeichert · Jetzt online"
+  "0bddd2027d42d478": "Auf diesem Gerät gespeichert · Jetzt online",
+  "e52b1d5a813c1f05": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Sende ",
+          [
+            "count"
+          ],
+          " Element an ",
+          [
+            "macName"
+          ],
+          "."
+        ],
+        "other": [
+          "Sende ",
+          [
+            "count"
+          ],
+          " Elemente an ",
+          [
+            "macName"
+          ],
+          "."
+        ]
+      }
+    ]
+  ],
+  "3291cbb291e8dfe0": [
+    [
+      "name"
+    ],
+    " kann nicht gesendet werden."
+  ],
+  "a0dbe4eb659b2d72": [
+    [
+      "sent"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " an ",
+    [
+      "macName"
+    ],
+    " gesendet."
+  ],
+  "38dd86dce75c6dc6": [
+    "Verbinde mit ",
+    [
+      "macName"
+    ],
+    "…"
+  ],
+  "274ad411f0b55eec": [
+    "Dateien gehen nach ",
+    [
+      "folder"
+    ],
+    " auf ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "c4b3009792424d77": [
+    "Dateien gehen in den auf ",
+    [
+      "macName"
+    ],
+    " gewählten Ordner."
+  ],
+  "521a6975ec97cd5d": [
+    "Öffne auf ",
+    [
+      "macName"
+    ],
+    " AppShare-Einstellungen → Geräte und aktiviere „Dateien an diesen Mac senden erlauben“."
+  ],
+  "718d9bc56d244c4a": "Schon an? Prüfe Freigabe → Empfangene Dateien.",
+  "aad95893686e36cc": [
+    [
+      "macName"
+    ],
+    " ist gesperrt. Entsperre ihn, um Dateien zu senden."
+  ],
+  "6626bced797b9e70": [
+    [
+      "macName"
+    ],
+    " ist nicht erreichbar. Stelle sicher, dass er wach ist und AppShare geöffnet ist."
+  ],
+  "677b379b57d21ee8": [
+    "Aktualisiere AppShare auf ",
+    [
+      "macName"
+    ],
+    ", um Dateien zu senden."
+  ],
+  "bccd8045ba316122": "Schließe zuerst Mirror.",
+  "3d84bc4d99c1b319": "Beende zuerst Terminal.",
+  "03291935aa506f85": [
+    "Die Verbindung zu ",
+    [
+      "macName"
+    ],
+    " wurde geschlossen."
+  ],
+  "56cdb70b6993b949": "Du bist im Mobilfunknetz.",
+  "e0116a408b6a8ec1": [
+    "Bereite ",
+    [
+      "name"
+    ],
+    " vor…"
+  ],
+  "9fba726eee2a29ab": "Bereite deine Dateien vor…",
+  "9f6576dedcad48ef": [
+    "Sende ",
+    [
+      "index"
+    ],
+    " von ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ]
+  ],
+  "4d5c4bdb7bcd38e0": [
+    "Sende ",
+    [
+      "index"
+    ],
+    " von ",
+    [
+      "count"
+    ],
+    " · ",
+    [
+      "name"
+    ],
+    " · ",
+    [
+      "percent"
+    ],
+    " %"
+  ],
+  "a5d379b0bd4616c4": "Lass AppShare geöffnet.",
+  "e70dea02f2fcda8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " Element an ",
+          [
+            "macName"
+          ],
+          " gesendet."
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " Elemente an ",
+          [
+            "macName"
+          ],
+          " gesendet."
+        ]
+      }
+    ]
+  ],
+  "f57610cf9903f996": [
+    "Gespeichert in ",
+    [
+      "folder"
+    ],
+    "."
+  ],
+  "75144d33db6cc7f7": [
+    [
+      "sent"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " gesendet."
+  ],
+  "79d3e6ccbcd1095c": "Gestoppt.",
+  "1af2c197f1ba5242": [
+    "Gestoppt. ",
+    [
+      "sent"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " gesendet."
+  ],
+  "9d5fd551a1a0de99": [
+    [
+      "sent"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " gesendet. Der Versand endete, als du AppShare verlassen hast."
+  ],
+  "65adc27c17d0237e": [
+    [
+      "name"
+    ],
+    " beginnt wieder von vorn."
+  ],
+  "3801c462e1078574": [
+    [
+      "sent"
+    ],
+    " von ",
+    [
+      "total"
+    ],
+    " gesendet. Die Verbindung ging verloren."
+  ],
+  "024654bb3091d0a5": [
+    "Auf ",
+    [
+      "macName"
+    ],
+    " gestoppt."
+  ],
+  "db31012bb4a6e7ea": "Die Verbindung ging verloren.",
+  "8cf8a5f47921ec17": [
+    [
+      "macName"
+    ],
+    " ist gesperrt. Die Übertragung wurde gestoppt."
+  ],
+  "496d2747b7b96f36": [
+    [
+      "macName"
+    ],
+    " nimmt keine Dateien von diesem Gerät an."
+  ],
+  "105151225e7c205f": [
+    "Nicht genug freier Speicher auf ",
+    [
+      "macName"
+    ],
+    "."
+  ],
+  "cca56e9dc451bb69": [
+    [
+      "macName"
+    ],
+    " kann nicht im gewählten Ordner speichern."
+  ],
+  "6a8461cfb1169d75": [
+    [
+      "macName"
+    ],
+    " empfängt gerade eine andere Datei. Versuche es danach erneut."
+  ],
+  "57621fc3dad12a10": "Der Versand endete, als du AppShare verlassen hast.",
+  "742668363cc6fee9": [
+    "Prüfe ",
+    [
+      "name"
+    ],
+    " auf ",
+    [
+      "macName"
+    ],
+    ". Erneutes Senden kann eine zweite Kopie speichern."
+  ],
+  "278ecbdab4b35ec3": [
+    "Gespeichert als ",
+    [
+      "name"
+    ],
+    "."
+  ],
+  "d49cecea8a68350c": [
+    [
+      "name"
+    ],
+    " kann nicht gelesen werden."
+  ],
+  "ad8b5d2f40ad4983": [
+    [
+      "name"
+    ],
+    " hat sich beim Senden geändert."
+  ],
+  "f5217eb1f89b05e3": [
+    [
+      "name"
+    ],
+    " ist zu groß."
+  ],
+  "532816f45871fcd3": [
+    [
+      "macName"
+    ],
+    " hat ",
+    [
+      "name"
+    ],
+    " abgelehnt."
+  ],
+  "ca95a6c5a9c6f3da": [
+    [
+      "macName"
+    ],
+    " hat nicht für ",
+    [
+      "name"
+    ],
+    " geantwortet."
+  ],
+  "015f04be63e2eda8": [
+    [
+      "name"
+    ],
+    " konnte nicht gesendet werden."
+  ],
+  "de3f2fa2c1500ee8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " Element"
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " Elemente"
+        ]
+      }
+    ]
+  ],
+  "96f1ddc7b6cda8cc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          [
+            "count"
+          ],
+          " Element · ",
+          [
+            "size"
+          ]
+        ],
+        "other": [
+          [
+            "count"
+          ],
+          " Elemente · ",
+          [
+            "size"
+          ]
+        ]
+      }
+    ]
+  ],
+  "e871dc45010bd53c": [
+    "Noch etwa ",
+    [
+      "minutes"
+    ],
+    " Min."
+  ]
 }
