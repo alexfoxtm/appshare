@@ -126,7 +126,7 @@ enum MirrorLiveHandoff {
   @MainActor
   static func make(session: MirrorSession) -> Made? {
     let decoder = MirrorHEVCDecoder()
-    let surface = MirrorPictureSurface()
+    let surface = MirrorPictureSurface(frame: .zero)
     guard let ingress = MirrorLivePictureIngress(decoder: decoder, surface: surface, session: session) else { return nil }
     return Made(decoder: decoder, surface: surface, ingress: ingress, sink: ingress.makeSink())
   }
