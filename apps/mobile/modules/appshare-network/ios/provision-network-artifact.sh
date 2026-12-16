@@ -5,10 +5,10 @@
 # Idempotent: a previous copy is removed first, so re-runs never nest.
 #
 # Usage: ./provision-network-artifact.sh [network-libs/apple-dir]
-# Default source: ~/orca/tmp/appshare-mobile-070/network-libs/apple
+# Default source: ~/Library/Application Support/AppShare/artifacts/network-libs/apple
 # Run from this ios/ directory. Exits non-zero unless every check passes.
 set -eu
-SRC="${1:-$HOME/orca/tmp/appshare-mobile-070/network-libs/apple}"
+SRC="${1:-$HOME/Library/Application Support/AppShare/artifacts/network-libs/apple}"
 DST_DIR="$(cd "$(dirname "$0")" && pwd)"
 rm -rf "$DST_DIR/CAppShareNetwork.xcframework"
 mkdir -p "$DST_DIR"

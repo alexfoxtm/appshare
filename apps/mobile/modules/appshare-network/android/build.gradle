@@ -316,7 +316,7 @@ if (!(networkLibsMode in ['auto', 'required', 'none'])) {
 
 def moduleDir = layout.projectDirectory
 def networkLibsSource = providers.environmentVariable('APPSHARE_NETWORK_LIBS')
-  .orElse(new File(System.getProperty('user.home'), 'orca/tmp/appshare-mobile-070/network-libs/android').absolutePath)
+  .orElse(new File(System.getProperty('user.home'), 'Library/Application Support/AppShare/artifacts/network-libs/android').absolutePath)
   .map { moduleDir.dir(it) }
 def networkManifest = moduleDir.file('network-libs.sha256')
 def networkAbis = providers.gradleProperty('reactNativeArchitectures').orElse('')

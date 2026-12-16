@@ -134,7 +134,7 @@ and the app's own `minSdkVersion` stays 24.
 ## Engine slices
 
 The P0-built `libappshare_net.so` slices and Go dependency notice are read
-from `~/orca/tmp/appshare-mobile-070/network-libs/android` by default. Use
+from `~/Library/Application Support/AppShare/artifacts/network-libs/android` by default. Use
 `APPSHARE_NETWORK_LIBS` to select a different input directory.
 `network-libs.sha256` pins the exact engine files and their hashes.
 
