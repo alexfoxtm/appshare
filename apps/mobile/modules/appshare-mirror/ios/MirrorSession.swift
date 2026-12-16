@@ -999,8 +999,10 @@ final class MirrorSession {
       switch failure {
       case .cancelled, .superseded:
         reason = "userDisconnected"
-      case .homeRouteUnavailable, .homeRouteAmbiguous, .homeIdentityUnavailable,
-        .homePinMismatch, .homeProtocolMismatch:
+      case .homeRouteUnavailable:
+        // A Mac that said it sleeps or restarts is expected to have no route.
+        reason = retryHostReason ?? "refused"
+      case .homeRouteAmbiguous, .homeIdentityUnavailable, .homePinMismatch, .homeProtocolMismatch:
         reason = "refused"
       default:
         // A retry that began with the Mac's own reason ends still saying it,
