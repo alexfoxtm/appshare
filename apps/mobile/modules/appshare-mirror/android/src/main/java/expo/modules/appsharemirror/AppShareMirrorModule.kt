@@ -9,7 +9,6 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
-import android.provider.MediaStore
 import android.view.Display
 import android.os.Handler
 import expo.modules.kotlin.Promise
@@ -554,36 +553,56 @@ class AppShareMirrorModule : Module() {
     // picker's grant is live and never cross to JavaScript as URIs.
 
     AsyncFunction("openHomeFiles").Coroutine { ownerToken: Int, macId: String, revision: String ->
-      val context = appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled.")
-      MirrorSessionStore.awaitHomeSettled()
-      if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
-      require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
-      // The same owner is the same session: Try Again reconnects and keeps the
-      // picks from every closed or failed link state, and never leaks a second
-      // picks folder.
-      val existing = HomeFileRegistry.session(ownerToken)
-      if (existing != null && existing.macId == macId && existing.revision == revision) {
-        existing.reconnectForStatus()
-        return@Coroutine
+      try {
+        val context = appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled.")
+        MirrorSessionStore.awaitHomeSettled()
+        if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
+        require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+        // The same owner is the same session: Try Again reconnects and keeps the
+        // picks from every closed or failed link state, and never leaks a second
+        // picks folder.
+        val existing = HomeFileRegistry.session(ownerToken)
+        if (existing != null && existing.macId == macId && existing.revision == revision) {
+          existing.reconnectForStatus()
+          return@Coroutine
+        }
+        val source = MirrorSessionStore.homeSource()
+          ?: throw MirrorModuleError("homeRouteUnavailable", "This saved Mac isn’t available on your local network.")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        val hello = MirrorNegotiatedHello(
+          info.versionName ?: "0", info.longVersionCode.toString(), 1, Build.MODEL ?: "Android",
+          filesOnly = true,
+        )
+        // The sweep and lock of the copies folder are disk work, never main-thread.
+        val picks = withContext(Dispatchers.IO) {
+          HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
+        }
+        val session = HomeFileRegistry.open(
+          owner, ownerToken, macId, revision, source, hello, picks,
+          keepAwake = ::keepScreenOn,
+        ) { event ->
+          if (lifetime.isModule(owner)) sendEvent("homeFiles", homeFilesPayload(event))
+        } ?: throw MirrorModuleError("cancelled", "Cancelled.")
+        session.start()
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        // The screen fires this call and never reads its promise: a rejection
+        // would leave it on "Connecting…" for ever. Say the link is unreachable.
+        val session = HomeFileRegistry.session(ownerToken)
+        if (session != null) {
+          session.unreachable()
+        } else if (lifetime.isModule(owner)) {
+          sendEvent("homeFiles", homeFilesPayload(HomeFilesEvent(
+            owner = ownerToken,
+            link = HomeFileLink.UNREACHABLE,
+            sending = false,
+            stop = null,
+            folder = null,
+            items = emptyList(),
+          )))
+        }
       }
-      val source = MirrorSessionStore.homeSource()
-        ?: throw MirrorModuleError("homeRouteUnavailable", "This saved Mac isn’t available on your local network.")
-      val info = context.packageManager.getPackageInfo(context.packageName, 0)
-      val hello = MirrorNegotiatedHello(
-        info.versionName ?: "0", info.longVersionCode.toString(), 1, Build.MODEL ?: "Android",
-        filesOnly = true,
-      )
-      // The sweep and lock of the copies folder are disk work, never main-thread.
-      val picks = withContext(Dispatchers.IO) {
-        HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
-      }
-      val session = HomeFileRegistry.open(
-        owner, ownerToken, macId, revision, source, hello, picks,
-        keepAwake = ::keepScreenOn,
-      ) { event ->
-        if (lifetime.isModule(owner)) sendEvent("homeFiles", homeFilesPayload(event))
-      } ?: throw MirrorModuleError("cancelled", "Cancelled.")
-      session.start()
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("sendHomeFiles") { ownerToken: Int, ids: List<String> ->
@@ -621,23 +640,8 @@ class AppShareMirrorModule : Module() {
       val activity = appContext.currentActivity
         ?: throw MirrorModuleError("cancelled", "Cancelled.")
       val intent = when (kind) {
-        "photos" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          Intent(MediaStore.ACTION_PICK_IMAGES).apply {
-            type = "image/*"
-            putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, HomeFileWire.MAX_FILES)
-          }
-        } else {
-          Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "image/*"
-            addCategory(Intent.CATEGORY_OPENABLE)
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-          }
-        }
-        "files" -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-          type = "*/*"
-          addCategory(Intent.CATEGORY_OPENABLE)
-          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        }
+        "photos" -> HomeFilePicker.photos(Build.VERSION.SDK_INT)
+        "files" -> HomeFilePicker.files()
         else -> throw MirrorModuleError("notOffered", "That picker is not available.")
       }
       intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

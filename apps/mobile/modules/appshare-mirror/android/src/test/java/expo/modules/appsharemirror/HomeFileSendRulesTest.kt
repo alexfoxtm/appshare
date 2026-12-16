@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import android.content.Intent
+import android.provider.MediaStore
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -449,26 +451,173 @@ class HomeFileSendRulesTest {
     }
   }
 
-  // MARK: - Harness
+  @Test fun anUnlockWithoutPermissionAfterAReadyLinkIsNotAllowed() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      peer.send(status(locked = true, receive = false))
+      h.events.await { it.link == HomeFileLink.LOCKED }
+      peer.send(status(receive = false, grant = null))
+      h.events.await { it.link == HomeFileLink.NOT_ALLOWED }
+      Unit
+    }
+  }
 
-  private inner class Harness : AutoCloseable {
+  @Test fun aSilentMacIsCancelledBeforeTheItemGivesUp() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val id = h.add(ByteArray(200_000) { 7 })
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536)); peer.readChunk()
+      // No ack: the window is spent and the 800 ms timeout runs out.
+      assertEquals("the Mac is told to drop it", HomeFileWire.Op.CANCEL.value, peer.readUpload().op)
+      h.events.await { it.items.single().reason == HomeFileReason.NO_ANSWER }
+      Unit
+    }
+  }
+
+  @Test fun aRefusedReservationDoesNotBlockTheNextTry() = runBlocking {
+    Harness().use { h ->
+      assertTrue(HomeTerminalAdmission.noteMirror("m"))
+      h.session.start()
+      h.events.await { it.link == HomeFileLink.BLOCKED_BY_MIRROR }
+      HomeTerminalAdmission.forgetMirror("m")
+      val peer = h.open()
+      h.session.start()
+      peer.read()
+      assertEquals("the second start dialed", 1, h.route.dials.get())
+    }
+  }
+
+  @Test fun aStopWhenTheRowTurnsSendingLeavesItReady() = runBlocking {
+    Harness().use { h ->
+      ready(h)
+      val id = h.add(ByteArray(1000))
+      // The event callback runs where the row turns sending, before its
+      // transfer exists: Stop exactly in that window.
+      h.publishHook.set { event ->
+        if (event.items.any { it.state == HomeFileState.SENDING }) h.session.stop()
+      }
+      h.session.send(listOf(id))
+      h.events.await { it.stop == HomeFileStop.CANCELLED && !it.sending }
+      assertEquals(HomeFileState.READY, h.session.event().items.single().state)
+    }
+  }
+
+  @Test fun anEarlyReceiptIsNotKeptBeforeTheLastByteLeft() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val id = h.add(ByteArray(200_000) { 7 })
+      h.session.send(listOf(id))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536)); peer.readChunk()
+      // A receipt while 134 464 bytes have not left is not proof of anything.
+      peer.send(receipt(offer.id))
+      Thread.sleep(300)
+      assertEquals(HomeFileState.SENDING, h.session.event().items.single().state)
+      // The transfer still goes on and ends on its real receipt.
+      peer.send(ack(offer.id, 65_536))
+      var sent = 65_536L
+      while (sent < 200_000) {
+        sent += peer.readChunk().size
+        peer.send(ack(offer.id, sent))
+      }
+      peer.send(receipt(offer.id))
+      h.events.await { !it.sending && it.items.single().state == HomeFileState.SENT }
+      Unit
+    }
+  }
+
+  @Test fun aSlowNextFileIsPreparedWhileTheCurrentOneSends() = runBlocking {
+    // A long ack timeout keeps the first file open while the second hashes.
+    Harness(ackTimeoutMillis = 6_000).use { h ->
+      val peer = ready(h)
+      val first = h.add(ByteArray(200_000) { 1 })
+      val slow = SlowSource("slow.bin", ByteArray(100_000) { 2 }, readMillis = 2_500)
+      val second = h.addSource(slow)
+      h.session.send(listOf(first, second))
+      val offer = peer.readUpload()
+      peer.send(accept(offer.id, 65_536))
+      peer.readChunk()
+      assertTrue("the next file was read during the first send", slow.done.await(4, TimeUnit.SECONDS))
+      var acked = 65_536L
+      while (acked < 200_000) {
+        // The window is one chunk: ack the last one before the next can go.
+        peer.send(ack(offer.id, acked))
+        acked += peer.readChunk().size
+      }
+      val endedAt = System.nanoTime()
+      peer.send(receipt(offer.id))
+      val secondOffer = peer.readUpload()
+      val gapMillis = (System.nanoTime() - endedAt) / 1_000_000
+      assertEquals(HomeFileWire.Op.OFFER.value, secondOffer.op)
+      assertTrue("gap $gapMillis ms after the first file ended", gapMillis < 2_000)
+    }
+  }
+
+
+  @Test fun thePhotoPickerOffersImagesAndVideosWithoutANewPermission() {
+    val modern = HomeFilePicker.photos(34)
+    assertEquals(android.provider.MediaStore.ACTION_PICK_IMAGES, modern.action)
+    // The photo picker shows only photos and videos: */* offers both.
+    assertEquals("*/*", modern.type)
+    assertEquals(
+      HomeFileWire.MAX_FILES,
+      modern.getIntExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, 0),
+    )
+
+    val old = HomeFilePicker.photos(30)
+    assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, old.action)
+    assertEquals("*/*", old.type)
+    assertEquals(
+      listOf("image/*", "video/*"),
+      old.getStringArrayExtra(android.content.Intent.EXTRA_MIME_TYPES)?.toList(),
+    )
+  }
+
+  @Test fun aFailedOpenShowsUnreachableInsteadOfSilence() = runBlocking {
+    Harness().use { h ->
+      h.session.unreachable()
+      h.events.await { it.link == HomeFileLink.UNREACHABLE }
+      Unit
+    }
+  }
+
+  @Test fun aFailedOpenHearsUnreachableNotSilence() = runBlocking {
+    Harness().use { h ->
+      // The module answers a failed open with this: the screen sees a link
+      // state instead of a promise nobody reads.
+      h.session.unreachable()
+      h.events.await { it.link == HomeFileLink.UNREACHABLE }
+      Unit
+    }
+  }
+
+  private inner class Harness(private val ackTimeoutMillis: Long = 800) : AutoCloseable {
     init {
       HomeTerminalAdmission.invalidate()
     }
 
     val route = ScriptedRoute()
     val events = Channel<HomeFilesEvent>(Channel.UNLIMITED)
+    /** Runs inside the session's publish, under its lock: a deterministic race hook. */
+    val publishHook = java.util.concurrent.atomic.AtomicReference<((HomeFilesEvent) -> Unit)?>(null)
     val awake = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val picks = HomeFilePicks(temp.newFolder(), maxFileSize = HomeFileWire.MAX_FILE_SIZE)
     val session = HomeFileSession(
       1, macId, "rev-1", route,
       MirrorNegotiatedHello("0.7.0", "1", 1, "Test phone", filesOnly = true),
-      picks, { events.trySend(it) }, keepAwake = { awake.add(it) },
+      picks,
+      { event ->
+        publishHook.get()?.invoke(event)
+        events.trySend(event)
+      },
+      keepAwake = { awake.add(it) },
       timings = HomeFileSession.Timings(
         notAllowedMillis = 250,
         outdatedMillis = 400,
         offerSpacingMillis = 1,
-        ackTimeoutMillis = 800,
+        ackTimeoutMillis = ackTimeoutMillis,
         rateLimitDelayMillis = 10,
         progressIntervalMillis = 0,
         dialTimeoutMillis = 3_000,
@@ -559,6 +708,23 @@ class HomeFileSendRulesTest {
     val release = java.util.concurrent.CountDownLatch(1)
     override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
       entered.countDown(); release.await(); return super.readAt(offset, buffer, length)
+    }
+  }
+
+  /** Sleeps once on its first read: a file that takes a while to get ready. */
+  private class SlowSource(
+    name: String, bytes: ByteArray, private val readMillis: Long,
+  ) : MemorySource(name, bytes) {
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val done = java.util.concurrent.CountDownLatch(1)
+    private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+    override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+      if (first.getAndSet(false)) {
+        entered.countDown()
+        Thread.sleep(readMillis)
+        done.countDown()
+      }
+      return super.readAt(offset, buffer, length)
     }
   }
 

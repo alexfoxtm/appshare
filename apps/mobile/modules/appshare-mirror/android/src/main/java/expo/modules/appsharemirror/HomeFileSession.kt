@@ -3,10 +3,13 @@ package expo.modules.appsharemirror
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -244,6 +247,20 @@ internal class HomeFileSession(
 
   fun event(): HomeFilesEvent = synchronized(lock) { eventLocked() }
 
+  /**
+   * A failed open with no link to show: the screen hears `unreachable`
+   * instead of waiting on a promise it never reads.
+   */
+  fun unreachable() {
+    synchronized(lock) {
+      if (closed) return
+      if (sending) endBatchLocked(HomeFileStop.LOST)
+      retireLinkLocked()
+      link = HomeFileLink.UNREACHABLE
+      publishLocked()
+    }
+  }
+
   // MARK: - Link
 
   private fun openLink() {
@@ -265,6 +282,9 @@ internal class HomeFileSession(
       val token = "files:$owner:$generation"
       val blocker = HomeTerminalAdmission.filesBlocker()
       if (!HomeTerminalAdmission.reserveFiles(token)) {
+        // The attempt is over here, before the try: without this a Try Again
+        // would see an opening still in flight and never dial.
+        synchronized(lock) { if (opening == generation) opening = null }
         setLink(generation, when (blocker) {
           "mirror" -> HomeFileLink.BLOCKED_BY_MIRROR
           "terminal" -> HomeFileLink.BLOCKED_BY_TERMINAL
@@ -419,6 +439,9 @@ internal class HomeFileSession(
       if (status.locked) {
         locked = true
         statusEpoch += 1
+        // A locked Mac grants nothing: an unlock without permission must not
+        // keep the old grant alive (the 2 s hint checks for its absence).
+        grant = null
         link = HomeFileLink.LOCKED
         if (sending) {
           endBatchLocked(HomeFileStop.LOCKED)
@@ -502,27 +525,43 @@ internal class HomeFileSession(
 
   // MARK: - Sending
 
-  private suspend fun runBatch(ids: List<String>, batch: Long) {
-    for (id in ids) {
-      if (!batchLive(batch)) return
-      try {
-        sendOne(id, batch)
-      } catch (failure: kotlinx.coroutines.CancellationException) {
-        throw failure
-      } catch (_: Exception) {
-        synchronized(lock) { if (batchLive(batch)) endBatchLocked(HomeFileStop.LOST) }
-        return
+  private suspend fun runBatch(ids: List<String>, batch: Long) = coroutineScope {
+    var preparing: Deferred<HomeFilePickResult>? = null
+    try {
+      for ((index, id) in ids.withIndex()) {
+        if (!batchLive(batch)) return@coroutineScope
+        // The next file is opened, read and sized while this one is still on
+        // the wire: the Mac waits only 2.5 s for the next offer.
+        val prepared = preparing ?: async { picks.prepare(id) { !batchLive(batch) } }
+        preparing = null
+        ids.getOrNull(index + 1)?.let { next ->
+          preparing = async { picks.prepare(next) { !batchLive(batch) } }
+        }
+        try {
+          sendOne(id, batch, prepared)
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+          throw failure
+        } catch (_: Exception) {
+          synchronized(lock) { if (batchLive(batch)) endBatchLocked(HomeFileStop.LOST) }
+          return@coroutineScope
+        }
       }
+      finishBatch(batch)
+    } finally {
+      preparing?.cancel()
     }
-    finishBatch(batch)
   }
 
   private fun batchLive(batch: Long): Boolean = synchronized(lock) {
     !closed && sending && batch == batchGeneration
   }
 
-  private suspend fun sendOne(id: String, batch: Long) {
-    val entry = picks.entry(id) ?: return failItem(id, HomeFileReason.UNREADABLE)
+  private suspend fun sendOne(id: String, batch: Long, preparing: Deferred<HomeFilePickResult>) {
+    val entry = picks.entry(id)
+    if (entry == null) {
+      preparing.cancel()
+      return failItem(id, HomeFileReason.UNREADABLE)
+    }
     synchronized(lock) {
       if (!batchLive(batch)) return
       val state = items[id]?.state ?: return
@@ -532,7 +571,7 @@ internal class HomeFileSession(
       updateItem(id) { it.copy(state = HomeFileState.PREPARING, reason = null, sentBytes = 0) }
       publishLocked()
     }
-    val prepared = picks.prepare(id) { !batchLive(batch) }
+    val prepared = preparing.await()
     if (prepared is HomeFilePickResult.Failed) {
       // A cancelled prepare was already reset by the batch's end.
       if (batchLive(batch)) failItem(id, prepared.reason)
@@ -663,11 +702,18 @@ internal class HomeFileSession(
             return ChunkOutcome.Stopped
           }
           is HomeFileWire.Inbound.Complete -> {
-            acceptReceipt(id, next)
-            return ChunkOutcome.Stopped
+            // A receipt proves only a file whose last byte has left. The Mac
+            // never confirms one early; a stray receipt is not this transfer's.
+            if (sent >= prepared.size) {
+              acceptReceipt(id, next)
+              return ChunkOutcome.Stopped
+            }
           }
           is HomeFileWire.Inbound.Accept -> Unit
-          null -> return noAnswerOutcome(id)
+          null -> {
+            cancelTransfer(transfer, "timeout")
+            return noAnswerOutcome(id)
+          }
         }
         available = window - (sent - acked)
       }
@@ -820,9 +866,11 @@ internal class HomeFileSession(
     batchGeneration += 1
     sendJob?.cancel()
     sendJob = null
-    // A prepare has no active transfer yet; it is reset by state, not by id.
+    // An item with no offer out yet is reset by state, not by id: a prepare has
+    // no active transfer, and a Stop may land between marking the row sending
+    // and handing it its transfer.
     for (item in items.values.toList()) {
-      if (item.state == HomeFileState.PREPARING) {
+      if (item.state == HomeFileState.PREPARING || item.state == HomeFileState.SENDING) {
         updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
       }
     }
