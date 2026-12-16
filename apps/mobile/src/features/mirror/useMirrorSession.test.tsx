@@ -1077,6 +1077,59 @@ it("asks again when an ask fails and leaves the same offer standing", async () =
   }
 });
 
+it("stops asking after a few refusals of one offer and starts over on a new one or a return", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    // Every ask on this offer fails; the Mac keeps the same offer standing.
+    harness.api.requestRouteControl.mockRejectedValue(new Error("link busy"));
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    // The ladder runs once: immediate, 1 s, 2 s, 5 s.
+    for (const wait of [1_000, 2_000, 5_000]) {
+      await act(async () => {
+        vi.advanceTimersByTime(wait);
+      });
+    }
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(4);
+    // The budget is spent: the same offer asks nothing more.
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(4);
+    // The app coming back is a fresh episode: one more ask. A transient
+    // interruption (notification panel) keeps the route in the foreground.
+    harness.api.flags.foreground = true;
+    harness.api.flags.active = false;
+    await harness.rerender();
+    harness.api.flags.active = true;
+    await harness.rerender();
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(5);
+    // A new offer revision is too, on its own backoff step.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }),
+      ),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(6);
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function heldSources(controlHold: "taken" | "stopped"): Sources {
   const held = screenSources({ currentDisplayId: "d1" });
   return { ...held, screen: { ...held.screen, canControl: false, controlHold } };

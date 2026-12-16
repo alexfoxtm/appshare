@@ -74,6 +74,9 @@ export type MirrorSessionSnapshot = {
 /** The shortest time between two claims, and how long a hold stands before it is named. */
 const CONTROL_HOLD_MS = 1_000;
 
+/** Automatic control asks spent on one offer before waiting for a new publication. */
+const AUTO_CONTROL_ASKS = 4;
+
 const virtualDisplayId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
 
 /** The empty snapshot matches the contract shape (§4.3, incl. canControl). */
@@ -628,15 +631,18 @@ export function useMirrorSession(
   /**
    * The automatic control ask: one episode per owner, focus and display.
    * `revision`/`consent` name the offer already asked for (or scheduled), so a
-   * duplicate republish asks nothing; `step` is the bounded retry backoff.
+   * duplicate republish asks nothing; `step` is the retry backoff, and `asks`
+   * bounds it per episode so a failing ask cannot repeat for ever.
    */
   const autoControlRef = useRef<{
-    target: { owner: string; focus: string; displayId: string | undefined } | null;
+    target: { owner: string; focus: string; displayId: string | undefined; gen: number } | null;
     revision: string | null;
     consent: ControlState | null;
     /** Whether the ask for `revision` actually reached native. */
     delivered: boolean;
     step: number;
+    /** Asks spent on this episode; a new offer, reconnect or return starts over. */
+    asks: number;
     /** When the offer on screen first reached `active`, for the 1 s rule. */
     activeAt: number | null;
     timer: ReturnType<typeof setTimeout> | null;
@@ -648,6 +654,7 @@ export function useMirrorSession(
     consent: null,
     delivered: false,
     step: 0,
+    asks: 0,
     activeAt: null,
     timer: null,
     due: false,
@@ -3040,6 +3047,20 @@ export function useMirrorSession(
       clearTimeout(auto.timer);
       auto.timer = null;
     };
+    // Leaving the app ends the episode: coming back starts a fresh one instead
+    // of resuming an exhausted retry budget.
+    if (!active || !foreground) {
+      cancel();
+      auto.target = null;
+      auto.revision = null;
+      auto.consent = null;
+      auto.delivered = false;
+      auto.step = 0;
+      auto.asks = 0;
+      auto.activeAt = null;
+      auto.due = false;
+      return;
+    }
     if (
       !controlEligible ||
       controlPresentation === null ||
@@ -3056,19 +3077,28 @@ export function useMirrorSession(
       auto.target === null ||
       auto.target.owner !== target.owner ||
       auto.target.focus !== target.focus ||
-      auto.target.displayId !== target.displayId
+      auto.target.displayId !== target.displayId ||
+      // A reconnect is a new link: its retry budget is its own.
+      auto.target.gen !== target.gen
     ) {
       cancel();
-      auto.target = { owner: target.owner, focus: target.focus, displayId: target.displayId };
+      auto.target = {
+        owner: target.owner,
+        focus: target.focus,
+        displayId: target.displayId,
+        gen: target.gen,
+      };
       auto.revision = null;
       auto.consent = null;
       auto.delivered = false;
       auto.step = 0;
+      auto.asks = 0;
       auto.activeAt = null;
       auto.due = false;
     }
     if (controlPhase === "active") {
       cancel();
+      if (auto.revision !== target.revision) auto.asks = 0;
       if (auto.activeAt === null || auto.revision !== target.revision) auto.activeAt = Date.now();
       auto.revision = target.revision;
       auto.consent = "active";
@@ -3098,6 +3128,14 @@ export function useMirrorSession(
     const sameOffer = auto.revision === target.revision && auto.consent === target.consent;
     if (sameOffer && auto.timer !== null) return;
     cancel();
+    // A new revision, or control coming back after a grant, is a new episode:
+    // its retry budget starts over. A pending ask returning to `available` is
+    // still the same episode, so a failing ask stays bounded.
+    if (
+      auto.revision !== target.revision ||
+      (target.consent === "available" && auto.consent === "active")
+    )
+      auto.asks = 0;
     if (!sameOffer || !auto.due) {
       // An ask that never became a grant, one that failed on its way out and
       // left the same offer standing, or a grant lost within a second moves
@@ -3113,6 +3151,9 @@ export function useMirrorSession(
       auto.consent = target.consent;
       auto.delivered = false;
       auto.due = false;
+      // The ladder is bounded per episode: after the last ask, wait for the
+      // Mac or the person to change something instead of asking for ever.
+      if (auto.asks >= AUTO_CONTROL_ASKS) return;
       const delay = [0, 1_000, 2_000, 5_000][auto.step] ?? 5_000;
       if (delay > 0) {
         // The wait ends in a render, so the ask always names the offer, route
@@ -3127,10 +3168,13 @@ export function useMirrorSession(
     }
     auto.due = false;
     auto.delivered = true;
+    auto.asks += 1;
     // A failed automatic ask stays quiet: only an explicit open or switch
     // reports its error.
     void requestControl(target);
   }, [
+    active,
+    foreground,
     controlEligible,
     controlPresentation,
     controlPhase,
