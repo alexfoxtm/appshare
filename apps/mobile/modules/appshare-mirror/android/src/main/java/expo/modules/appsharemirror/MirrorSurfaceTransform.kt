@@ -1,5 +1,7 @@
 package expo.modules.appsharemirror
 
+import kotlin.math.roundToInt
+
 /**
  * The numbers behind the mirror surface's TextureView matrix, kept pure so
  * the per-sample path is testable off device. One instance is reused: a
@@ -65,6 +67,53 @@ internal class MirrorSurfaceTransform {
     translateY = nextTranslateY
     valid = true
     return if (changed) Change.CHANGED else Change.UNCHANGED
+  }
+}
+
+/**
+ * Keeps the SurfaceTexture's default buffer at the decoder's presentation
+ * rect, the size of the picture in stream pixels.
+ *
+ * TextureView is match-parent here, so the framework drives that default to
+ * its own pixel size when the surface is created and again on every size
+ * change - a fold or unfold, a rotation, a split-screen move. The mirror
+ * transform assumes the opposite: the texture is exactly the picture, because
+ * [MirrorSurfaceTransform] maps picture pixels onto the pane. A pane-sized
+ * buffer leaves the picture inside a larger texture, so Fill draws bars and
+ * every touch fraction is off by the same ratio.
+ *
+ * Pure and stateful only to answer whether a platform call is needed:
+ * [next] returns null for a repeated state, so the per-sample transform path
+ * never touches the SurfaceTexture twice for the same size.
+ */
+internal class MirrorPresentationBuffer {
+  data class Size(val width: Int, val height: Int)
+
+  private var applied: Size? = null
+
+  /** The presentation rect of [picture], or null when it is not drawable. */
+  fun presentationSize(picture: MirrorGeometry.Size?): Size? {
+    if (picture == null) return null
+    if (!picture.width.isFinite() || !picture.height.isFinite()) return null
+    if (picture.width < 1.0 || picture.height < 1.0) return null
+    if (picture.width > Int.MAX_VALUE || picture.height > Int.MAX_VALUE) return null
+    val width = picture.width.roundToInt()
+    val height = picture.height.roundToInt()
+    if (width < 1 || height < 1) return null
+    return Size(width, height)
+  }
+
+  /**
+   * The size to set now, or null for no call. [viewResized] is true right
+   * after TextureView reset the default to the view's pixel size: the same
+   * presentation size must be written again or the reset wins.
+   */
+  fun next(picture: MirrorGeometry.Size?, viewResized: Boolean): Size? {
+    val wanted = presentationSize(picture)
+    val changed = wanted != applied
+    applied = wanted
+    if (wanted == null) return null
+    return if (changed || viewResized) wanted else null
   }
 }
 

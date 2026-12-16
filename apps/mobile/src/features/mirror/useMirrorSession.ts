@@ -1924,13 +1924,16 @@ export function useMirrorSession(
   );
 
   /**
-   * Whether the exact presentation a press was drawn for still owns the live
-   * link. `allowAdvance` admits the Mac moving the same ask to pending or
-   * active, which must keep Cancel usable; it never admits another display.
+   * Whether the exact presentation a press or settlement was drawn for still
+   * owns the live link, independent of whether the person may act this
+   * instant. A settlement is not an action: a foreground interruption keeps
+   * the presentation, so its delayed answer is still the answer to paint.
+   * `allowAdvance` admits the Mac moving the same ask to pending or active,
+   * which must keep Cancel usable; it never admits another display.
    */
-  const isControlTargetCurrent = useCallback(
+  const isControlPresentationCurrent = useCallback(
     (presentation: ControlPresentation, allowAdvance: boolean): boolean => {
-      if (!mayAct() || genRef.current !== presentation.gen) return false;
+      if (genRef.current !== presentation.gen) return false;
       // A teardown or a share start/display switch owns the surface: a saved
       // Request must not dispatch while its ownership is still awaiting.
       if (teardownRef.current || shareRef.current !== null) return false;
@@ -1967,7 +1970,14 @@ export function useMirrorSession(
       const attempt = controlAttemptRef.current;
       return attempt !== null && sameControlPresentation(attempt.presentation, presentation);
     },
-    [macId, mayAct],
+    [macId],
+  );
+
+  /** The action gate: the presentation above and the person able to act now. */
+  const isControlTargetCurrent = useCallback(
+    (presentation: ControlPresentation, allowAdvance: boolean): boolean =>
+      mayAct() && isControlPresentationCurrent(presentation, allowAdvance),
+    [isControlPresentationCurrent, mayAct],
   );
 
   /**
@@ -2140,7 +2150,13 @@ export function useMirrorSession(
           presentation.revision,
         );
         if (inputModeOpRef.current !== id) return null;
-        if (!isControlTargetCurrent(presentation, false)) return null;
+        if (!isControlPresentationCurrent(presentation, false)) {
+          // The answer still belongs to this call, but the presentation it
+          // described is gone. Clear its marker so the chip is not left
+          // pending forever on a label no later answer can fix.
+          commitInputModeState(failInputModeChange(inputModeStateRef.current, id));
+          return null;
+        }
         const settled = settleInputModeChange({
           state: inputModeStateRef.current,
           id,
@@ -2164,7 +2180,7 @@ export function useMirrorSession(
         return toMessage(value);
       }
     },
-    [commitInputModeState, isControlTargetCurrent],
+    [commitInputModeState, isControlPresentationCurrent, isControlTargetCurrent],
   );
 
   /**

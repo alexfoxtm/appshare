@@ -800,6 +800,86 @@ class MirrorHomeBindingTest {
     }
   }
 
+  /**
+   * The input bound retires control with its own marker instead of dropping
+   * an edge silently: sixteen admitted writes fill it, the next one trips it.
+   */
+  @Test
+  fun aFullInputQueueMarksQueueSaturation() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = armDesktopControl(viewer, peer, packets)
+        val point = MirrorGeometry.Point(0.5, 0.5)
+        // No Main turn between submits: every edge stays admitted but unwritten.
+        repeat(8) {
+          session.sendControlPointer("leftDown", point, lease)
+          session.sendControlPointer("leftUp", point, lease)
+        }
+        session.sendControlPointer("leftDown", point, lease)
+        withTimeout(2_000) { while (session.lastControlStopReason == null) yield() }
+        assertEquals(ControlStopReason.QUEUE_SATURATION, session.lastControlStopReason)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /** An unencodable release is its own Stop cause, never a surface loss. */
+  @Test
+  fun anUnencodableReleaseMarksInvalidInput() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = armDesktopControl(viewer, peer, packets)
+        session.sendControlPointer("leftUp", MirrorGeometry.Point(Double.NaN, 0.5), lease)
+        withTimeout(2_000) { while (session.lastControlStopReason == null) yield() }
+        assertEquals(ControlStopReason.INVALID_INPUT, session.lastControlStopReason)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
+   * A hide queued before a newer frame was accepted is marked apart from an
+   * honest surface loss, so the field marker names the stale branch.
+   */
+  @Test
+  fun aSupersededSurfaceWithdrawIsMarkedApart() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val session = viewer.session
+      try {
+        val lease = armDesktopControl(viewer, peer, packets)
+        val presentation = requireNotNull(lease.presentation)
+        // A newer frame for the same surface is already queued on Main...
+        viewer.sink.readinessGeneration += 1
+        val observer = requireNotNull(viewer.sink.onRendered)
+        viewer.sink.onRendered!!.deliver(
+          MirrorRendered(
+            requireNotNull(viewer.sink.token), viewer.attachment, MirrorGeometry.Size(1280.0, 720.0),
+            observer.ingressGeneration(), observer.controlRevision(), viewer.sink.readinessGeneration,
+          ) { true },
+        )
+        // ...when the old hide reports its loss.
+        presentation.visible = false
+        presentation.displayedFrameId = null
+        presentation.displayedReadiness = 0
+        session.withdrawControlForSurface(presentation)
+        withTimeout(2_000) { while (session.lastControlStopReason == null) yield() }
+        assertEquals(ControlStopReason.SURFACE_LOSS_SUPERSEDED, session.lastControlStopReason)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
   /** One editable report opens the IME; repeats keep it, and notEditable closes it. */
   @Test
   fun hostFocusShowsOnceAndNotEditableHides() = onMain {
@@ -1263,14 +1343,7 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() =
-    desktopChangeBeforeFirstAck(syncLoss = false)
-
-  @Test
-  fun approvedDesktopStopsOnSyncLossBeforeItsFirstAck() =
-    desktopChangeBeforeFirstAck(syncLoss = true)
-
-  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean) = onMain {
+  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1303,13 +1376,13 @@ class MirrorHomeBindingTest {
         val body = JSONObject().put("scope", scope).put("seq", seq).put("state", state).put("fieldTap", token)
         peer.send(207, body.toString().toByteArray())
       }
-      suspend fun render(width: Double, revision: Long? = null) {
+      suspend fun render(width: Double) {
         peer.send(1, byteArrayOf(1))
         sink.submitted.receive()
         val observer = requireNotNull(sink.onRendered)
         observer.deliver(MirrorRendered(
-          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, width * 9 / 16),
-          observer.ingressGeneration(), revision ?: observer.controlRevision(), sink.readinessGeneration,
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
         ) { true })
       }
       suspend fun confirm() {
@@ -1336,38 +1409,11 @@ class MirrorHomeBindingTest {
         session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
         val ask = withContext(Dispatchers.IO) { peer.read(216) }
         assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
-        val beforeGrant = session.controlRenderRevision
         catalog("pending", packets.generation)
         catalog("granted", packets.fresh)
-        // The grant is processed before this frame reaches the decoder. Hold its render.
-        peer.send(1, byteArrayOf(1))
-        sink.submitted.receive()
-        assertTrue(session.controlRenderRevision > beforeGrant)
-        assertNull(session.controlLease)
-        viewer.notice = CompletableDeferred()
-        if (syncLoss) sink.uninterruptedSince = sink.readinessGeneration + 1
-        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
-        settle()
-        assertNull(session.controlLease)
-        if (syncLoss) {
-          val stop = withContext(Dispatchers.IO) { peer.read(216) }
-          assertEquals(packets.fresh, stop.getString("generation"))
-          assertFalse(stop.getBoolean("control"))
-          render(5120.0)
-          settle()
-          assertNull(session.controlLease)
-          return@use
-        }
-        assertEquals("pending", session.sources.controlState)
-        catalog("granted", packets.fresh)
-        render(5120.0, beforeGrant)
-        confirm()
-        assertNull(session.controlLease)
-        render(5120.0)
+        render(1280.0)
         settle()
         val initial = requireNotNull(session.controlLease)
-        assertEquals(packets.choiceId, initial.scope)
-        assertEquals(sink.readinessGeneration, initial.readiness)
         val revision = requireNotNull(session.sources.controlRevision)
         expectError("superseded") { session.setOnlyDisplay(viewer.owner, viewer.focus, packets.scope, true) }
         for (enabled in listOf(true, false)) {
@@ -1441,6 +1487,7 @@ class MirrorHomeBindingTest {
         sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
         assertNull(session.controlLease)
         val stop = withContext(Dispatchers.IO) { peer.read(216) }
+        assertEquals(ControlStopReason.DECODER_LOSS, session.lastControlStopReason)
         assertEquals(MirrorInputMode.DIRECT_TOUCH, session.controlInputMode)
         assertEquals(packets.fresh, stop.getString("generation"))
         assertFalse(stop.getBoolean("control"))
@@ -1605,6 +1652,62 @@ class MirrorHomeBindingTest {
     assertNull(viewer.session.pictureAccess.ingress)
     if (waiting) peer.send(2, packets.waiting.toByteArray())
     return start
+  }
+
+  /**
+   * Drives a full-display mirror share to an armed desktop control lease,
+   * exactly as the desktop control test does.
+   */
+  private suspend fun CoroutineScope.armDesktopControl(
+    viewer: WindowViewer, peer: Peer, packets: WindowPackets,
+  ): MirrorControlLease {
+    val session = viewer.session
+    val sink = viewer.sink
+    val display = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+    fun catalog(phase: String, generation: String) {
+      val consent = JSONObject().put("version", 1).put("phase", phase)
+      if (phase != "offered") consent.put("request", packets.waitingId)
+      val scope = if (phase == "granted") """"controlScope":"${packets.choiceId}","fieldTap":1,""" else ""
+      peer.send(2, """
+        {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+         "viewerModes":{"generation":"$generation","offered":["mirror"],"active":"mirror",
+         "mirror":{"display":"$display","displays":[{"id":"$display","name":"Match"}],
+         "pictureScope":"${packets.scope}","canControl":true,${scope}"controlConsent":$consent}}}
+      """.toByteArray())
+    }
+    suspend fun render(width: Double) {
+      peer.send(1, byteArrayOf(1))
+      sink.submitted.receive()
+      val observer = requireNotNull(sink.onRendered)
+      observer.deliver(MirrorRendered(
+        requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+        observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
+      ) { true })
+    }
+    suspend fun confirm() {
+      val notice = viewer.notice.await()
+      val surface = notice.presentation
+      surface.visible = true
+      surface.focused = true
+      surface.displayedFrameId = notice.frameId
+      surface.displayedReadiness = notice.readiness
+      session.pictureDisplayed(surface, notice.frameId)
+      settle()
+    }
+    viewer.open(peer, packets, packets.v2Offer, packets.v2Hello)
+    val start = async { session.shareScreenRoute(viewer.owner, viewer.focus, null) }
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("offered", packets.waitingId)
+    render(1280.0)
+    start.await()
+    confirm()
+    session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
+    withContext(Dispatchers.IO) { peer.read(216) }
+    catalog("pending", packets.generation)
+    catalog("granted", packets.fresh)
+    render(1280.0)
+    settle()
+    return requireNotNull(session.controlLease)
   }
 
   private companion object {

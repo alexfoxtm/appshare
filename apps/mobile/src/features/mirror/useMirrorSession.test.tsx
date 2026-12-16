@@ -1062,6 +1062,130 @@ it("drops an input-mode answer once the control presentation changed", async () 
   await harness.dispose();
 });
 
+it("keeps the chip on the native answer when a delayed switch settles during a focus loss", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+
+  // The last settled answer is Trackpad.
+  const first = harness.latest().control.inputMode;
+  if (!first) throw new Error("input mode was not offered");
+  await act(async () => {
+    void first.select("touchpad");
+  });
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  expect(harness.latest().control.inputMode).toMatchObject({ mode: "touchpad", pending: false });
+
+  // Explicit Trackpad -> Direct Touch; the native settlement is delayed.
+  const second = harness.latest().control.inputMode;
+  if (!second) throw new Error("input mode was not offered");
+  await act(async () => {
+    void second.select("directTouch");
+  });
+  expect(harness.api.inputModeCalls[1]?.args).toEqual([
+    "attempt-a",
+    "focus-1",
+    "directTouch",
+    controlRevisionOf(1),
+  ]);
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "touchpad",
+    pending: true,
+    canSelect: false,
+  });
+
+  // A foreground interruption (Control Centre) keeps the session and the
+  // presentation but stops every action.
+  harness.api.flags.foreground = true;
+  harness.api.flags.active = false;
+  await harness.rerender();
+  expect(harness.latest().control.inputMode).toBeNull();
+
+  // The delayed answer arrives while nothing may act.
+  await act(async () => {
+    harness.api.inputModeCalls[1]!.resolve({
+      mode: "directTouch",
+      requested: "directTouch",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+
+  // Focus returns to the same presentation: the chip must paint the answer,
+  // not the stale Trackpad label nor a switch that can never end.
+  harness.api.flags.active = true;
+  await harness.rerender();
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "directTouch",
+    pending: false,
+    canSelect: true,
+  });
+  await harness.dispose();
+});
+
+it("never lets a stale input-mode reply repaint a newer switch", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+
+  // First switch on revision 1; native settlement is delayed.
+  const first = harness.latest().control.inputMode;
+  if (!first) throw new Error("input mode was not offered");
+  await act(async () => {
+    void first.select("touchpad");
+  });
+
+  // A new grant is drawn: the first call is fenced out of the chip.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(2),
+        controlKeyboard: false,
+      }),
+    ),
+  );
+  expect(harness.latest().control.inputMode).toMatchObject({ mode: "directTouch", pending: false });
+
+  // Second switch on the new grant; its settlement is delayed too.
+  const second = harness.latest().control.inputMode;
+  if (!second) throw new Error("input mode was not offered");
+  await act(async () => {
+    void second.select("touchpad");
+  });
+  expect(harness.latest().control.inputMode).toMatchObject({ pending: true, canSelect: false });
+
+  // The stale reply to the first call arrives: it may neither paint nor
+  // clear the newer call.
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "directTouch",
+      requested: "touchpad",
+      available: ["directTouch"],
+    });
+  });
+  expect(harness.latest().control.inputMode).toMatchObject({ pending: true, canSelect: false });
+
+  // The newer answer is the one painted.
+  await act(async () => {
+    harness.api.inputModeCalls[1]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "touchpad",
+    pending: false,
+    canSelect: true,
+  });
+  await harness.dispose();
+});
+
 it("sends the keyboard intent it drew instead of inverting at delivery", async () => {
   const harness = setup();
   await reachActiveControl(harness, controlRevisionOf(1));

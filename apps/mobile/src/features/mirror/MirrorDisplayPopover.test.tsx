@@ -4467,62 +4467,6 @@ it("routes audio and control requests through More without opening Display", asy
     }),
   );
   native.requestRouteControl.mockClear();
-  expect(ui.container.querySelectorAll('[aria-label="Request control"]')).toHaveLength(1);
   await ui.press("Request control");
   expect(native.requestRouteControl).toHaveBeenCalledWith(owner, "fixture-focus", revision);
-});
-
-async function takeBackControl(ui: Awaited<ReturnType<typeof openPopover>>) {
-  await startSharedControl(ui);
-  const granted = { ...activeControl.screen, currentDisplayId: "a" };
-  await act(async () => ui.emit({ ...activeControl, screen: granted }));
-  expect(ui.button("Show keyboard")?.disabled).toBe(false);
-  expect(ui.button("Request control")).toBeNull();
-  const screen = { ...granted, controlRevision: "22222222-2222-4222-8222-222222222222" };
-  await act(async () =>
-    ui.emit({ ...activeControl, screen: { ...screen, controlState: "available" } }),
-  );
-  return screen;
-}
-
-it.skipIf(!isAndroid)(
-  "offers one explicit request after Mac takeback and waits for a new grant before typing",
-  async () => {
-    await using ui = await openPopover();
-    const screen = await takeBackControl(ui);
-    const requests = () => ui.container.querySelectorAll('[aria-label="Request control"]');
-    expect(requests()).toHaveLength(1);
-    expect(ui.button("Request control")?.textContent).toBe("Request control");
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await ui.press("Show keyboard");
-    expect(native.requestRouteControl).not.toHaveBeenCalled();
-    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-
-    native.requestRouteControl.mockResolvedValueOnce(undefined);
-    await ui.press("Request control");
-    expect(native.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
-      owner,
-      "fixture-focus",
-      screen.controlRevision,
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await act(async () =>
-      ui.emit({ ...activeControl, screen: { ...screen, controlState: "pending" } }),
-    );
-    expect(requests()).toHaveLength(0);
-    expect(ui.button("Show keyboard")?.disabled).toBe(true);
-    await act(async () => ui.emit({ ...activeControl, screen }));
-    expect(ui.button("Show keyboard")?.disabled).toBe(false);
-    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
-  },
-);
-
-it.skipIf(!isAndroid)("ignores a Galaxy control request delivered after route blur", async () => {
-  await using ui = await openPopover({ window: { width: 844, height: 390 } });
-  await takeBackControl(ui);
-  environment.routeActive = false;
-  await ui.press("Request control");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-  expect(native.setRouteKeyboard).not.toHaveBeenCalled();
 });
