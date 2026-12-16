@@ -261,5 +261,7 @@ card+ID read with attempt-bound dismissal, peer retirement on terminal
 outcome, generation fence). Expo/Security/Network-backed live paths (live bridge
 dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
 The checked-in offline fixtures live under `ios/ScannerProof/`,
-`ios/PresenterProof/`, `ios/LANProof/`, `ios/LANBrowseProof/` and
-`ios/LANKeepaliveProof/`; each header carries its `swiftc` build+run command.
+`ios/PresenterProof/`, `ios/LANProof/`, `ios/LANBrowseProof/`,
+`ios/LANKeepaliveProof/` and `ios/HomeStoreProof/`; each header carries its
+`swiftc` build+run command, and `ios/HomeStoreProof/run.sh` runs the Home
+pairing store proof in one step.
