@@ -21,7 +21,13 @@ private struct HomeTerminalHardwareKeysProbe {
     expect(sequence(.character("["), .control) == "\u{1B}", "Ctrl+[")
     expect(sequence(.character("]"), .control) == "\u{1D}", "Ctrl+]")
     expect(sequence(.character("\\"), .control) == "\u{1C}", "Ctrl+\\")
-    expect(sequence(.character(" "), .control) == "\u{0}", "Ctrl+space")
+    // The system owns Ctrl+Space (input source); Ctrl+@ is the NUL chord.
+    expect(sequence(.character(" "), .control) == nil, "Ctrl+space is not claimed")
+    expect(sequence(.character("@"), .control) == "\u{0}", "Ctrl+@")
+    expect(sequence(.character("^"), .control) == "\u{1E}", "Ctrl+^")
+    expect(sequence(.character("_"), .control) == "\u{1F}", "Ctrl+_")
+    expect(sequence(.character("-"), .control) == "\u{1F}", "Ctrl+-")
+    expect(sequence(.character("?"), .control) == "\u{7F}", "Ctrl+?")
     // Shift with Ctrl is the same byte (a shifted key may arrive uppercase).
     expect(sequence(.character("A"), [.control, .shift]) == "\u{1}", "Ctrl+Shift+A")
 
@@ -72,6 +78,9 @@ private struct HomeTerminalHardwareKeysProbe {
     expect(
       view.contains("commands.append(command(\"v\", .command))"),
       "only the paste chord is captured beyond the table")
+    expect(
+      view.contains("guard !command.modifierFlags.contains(.command) else { return }"),
+      "a delivered Cmd chord must be refused, not encoded as its bare key")
     print(
       "PASS home terminal hardware keys: ctrl letters and symbols, modified arrows, no dead row")
   }
