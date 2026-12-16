@@ -931,7 +931,10 @@ export function useMirrorSession(
         clearPictureConsent();
         rawSourcesRef.current = null;
       }
-      if (connection.phase !== "connected" && sourcesRef.current?.window.devicePicker) {
+      if (
+        connection.phase !== "connected" &&
+        (sourcesRef.current?.window.devicePicker || sourcesRef.current?.deniedPermission)
+      ) {
         sourcesRef.current = null;
         setSnapshot((prev) => ({ ...prev, sources: null }));
       }
@@ -1223,7 +1226,12 @@ export function useMirrorSession(
       }),
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive || !mayObserve() || !attemptRef.current) return;
-        if (macWindowRef.current && sources.unavailable) retireShare();
+        if (
+          macWindowRef.current &&
+          (sources.unavailable || sources.deniedPermission === "screenRecording")
+        ) {
+          retireShare();
+        }
         // A reconnect keeps the route owner but loses the displayed frame.
         // Preserve early screen offers only inside a connected lifetime.
         rawSourcesRef.current = connectionRef.current?.phase === "connected" ? sources : null;

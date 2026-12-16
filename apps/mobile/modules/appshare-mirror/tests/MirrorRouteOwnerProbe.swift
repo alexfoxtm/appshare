@@ -603,6 +603,23 @@ struct MirrorRouteOwnerProbe {
   /// One v2 rejection: an ownerless, unknown or mismatched choice is refused
   /// before anything reaches the dedicated transport.
   private static func v2WindowRefusal() async throws {
+    do {
+      let viewer = Viewer(singleWindowVersion: 2)
+      let link = try await viewer.open(V2Packets.offer)
+      let owner = viewer.session.ownerToken!
+      let start = await viewer.request(link)
+      let refusal = #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"90000000-0000-4000-8000-000000000009","active":{"none":{}},"windows":[],"viewerModes":{"generation":"\#(V2Packets.pending)","offered":["windows"],"note":"permission:screenRecording","singleWindow":{"version":2,"phase":"pending","request":"\#(V2Packets.requestId)","choices":[]}}}"#
+      link.list(refusal)
+      check(viewer.session.share == .none && viewer.session.sources.deniedPermission == "screenRecording",
+        "Recording refusal ends loading without retiring the route")
+      if case .success = await start.result { preconditionFailure("A refusal cannot start a picture") }
+      link.list(refusal)
+      check(viewer.session.ownerToken == owner && viewer.session.sources.windowOffer == nil,
+        "Repeating a refusal cannot reopen choices")
+      await viewer.session.disconnectRoute(owner)
+      check(viewer.session.sources.deniedPermission == nil, "The refusal belongs to the retired Mac")
+    }
+
     let viewer = Viewer(singleWindowVersion: 2)
     let link = try await viewer.open(V2Packets.offer)
     let owner = viewer.session.ownerToken!

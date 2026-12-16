@@ -124,6 +124,7 @@ export type MirrorAudio = {
 };
 
 export type Sources = {
+  deniedPermission?: "screenRecording" | "accessibility";
   screen: {
     offered: boolean;
     displays: Display[];

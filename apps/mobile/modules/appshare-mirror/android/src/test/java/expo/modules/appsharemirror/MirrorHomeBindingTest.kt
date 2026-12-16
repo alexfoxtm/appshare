@@ -732,6 +732,32 @@ class MirrorHomeBindingTest {
   }
 
   @Test
+  fun deniedWindowLookupSettlesWithoutWaitingForTheDeadline() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      try {
+        viewer.open(peer, packets, offer = packets.v2Offer, hello = packets.v2Hello)
+        val start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
+        assertPacket(packets.v2Request, withContext(Dispatchers.IO) { peer.read(216) })
+        val refusal = JSONObject(packets.v2Waiting)
+        val modes = refusal.getJSONObject("viewerModes")
+        modes.put("note", "permission:screenRecording")
+        assertNull(parseMirrorWindowList(refusal.toString().toByteArray()))
+        modes.getJSONObject("singleWindow").put("choices", org.json.JSONArray())
+        peer.send(2, refusal.toString().toByteArray())
+        assertTrue(start.await().isFailure)
+        assertEquals("screenRecording", viewer.session.sources.deniedPermission)
+        assertNull(viewer.session.sources.windowOffer)
+        assertNull(viewer.session.pictureAccess.ingress)
+      } finally {
+        viewer.session.disconnect()
+      }
+      assertNull(viewer.session.sources.deniedPermission)
+    }
+  }
+
+  @Test
   fun v2ChoiceArmsScopedWindowControlOnlyAfterTheShownFrame() = onMain {
     val packets = windowPackets.first()
     Peer().use { peer ->

@@ -727,6 +727,7 @@ class AppShareMirrorModule : Module() {
       )
       put("siblings", emptyList<Map<String, Any>>())
       // Only a real advertised version crosses; absence stays absent.
+      sources.deniedPermission?.let { put("deniedPermission", it) }
       sources.hostVersion?.let { put("hostVersion", it) }
     }
   }

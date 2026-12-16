@@ -1807,6 +1807,42 @@ it("names a slow connection without moving the picture or taking a touch", async
   expect(label()).toBeNull();
 });
 
+it("ends the window wait on a Screen Recording refusal and clears it on disconnect", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  await ui.dismissPicker();
+  await ui.openWindow();
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(frame.promise);
+  await ui.press(requestWindow);
+  await act(async () => {
+    ui.emit({ ...pending, deniedPermission: "screenRecording" });
+    ui.share({ phase: "none" });
+    frame.reject({ code: "notOffered" });
+  });
+  expect(ui.container.textContent).toContain("Allow Screen Recording on your Mac");
+  expect(ui.container.textContent).not.toContain(waiting);
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
+  await ui.closeConnection("timeout");
+  expect(ui.container.textContent).not.toContain("Allow Screen Recording");
+  expect(ui.button("Retry")).not.toBeNull();
+});
+
+it("explains Accessibility in Display without covering the picture or requesting control", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => {
+    ui.share(sharing);
+    ui.emit({ ...screens, deniedPermission: "accessibility" });
+  });
+  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+  expect(ui.container.textContent).not.toContain("Allow Accessibility");
+  await ui.press("Open display options");
+  expect(ui.card()?.textContent).toContain("Allow Accessibility on your Mac");
+  await act(async () => ui.emit(screens));
+  expect(ui.card()?.textContent).not.toContain("Allow Accessibility");
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+});
+
 it("chooses one exact window on the paired device and waits for its own visible picture", async () => {
   await using ui = await openPopover();
   expect(ui.button(requestWindow)).toBeNull();

@@ -814,6 +814,7 @@ public final class AppShareMirrorModule: Module {
       "siblings": [[String: Any]](),
     ]
     // Only a real advertised version crosses; absence stays absent.
+    if let permission = sources.deniedPermission { payload["deniedPermission"] = permission }
     if let hostVersion = sources.hostVersion { payload["hostVersion"] = hostVersion }
     return payload
   }

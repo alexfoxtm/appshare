@@ -832,6 +832,18 @@ struct MirrorOwnedLinkProbe {
     let (session, _, link) = try await connected()
     let unsupportedWriteHold = Signal()
     link.holdWrites = unsupportedWriteHold
+    for (note, expected) in [("permission:screenRecording", "screenRecording"),
+                             ("permission:accessibility", "accessibility"),
+                             ("permission:accessibility ", nil), ("Rejected", nil)] {
+      link.list(offer(1, active: false, note: true).replacingOccurrences(of: "Rejected", with: note))
+      check(session.sources.deniedPermission == expected, "Only exact Mac permission codes cross Sources")
+    }
+    let refusal = #"{"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"none":{}},"viewerModes":{"generation":"22222222-2222-4222-8222-222222222222","offered":["windows"],"note":"permission:screenRecording","singleWindow":{"version":2,"phase":"pending","request":"11111111-1111-4111-8111-111111111111","choices":[]}}}"#
+    let denied = try JSONDecoder().decode(MirrorWindowList.self, from: Data(refusal.utf8))
+    check(denied.viewerModes?.deniedPermission == "screenRecording", "Empty window refusal")
+    let unknown = refusal.replacingOccurrences(of: "screenRecording", with: "unknown")
+    check((try? JSONDecoder().decode(MirrorWindowList.self, from: Data(unknown.utf8))) == nil,
+      "Unknown notes do not open the closed window envelope")
     link.list(offer(1, active: false))
     check(session.sources.screenOffered && !session.sources.devicePicker, "Window share stays hidden")
     let window = Task { try await session.shareWindow(offerId: "offer", choiceId: "choice") }

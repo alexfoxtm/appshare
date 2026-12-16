@@ -168,6 +168,9 @@ struct MirrorWindowList: Decodable {
     let bodyKeys = Set(body.allKeys.map(\.stringValue))
     var modeKeys: Set<String> = ["generation", "offered", "singleWindow"]
     if single.phase == .granted { modeKeys.insert("active") }
+    if single.version == 2, single.phase == .pending, single.choices?.isEmpty == true,
+      modes.offered == ["windows"], modes.deniedPermission == "screenRecording"
+    { modeKeys.insert("note") }
     guard Set(catalog.allKeys.map(\.stringValue)).isSubset(of: [
       "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
       "viewerModes", "locked", "offConsole"
@@ -226,6 +229,13 @@ struct MirrorViewerModeState: Decodable, Equatable {
   var offered: [String]
   var active: String?
   var note: String?
+  var deniedPermission: String? {
+    switch note {
+    case "permission:screenRecording": return "screenRecording"
+    case "permission:accessibility": return "accessibility"
+    default: return nil
+    }
+  }
   var mirror: MirrorMirrorGrant?
   var singleWindow: SingleWindow?
   /// Presence-only marker for a sibling Terminal approval. The Mirror

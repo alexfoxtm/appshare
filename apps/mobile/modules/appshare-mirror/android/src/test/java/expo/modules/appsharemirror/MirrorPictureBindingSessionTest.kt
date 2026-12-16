@@ -33,6 +33,11 @@ class MirrorPictureBindingSessionTest {
       var now = 0L
       val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
       val link = rig.connect()
+      for ((note, expected) in listOf("permission:accessibility" to "accessibility",
+        "permission:screenRecording" to "screenRecording", "permission:accessibility " to null, "Rejected" to null)) {
+        link.list(offer(1, granted = false, rejected = true).replace("Rejected", note))
+        assertEquals(expected, rig.session.sources.deniedPermission)
+      }
       val old = rig.mount("A")
       rig.session.paneDidChange(size, MirrorStreamPreferences.resolve(60, 1920), localCursor = true)
       link.list(offer(1, granted = false))

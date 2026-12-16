@@ -169,6 +169,11 @@ data class MirrorViewerModeState(
   val mirror: MirrorMirrorGrant?,
 ) {
   val offersMirror: Boolean get() = "mirror" in offered
+  val deniedPermission: String? get() = when (note) {
+    "permission:screenRecording" -> "screenRecording"
+    "permission:accessibility" -> "accessibility"
+    else -> null
+  }
 }
 
 /** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */
@@ -418,7 +423,9 @@ private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: Mirror
   require(active.length() == 1)
   val phase = single.strictString("phase")
   if (phase != "granted") {
-    require(modes.length() == 3 && windows.length() == 0 && active.getJSONObject("none").length() == 0)
+    val refused = phase == "pending" && version == 2 && single.optJSONArray("choices")?.length() == 0 &&
+      state.offered == listOf("windows") && state.deniedPermission == "screenRecording"
+    require(modes.length() == (if (refused) 4 else 3) && windows.length() == 0 && active.getJSONObject("none").length() == 0)
     if (phase == "offered") {
       require(single.length() == 2)
       return MirrorSingleWindow.Offered(version)

@@ -58,6 +58,7 @@ final class MirrorSession {
     /// The Mac's advertised CFBundleShortVersionString from its window list.
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
+    var deniedPermission: String? = nil
   }
 
   var connection: Connection = .idle {
@@ -937,7 +938,13 @@ final class MirrorSession {
     }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
-        if let windowList { publishWindowSources(windowList) }
+        if let windowList {
+          publishWindowSources(windowList)
+          if sources.deniedPermission == "screenRecording" {
+            share = .none
+            settleShare(.notOffered)
+          }
+        }
       } else {
         closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
       }
@@ -1150,7 +1157,8 @@ final class MirrorSession {
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
       inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
-      controlKeyboard: keyboard, hostVersion: windowList.hostVersion)
+      controlKeyboard: keyboard, hostVersion: windowList.hostVersion,
+      deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
   }
 
   /// The dedicated window link publishes no display: only its own pending
@@ -1159,7 +1167,8 @@ final class MirrorSession {
   private func publishWindowSources(_ list: MirrorWindowList) {
     var next = Sources()
     next.hostVersion = list.hostVersion
-    if let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
+    next.deniedPermission = list.viewerModes?.deniedPermission
+    if next.deniedPermission == nil, let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
       pending.request.singleWindow == 2,
       let single = list.viewerModes?.singleWindow, single.phase == .pending,
       single.request == pending.request.generation,
@@ -1208,6 +1217,7 @@ final class MirrorSession {
       windowFocus?.isActive == true, let request = single.request
     else { return false }
 
+    if previous.viewerModes?.deniedPermission != nil { return previous.viewerModes == list.viewerModes }
     if let accepted = pendingShare?.grant ?? runningPicture {
       guard single.phase == .granted, request == accepted.request,
         single.control == previous.viewerModes?.singleWindow?.control,
@@ -1581,7 +1591,10 @@ final class MirrorSession {
       isAppActive: isAppActive)
     retireAudio()
     if window { sources = Sources() }
-    else if sources.devicePicker { sources.devicePicker = false }
+    else {
+      sources.deniedPermission = nil
+      if sources.devicePicker { sources.devicePicker = false }
+    }
     if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
     enqueueShare()
   }

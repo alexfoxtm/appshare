@@ -137,11 +137,12 @@ function deniedPermissions(input: MirrorProblemInput): PermissionName[] {
   return PERMISSION_ORDER.filter((name) =>
     name === "localNetwork"
       ? permissions?.localNetwork === "denied" || input.discovery?.phase === "policyDenied"
-      : permissions?.[name] === "denied",
+      : permissions?.[name] === "denied" ||
+        (input.connection?.phase === "connected" && input.sources?.deniedPermission === name),
   );
 }
 
-function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
+function permissionProblem(denied: readonly PermissionName[], retry: boolean): MirrorProblem {
   return {
     kind: "permissionDenied",
     title: m(msg("Allow access to continue")),
@@ -153,7 +154,7 @@ function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
     })),
     // Only this phone's permission has a Settings page the app can open; the
     // Mac's are changed on the Mac, which the steps name.
-    action: denied.some(permissionIsLocal) ? "openPermissions" : undefined,
+    action: denied.some(permissionIsLocal) ? "openPermissions" : retry ? "retry" : undefined,
   };
 }
 
@@ -405,7 +406,9 @@ function controlProblem(input: MirrorProblemInput): MirrorProblem {
  */
 export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem | null {
   const denied = deniedPermissions(input);
-  if (denied.length > 0) return permissionProblem(denied);
+  if (denied.length > 0) {
+    return permissionProblem(denied, input.connection?.phase !== "connected");
+  }
 
   // A live picture proves the pair works; an old host is a problem only while
   // the session has nothing to show.

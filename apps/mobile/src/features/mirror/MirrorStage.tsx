@@ -490,7 +490,10 @@ export function MirrorStage(props: {
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
   /** What the notice banner draws, if anything; its band is reserved. */
-  const bannerText = notice ?? (bannerError ? session.error : null);
+  const bannerText =
+    session.sources.deniedPermission === "screenRecording"
+      ? null
+      : (notice ?? (bannerError ? session.error : null));
   const bannerHeight =
     bannerText === null
       ? 0
@@ -2320,7 +2323,11 @@ export function MirrorStage(props: {
               currentDisplayId={session.shownScreen?.id}
               rememberedDisplayId={rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
-              unavailableNotice={session.unavailableNotice}
+              unavailableNotice={
+                problem?.kind === "permissionDenied" && session.sources.deniedPermission
+                  ? (problem.steps[0]?.label ?? null)
+                  : session.unavailableNotice
+              }
               displayNotice={bannerText}
               onlyDisplay={onlyDisplay}
               onOnlyDisplay={async (enabled: boolean) => {

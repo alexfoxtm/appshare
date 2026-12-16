@@ -130,6 +130,20 @@ describe("one vector per failure class", () => {
     expect(result.action).toBe(action);
   });
 
+  test.each(["screenRecording", "accessibility"] as const)("live Mac denial: %s", (name) => {
+    const sources = { ...base.sources!, deniedPermission: name };
+    expect(problem({ sources, permissions: null }).steps).toEqual(
+      problem({ permissions: { [name]: "denied" } }).steps,
+    );
+    expect(classify({ sources, connection: closed("timeout") })?.kind).toBe("macUnreachable");
+  });
+
+  test("Mac permission recovery offers Retry on an ownerless route", () => {
+    expect(
+      problem({ connection: closed("timeout"), permissions: { screenRecording: "denied" } }).action,
+    ).toBe("retry");
+  });
+
   test("permission denied: discovery's own policy denial names Local Network", () => {
     const result = problem({
       discovery: { phase: "policyDenied", names: [], unnamedCount: 0 },

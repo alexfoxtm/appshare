@@ -78,6 +78,7 @@ class MirrorSession internal constructor(
     val mirrorAudio: MirrorAudioStatus? = null,
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
+    val deniedPermission: String? = null,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -1157,6 +1158,12 @@ class MirrorSession internal constructor(
           return
         }
         windowList = list
+        if (modes?.deniedPermission == "screenRecording") {
+          publishSourcesLocked()
+          share = Share.None
+          settleShareLocked(error("notOffered"))
+          return
+        }
         publishPictureLocked()
         publishControlSourcesLocked()
         return
@@ -1294,19 +1301,21 @@ class MirrorSession internal constructor(
       displayId = eligibility.displayId, displays = eligibility.displays,
       canControl = homeTransport == null && eligibility.canControl, inputPaused = eligibility.inputPaused,
       devicePicker = canRequestWindowLocked(list) && offer == null,
-      windowOffer = offer,
+      windowOffer = offer.takeIf { list.viewerModes?.deniedPermission == null },
       controlState = controlStateLocked(),
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
       controlKeyboard = controlKeyboardLocked(),
       onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
       mirrorAudio = syncAudioLocked(),
       hostVersion = list.hostVersion,
+      deniedPermission = list.viewerModes?.deniedPermission.takeUnless { reservedGeneration == list.viewerModes?.generation },
     )
   }
 
   private fun acceptWindowStateLocked(list: MirrorWindowList, owner: Int): Boolean {
     val focus = windowFocus ?: return false
     if (!focus.isCurrent || ownerToken == null || list.launchID != windowList?.launchID) return false
+    if (windowList?.viewerModes?.deniedPermission != null) return windowList == list
     val next = list.singleWindow
     val pending = pendingShare
     val bound = pending?.grant ?: runningPicture
@@ -3373,7 +3382,10 @@ class MirrorSession internal constructor(
     if (audioSession != null) publishControlSourcesLocked()
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
-    if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
+    if (window) sources = Sources()
+    else if (sources.devicePicker || sources.deniedPermission != null) {
+      sources = sources.copy(devicePicker = false, deniedPermission = null)
+    }
     enqueueStartLocked(pending)
   }
 
