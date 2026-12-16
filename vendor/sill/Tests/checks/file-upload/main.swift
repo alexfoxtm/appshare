@@ -9,6 +9,15 @@ func require(_ ok: @autoclosure () -> Bool, _ why: String) {
 }
 func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 
+/// An extended attribute's bytes, or nil when it is missing.
+func xattr(_ path: String, _ name: String) -> Data? {
+    let size = getxattr(path, name, nil, 0, 0, 0)
+    guard size > 0 else { return nil }
+    var data = Data(count: size)
+    let read = data.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, size, 0, 0) }
+    return read == size ? data : nil
+}
+
 enum UIAccessibility {
     enum Notification { case announcement }
     static let isVoiceOverRunning = true
@@ -273,7 +282,18 @@ func run() async throws {
     let placed = try Data(contentsOf: URL(fileURLWithPath: path))
     let previous = try Data(contentsOf: dest.appendingPathComponent(name))
     require(placed == content && previous == old && path != dest.appendingPathComponent(name).path, "exclusive save")
-    require(getxattr(path, "com.apple.quarantine", nil, 0, 0, 0) > 0, "missing quarantine")
+    // The quarantine a browser download gets: the download flag set, AppShare as the agent, a
+    // hex time and a UUID, plus where it came from and the ordinary 0644 mode.
+    let quarantine = xattr(path, "com.apple.quarantine").map { String(decoding: $0, as: UTF8.self) }
+    let fields = quarantine?.split(separator: ";", omittingEmptySubsequences: false) ?? []
+    require(fields.count == 4 && (Int(fields[0], radix: 16) ?? 0) & 0x1 == 0x1 && Int(fields[1], radix: 16) != nil
+            && fields[2] == "AppShare" && UUID(uuidString: String(fields[3])) != nil,
+            "quarantine is not a download's mark from AppShare: \(quarantine ?? "missing")")
+    let whereFroms = xattr(path, "com.apple.metadata:kMDItemWhereFroms")
+        .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String] }
+    require(whereFroms == ["Received through AppShare"], "where-froms does not say AppShare")
+    var savedMode = stat()
+    require(stat(path, &savedMode) == 0 && savedMode.st_mode & 0o777 == 0o644, "saved file mode")
     // A saved row is the Mac's receipt, not the sender's session: a later disconnect, lock or
     // revoke keeps it (hidden while locked), and only Dismiss clears it. The outgoing side
     // keeps its failed result the same way.
@@ -306,9 +326,89 @@ func run() async throws {
     receiver.dismiss(slowToken)
     require(receiver.status == .idle, "timeout row was not dismissable")
     print("PASS a corrupt and a timed-out upload leave a dismissable row with words")
+    // Sizes: the wire bound is exact, a zero-byte file saves through the same path, and a chunk
+    // bigger than what was promised, or at the wrong offset, is refused.
+    let maxOffer = FileTransfer.Offer(id: offer.id, name: name, size: UploadWire.maxFileSize, sha256: offer.sha256)
+    require(UploadWire.Frame.offer(maxOffer).encoded() != nil, "the exact upload size bound was refused")
+    let atBound = UploadWire.Frame.chunk(.init(id: offer.id, offset: UploadWire.maxFileSize - UInt64(FileTransfer.chunkSize),
+                                               data: Data(repeating: 1, count: FileTransfer.chunkSize)))
+    require(atBound.encoded() != nil, "a chunk ending at the size bound was refused")
+    let pastBound = UploadWire.Frame.chunk(.init(id: offer.id, offset: UploadWire.maxFileSize - UInt64(FileTransfer.chunkSize) + 1,
+                                                 data: Data(repeating: 1, count: FileTransfer.chunkSize)))
+    require(pastBound.encoded() == nil, "a chunk past the size bound was admitted")
+    let empty = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "empty.txt", size: 0, sha256: FileTransfer.emptySHA256)
+    await send(.offer(empty), from: a)
+    guard case .complete(let emptyReceipt) = wire.replies.last, let emptyPath = emptyReceipt.path,
+          try Data(contentsOf: URL(fileURLWithPath: emptyPath)).isEmpty else { fatalError("zero-byte upload did not save") }
+    guard case .saved(let emptyToken, _) = receiver.status else { fatalError("zero-byte upload left no row") }
+    receiver.dismiss(emptyToken)
+    let emptyBad = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "empty-bad.txt", size: 0, sha256: digest(Data([1])))
+    await send(.offer(emptyBad), from: a)
+    guard case .cancel(let emptyCancel) = wire.replies.last, emptyCancel.reason == "hashMismatch" else { fatalError("a bad zero-byte digest was saved") }
+    require(!fm.fileExists(atPath: dest.appendingPathComponent("empty-bad.txt").path), "a bad zero-byte file was placed")
+    if case .failed(let emptyBadToken, _) = receiver.status { receiver.dismiss(emptyBadToken) }
+    let tiny = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "tiny.bin", size: 1, sha256: digest(Data([1])))
+    await send(.offer(tiny), from: a)
+    await send(.chunk(.init(id: tiny.id, offset: 0, data: Data([1, 2]))), from: a)
+    guard case .cancel(let over) = wire.replies.last, over.reason == "invalid" else { fatalError("an oversized chunk was written") }
+    await send(.offer(tiny), from: a)
+    await send(.chunk(.init(id: tiny.id, offset: 1, data: Data([1]))), from: a)
+    guard case .cancel(let misaligned) = wire.replies.last, misaligned.reason == "invalid" else { fatalError("a misaligned chunk was written") }
+    require(!fm.fileExists(atPath: dest.appendingPathComponent("tiny.bin").path), "a refused chunk was placed")
+    // One transfer at a time: a second phone's offer is told busy, not admitted.
+    let second = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "second.bin", size: 1, sha256: digest(Data([1])))
+    await send(.offer(offer), from: a)
+    await send(.offer(second), from: b)
+    guard case .cancel(let busy) = wire.replies.last, busy.reason == "busy", busy.id == second.id else { fatalError("a second phone was not told busy") }
+    receiver.interrupt()
+    require(receiver.status == .idle, "the busy fixture left a row")
+    // A folder moved away mid-transfer takes no file: the commit notices the path changed.
+    let moved = root.appendingPathComponent("chosen-moved")
+    let two = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "moved.bin", size: 2, sha256: digest(Data([1, 2])))
+    await send(.offer(two), from: a)
+    guard case .accept = wire.replies.last else { fatalError("moved-folder offer was not accepted") }
+    await send(.chunk(.init(id: two.id, offset: 0, data: Data([1]))), from: a)
+    try fm.moveItem(at: dest, to: moved)
+    await send(.chunk(.init(id: two.id, offset: 1, data: Data([2]))), from: a)
+    guard case .cancel(let movedCancel) = wire.replies.last, movedCancel.reason == "cantSave" else { fatalError("a moved folder saved") }
+    require(!fm.fileExists(atPath: moved.appendingPathComponent("moved.bin").path), "placed in a moved folder")
+    let movedLeftovers = try fm.contentsOfDirectory(atPath: moved.appendingPathComponent(HostFileStore.staging).path)
+    require(movedLeftovers.isEmpty, "a moved folder kept its part")
+    try fm.moveItem(at: moved, to: dest)
+    if case .failed(let movedToken, _) = receiver.status { receiver.dismiss(movedToken) }
+    // The folder's own answer decides case and accent clashes; the incumbent is never overwritten.
+    let newer = Data([9, 8, 7])
+    let caseIncumbent = dest.appendingPathComponent("Case.TXT")
+    try old.write(to: caseIncumbent)
+    let caseOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "case.txt", size: UInt64(newer.count), sha256: digest(newer))
+    await send(.offer(caseOffer), from: a)
+    await send(.chunk(.init(id: caseOffer.id, offset: 0, data: newer)), from: a)
+    guard case .complete(let caseReceipt) = wire.replies.last, let casePath = caseReceipt.path else { fatalError("case clash did not save") }
+    let caseKept = try Data(contentsOf: caseIncumbent), caseSaved = try Data(contentsOf: URL(fileURLWithPath: casePath))
+    require(caseKept == old && caseSaved == newer, "a case-only clash overwrote the incumbent or lost the new bytes")
+    let accentIncumbent = dest.appendingPathComponent("cafe\u{301}.txt")
+    try old.write(to: accentIncumbent)
+    let accentOffer = FileTransfer.Offer(id: UUID().uuidString.lowercased(), name: "caf\u{00E9}.txt", size: UInt64(newer.count), sha256: digest(newer))
+    await send(.offer(accentOffer), from: a)
+    await send(.chunk(.init(id: accentOffer.id, offset: 0, data: newer)), from: a)
+    guard case .complete(let accentReceipt) = wire.replies.last, let accentPath = accentReceipt.path else { fatalError("accent clash did not save") }
+    let accentKept = try Data(contentsOf: accentIncumbent), accentSaved = try Data(contentsOf: URL(fileURLWithPath: accentPath))
+    require(accentKept == old && accentSaved == newer, "an accent-only clash overwrote the incumbent or lost the new bytes")
+    print("PASS sizes are exact, zero bytes save, bad chunks are refused, one transfer at a time, a moved folder takes nothing, and case/accent clashes keep both files")
     require(UploadPaths.shellFormatPaths(["/x^", "/y=z", "/a'\u{301}"]) == "'/x^' '/y=z' '/a'\\''\u{301}'", "scalar quoting")
     require(UploadWire.Frame.parse(first.encoded()!, fromDevice: false) == nil, "wrong direction")
-    require(!UploadWire.validName("../name") && !UploadWire.validName(".hidden") && !UploadWire.validName("a:b"), "filename policy")
+    for bad in ["../name", ".hidden", "a:b", "a\\b", "", "a\u{202E}b", "a\u{200B}b", "a\u{2066}b", "a\u{FEFF}b",
+                String(repeating: "a", count: 256)] {
+        require(!UploadWire.validName(bad), "name policy admitted \(bad.debugDescription)")
+    }
+    require(UploadWire.validName(String(repeating: "a", count: 255)), "a 255-byte name was refused")
+    require(UploadNames.clean(".hidden") == "File.hidden" && UploadNames.clean(" ... ") == "File",
+            "a leading dot is not prefixed or a dots-only name is not the fallback")
+    require(UploadNames.clean("a\u{202E}b\u{200B}.txt") == "ab.txt", "format characters survive cleaning")
+    let emoji = UploadNames.clean(String(repeating: "📁", count: 200))
+    require(emoji.utf8.count <= 255 && UploadNames.clean(emoji) == emoji, "an emoji name is not cut idempotently on a character boundary")
+    let keptExtension = UploadNames.clean(String(repeating: "a", count: 300) + ".png")
+    require(keptExtension.hasSuffix(".png") && keptExtension.utf8.count <= 255, "the extension was not kept whole")
     let long = String(repeating: "a", count: 250) + ".png"
     let collision = UploadNames.unique(long) { $0 == long }
     require(collision?.hasSuffix(" (2).png") == true && collision!.utf8.count <= 255, "255-byte collision")
