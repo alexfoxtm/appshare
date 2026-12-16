@@ -148,51 +148,82 @@ package final class StreamCoordinator {
         var watch: Task<Void, Never>?
     }
     private var gatheredDesktop: (owner: ObjectIdentifier, layout: MirrorDesktopLayout, monitor: MonitorInput)?
-    private var pendingDesktopRestore: [ObjectIdentifier: MirrorDesktopLayout] = [:]
+    private struct DesktopRestore {
+        let layout: MirrorDesktopLayout
+        var retiring: (display: MirrorVirtualDisplay, deadline: ContinuousClock.Instant)?
+    }
+    private var pendingDesktopRestore: [ObjectIdentifier: DesktopRestore] = [:]
     private var desktopExitDeadline: ContinuousClock.Instant?
 
     @discardableResult
-    private func restoreDesktop(for id: ObjectIdentifier) -> Bool {
+    private func restoreDesktop(for id: ObjectIdentifier, retiring display: MirrorVirtualDisplay? = nil) -> Bool {
         if let group = gatheredDesktop, group.owner == id {
             group.monitor.stop()
             gatheredDesktop = nil
-            pendingDesktopRestore[id] = group.layout
+            pendingDesktopRestore[id] = DesktopRestore(layout: group.layout)
         }
-        guard let layout = pendingDesktopRestore[id] else { return true }
-        if layout.restore(until: desktopExitDeadline) {
-            pendingDesktopRestore[id] = nil
+        guard var pending = pendingDesktopRestore[id] else { display?.stop(); return true }
+        // A repeated Stop cannot renew the wait or give another display to the old layout.
+        if let retiring = pending.retiring {
+            if display !== retiring.display { display?.stop() }
+            return false
+        }
+        if let display {
+            // Allow one outstanding gather move and its return (1.5 s each), plus observation time.
+            pending.retiring = (display, desktopExitDeadline ?? .now + .milliseconds(3400))
+            pendingDesktopRestore[id] = pending
+        }
+        if pending.layout.restore(until: desktopExitDeadline ?? pending.retiring?.deadline) {
+            finishDesktopRestore(id)
             Task { @MainActor [weak self] in self?.republishPickers() }
             return true
         }
-        if desktopExitDeadline == nil { retryDesktopRestore(id, layout: layout) }
+        if desktopExitDeadline == nil { retryDesktopRestore(id, pending: pending) }
         return false
+    }
+
+    private func finishDesktopRestore(_ id: ObjectIdentifier) {
+        pendingDesktopRestore.removeValue(forKey: id)?.retiring?.display.stop()
     }
 
     // Quit and signals exit synchronously. WindowServer can finish a Space move while
     // the main actor waits, but the regular retry task cannot run until we return.
     private func drainDesktopRestore(until deadline: ContinuousClock.Instant) {
         while !pendingDesktopRestore.isEmpty, ContinuousClock.now < deadline {
-            pendingDesktopRestore = pendingDesktopRestore.filter { !$0.value.restore(until: deadline) }
+            for (id, pending) in pendingDesktopRestore {
+                let limit = min(deadline, pending.retiring?.deadline ?? deadline)
+                if ContinuousClock.now >= limit || pending.layout.restore(until: limit) {
+                    finishDesktopRestore(id)
+                }
+            }
             if !pendingDesktopRestore.isEmpty, ContinuousClock.now < deadline {
                 Thread.sleep(forTimeInterval: 0.035)
             }
         }
+        for id in pendingDesktopRestore.keys { finishDesktopRestore(id) }
     }
 
     // A Space move can settle after the frame write. Only the original layout may retry it.
     private static let restoringNote = "Restoring Mac windows…"
     private var restorationAttempt: UUID?
-    private func retryDesktopRestore(_ id: ObjectIdentifier, layout: MirrorDesktopLayout) {
+    private func retryDesktopRestore(_ id: ObjectIdentifier, pending: DesktopRestore) {
         let token = UUID()
         restorationAttempt = token
-        let selection = viewerModes[id]?.selected
+        let selection = pending.retiring == nil ? viewerModes[id]?.selected : nil
         Task { @MainActor [weak self] in
-            for delay in [100, 300, 900, 1500] {
-                try? await Task.sleep(for: .milliseconds(delay))
+            let deadline = pending.retiring?.deadline
+            var backoff = [100, 300, 900, 1500].makeIterator()
+            while true {
+                if let deadline {
+                    try? await Task.sleep(until: min(deadline, .now + .milliseconds(100)), clock: .continuous)
+                } else if let delay = backoff.next() {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                } else { break }
                 guard let self, self.restorationAttempt == token,
-                      self.pendingDesktopRestore[id] === layout else { return }
-                if layout.restore() {
-                    self.pendingDesktopRestore[id] = nil
+                      self.pendingDesktopRestore[id]?.layout === pending.layout else { return }
+                if let deadline, ContinuousClock.now >= deadline { break }
+                if pending.layout.restore(until: deadline) {
+                    self.finishDesktopRestore(id)
                     if let selection {
                         _ = self.viewerModes[id]?.mirrorFocusNote(nil, under: selection, replacing: Self.restoringNote)
                     }
@@ -201,12 +232,12 @@ package final class StreamCoordinator {
                 }
             }
             guard let self, self.restorationAttempt == token,
-                  self.pendingDesktopRestore[id] === layout else { return }
+                  self.pendingDesktopRestore[id]?.layout === pending.layout else { return }
             if let selection {
                 _ = self.viewerModes[id]?.mirrorFocusNote("Some windows could not be restored. Disconnect to retry.",
                     under: selection, replacing: Self.restoringNote)
             }
-            if self.matchingDisplays[id] == nil { self.pendingDesktopRestore[id] = nil }
+            if pending.retiring != nil || self.matchingDisplays[id] == nil { self.finishDesktopRestore(id) }
             self.republishPickers()
         }
     }
@@ -12781,10 +12812,7 @@ extension StreamCoordinator {
 
     private func stopMirror(for id: ObjectIdentifier, retaining stream: SCStream? = nil) {
         let matched = matchingDisplays.removeValue(forKey: id)
-        defer {
-            restoreDesktop(for: id)
-            matched?.stop()
-        }
+        defer { restoreDesktop(for: id, retiring: matched) }
         // A question about a picture that is stopping is moot: dismiss it before anything else.
         cancelMirrorControl(for: id)
         if let viewer = independentMirrors.removeValue(forKey: id) {
@@ -12795,14 +12823,12 @@ extension StreamCoordinator {
             return
         }
         guard let mirror = mirrorCapture, mirror.recipient == id else { return }
-        retireMirrorControl(capture: mirror)
         publication.revoke(mirror.generation)
+        retireMirrorControl(capture: mirror, keepDesktop: true)
         mirrorAudio = nil
         mirrorAudioRequests.removeAll()
-        mirrorAudioPrompt?.resolve(false)
         if mirrorMicApp != nil { clearMirrorMic(mirror.recipient) }
-        injector.stopRepeating()
-        injector.releaseKeys(of: id, revoked: true)
+        mirrorAudioPrompt?.resolve(false)
         capture.revokeStarts()
         mirrorWatch?.cancel()
         mirrorWatch = nil
@@ -13429,10 +13455,13 @@ extension StreamCoordinator {
         }
         Task { @MainActor in
             let deadline = ContinuousClock.now + .seconds(6)
-            while current(), (scopedStarting != nil || scopedCleanup), ContinuousClock.now < deadline {
+            @MainActor func cleaningUp() -> Bool {
+                scopedStarting != nil || scopedCleanup || pendingDesktopRestore[id]?.retiring != nil
+            }
+            while current(), cleaningUp(), ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(25))
             }
-            guard current(), scopedStarting == nil, !scopedCleanup else {
+            guard current(), !cleaningUp() else {
                 if session.selected == next { resetViewerMode(id, note: "Choose a mode again."); republishPickers() }
                 return
             }
@@ -13538,8 +13567,8 @@ extension StreamCoordinator {
     /// A raced, unknown or unconfirmed withdrawal: never send a stale stop; retire and close this link.
     private func failClosedMirrorControl(connection: NWConnection) {
         let id = ObjectIdentifier(connection)
-        if let mirror = mirrorCapture, mirror.recipient == id {
-            retireMirrorControl(capture: mirror)
+        if mirrorCapture?.recipient == id {
+            stopMirror(for: id)
         } else {
             cancelMirrorControl(for: id)
             injector.stopRepeating()

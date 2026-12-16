@@ -69,6 +69,7 @@ final class MirrorDesktopLayout {
     private var stopped = false
     private(set) var movedCount = 0
 
+    // The coordinator restores on failure. A gather resuming after Stop no longer owns any moves.
     func gather(to bounds: CGRect, allowed: @escaping (pid_t) -> Bool) async -> Bool {
         guard !started, !stopped, !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               let active = VirtualDesktopMode.activeDisplays(),
@@ -94,7 +95,7 @@ final class MirrorDesktopLayout {
         }
         for window in windows.reversed() where window.shareable && window.pid != WindowCatalog.ownPID {
             await Task.yield()
-            guard current() else { restore(); return false }
+            guard current() else { return false }
             let pid = window.pid
             guard !excluded.contains(pid), allowed(pid),
                   let source = sources.first(where: { $0.bounds.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) }),
@@ -162,7 +163,7 @@ final class MirrorDesktopLayout {
                         }
                         try? await Task.sleep(for: .milliseconds(35))
                     }
-                    guard current() else { restore(); return false }
+                    guard current() else { return false }
                     ready = home.pending == nil
                     access = ScopedAXAccess()
                 }
@@ -185,14 +186,14 @@ final class MirrorDesktopLayout {
             if result, permitted(), !arrived() {
                 try? await Task.sleep(for: .milliseconds(40))
             }
-            guard current() else { restore(); return false }
+            guard current() else { return false }
             if result, permitted(), arrived() {
                 movedCount += 1
             } else if restore(home) {
                 homes.removeLast()
             }
         }
-        guard current() else { restore(); return false }
+        guard current() else { return false }
         return true
     }
 

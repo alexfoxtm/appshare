@@ -115,3 +115,39 @@ precondition(fence.setMirrorAudio(mic: false, request: nil, generation: mirror, 
 precondition(fence.listeningNow == nil && !fence.allows(.audio, to: recipient, generation: mirror))
 precondition(fence.allowsMirror(display: 2, generation: mirror, epoch: epoch, to: recipient))
 print("Mirror sound and microphone grants stay independent and end without ending the picture.")
+
+// Full Stop is different from Stop Control. The AX restore may block or submit an asynchronous move.
+let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+let start = coordinator.range(of: "private func stopMirror(for ")!.lowerBound
+let end = coordinator[start...].range(of: "\n    }")!.lowerBound
+let stop = coordinator[start..<end]
+guard stop.contains("defer { restoreDesktop(for: id, retiring: matched) }"),
+      stop.contains("retireMirrorControl(capture: mirror, keepDesktop: true)"),
+      !stop.contains("matched?.stop()"),
+      let revoke = stop.range(of: "publication.revoke(mirror.generation)"),
+      let clear = stop.range(of: "clearMirrorMic(mirror.recipient)"),
+      let dismiss = stop.range(of: "mirrorAudioPrompt?.resolve(false)"),
+      revoke.upperBound <= clear.lowerBound, clear.upperBound <= dismiss.lowerBound else {
+    print("FAIL Full Mirror Stop must fence media and mic before dismissal and defer display retirement.")
+    exit(1)
+}
+precondition(fence.setMirrorInput(true, generation: mirror, epoch: epoch))
+precondition(fence.setMirrorAudio(mic: false, request: request, generation: mirror, epoch: epoch))
+precondition(fence.setListening(true, generation: mirror, subscription: arm1))
+precondition(fence.setMirrorAudio(mic: true, request: request, generation: mirror, epoch: epoch))
+precondition(fence.revoke(mirror))
+precondition(!fence.allowsMirror(display: 2, generation: mirror, epoch: epoch, to: recipient))
+precondition(fence.mirrorInputScope(for: recipient, generation: mirror) == nil)
+precondition(!fence.allows(.audio, to: recipient, generation: mirror) && fence.listeningNow == nil && fence.grant == nil)
+
+// A delayed answer on the same connection cannot approve either feature or retire the new picture.
+let replacement = UUID(), replacementEpoch = UUID()
+fence.prepare(.init(generation: replacement, recipient: recipient, clipboard: false, microphone: false, mirrorDisplay: 2))
+precondition(fence.bindCapture(replacementEpoch, generation: replacement) &&
+             fence.activateCapture(replacementEpoch, generation: replacement))
+for mic in [false, true] {
+    precondition(!fence.setMirrorAudio(mic: mic, request: request, generation: mirror, epoch: epoch))
+}
+precondition(!fence.revoke(mirror) && fence.grant?.microphone == false && fence.grant?.appAudio == false)
+precondition(fence.allowsMirror(display: 2, generation: replacement, epoch: replacementEpoch, to: recipient))
+print("Full Mirror Stop fences picture, input, audio and mic. Late answers leave the replacement alone.")
