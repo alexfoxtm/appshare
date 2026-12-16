@@ -4172,7 +4172,7 @@ final class MirrorSession {
   func sendInput(_ payload: Data?) {}
 }
 
-enum MirrorModuleError: Error {
+enum MirrorModuleError: Error, Equatable {
   case notConnected
   case pairingRequired
   case macOffline

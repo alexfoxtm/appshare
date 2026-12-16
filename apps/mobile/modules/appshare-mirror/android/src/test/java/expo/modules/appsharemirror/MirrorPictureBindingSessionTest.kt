@@ -116,7 +116,7 @@ class MirrorPictureBindingSessionTest {
       runCurrent()
       assertFalse(replacement.shown)
       link.list(offer(4, rejected = true))
-      assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals("notOfferedNote", (refused.await().exceptionOrNull() as MirrorModuleError).code)
       assertFalse("a refused switch cannot replay cached pixels", replacement.shown)
       rig.sink.render(resized)
       runCurrent()
@@ -266,7 +266,7 @@ class MirrorPictureBindingSessionTest {
       link.list(offer(3, external = true))
       rig.session.onSources = null
       link.list(offer(4, rejected = true))
-      assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals("notOfferedNote", (refused.await().exceptionOrNull() as MirrorModuleError).code)
       assertEquals(staged.grant, rig.session.pictureAccess.display)
       assertSame(staged.presentation, rig.binding.presentation)
       assertEquals(staged.frameId, rig.session.lastFrame?.first)
@@ -321,7 +321,7 @@ class MirrorPictureBindingSessionTest {
       assertFalse(replacement.shown)
 
       link.list(offer(3, rejected = true))
-      assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals("notOfferedNote", (refused.await().exceptionOrNull() as MirrorModuleError).code)
       assertSame("same-scope refusal keeps the installed codec", codec, rig.sink.codec)
       assertFalse(replacement.shown)
       val currentIngress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
@@ -340,7 +340,7 @@ class MirrorPictureBindingSessionTest {
       val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay, preferences = stream) } }
       runCurrent()
       link.list(offer(4, rejected = true))
-      assertEquals("notOffered", (secondRefusal.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals("notOfferedNote", (secondRefusal.await().exceptionOrNull() as MirrorModuleError).code)
       main.releaseHeld()
       runCurrent()
       assertFalse(replacement.shown)
