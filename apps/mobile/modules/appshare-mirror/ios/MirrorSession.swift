@@ -1779,9 +1779,9 @@ final class MirrorSession {
     throw MirrorModuleError.notOffered
   }
 
-  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+  // MARK: - Window artwork (the kind 202 asks, kind 215 icons and stills)
 
-  /// The icons kept for the one live choices list, for a screen that mounts late.
+  /// The pictures kept for the one live choices list, for a screen that mounts late.
   var windowArtwork: [MirrorWindowArtwork] { artwork.accepted }
 
   private func clearWindowArtwork() {
@@ -1819,23 +1819,52 @@ final class MirrorSession {
       })
   }
 
+  /// One drawn row's still ask, kind 202 with kind "still": only while the
+  /// exact live list is on screen, before choose. A doubt anywhere resolves
+  /// without sending; a repeat for the same row is ignored.
+  func requestWindowStill(offerId: String, choiceId: String) {
+    guard artworkIsLive(owner: connectEpoch), offerId == artwork.offer,
+      artwork.choices.contains(choiceId),
+      let ask = artwork.askStill(choiceId), let payload = try? JSONEncoder().encode(ask),
+      let pending = pendingShare, let focus = pending.focus
+    else { return }
+    let isAppActive = pending.isAppActive
+    enqueueWrite(
+      .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+      authorize: { session, _ in
+        // The same live request and the same frozen row again at handoff: a
+        // choose, a new list or a retired route sends nothing. Lock-free like
+        // the icon ask: this runs inside the admission and focus locks, so it
+        // must not re-enter them through isCurrent.
+        guard let live = session.pendingShare, live.sent, live.grant == nil,
+          !live.choiceSent, live.request.singleWindow == 2,
+          live.request.generation == offerId, session.offerNow() < live.deadline,
+          session.artwork.offer == offerId,
+          session.artwork.choices.contains(choiceId),
+          let current = session.windowList?.viewerModes?.singleWindow,
+          current.version == 2, current.phase == .pending, current.request == offerId
+        else { return false }
+        return true
+      })
+  }
+
   /// Kind 215 on the window link: bounded, validated, decoded off the main
   /// actor and dropped on any doubt. It never closes the link and is never an
-  /// error; a late icon after choose, Stop or a new list is dropped quietly.
+  /// error; a late picture after choose, Stop or a new list is dropped quietly.
   private func receiveWindowArtwork(_ payload: Data, owner: Int) {
-    guard artworkIsLive(owner: owner), let icon = artwork.reserve(payload) else { return }
+    guard artworkIsLive(owner: owner), let image = artwork.reserve(payload) else { return }
     Task.detached(priority: .userInitiated) {
-      let decodes = decodesWindowArtwork(icon.png)
+      let decodes = decodesWindowArtwork(image.image, kind: image.kind)
       await MainActor.run { [weak self] in
         guard let self else { return }
         guard decodes else {
-          self.artwork.release(icon)
+          self.artwork.release(image)
           return
         }
-        // The list may have moved while the decode ran: no icon crosses then,
-        // and the icons of a newer list stay.
+        // The list may have moved while the decode ran: no picture crosses then,
+        // and the pictures of a newer list stay.
         guard self.artworkIsLive(owner: owner) else { return }
-        if let accepted = self.artwork.commit(icon) { self.onWindowArtwork?(accepted) }
+        if let accepted = self.artwork.commit(image) { self.onWindowArtwork?(accepted) }
       }
     }
   }
@@ -4451,16 +4480,26 @@ enum MirrorModuleError: Error, Equatable {
   }
 }
 
-/// Decodes one window icon off the main actor. The caller already bounded the
-/// bytes; ImageIO is asked for the exact 96 by 96 size before any bitmap is
-/// made, and caching stays off so nothing reaches a shared image cache.
-func decodesWindowArtwork(_ png: Data) -> Bool {
-  guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+/// Decodes one window picture off the main actor. The caller already bounded
+/// the bytes and named the kind by its magic; ImageIO checks the exact size
+/// before any bitmap is made, and caching stays off so nothing reaches a
+/// shared image cache. An icon is exactly 96 by 96; a still fits the 208 by
+/// 132 thumbnail box with a single frame.
+func decodesWindowArtwork(_ image: Data, kind: String) -> Bool {
+  guard kind == "icon" || kind == "still",
+    let source = CGImageSourceCreateWithData(image as CFData, nil),
     CGImageSourceGetCount(source) == 1,
     let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-    properties[kCGImagePropertyPixelWidth] as? Int == 96,
-    properties[kCGImagePropertyPixelHeight] as? Int == 96
+    let width = properties[kCGImagePropertyPixelWidth] as? Int,
+    let height = properties[kCGImagePropertyPixelHeight] as? Int
   else { return false }
+  if kind == "still" {
+    guard (1...MirrorWindowArtworkStore.stillMaxWidth).contains(width),
+      (1...MirrorWindowArtworkStore.stillMaxHeight).contains(height)
+    else { return false }
+  } else {
+    guard width == 96, height == 96 else { return false }
+  }
   // The image is lazy: only reading its pixels proves the body is whole.
   return CGImageSourceCreateImageAtIndex(
     source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)?.dataProvider?.data != nil

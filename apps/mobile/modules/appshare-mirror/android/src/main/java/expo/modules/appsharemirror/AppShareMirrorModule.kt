@@ -407,6 +407,18 @@ class AppShareMirrorModule : Module() {
       session.shareWindow(offerId, choiceId)
     }.runOnQueue(Queues.MAIN)
 
+    // One drawn row's still ask. The session re-checks the live offer and
+    // returns without sending on any doubt; an absent or stale list is
+    // silence, never a rejection.
+    AsyncFunction("requestWindowStill").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
+      val offerId = options["offerId"] as? String
+      val choiceId = options["choiceId"] as? String
+      if (offerId != null && choiceId != null) {
+        session.requestWindowStill(offerId, choiceId)
+      }
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("shareWindowId").Coroutine { options: Map<String, Any?> ->
       ensureObservers()
       val windowId = (options["windowId"] as? Number)?.toInt()

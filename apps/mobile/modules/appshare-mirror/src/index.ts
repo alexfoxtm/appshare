@@ -22,6 +22,8 @@ import type {
   StartAt,
   Viewport,
   WindowArtwork,
+  WindowArtworkKind,
+  WindowOffer,
 } from "./types.ts";
 
 export type {
@@ -44,10 +46,11 @@ export type {
   StartAt,
   Viewport,
   WindowArtwork,
+  WindowArtworkKind,
   WindowChoice,
   WindowOffer,
 } from "./types.ts";
-export { windowArtworkUri } from "./windowArtwork.ts";
+export { windowArtworkUri, windowStillUri } from "./windowArtwork.ts";
 
 export type ShareTarget = "screen" | "window";
 export type MirrorAudioFeature = "sound" | "mic";
@@ -223,6 +226,13 @@ export type AppShareMirrorModule = {
    * never waits for the event. Absent on a native build before it.
    */
   getWindowArtwork?: () => Promise<WindowArtwork[]>;
+  /**
+   * Ask the Mac for one drawn row's window still. The native side re-checks
+   * the live offer and sends at most one kind 202 per row; a doubt anywhere
+   * resolves without sending. Absent on a native build before it: the facade
+   * resolves then, and the row keeps its icon.
+   */
+  requestWindowStill?: (opts: { offerId: string; choiceId: string }) => Promise<void>;
   /**
    * The native slow-link verdict for the live share. Absent on a native build
    * before it; the facade resolves false then.
@@ -411,6 +421,10 @@ export function getAppShareMirror(): AppShareMirrorModule {
       if (typeof native?.getWindowArtwork !== "function") return Promise.resolve([]);
       return call(() => native.getWindowArtwork!());
     },
+    requestWindowStill: (opts) =>
+      typeof optionalNativeModule()?.requestWindowStill === "function"
+        ? invoke("requestWindowStill", [opts])
+        : Promise.resolve(),
     getSlowLink: () => {
       const native = optionalNativeModule();
       if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);

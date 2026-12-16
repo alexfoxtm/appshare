@@ -1,7 +1,9 @@
 /**
- * The app icons of one live window list, held outside React state: an icon
- * arrives while the list is on screen, and each row's slot subscribes for
- * itself so only the rows that show it draw again.
+ * The pictures of one live window list, held outside React state: an icon or
+ * a still arrives while the list is on screen, and each row's slot subscribes
+ * for itself so only the rows that show it draw again. One entry per
+ * (choice, kind): a row's still never replaces its icon, and an icon never
+ * lends itself as a still.
  */
 
 import { useEffect, useMemo } from "react";
@@ -29,8 +31,9 @@ function createWindowArtworkStore(offerId: string | null): WindowArtworkStore {
     icons: () => icons,
     add: (arrived) => {
       const fresh = arrived.filter(
-        (icon) =>
-          icon.offerId === offerId && !icons.some((held) => held.choiceId === icon.choiceId),
+        (art) =>
+          art.offerId === offerId &&
+          !icons.some((held) => held.choiceId === art.choiceId && held.kind === art.kind),
       );
       if (fresh.length === 0) return;
       icons = [...icons, ...fresh];

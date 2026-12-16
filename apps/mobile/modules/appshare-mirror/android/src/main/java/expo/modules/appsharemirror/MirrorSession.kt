@@ -170,8 +170,8 @@ class MirrorSession internal constructor(
    * lock, background, a new list or leaving; kept in memory only.
    */
   private var artwork = MirrorWindowArtworkStore()
-  /** Deterministic test seam for the bounded icon decode. */
-  internal var artworkDecoder: (ByteArray) -> Boolean = MirrorWindowArtworkStore::decodeIcon
+  /** Deterministic test seam for the bounded picture decode. */
+  internal var artworkDecoder: (ByteArray) -> Boolean = MirrorWindowArtworkStore::decodeArtwork
 
   data class PictureGrant(
     val owner: Int, val generation: Int, val scope: String,
@@ -1453,9 +1453,9 @@ class MirrorSession internal constructor(
     }
   }
 
-  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+  // MARK: - Window artwork (the kind 202 asks, kind 215 icons and stills)
 
-  /** The icons kept for the one live choices list, for a screen that mounts late. */
+  /** The pictures kept for the one live choices list, for a screen that mounts late. */
   internal suspend fun windowArtworkSnapshot(): List<MirrorWindowArtwork> =
     shareMutex.withLock { artwork.accepted.toList() }
 
@@ -1492,28 +1492,59 @@ class MirrorSession internal constructor(
   }
 
   /**
+  /**
+   * One drawn row's still ask, kind 202 with kind "still": only while the
+   * exact live list is on screen, before choose. A doubt anywhere returns
+   * without sending; a repeat for the same row is ignored.
+   */
+  suspend fun requestWindowStill(offerId: String, choiceId: String) {
+    shareMutex.withLock {
+      val pending = pendingShare ?: return
+      if (!pending.sent || pending.grant != null || pending.choiceSent != null) return
+      if (pending.singleWindowVersion != 2 || offerId != pending.request.generation) return
+      if (!artworkLiveLocked(connectEpoch) || choiceId !in artwork.choices) return
+      val route = pending.route ?: return
+      val payload = artwork.askStill(choiceId) ?: return
+      enqueueWriteLocked(
+        MirrorWireKind.WINDOW_PICKER, payload, route = route,
+        authorize = {
+          val live = pendingShare
+          // The same live request and the same frozen row again at handoff:
+          // a choose, a new list or a retired route sends nothing.
+          live != null && live.sent && live.grant == null && live.choiceSent == null &&
+            live.request.generation == offerId && beforeDeadline(live.deadline) &&
+            artwork.offer == offerId && choiceId in artwork.choices &&
+            (windowList?.singleWindow as? MirrorSingleWindow.Pending)?.let {
+              it.version == 2 && it.request == offerId
+            } == true
+        },
+      )
+    }
+  }
+
+  /**
    * Kind 215 on the window link: bounded, validated, decoded off the main
    * thread and dropped on any doubt. It never closes the link and is never an
-   * error; a late icon after choose, Stop or a new list is dropped quietly.
+   * error; a late picture after choose, Stop or a new list is dropped quietly.
    */
   private suspend fun receiveWindowArtwork(inbound: MirrorInbound) {
-    val icon = shareMutex.withLock {
+    val image = shareMutex.withLock {
       if (!artworkLiveLocked(inbound.owner)) return
       artwork.reserve(inbound.payload) ?: return
     }
     val epoch = inbound.owner
     scope.launch(Dispatchers.Default) {
-      val decodes = artworkDecoder(icon.png)
+      val decodes = artworkDecoder(image.image)
       withContext(Dispatchers.Main.immediate) {
         shareMutex.withLock {
           if (!decodes) {
-            artwork.release(icon)
+            artwork.release(image)
             return@withLock
           }
-          // The list may have moved while the decode ran: no icon crosses
-          // then, and the icons of a newer list stay.
+          // The list may have moved while the decode ran: no picture crosses
+          // then, and the pictures of a newer list stay.
           if (!artworkLiveLocked(epoch)) return@withLock
-          artwork.commit(icon)?.let { onWindowArtwork?.invoke(it) }
+          artwork.commit(image)?.let { onWindowArtwork?.invoke(it) }
         }
       }
     }
