@@ -68,6 +68,7 @@ private final class Probe {
     markedEndsBeforeReleaseStillForwardsTheUp()
     macHeldKeyStillReleasesWhileMarked()
     releaseDoesNotBalanceForwardedKeys()
+    missedUpDoesNotSwallowTheNextPress()
     onlyANewPressTakesControl()
     aCancelIsNotALift()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
@@ -438,6 +439,19 @@ private final class Probe {
     check(
       partition.releaseHeldKeys().isEmpty,
       "UIKit's keys are not the Mac's to release")
+  }
+
+  /// UIKit can lose the up of a forwarded key when the first responder
+  /// changes. Once nothing is marked, the next press of that key is the Mac's
+  /// again instead of being swallowed forever.
+  private func missedUpDoesNotSwallowTheNextPress() {
+    var partition = MirrorKeyboardPressPartition()
+    _ = partition.began([key(41)], marked: true)
+    let (downs, forward) = partition.began([key(41)])
+    check(downs == [.init(usage: 41, modifiers: 0)], "the next press is sent: \(downs)")
+    check(forward.isEmpty)
+    let (ups, _) = partition.ended([key(41)])
+    check(ups == [.init(usage: 41, modifiers: 0)], "and balanced: \(ups)")
   }
 }
 

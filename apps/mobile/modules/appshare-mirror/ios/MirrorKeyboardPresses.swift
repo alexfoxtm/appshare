@@ -114,7 +114,8 @@ struct MirrorKeyboardPressPartition {
   private var held: [UInt32: UInt32] = [:]
   /// Recognized presses whose down went to UIKit while marked text owned the
   /// keyboard. Their repeats and their up belong to UIKit too: the Mac never
-  /// saw that down, so it must never see an up for it.
+  /// saw that down, so it must never see an up for it. A record outlives its
+  /// up only when UIKit lost it; the next unmarked press clears it.
   private var forwarded: Set<UInt32> = []
 
   /// A down the bridge consumes: send it once through `keyHandler`.
@@ -149,11 +150,14 @@ struct MirrorKeyboardPressPartition {
       // the host is already down. The first down's modifiers stay until the
       // one release balances it, so a duplicate never rewrites the ledger.
       if held[usage] != nil { continue }
-      if marked || forwarded.contains(usage) {
+      if marked {
         forwarded.insert(usage)
         forward.append(index)
         continue
       }
+      // Nothing is marked, so this is a fresh Mac press even if UIKit lost the
+      // up of an earlier one: clear the stale record instead of swallowing it.
+      forwarded.remove(usage)
       held[usage] = press.modifiers
       downs.append(Down(usage: usage, modifiers: press.modifiers))
     }

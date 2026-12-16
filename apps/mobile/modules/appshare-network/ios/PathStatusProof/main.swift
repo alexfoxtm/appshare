@@ -98,6 +98,8 @@ check("endpoint-leading-zero-host", EnginePathFacts.numericEndpoint("01.2.3.4:80
 check("endpoint-port-zero", EnginePathFacts.numericEndpoint("100.64.0.9:0") == nil)
 check("endpoint-port-over", EnginePathFacts.numericEndpoint("100.64.0.9:65536") == nil)
 check("endpoint-host-needs-dot", EnginePathFacts.numericEndpoint("100:41641") == nil)
+check("region", EnginePathFacts.region("fra") == "fra")
+check("region-trailing-newline", EnginePathFacts.region("fra\n") == nil)
 
 // The description stays redacted even through string interpolation.
 let redacted = "\(local)"

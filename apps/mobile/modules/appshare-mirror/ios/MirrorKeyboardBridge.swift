@@ -12,6 +12,9 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   private let send: ([MirrorInput]) -> Void
   private let sendCommitted: ([MirrorInput]) -> Void
   private var isDiscarding = false
+  /// Text already delivered that the field still holds as context, so a later
+  /// change that replaces it is repaired instead of arriving twice.
+  private var sentTail = ""
   /// The responder ended without this bridge asking (system dismissal or
   /// focus loss). Never fired while discarding on purpose.
   var onResign: (() -> Void)?
@@ -48,13 +51,18 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     field.textColor = .clear
     field.alpha = 0.01
     field.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
     field.keyHandler = { [weak self] usage, modifiers, down in
+      guard let self else { return }
+      // A key sent to the Mac may move its caret or edit its text: the kept
+      // context ends here, so no later Backspace is sent for it.
+      self.forgetTail()
       // A press joins the paced queue behind committed text; its release
       // goes at once, balancing a key that may already be on the wire.
       if down {
-        self?.sendCommitted([.key(hidUsage: usage, down: true, modifiers: modifiers)])
+        self.sendCommitted([.key(hidUsage: usage, down: true, modifiers: modifiers)])
       } else {
-        self?.send([.key(hidUsage: usage, down: false, modifiers: modifiers)])
+        self.send([.key(hidUsage: usage, down: false, modifiers: modifiers)])
       }
     }
     host.addSubview(field)
@@ -65,6 +73,15 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   func show() -> Bool {
     guard let host, field.superview === host, host.window != nil else { return false }
     return field.becomeFirstResponder()
+  }
+
+  /// The Mac's caret is no longer right after the delivered context (a pointer
+  /// press, a Mac key, a focus or grant change), so it may not be deleted from.
+  /// Only a nonempty field is written: assigning text resets UIKit's input
+  /// context.
+  func forgetTail() {
+    sentTail = ""
+    if let text = field.text, !text.isEmpty { field.text = "" }
   }
 
   /// Balance every key still held, without touching the composition: the
@@ -79,10 +96,27 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   func discard() {
     isDiscarding = true
     field.releaseHeldKeys()
-    field.text = ""
+    forgetTail()
     _ = field.resignFirstResponder()
     field.removeFromSuperview()
     isDiscarding = false
+  }
+
+  /// `.editingChanged`: UIKit applied a text change; read what is finished.
+  @objc private func editingChanged() {
+    deliverChange()
+  }
+
+  /// Reads the field after a change. Not marked and changed since the last
+  /// delivery means the difference is finished text: sent once. Plain typing
+  /// keeps the field as context but writes nothing back to it.
+  private func deliverChange() {
+    guard !isDiscarding else { return }
+    let plan = MirrorKeyboardText.delivery(
+      fieldText: field.text ?? "", marked: field.markedTextRange != nil, tail: sentTail)
+    sentTail = plan.tail
+    if let text = plan.fieldText, field.text != text { field.text = text }
+    sendCommitted(plan.events)
   }
 
   func textField(
@@ -93,26 +127,20 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     let plan = MirrorKeyboardText.edit(
       fieldText: textField.text ?? "", marked: textField.markedTextRange != nil,
       range: range, replacement: string)
-    if plan.clearField { textField.text = "" }
     sendCommitted(plan.events)
-    return plan.acceptEdit
+    return plan.accept
   }
 
   func textFieldDidChangeSelection(_ textField: UITextField) {
-    guard !isDiscarding else { return }
-    let plan = MirrorKeyboardText.selection(
-      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
-    if plan.clearField { textField.text = "" }
-    sendCommitted(plan.events)
+    deliverChange()
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     guard !isDiscarding else { return false }
-    let plan = MirrorKeyboardText.returnKey(
-      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
-    if plan.clearField { textField.text = "" }
+    let plan = MirrorKeyboardText.returnKey(marked: textField.markedTextRange != nil)
+    if !plan.accept { forgetTail() }
     sendCommitted(plan.events)
-    return plan.acceptEdit
+    return plan.accept
   }
 
   /// The responder ended for a reason other than `discard()`: the system

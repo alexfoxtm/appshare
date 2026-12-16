@@ -59,10 +59,12 @@ struct EnginePathFacts: Equatable, CustomStringConvertible {
         return value
     }
 
-    /// A DERP region code: 1...32 lowercase alphanumerics or dashes.
+    /// A DERP region code: 1...32 lowercase alphanumerics or dashes. `\z`, not
+    /// `$`: ICU's `$` also matches before a trailing newline, which the JS
+    /// projection refuses.
     static func region(_ value: String?) -> String? {
         guard let value,
-              value.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil
+              value.range(of: "^[a-z0-9][a-z0-9-]{0,31}\\z", options: .regularExpression) != nil
         else { return nil }
         return value
     }

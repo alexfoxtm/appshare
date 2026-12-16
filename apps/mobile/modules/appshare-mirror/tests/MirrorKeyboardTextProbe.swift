@@ -3,22 +3,21 @@ import Foundation
 // Offline probe for the hidden iOS keyboard field's text pipeline
 // (MirrorKeyboardText.swift), with no view, device, IME or socket. A field
 // model applies the delegate callbacks in the orders UIKit can produce and
-// records exactly what leaves for the Mac:
+// records exactly what leaves for the Mac. One case per review finding:
 //
-// - a commit that unmarks the IME before the delegate sees it delivers the
-//   commit once, never the old composition after it;
-// - a commit seen while the composition is still marked is applied locally and
-//   delivered once when UIKit unmarks it;
-// - marked edits never leave;
-// - a backspace edits held (never delivered) text instead of deleting a Mac
-//   character, and an empty field still owes the Mac a real key edge;
-// - held text leaves before a Return edge, and Return while composing is the
-//   IME's, never a Mac key;
-// - one long commit is cut into bounded events the pacer can take.
+// 1. the first key of a composition is accepted, so the IME can mark it;
+// 2. Korean replaces the last character: the Mac gets the fewest Backspaces,
+//    counted by grapheme, then the new syllable;
+// 3. a commit is delivered when the composition unmarks, without a key;
+// 4. a plain key writes nothing back to the field (an empty field is never
+//    assigned text);
+// 5. a dictation correction rewrites the kept tail instead of duplicating it;
+// and the older cases: empty-field Backspace, Return, bounded text.
 //
 // The field itself is a UIKit subclass and cannot be instantiated offline, so
 // its exact wiring is audited in the source as well.
 //   swiftc apps/mobile/modules/appshare-mirror/ios/MirrorControlConsent.swift \
+//     apps/mobile/modules/appshare-mirror/ios/MirrorSpaces.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorPicturePolicy.swift \
 //     apps/mobile/modules/appshare-mirror/ios/MirrorGeometry.swift \
@@ -41,43 +40,51 @@ private enum Sent: Equatable {
   }
 }
 
-/// The field as UIKit drives it: text and marked range, the bridge's plan, and
+private let backspaceTap: [Sent] = [.key(MirrorHID.backspace, true), .key(MirrorHID.backspace, false)]
+
+/// The field as UIKit drives it: text and marked range, the bridge's tail, and
 /// what the Mac received in order.
 private final class Field {
   var text = ""
   var marked: NSRange?
   private(set) var sent: [Sent] = []
+  /// Every write the bridge made to the field's text.
+  private(set) var writes: [String] = []
+  private var tail = ""
 
-  /// `shouldChangeCharactersIn`. UIKit applies the edit only when the bridge
-  /// accepts it; a refused edit leaves the text as it was (the bridge may ask
-  /// for it to be cleared).
+  /// `shouldChangeCharactersIn`. UIKit applies the edit only when accepted.
   func edit(_ range: NSRange, _ replacement: String) {
     let plan = MirrorKeyboardText.edit(
       fieldText: text, marked: marked != nil, range: range, replacement: replacement)
-    if plan.acceptEdit {
+    if plan.accept {
       text = (text as NSString).replacingCharacters(in: range, with: replacement)
-    } else if plan.clearField {
-      text = ""
     }
     sent += plan.events.map(Sent.init)
   }
 
-  /// `textFieldDidChangeSelection`, which UIKit sends after a text or
-  /// selection change.
-  func selectionCallback() {
-    let plan = MirrorKeyboardText.selection(fieldText: text, marked: marked != nil)
-    if plan.clearField { text = "" }
+  /// `.editingChanged` or `textFieldDidChangeSelection`.
+  func change() {
+    let plan = MirrorKeyboardText.delivery(fieldText: text, marked: marked != nil, tail: tail)
+    tail = plan.tail
+    if let value = plan.fieldText, value != text {
+      text = value
+      writes.append(value)
+    }
     sent += plan.events.map(Sent.init)
   }
 
-  /// `textFieldShouldReturn`.
+  /// `textFieldShouldReturn`; a consumed Return forgets the tail and field.
   func returnCallback() {
-    let plan = MirrorKeyboardText.returnKey(fieldText: text, marked: marked != nil)
-    if plan.acceptEdit {
+    let plan = MirrorKeyboardText.returnKey(marked: marked != nil)
+    if plan.accept {
       // UIKit handles the key: the IME commits, then unmarks.
       marked = nil
-    } else if plan.clearField {
-      text = ""
+    } else {
+      tail = ""
+      if !text.isEmpty {
+        text = ""
+        writes.append("")
+      }
     }
     sent += plan.events.map(Sent.init)
   }
@@ -92,118 +99,156 @@ private final class Probe {
   }
 
   func run() {
-    ordinaryTypingIsImmediateAndDeliveredOnce()
-    markedEditsStayLocal()
-    commitAfterUnmarkDeliversOnlyTheCommit()
-    commitBeforeUnmarkDeliversOnlyTheCommit()
-    backspaceWithHeldTextEditsItInsteadOfReplayingIt()
+    firstKeyIsAcceptedSoACompositionCanStart()
+    koreanJoinIsCorrectedWithFewestBackspaces()
+    commitAtUnmarkIsDelivered()
+    plainKeyWritesNothingBack()
+    dictationCorrectionRewritesTheTail()
+    contextIsBoundedButNeverCutMidSyllable()
     backspaceOnEmptyFieldIsARealEdge()
-    returnWithHeldTextKeepsTheOrder()
     returnWhileMarkedIsTheImes()
+    returnEndsTheContext()
     longCommitIsCutForThePacer()
     bridgeGlueDrivesTheRule()
     print("MIRROR KEYBOARD TEXT PROBE: \(checks) assertions passed")
   }
 
-  private func ordinaryTypingIsImmediateAndDeliveredOnce() {
+  /// Finding 1: UIKit asks before it marks text, so the first key must be
+  /// accepted; the letter leaves once, from the post-change read.
+  private func firstKeyIsAcceptedSoACompositionCanStart() {
+    let field = Field()
+    field.edit(NSRange(location: 0, length: 0), "n")
+    check(field.text == "n", "the first insert is applied: \(field.text)")
+    check(field.sent.isEmpty, "nothing leaves before the change is read")
+    field.marked = NSRange(location: 0, length: 1)
+    field.change()
+    check(field.sent.isEmpty, "marked text is the IME's: \(field.sent)")
+    field.marked = nil
+    field.edit(NSRange(location: 0, length: 1), "に")
+    field.change()
+    check(field.sent == [.text("に")], "the commit leaves once: \(field.sent)")
+  }
+
+  /// Finding 2: Korean replaces the previous character without marked text.
+  /// Each replacement deletes the old syllable with one Backspace and sends
+  /// the new one; the field keeps the syllable as context.
+  private func koreanJoinIsCorrectedWithFewestBackspaces() {
+    let field = Field()
+    field.edit(NSRange(location: 0, length: 0), "ㅎ")
+    field.change()
+    check(field.sent == [.text("ㅎ")], "the jamo leaves: \(field.sent)")
+    field.edit(NSRange(location: 0, length: 1), "하")
+    field.change()
+    check(
+      field.sent == [.text("ㅎ")] + backspaceTap + [.text("하")],
+      "one Backspace then the joined syllable: \(field.sent)")
+    field.edit(NSRange(location: 0, length: 1), "한")
+    field.change()
+    check(
+      field.sent.suffix(3) == ArraySlice(backspaceTap + [.text("한")]),
+      "the final syllable replaces the last one: \(field.sent)")
+    check(field.text == "한", "the field keeps the context: \(field.text)")
+  }
+
+  /// Finding 3: the composition unmarks without moving the caret; the commit
+  /// is still read and delivered, not left for the next key.
+  private func commitAtUnmarkIsDelivered() {
+    let field = Field()
+    field.text = "にほ"
+    field.marked = NSRange(location: 0, length: 2)
+    field.change()
+    check(field.sent.isEmpty, "nothing leaves while marked")
+    field.marked = nil
+    field.change()
+    check(field.sent == [.text("にほ")], "the unmarked commit leaves: \(field.sent)")
+  }
+
+  /// Finding 4: a plain key writes nothing back; an already empty field is
+  /// never assigned text.
+  private func plainKeyWritesNothingBack() {
     let field = Field()
     field.edit(NSRange(location: 0, length: 0), "a")
-    field.selectionCallback()
-    field.edit(NSRange(location: 0, length: 0), "b")
-    field.selectionCallback()
-    check(field.sent == [.text("a"), .text("b")], "one event per keystroke: \(field.sent)")
-    check(field.text.isEmpty, "the field holds nothing after delivery")
+    field.change()
+    check(field.sent == [.text("a")], "one tap, one character: \(field.sent)")
+    check(field.writes.isEmpty, "no write-back for a plain key: \(field.writes)")
+    let empty = Field()
+    empty.change()
+    check(empty.writes.isEmpty, "an empty field is not written: \(empty.writes)")
+    check(empty.sent.isEmpty)
   }
 
-  /// Marked text is the IME's: the bridge accepts the local edit and sends
-  /// nothing until the composition is committed.
-  private func markedEditsStayLocal() {
+  /// Finding 5: a dictation correction replaces earlier words. The Mac deletes
+  /// the changed graphemes and retypes what follows the common prefix.
+  private func dictationCorrectionRewritesTheTail() {
     let field = Field()
-    field.text = "に"
-    field.marked = NSRange(location: 0, length: 1)
-    field.edit(NSRange(location: 1, length: 0), "ほ")
-    field.selectionCallback()
-    check(field.sent.isEmpty, "marked text never leaves: \(field.sent)")
-    check(field.text == "にほ", "UIKit keeps the composition: \(field.text)")
+    field.edit(NSRange(location: 0, length: 0), "whether the weather")
+    field.change()
+    field.edit(NSRange(location: 14, length: 1), "")
+    field.change()
+    let fixed: [Sent] = Array(repeating: backspaceTap, count: 5).flatMap { $0 } + [.text("ther")]
+    check(field.sent.suffix(fixed.count) == ArraySlice(fixed), "five Backspaces then the fix: \(field.sent)")
+    check(field.text == "whether the wether", "the field holds the corrected text: \(field.text)")
   }
 
-  /// The reported bug: the IME unmarks the composition, then the delegate sees
-  /// the commit. Delivering the commit and leaving the old composition in the
-  /// field lets the selection callback replay it after the commit.
-  private func commitAfterUnmarkDeliversOnlyTheCommit() {
-    let field = Field()
-    field.text = "にほ"
-    field.marked = NSRange(location: 0, length: 2)
-    field.marked = nil
-    field.edit(NSRange(location: 0, length: 2), "日本")
-    field.selectionCallback()
-    check(field.sent == [.text("日本")], "the old composition must not follow the commit: \(field.sent)")
-    check(field.text.isEmpty)
+  /// The kept context is bounded for plain text, but a Hangul syllable being
+  /// built by replacement is never cut: its next key needs the last character.
+  private func contextIsBoundedButNeverCutMidSyllable() {
+    let latin = Field()
+    latin.edit(NSRange(location: 0, length: 0), String(repeating: "a", count: MirrorKeyboardText.maxContext + 1))
+    latin.change()
+    check(latin.writes == [""], "long plain context is dropped: \(latin.writes)")
+    check(latin.text.isEmpty)
+
+    let korean = Field()
+    korean.edit(NSRange(location: 0, length: 0), String(repeating: "a", count: MirrorKeyboardText.maxContext) + "ㅎ")
+    korean.change()
+    check(korean.writes.isEmpty, "a syllable start is kept: \(korean.writes)")
+    korean.edit(NSRange(location: MirrorKeyboardText.maxContext, length: 1), "하")
+    korean.change()
+    check(
+      korean.sent.suffix(3) == ArraySlice(backspaceTap + [.text("하")]),
+      "the join still works: \(korean.sent)")
   }
 
-  /// The other order: the delegate runs while UIKit still owns the marked
-  /// range, so UIKit applies the edit and the commit is read after unmarking.
-  private func commitBeforeUnmarkDeliversOnlyTheCommit() {
-    let field = Field()
-    field.text = "にほ"
-    field.marked = NSRange(location: 0, length: 2)
-    field.edit(NSRange(location: 0, length: 2), "日本")
-    field.marked = nil
-    field.selectionCallback()
-    check(field.sent == [.text("日本")], "the commit leaves once: \(field.sent)")
-    check(field.text.isEmpty)
-  }
-
-  /// A backspace after unmark edits the held text: the Mac never saw it, so it
-  /// must not receive the old text after a key edge.
-  private func backspaceWithHeldTextEditsItInsteadOfReplayingIt() {
-    let field = Field()
-    field.text = "にほ"
-    field.marked = nil
-    field.edit(NSRange(location: 1, length: 1), "")
-    field.selectionCallback()
-    check(field.sent == [.text("に")], "the held text is edited, not replayed: \(field.sent)")
-    check(field.text.isEmpty)
-  }
-
-  /// Once typed text has left, the field is empty and a backspace still owes
-  /// the Mac a real key edge.
+  /// Once typed text has left, an empty field still owes the Mac a real key
+  /// edge; a Backspace inside kept text is UIKit's edit, read afterwards.
   private func backspaceOnEmptyFieldIsARealEdge() {
     let field = Field()
     field.edit(NSRange(location: 0, length: 1), "")
-    check(
-      field.sent == [.key(MirrorHID.backspace, true), .key(MirrorHID.backspace, false)],
-      "an empty field still deletes on the Mac: \(field.sent)")
-  }
-
-  private func returnWithHeldTextKeepsTheOrder() {
-    let field = Field()
-    field.text = "abc"
-    field.marked = nil
-    field.returnCallback()
-    check(
-      field.sent == [
-        .text("abc"), .key(MirrorHID.returnKey, true), .key(MirrorHID.returnKey, false),
-      ], "held text leaves before Return: \(field.sent)")
+    check(field.sent == backspaceTap, "an empty field still deletes on the Mac: \(field.sent)")
+    field.edit(NSRange(location: 0, length: 0), "ab")
+    field.change()
+    field.edit(NSRange(location: 1, length: 1), "")
+    field.change()
+    check(field.sent.suffix(2) == ArraySlice(backspaceTap), "held text is deleted: \(field.sent)")
   }
 
   /// Return while the IME owns the composition is the IME's key: the Mac sees
-  /// no key, and the committed composition leaves once through the selection
-  /// callback, exactly as it does for any other commit.
+  /// no key, and the committed composition leaves once through the change read.
   private func returnWhileMarkedIsTheImes() {
     let field = Field()
     field.text = "にほ"
     field.marked = NSRange(location: 0, length: 2)
     field.returnCallback()
     check(field.sent.isEmpty, "no key may reach the Mac while composing: \(field.sent)")
-    field.selectionCallback()
+    field.change()
     check(field.sent == [.text("にほ")], "the commit leaves once: \(field.sent)")
-    check(field.text.isEmpty)
+  }
+
+  /// A finished Return is a Mac key and ends the kept context, so a later
+  /// replacement can never delete text from before it.
+  private func returnEndsTheContext() {
+    let field = Field()
+    field.edit(NSRange(location: 0, length: 0), "ab")
+    field.change()
     field.returnCallback()
     check(
-      field.sent == [
-        .text("にほ"), .key(MirrorHID.returnKey, true), .key(MirrorHID.returnKey, false),
-      ], "a Return with nothing composing is a real key: \(field.sent)")
+      field.sent.suffix(2) == ArraySlice([.key(MirrorHID.returnKey, true), .key(MirrorHID.returnKey, false)]),
+      "Return leaves as a key pair: \(field.sent)")
+    field.edit(NSRange(location: 0, length: 0), "x")
+    field.change()
+    check(field.sent.last == .text("x"), "the new text is sent whole: \(field.sent)")
+    check(!field.sent.contains(.key(MirrorHID.backspace, true)), "no Backspace after Return")
   }
 
   /// The pacer takes text runs of at most 8 KiB and a key as a down/up pair in
@@ -212,6 +257,7 @@ private final class Probe {
     let field = Field()
     let long = String(repeating: "a", count: 9_000)
     field.edit(NSRange(location: 0, length: 0), long)
+    field.change()
     var total = 0
     for sent in field.sent {
       guard case let .text(run) = sent else { return check(false, "only text: \(field.sent)") }
@@ -223,6 +269,7 @@ private final class Probe {
 
     let typed = Field()
     typed.edit(NSRange(location: 0, length: 0), "ab\ncd")
+    typed.change()
     check(
       typed.sent == [
         .text("ab"), .key(MirrorHID.returnKey, true), .key(MirrorHID.returnKey, false),
@@ -230,13 +277,22 @@ private final class Probe {
       ], "a key stays between its text, down before up: \(typed.sent)")
   }
 
-  /// The UIKit glue is thin: every text callback goes through the tested rule,
-  /// and the press partition is told when the IME owns the keyboard.
+  /// The UIKit glue is thin: inserts are accepted, the finished text is read
+  /// from the change signal, and nothing is written to an empty field.
   private func bridgeGlueDrivesTheRule() {
     let bridge = source("ios/MirrorKeyboardBridge.swift")
+    check(
+      bridge.contains("field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)"),
+      "the change signal must be wired")
+    check(bridge.contains("MirrorKeyboardText.delivery("), "the change read must use the rule")
     check(bridge.contains("MirrorKeyboardText.edit("), "shouldChange must use the rule")
-    check(bridge.contains("MirrorKeyboardText.selection("), "selection must use the rule")
     check(bridge.contains("MirrorKeyboardText.returnKey("), "Return must use the rule")
+    check(
+      bridge.contains("if let text = plan.fieldText, field.text != text"),
+      "a text is written only when it differs")
+    check(
+      bridge.contains("if let text = field.text, !text.isEmpty { field.text = \"\" }"),
+      "an empty field is never assigned")
     check(
       bridge.contains("marked: markedTextRange != nil"),
       "a press while marked must be left to UIKit")

@@ -4,60 +4,85 @@ import Foundation
 /// field's text and marked range; this decides, for each delegate callback,
 /// what may leave for the Mac and in which order.
 ///
-/// The field only ever holds text the Mac has not seen: every delivery clears
-/// it. Marked (IME) text is the IME's own and never leaves while it is marked;
-/// the finished commit leaves once, and a key the input method used never
-/// leaves as a key.
+/// UIKit asks the delegate before it marks text, so an insert is never
+/// refused: refusing it would stop a composition before it starts. The
+/// finished text is read after UIKit applies the change, from the field itself.
+///
+/// The field keeps the last delivered text as context. The Mac's caret is right
+/// after it, so a change that replaces part of it can be repaired with the
+/// fewest Backspaces (the Mac deletes a grapheme per tap) followed by the new
+/// text, instead of sending the replacement text on top of the old one. That
+/// context is dropped whenever something else may have moved the Mac's caret.
 enum MirrorKeyboardText {
-  /// What the bridge must do with one delegate callback.
-  struct Plan {
-    /// Let UIKit apply the edit (only marked text edits locally) or handle the
-    /// key (Return while the IME composes).
-    var acceptEdit = false
-    /// Clear the field: the text is delivered or obsolete, so no later
-    /// callback may replay it.
-    var clearField = false
-    /// What leaves for the Mac, in order, already cut into bounded events.
+  /// Longest delivered context kept in the field. Hangul builds a syllable by
+  /// replacing the last character without marked text, so a context ending in
+  /// one is never cut.
+  static let maxContext = 64
+
+  /// What `shouldChangeCharactersIn` decides.
+  struct Edit {
+    /// Let UIKit apply the change.
+    var accept = true
+    /// What leaves for the Mac, in order.
     var events: [MirrorInput] = []
   }
 
-  /// `shouldChangeCharactersIn`: `fieldText` is the field's text before UIKit
-  /// applies the edit and `marked` is whether an IME composition owns it.
+  /// What a post-change read of the field decides.
+  struct Delivery {
+    /// The field text to write, or nil to leave what UIKit made.
+    var fieldText: String?
+    /// The delivered context the next change is diffed against.
+    var tail: String
+    /// What leaves for the Mac, in order.
+    var events: [MirrorInput] = []
+  }
+
+  /// `shouldChangeCharactersIn`: UIKit asks before it marks text, so every
+  /// insert or in-field edit is accepted and read afterwards. Only a Backspace
+  /// with nothing in the field is acted on here, because UIKit then calls no
+  /// change callback and the Mac still owes the key edge.
   static func edit(
     fieldText: String, marked: Bool, range: NSRange, replacement: String
-  ) -> Plan {
-    if marked { return Plan(acceptEdit: true) }
-    if fieldText.isEmpty {
-      if replacement.isEmpty {
-        guard range.length > 0 else { return Plan() }
-        return Plan(clearField: true, events: backspace)
-      }
-      return Plan(clearField: true, events: MirrorCommittedText.events(replacement))
+  ) -> Edit {
+    guard !marked, fieldText.isEmpty, replacement.isEmpty, range.length > 0 else {
+      return Edit()
     }
-    // Held text: UIKit inserted it while a composition owned the field (or
-    // dictation did) and the Mac has not seen it. Edit it here and deliver the
-    // result once; never deliver the old text after the edit.
-    let text = fieldText as NSString
-    let range = clamp(range, to: text.length)
-    let result = text.replacingCharacters(in: range, with: replacement)
-    guard !result.isEmpty else { return Plan(clearField: true) }
-    return Plan(clearField: true, events: MirrorCommittedText.events(result))
+    return Edit(accept: false, events: backspace)
   }
 
-  /// `textFieldDidChangeSelection`: the field's text after UIKit's edit.
-  static func selection(fieldText: String, marked: Bool) -> Plan {
-    guard !marked, !fieldText.isEmpty else { return Plan() }
-    return Plan(clearField: true, events: MirrorCommittedText.events(fieldText))
+  /// A post-change read of the field (`.editingChanged` or the selection
+  /// callback): not marked and changed since the last delivery means the
+  /// difference is finished text, sent once.
+  static func delivery(fieldText: String, marked: Bool, tail: String) -> Delivery {
+    // Marked text is the IME's own: nothing leaves while it owns the field.
+    guard !marked else { return Delivery(fieldText: nil, tail: tail) }
+    if fieldText == tail { return Delivery(fieldText: nil, tail: tail) }
+    if fieldText.hasPrefix(tail) {
+      let added = String(fieldText.dropFirst(tail.count))
+      var plan = Delivery(
+        fieldText: nil, tail: fieldText, events: MirrorCommittedText.events(added))
+      if fieldText.count > maxContext, !endsInHangul(fieldText) {
+        plan.fieldText = ""
+        plan.tail = ""
+      }
+      return plan
+    }
+    // UIKit replaced part (or all) of the delivered context. The Mac's caret is
+    // right after it, so deleting the changed graphemes and retyping what
+    // follows the common prefix leaves exactly the field's text.
+    let common = commonPrefix(fieldText, tail)
+    var events: [MirrorInput] = []
+    for _ in 0..<(tail.count - common) { events += backspace }
+    events += MirrorCommittedText.events(String(fieldText.dropFirst(common)))
+    return Delivery(fieldText: nil, tail: fieldText, events: events)
   }
 
-  /// `textFieldShouldReturn`: held text leaves before the Return edge. While a
-  /// composition owns the field the IME owns Return too: UIKit handles it and
-  /// the commit leaves once through `selection`, never as a Mac key.
-  static func returnKey(fieldText: String, marked: Bool) -> Plan {
-    if marked { return Plan(acceptEdit: true) }
-    var plan = selection(fieldText: fieldText, marked: false)
-    plan.events += [returnDown, returnUp]
-    return plan
+  /// `textFieldShouldReturn`: while the IME composes it owns Return, and
+  /// letting UIKit have it commits the composition through `delivery`. With
+  /// nothing composing, Return is a Mac key.
+  static func returnKey(marked: Bool) -> Edit {
+    if marked { return Edit() }
+    return Edit(accept: false, events: [returnDown, returnUp])
   }
 
   private static var backspace: [MirrorInput] {
@@ -75,12 +100,24 @@ enum MirrorKeyboardText {
     .key(hidUsage: MirrorHID.returnKey, down: false, modifiers: 0)
   }
 
-  /// UIKit ranges address the field's current text, but a range is clamped
-  /// anyway: an out-of-bounds range would trap inside `replacingCharacters`.
-  private static func clamp(_ range: NSRange, to length: Int) -> NSRange {
-    guard range.location != NSNotFound else { return NSRange(location: length, length: 0) }
-    let start = min(max(0, range.location), length)
-    let end = range.length >= length - start ? length : start + range.length
-    return NSRange(location: start, length: end - start)
+  /// Whether the text ends inside a Hangul composition, which the Korean
+  /// keyboard builds by replacing the last character without marked text.
+  private static func endsInHangul(_ text: String) -> Bool {
+    guard let last = text.unicodeScalars.last else { return false }
+    return (0x1100...0x11FF).contains(last.value)      // Jamo
+      || (0x3130...0x318F).contains(last.value)         // Compatibility Jamo
+      || (0xA960...0xA97F).contains(last.value)         // Jamo Extended-A
+      || (0xAC00...0xD7A3).contains(last.value)         // Syllables
+      || (0xD7B0...0xD7FF).contains(last.value)         // Jamo Extended-B
+  }
+
+  /// The number of leading graphemes the two texts share.
+  private static func commonPrefix(_ first: String, _ second: String) -> Int {
+    var shared = 0
+    for (left, right) in zip(first, second) {
+      guard left == right else { break }
+      shared += 1
+    }
+    return shared
   }
 }
