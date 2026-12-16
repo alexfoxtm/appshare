@@ -1150,6 +1150,64 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * Begin one desktop switch from an armed lease and let the Mac suspend the
+   * grant: kind 28 is read off the wire first, then a pending catalog with the
+   * same request, display and picture and no scope. Returns the pending
+   * generation. Needs the test's Main scope for the tap's async write.
+   */
+  private suspend fun kotlinx.coroutines.CoroutineScope.startDesktopSwitch(
+    peer: Peer,
+    control: DesktopControl,
+  ): String {
+    val session = control.session
+    val lease = control.lease
+    val offer = requireNotNull(session.sources.spaces)
+    val ownership = requireNotNull(session.sources.spacesOwnership)
+    val admission = async {
+      session.selectSpace(control.viewer.owner, control.viewer.focus, ownership, offer.revision, "3")
+    }
+    assertEquals(MirrorSpaceAdmission.SENT, admission.await())
+    withContext(Dispatchers.IO) { peer.read(28) }
+    val pending = "99999999-9999-4999-8999-999999999998"
+    peer.send(2, """
+      {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+       "viewerModes":{"generation":"$pending","offered":["mirror"],"active":"mirror",
+       "mirror":{"display":"${lease.display}","displays":[{"id":"${lease.display}","name":"Built-in"}],
+       "pictureScope":"${lease.picture.scope}","canControl":true,
+       "controlConsent":{"version":1,"phase":"pending","request":"${lease.request}"}}}}
+    """.toByteArray())
+    withTimeout(5_000) { while (session.sources.switchingSpace == null) yield() }
+    return pending
+  }
+
+  /**
+   * Stop during our switch cancels the pending generation on the wire and
+   * keeps the picture: the old code compared the held grant with the pending
+   * list and closed the link.
+   */
+  @Test
+  fun stopDuringASwitchCancelsThePendingGeneration() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer, spaces = true)
+      val session = control.session
+      val viewer = control.viewer
+      try {
+        val pending = startDesktopSwitch(peer, control)
+        session.stopControlRoute(
+          viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision),
+        )
+        val stop = JSONObject(
+          withContext(Dispatchers.IO) { peer.raw(216) }.second.toString(Charsets.UTF_8),
+        )
+        assertEquals(pending, stop.getString("generation"))
+        assertTrue(session.connection is MirrorSession.Connection.Connected)
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A finger held when the Mac starts our desktop switch: C dies, so the Mac
    * releases it and the phone must forget its own release instead of writing
    * one under the suspended lease, which would be refused and close the
