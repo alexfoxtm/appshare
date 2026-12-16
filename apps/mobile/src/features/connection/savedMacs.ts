@@ -15,6 +15,14 @@ export type FavoriteRow = Pick<Row, "macId" | "source">;
 export type SavedMacsTab = "favorites" | "devices" | "windows";
 export type SavedMacsLayout = "grid" | "list";
 
+/** The saved-Macs surface's ink for one appearance. */
+export type SavedMacsPalette = {
+  readonly background: string;
+  readonly foreground: string;
+  readonly muted: string;
+  readonly hairline: string;
+};
+
 const HASH_VERSION = "device-favorite-v1";
 function hashFavorite(seed: string): string {
   let h1 = 1779033703;

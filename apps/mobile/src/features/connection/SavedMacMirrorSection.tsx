@@ -45,9 +45,10 @@ import { isAppSharePairingAvailable } from "../../connection/pairing-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
 import { QuickActionGlyph } from "./QuickActionGlyph";
+import { SavedMacActionsMenu, type SavedMacMenuAction } from "./SavedMacActionsMenu";
 import { SetupChecklistSection } from "./SetupChecklistSection";
 import { beginView, deviceFavoriteKey, filterSavedMacRows, isOnlineNow } from "./savedMacs";
-import type { SavedMacsLayout, SavedMacsTab } from "./savedMacs";
+import type { SavedMacsLayout, SavedMacsPalette, SavedMacsTab } from "./savedMacs";
 import { deriveSetupChecklist } from "./setupChecklist";
 import { readSavedMacs, readSavedMacPeers } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
@@ -63,13 +64,6 @@ const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
 const GRID_GAP = 20;
 const NO_FAVORITES: ReadonlySet<string> = new Set();
 const GRID_CARD_BACKGROUND = "#0A0206";
-
-type SavedMacsPalette = {
-  readonly background: string;
-  readonly foreground: string;
-  readonly muted: string;
-  readonly hairline: string;
-};
 
 function paletteFor(dark: boolean): SavedMacsPalette {
   return dark
@@ -263,6 +257,9 @@ function SavedMacRow(props: {
   readonly onViewScreen: () => void;
   readonly onViewWindow: () => void;
   readonly onForget: (accessible: boolean) => void;
+  /** More than one way in exists: long press opens the same actions as a menu. */
+  readonly showActions: boolean;
+  readonly onShowActions: () => void;
 }) {
   const gt = useGT();
   // The ordinal separates equal names, so it stays in every spoken label as
@@ -423,16 +420,22 @@ function SavedMacRow(props: {
     .filter(Boolean)
     .join(" ");
 
+  const accessibilityActions: PressableProps["accessibilityActions"] = [
+    ...(props.canRemove ? [{ name: "delete", label: gt`Forget` }] : []),
+    ...(props.showActions ? [{ name: "more", label: gt`More actions` }] : []),
+  ];
   const pressableProps: PressableProps = {
-    accessibilityActions: props.canRemove ? [{ name: "delete", label: gt`Forget` }] : undefined,
+    accessibilityActions: accessibilityActions.length > 0 ? accessibilityActions : undefined,
     accessible: true,
     accessibilityLabel: accessibleName,
     accessibilityValue: { text: status },
     accessibilityRole: props.canView ? "button" : "text",
-    accessibilityState: { disabled: !rowEnabled && !props.canRemove },
+    accessibilityState: { disabled: !rowEnabled && !props.canRemove && !props.showActions },
     onAccessibilityAction: (event) => {
       if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget(true);
+      else if (props.showActions && event.nativeEvent.actionName === "more") props.onShowActions();
     },
+    onLongPress: props.showActions ? props.onShowActions : undefined,
     onPressIn: rowEnabled ? rowPress.onPressIn : undefined,
     onPress: rowEnabled ? rowPress.onPress : undefined,
   };
@@ -872,6 +875,7 @@ function SavedMacsContent(props: {
   readonly onForget: (row: Row, label: string, accessible: boolean) => void;
   readonly onClearQuery?: () => void;
 }) {
+  const gt = useGT();
   const { themeAppearance } = useAppearancePreferences();
   const palette = paletteFor(themeAppearance === "dark");
   const { fontScale } = useWindowDimensions();
@@ -891,6 +895,26 @@ function SavedMacsContent(props: {
   const rowNodes = useRef(new Map<string, ComponentRef<typeof View> | null>());
   const emptyMessage = useRef<ComponentRef<typeof View> | null>(null);
   const pendingFocus = useRef<{ readonly removed: string; readonly target: string } | null>(null);
+  const [actionRow, setActionRow] = useState<Row | null>(null);
+  const actionKey = actionRow ? rowKey(actionRow) : null;
+
+  // The menu belongs to one presentation and one row: a tab, search or list
+  // change retires it instead of letting it act on a row that is gone.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a changed presentation retires the open menu
+  useLayoutEffect(() => {
+    setActionRow(null);
+  }, [props.presentation]);
+
+  const closeActions = useCallback(() => {
+    setActionRow(null);
+    if (actionKey === null) return;
+    const node = rowNodes.current.get(actionKey);
+    if (!node || typeof findNodeHandle !== "function") return;
+    const tag = findNodeHandle(node);
+    if (typeof tag === "number" && typeof AccessibilityInfo.setAccessibilityFocus === "function") {
+      AccessibilityInfo.setAccessibilityFocus(tag);
+    }
+  }, [actionKey]);
 
   // React does not move native focus when the pressed star removes its row.
   // Once Favorites really drops that row, hand focus to the next row, the
@@ -941,13 +965,60 @@ function SavedMacsContent(props: {
       .sort((left, right) => left.macId.localeCompare(right.macId))
       .forEach((row, index) => labels.set(row.macId, { name, ordinal: String(index + 1) }));
   }
+  const fullLabelOf = (row: Row) => {
+    const identity = labels.get(row.macId);
+    const label = identity?.name ?? row.name;
+    return identity?.ordinal ? `${label} · ${identity.ordinal}` : label;
+  };
+
+  // Every way in the row has, in the same order and with the same guards as
+  // the inline buttons and the swipe. Forget keeps its confirmation.
+  const actionsFor = (row: Row, fullLabel: string): SavedMacMenuAction[] => {
+    const actions: SavedMacMenuAction[] = [];
+    const canView = props.viewable === true && row.state === "saved";
+    if (canView) {
+      actions.push({
+        id: "primary",
+        label: props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`,
+        run: () => (props.tab === "windows" ? props.onViewWindow(row) : props.onViewScreen(row)),
+      });
+      // The alternate display action is the row's other visible button, so it
+      // is always on screen when it applies and the menu does not repeat it.
+      if (row.source !== "legacy") {
+        actions.push({
+          id: "terminal",
+          label: gt`Open Terminal`,
+          run: () => props.onOpenTerminal(row),
+        });
+      }
+    }
+    if (row.state === "saved" && props.onToggleFavorite) {
+      actions.push({
+        id: "favorite",
+        label: props.favorites.has(deviceFavoriteKey(row))
+          ? gt`Remove from Favorites`
+          : gt`Add to Favorites`,
+        run: () => toggleFavorite(row),
+      });
+    }
+    if (row.source !== "network") {
+      actions.push({
+        id: "forget",
+        label: gt`Forget`,
+        destructive: true,
+        run: () => props.onForget(row, fullLabel, true),
+      });
+    }
+    return actions;
+  };
 
   const renderRow = (row: Row, index: number) => {
     const key = rowKey(row);
     const identity = labels.get(row.macId);
     const label = identity?.name ?? row.name;
     const ordinal = identity?.ordinal ?? null;
-    const fullLabel = ordinal ? `${label} · ${ordinal}` : label;
+    const fullLabel = fullLabelOf(row);
+    const actions = actionsFor(row, fullLabel);
     return (
       <SavedMacRow
         key={key}
@@ -983,6 +1054,12 @@ function SavedMacsContent(props: {
         onViewScreen={() => props.onViewScreen(row)}
         onViewWindow={() => props.onViewWindow(row)}
         onForget={(accessible) => props.onForget(row, fullLabel, accessible)}
+        showActions={actions.length > 0}
+        onShowActions={() => {
+          if (!props.eligible(row)) return;
+          props.onDismiss(row);
+          setActionRow(row);
+        }}
       />
     );
   };
@@ -1013,6 +1090,14 @@ function SavedMacsContent(props: {
           {props.filtered.map(renderRow)}
         </View>
       )}
+      {actionRow ? (
+        <SavedMacActionsMenu
+          label={fullLabelOf(actionRow)}
+          actions={actionsFor(actionRow, fullLabelOf(actionRow))}
+          palette={palette}
+          onClose={closeActions}
+        />
+      ) : null}
     </View>
   );
 }
