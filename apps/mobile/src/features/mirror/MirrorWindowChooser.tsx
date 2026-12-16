@@ -225,11 +225,15 @@ export function MirrorWindowChooser(props: {
         paddingRight: props.padding.right,
       }}
     >
-      <View className="flex-row items-center gap-3 px-4 pb-2">
+      <View className={stacked ? "gap-2 px-4 pb-2" : "flex-row items-center gap-3 px-4 pb-2"}>
         <AppText
           accessibilityRole="header"
           accessibilityLiveRegion="polite"
-          className="flex-1 text-lg font-t3-medium text-white"
+          className={
+            stacked
+              ? "text-lg font-t3-medium text-white"
+              : "flex-1 text-lg font-t3-medium text-white"
+          }
         >
           {props.label}
         </AppText>
