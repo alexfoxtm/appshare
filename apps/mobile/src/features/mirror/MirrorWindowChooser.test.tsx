@@ -616,6 +616,7 @@ it("ignores an icon for another list and drops icons with their list", async () 
 it("drops the icons on a pick and stops listening when the chooser goes", async () => {
   await using ui = await renderStage();
   await ui.arrive(icon("w1", "safari.png"));
+  expect(ui.slot("Safari, Docs").icon).toBe("safari.png");
   current = session({ choosing: true });
   await ui.rerender();
   expect(harness.artworkListeners.size).toBe(0);
