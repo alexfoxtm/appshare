@@ -67,15 +67,39 @@ struct EnginePathFacts: Equatable, CustomStringConvertible {
         return value
     }
 
-    /// Strict numeric IPv4/IPv6 literal: no host name, zone, port or token.
+    /// Strict numeric IPv4/IPv6 literal, exactly the JS bound: a dotted quad
+    /// with no leading zero and each octet at most 255, or hex groups with at
+    /// most one `::`. No host name, zone, port or embedded IPv4 shorthand.
     static func numericAddress(_ value: String?) -> String? {
-        guard let value, !value.isEmpty, value.utf8.count <= 45,
-              !value.contains("%") else { return nil }
-        var v4 = in_addr()
-        var v6 = in6_addr()
-        let is4 = value.withCString { inet_pton(AF_INET, $0, &v4) } == 1
-        let is6 = value.withCString { inet_pton(AF_INET6, $0, &v6) } == 1
-        return is4 || is6 ? value : nil
+        guard let value, !value.isEmpty, value.utf8.count <= 45 else { return nil }
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, parts.allSatisfy({ asciiDigits($0, maxLength: 3) }) {
+            let octets = parts.map { Int($0) ?? 256 }
+            let valid = octets.allSatisfy { $0 <= 255 }
+                && parts.allSatisfy { $0 == "0" || $0.first != "0" }
+            return valid ? value : nil
+        }
+        guard value.allSatisfy({ asciiHex($0) || $0 == ":" }), value.contains(":") else {
+            return nil
+        }
+        let halves = value.components(separatedBy: "::")
+        guard halves.count <= 2 else { return nil }
+        let groups = halves.flatMap {
+            $0.isEmpty ? [] : $0.split(separator: ":", omittingEmptySubsequences: false)
+        }
+        guard groups.allSatisfy({ (1...4).contains($0.count) && $0.allSatisfy(asciiHex) }) else {
+            return nil
+        }
+        return halves.count == 1 ? (groups.count == 8 ? value : nil) : (groups.count <= 7 ? value : nil)
+    }
+
+    private static func asciiDigits(_ part: Substring, maxLength: Int) -> Bool {
+        (1...maxLength).contains(part.count) && part.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func asciiHex(_ character: Character) -> Bool {
+        guard let ascii = character.asciiValue else { return false }
+        return (48...57).contains(ascii) || (65...70).contains(ascii) || (97...102).contains(ascii)
     }
 
     /// A numeric peer endpoint with an optional port, mirroring the JS bound:
