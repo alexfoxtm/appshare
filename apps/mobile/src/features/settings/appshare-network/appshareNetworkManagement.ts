@@ -1,18 +1,8 @@
 /**
- * The settings-local AppShare Network account seam.
- *
- * Only the engine management operations the native module allows are sent,
- * and each request is exactly `{ op }`: no directory, role, port, peer,
- * handle, pairing secret or login URL is ever chosen in JavaScript. The native
- * side builds the canonical request with its own state directory and role.
- *
- * Interactive sign-in is native-owned: JS names one opaque request ID and gets
- * only a safe phase back. The engine's login URL is opened inside the iOS
- * module and never enters JS state, props, an error, diagnostics or the
- * clipboard.
- *
- * Account state is reread from `status`. The result of a logout is attributed
- * by its own native generation.
+ * The settings-local AppShare Network account seam: each request is exactly `{ op }`, so no
+ * directory, role, port, peer, handle, pairing secret or login URL is chosen in JavaScript; the
+ * native side builds the canonical request. Sign-in is native-owned: JS names one opaque
+ * request ID, and the login URL never enters JS state, errors, diagnostics or the clipboard.
  */
 
 export const APP_SHARE_ACCOUNT_STATES = [
@@ -64,13 +54,9 @@ export const APP_SHARE_PATH_VIAS = ["direct", "derp"] as const;
 export type AppSharePathVia = (typeof APP_SHARE_PATH_VIAS)[number] | "unknown";
 
 /**
- * What native actually observed about the path in use. Addresses are numeric
- * LAN literals and are only carried for the local path: the overlay path is
- * managed by AppShare Network and exposes no address to the app.
- *
- * Latency facts are carried only when native measured them. A record from a
- * retired attempt projects whole to unknown: no kind, via, region, endpoint,
- * address, transport or sample survives the generation change into Settings.
+ * What native actually observed about the path: addresses are numeric LAN literals only for the
+ * local path (the overlay exposes none), and latency facts only when measured. A record from a
+ * retired attempt projects whole to unknown, so nothing of it reaches Settings as current.
  */
 export interface AppSharePathStatus {
   readonly kind: AppSharePathKind;
@@ -432,11 +418,9 @@ function isNumericAddress(value: unknown): value is string {
 }
 
 /**
- * The native path projection. Addresses survive only for the local path that
- * is actually in use; anything malformed becomes an explicit unknown. A stale
- * record is from a retired attempt, so it projects whole to unknown: its
- * kind, route, addresses and measured sample must never reach Settings
- * as if they described the current path.
+ * The native path projection: addresses survive only for the local path in use, anything
+ * malformed becomes an explicit unknown, and a stale record from a retired attempt projects
+ * whole to unknown so its kind, route, addresses and sample never read as current.
  */
 function parseAppSharePath(value: unknown): AppSharePathStatus {
   if (!isRecord(value)) return UNKNOWN_APP_SHARE_PATH;
@@ -591,15 +575,10 @@ export function signOutAvailable(status: AppShareAccountStatus | null): boolean 
 }
 
 /**
- * The structured account identity for the Account row. One deterministic
- * formatter over the native identity fields only: it never reads the path,
- * the interface or any other underlay fact, so a Wi-Fi to cellular handover
- * cannot change how the same account renders. Each fact is null when native
- * reported nothing; what is shown for a null fact is the presentation's call.
- *
- * The device name prefers the display name over the bare name over the
- * stable node id, and the node id is only ever a fallback inside this triple:
- * the row never collapses to just the node id.
+ * The structured account identity for the Account row: one deterministic formatter over the
+ * native identity fields only, never the path or interface, so a Wi-Fi to cellular handover
+ * cannot change how the same account renders. A null fact is the presentation's call; the
+ * device name prefers display name, then name, then node id, and never collapses to the id.
  */
 export interface AppShareAccountIdentity {
   readonly login: string | null;
