@@ -290,6 +290,13 @@ private struct HomeFileProbe {
     await keep("f05-photo-name-keeps-extension", photoNameKeepsExtension)
     await keep("f06-inactive-is-not-background", inactiveIsNotBackground)
     await keep("f07-idle-timer-only-while-sending", idleTimerOnlyWhileSending)
+    await keep("f08-link-lost-while-hashing", linkLostWhileHashing)
+    await keep("f09-link-lost-in-retry-wait", linkLostInRetryWait)
+    await keep("f10-socket-closed-after-authority-ends", socketClosedAfterAuthorityEnds)
+    await keep("f11-old-socket-cannot-end-new-link", oldSocketCannotEndNewLink)
+    await keep("f12-stop-stops-queued-send", stopStopsQueuedSend)
+    await keep("f13-stop-then-send-in-gap", stopThenSendInGap)
+    await keep("f14-empty-file-without-receipt", emptyFileWithoutReceipt)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1115,6 +1122,234 @@ private struct HomeFileProbe {
     guard await waitFor(2, { idle.v == [true, false] }) else {
       throw ProbeFault(description: "wake exactly while sending, got \(idle.v)")
     }
+    session.close()
+  }
+
+  /// Finding 7: a link lost while the hash runs returns the item to ready and
+  /// a Try Again tap is answered, not silently ignored.
+  static func linkLostWhileHashing() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    let big = try adopt(store, try makeSparse(root, "big.mov", bytes: 1 << 30))
+    session.picked()
+    session.send([big.id])
+    guard await waitFor(2, { recorder.last?.items.first?.state == .preparing } )
+    else { throw ProbeError.unexpected }
+    mac.shutdownWrite()
+    guard await waitFor(3, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    let before = recorder.snapshots.count
+    session.reopen(macId: "paired", revision: "rev")
+    try expect(
+      recorder.snapshots.count > before,
+      "Try Again must send a snapshot while the hash still runs")
+    guard await waitFor(5, { recorder.last?.items.first?.state != .preparing }) else {
+      throw ProbeFault(description: "the item must leave preparing after a lost link")
+    }
+    session.close()
+  }
+
+  /// Finding 7: a link lost during the retry wait must not leave the item
+  /// "sending" for ever.
+  static func linkLostInRetryWait() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "retry.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(18, ["id": frame.json?["id"] as? String ?? "", "reason": "rateLimited"])
+    try? await Task.sleep(for: .milliseconds(200))
+    mac.shutdownWrite()
+    guard await waitFor(3, { recorder.last?.sending == false }) else { throw ProbeError.unexpected }
+    let state = recorder.last?.items.first?.state
+    try expect(
+      state != .sending, "a lost link in the retry wait must not leave it sending, got \(state?.rawValue ?? "none")")
+    session.close()
+  }
+
+  /// Finding 8: when the admission ends, the socket is closed too.
+  static func socketClosedAfterAuthorityEnds() async throws {
+    let on = Box(true)
+    let authority = HomeFilesAuthority(isCurrent: { on.v }, whileActive: { c in on.v && c() })
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac, authority: authority)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    on.v = false
+    guard await waitFor(2, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    var ended = false
+    for _ in 0..<3 where !ended {
+      do { _ = try await mac.readFrameAsync(timeout: 1.2) } catch { ended = true }
+    }
+    try expect(ended, "the socket must be closed when the admission ends")
+    session.close()
+  }
+
+  /// Finding 8: the close of an old socket must not end the link that replaced it.
+  static func oldSocketCannotEndNewLink() async throws {
+    let on = Box(true)
+    let authority = HomeFilesAuthority(isCurrent: { on.v }, whileActive: { c in on.v && c() })
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "again.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac, authority: authority)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    on.v = false
+    guard await waitFor(2, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    try? await Task.sleep(for: .milliseconds(100))
+    on.v = true
+    session.reopen(macId: "paired", revision: "rev")
+    guard await waitFor(2, { mac.connectionCount == 2 }) else { throw ProbeError.unexpected }
+    try? await Task.sleep(for: .milliseconds(150))
+    try mac.sendJSON(2, grantedList())
+    session.send([record.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 2), UploadFrame(upload)?.op == .offer
+    else {
+      throw ProbeFault(description: "the old socket's close must not end the new link")
+    }
+    session.close()
+  }
+
+  /// Finding 9: a Stop also stops a file added while the first one was sending.
+  static func stopStopsQueuedSend() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "a.bin", bytes: 200 * 1024))
+    let second = try adopt(store, try makeFile(root, "b.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    session.send([second.id])
+    session.stop()
+    var offered = false
+    while let next = try await mac.readUploadAsync(timeout: 0.5), let frame = UploadFrame(next) {
+      if frame.op == .offer, frame.json?["name"] as? String == "b.bin" { offered = true }
+    }
+    try expect(!offered, "a Stop must also stop the file added during the send")
+    session.close()
+  }
+
+  /// Finding 10: Stop then Send in the offer gap still sends the new file.
+  static func stopThenSendInGap() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "a.bin", bytes: 100))
+    let second = try adopt(store, try makeFile(root, "b.bin", bytes: 100))
+    let third = try adopt(store, try makeFile(root, "c.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.55,
+        acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id, second.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(17, receipt(frame.json?["id"] as? String ?? "", "a.bin"))
+    guard await waitFor(1, {
+      recorder.last?.items.count == 3 && recorder.last?.items[1].state == .sending
+    }) else { throw ProbeError.unexpected }
+    session.stop()
+    session.send([third.id])
+    var offered = false
+    let deadline = Date().addingTimeInterval(2)
+    while !offered, Date() < deadline {
+      guard let next = try await mac.readUploadAsync(timeout: 0.5), let frame = UploadFrame(next) else {
+        continue
+      }
+      if frame.op == .offer, frame.json?["name"] as? String == "c.bin" { offered = true }
+    }
+    try expect(offered, "a Send after a Stop in the offer gap must still go")
+    session.close()
+  }
+
+  /// Finding 11: an empty file with no receipt is unconfirmed, never failed:
+  /// a failed row can be sent again and saved twice.
+  static func emptyFileWithoutReceipt() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "empty.txt", bytes: 0))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
+        acceptDeadline: 5, idleTimeout: 0.5, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard let offer = try await mac.readUploadAsync(timeout: 3), let frame = UploadFrame(offer),
+      frame.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": frame.json?["id"] as? String ?? "", "window": 65536])
+    // Past the idle timeout: the no-piece branch must not turn it into a failed
+    // row, which the screen can send again.
+    try? await Task.sleep(for: .seconds(1.2))
+    let state = recorder.last?.items.first?.state
+    try expect(
+      state == .unconfirmed, "an empty file without a receipt must be unconfirmed, got \(state?.rawValue ?? "none")")
     session.close()
   }
 
