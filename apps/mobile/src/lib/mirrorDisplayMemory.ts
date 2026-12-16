@@ -1,12 +1,7 @@
 /**
- * One Mac's remembered display: the last successfully shared display id per
- * paired Mac. Preselection only — the Display card marks the remembered row
- * selected when nothing is shared yet and never shares it automatically.
- * Removing the pairing forgets its display and quality entries.
- *
- * Pure helpers with no runtime imports, so the saved-Macs list and the
- * Mirror route can use them without pulling the app runtime chain into
- * their render graphs. Storage itself lives in mobile-preferences.
+ * One Mac's remembered display: the last successfully shared display id per paired Mac.
+ * Preselection only: the Display card marks the remembered row selected when nothing is
+ * shared yet and never shares it automatically. Removing the pairing forgets it.
  */
 
 import { forgetMirrorMacQuality } from "./mirrorQualityMemory";
@@ -68,11 +63,9 @@ export function shouldForgetMirrorDisplayOnRemoval(status: MacRemovalStatus): bo
 }
 
 /**
- * Forget one removed Mac's display and quality picks through the preferences
- * store in a single transaction. Resolves true when an entry was dropped,
- * false when nothing was remembered. Rejects when the write fails: the
- * pairing itself is already gone, so callers surface that instead of
- * swallowing it.
+ * Forget one removed Mac's display and quality picks through the preferences store in one
+ * transaction. Resolves true when an entry was dropped, false when nothing was remembered;
+ * rejects when the write fails, as the pairing itself is already gone.
  */
 export async function forgetMirrorDisplayAfterRemoval(options: {
   readonly macId: string;
