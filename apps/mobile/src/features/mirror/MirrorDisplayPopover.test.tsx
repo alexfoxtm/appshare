@@ -647,6 +647,12 @@ type PopoverEnvironment = {
   onClose?: () => void;
   /** The Mac's remembered display, passed to the stage for preselection. */
   rememberedDisplayId?: string;
+  /** The saved-Mac press intent the route was opened with. */
+  intent?: "screen" | "window";
+  /** The sources the first snapshot publishes; the default offer when omitted. */
+  sources?: Sources;
+  /** Holds the first share request open, so its exit can be traced. */
+  holdShare?: Promise<void>;
 };
 
 async function openPopover(options: PopoverEnvironment = {}) {
@@ -697,7 +703,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       },
     };
   });
-  native.getSources.mockResolvedValue(available);
+  native.getSources.mockResolvedValue(options.sources ?? available);
   native.getShareState.mockResolvedValue({ phase: "none" });
   native.getHostSettings.mockResolvedValue({ supported: false });
   native.changeQuality.mockImplementation(async (bitrate) => ({
@@ -737,6 +743,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.stopSharingRoute.mockResolvedValue(undefined);
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
+  if (options.holdShare) native.shareRoute.mockReturnValueOnce(options.holdShare);
   native.setOnlyDisplay.mockResolvedValue(undefined);
   native.sendRouteKey.mockResolvedValue(undefined);
   native.setRouteKeyboard.mockResolvedValue(undefined);
@@ -772,6 +779,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
       rememberedDisplayId={options.rememberedDisplayId}
+      intent={options.intent}
       inputDeck={environment.inputDeck}
     />
   );
@@ -1736,6 +1744,51 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(ui.container.textContent).toContain("No window to share");
   expect(ui.container.textContent).toContain("The Mac isn’t offering a window right now.");
+});
+
+it("sends a saved Mac's Window intent down the same exact-window request and exit as More", async () => {
+  /**
+   * One entry to the Mac's exact-window wait, then one Cancel out of it. The
+   * request it sent and the exit it recorded are what the two entries compare.
+   */
+  const traceWindow = async (
+    intent: "window" | undefined,
+    enter: (ui: Awaited<ReturnType<typeof openPopover>>) => Promise<void>,
+  ) => {
+    const held = Promise.withResolvers<void>();
+    await using ui = await openPopover({
+      openDisplay: false,
+      intent,
+      sources: macOffer,
+      holdShare: held.promise,
+    });
+    await enter(ui);
+    expect(ui.button("Cancel")).not.toBeNull();
+    const request = native.shareRoute.mock.calls.slice();
+    await ui.press("Cancel");
+    const exit = {
+      focus: native.endRouteFocus.mock.calls.slice(),
+      stop: native.stopSharingRoute.mock.calls.slice(),
+    };
+    // A late settlement of the held start owns nothing after the exit.
+    await act(async () => held.resolve());
+    expect(native.shareRoute.mock.calls).toEqual(request);
+    expect(native.stopSharingRoute.mock.calls).toEqual(exit.stop);
+    return { request, exit };
+  };
+
+  // More → Window → Choose a window.
+  const fromMore = await traceWindow(undefined, async (ui) => {
+    await ui.openWindow();
+    await ui.press(requestWindow);
+  });
+  expect(fromMore).toEqual({
+    request: [["fixture-owner", "fixture-focus", { target: "macWindow" }]],
+    exit: { focus: [["fixture-focus"]], stop: [["fixture-owner"]] },
+  });
+  // A saved Mac's Window press starts that same request with no picker in between.
+  const fromDevices = await traceWindow("window", async () => {});
+  expect(fromDevices).toEqual(fromMore);
 });
 
 const offerWith = (phase: WindowOffer["phase"], choices: WindowOffer["choices"] = []): Sources => ({
