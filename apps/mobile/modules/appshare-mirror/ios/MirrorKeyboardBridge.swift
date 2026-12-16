@@ -83,7 +83,7 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
       return false
     }
     guard !string.isEmpty else { return false }
-    send([.text(string)])
+    sendText(string)
     return false
   }
 
@@ -93,7 +93,16 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     let text = textField.text ?? ""
     guard !text.isEmpty else { return }
     textField.text = ""
-    send([.text(text)])
+    sendText(text)
+  }
+
+  /// One committed string as the ordered events the Mac accepts: long runs
+  /// split at its text bound, never inside a grapheme, and a string over the
+  /// phone's own bound sends nothing.
+  private func sendText(_ text: String) {
+    let events = MirrorCommittedText.events(text)
+    guard !events.isEmpty else { return }
+    send(events)
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {

@@ -776,10 +776,70 @@ enum MirrorInput: Encodable {
       return x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y)
         && dx.isFinite && dy.isFinite
     case let .text(text):
-      return text.utf8.count <= 64 << 10
+      return text.utf8.count <= MirrorCommittedText.maxEventBytes
     case .key:
       return true
     }
+  }
+}
+
+/// One committed string from the keyboard, cut into the events the Mac
+/// accepts. A text event takes at most 8 KiB of UTF-8 and no C0/C1 control,
+/// line separator or function-key private use (`ScopedFieldFocus.accepts`),
+/// so printable text travels in bounded runs and newline, tab, backspace and
+/// delete travel as HID taps in order, the way Android sends them. A run is
+/// cut only between extended grapheme clusters: an emoji sequence, a flag or
+/// a base with its combining marks never splits. Over the phone's own 64 KiB
+/// event bound nothing is sent at all, rather than an unbounded burst.
+enum MirrorCommittedText {
+  /// The Mac's text bound (`ScopedFieldFocus.accepts(.text)`).
+  static let maxTextBytes = 8 << 10
+  /// The phone's per-event bound, also `MirrorInput`'s text bound.
+  static let maxEventBytes = 64 << 10
+
+  static func events(_ text: String) -> [MirrorInput] {
+    guard !text.isEmpty, text.utf8.count <= maxEventBytes else { return [] }
+    var events: [MirrorInput] = []
+    var run = ""
+    var runBytes = 0
+    func flush() {
+      guard !run.isEmpty else { return }
+      events.append(.text(run))
+      run = ""
+      runBytes = 0
+    }
+    func tap(_ usage: UInt32) {
+      flush()
+      events.append(.key(hidUsage: usage, down: true, modifiers: 0))
+      events.append(.key(hidUsage: usage, down: false, modifiers: 0))
+    }
+    for character in text {
+      switch character {
+      case "\n", "\r", "\r\n": tap(MirrorHID.returnKey)
+      case "\t": tap(MirrorHID.tab)
+      case "\u{8}": tap(MirrorHID.backspace)
+      case "\u{7f}": tap(MirrorHID.forwardDelete)
+      default:
+        // One refused unit makes the Mac drop the whole event; skip the
+        // cluster that carries it so the rest of the run still arrives.
+        guard !character.unicodeScalars.contains(where: refused) else { continue }
+        let bytes = String(character).utf8.count
+        if runBytes + bytes > maxTextBytes { flush() }
+        // A single cluster over the bound can never travel as accepted text.
+        guard bytes <= maxTextBytes else { continue }
+        run.append(character)
+        runBytes += bytes
+      }
+    }
+    flush()
+    return events
+  }
+
+  /// The Mac's text character rule: printable UTF-16 units only.
+  private static func refused(_ scalar: Unicode.Scalar) -> Bool {
+    scalar.value < 0x20 || (0x7f...0x9f).contains(scalar.value)
+      || scalar.value == 0x2028 || scalar.value == 0x2029
+      || (0xf700...0xf8ff).contains(scalar.value)
   }
 }
 
