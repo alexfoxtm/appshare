@@ -126,8 +126,15 @@ internal class MirrorAudioSession(
       if (state == "unavailable" || mic && !device.permitted()) {
         stop(request, tellMac = true)
       } else if (id != request.id || !request.sent) {
+        // A catalog that still names the retired ask - its last off or denied answer -
+        // is the state before this one, not an answer to it: ignore it until the Mac
+        // names this ask (iOS's MirrorAudio.reconcile reads it the same way).
+        val stale = !request.pendingSeen && !request.confirmed && id != request.id &&
+          (state == "off" || state == "denied")
         // Other settings may publish the old off catalog while this ask is still in flight.
-        if (request.pendingSeen || request.confirmed || state != "off" || id != null) stop(request, tellMac = true)
+        if (!stale && (request.pendingSeen || request.confirmed || state != "off" || id != null)) {
+          stop(request, tellMac = true)
+        }
       } else when (state) {
         "on" -> if (!request.confirmed) start(request)
         "pending" -> if (request.confirmed) stop(request, tellMac = true) else request.pendingSeen = true

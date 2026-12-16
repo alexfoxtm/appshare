@@ -57,6 +57,57 @@ class MirrorAudioOfferTest {
     assertNotNull(MirrorAudioOffer.parse(catalog("unavailable", "off", soundRequest = request)))
   }
 
+  private fun session(device: MirrorAudioDevice = object : MirrorAudioDevice {
+    override fun permitted() = true
+    override fun acquire(interrupted: () -> Unit): AutoCloseable = AutoCloseable {}
+    override suspend fun play(
+      scope: String,
+      id: String,
+      data: ReceiveChannel<ByteArray>,
+      current: () -> Boolean,
+    ) {}
+
+    override suspend fun record(
+      current: () -> Boolean,
+      send: suspend (ByteArray, Double) -> Unit,
+    ) {}
+  }): MirrorAudioSession {
+    val foreground = MirrorModuleLifetime.Foreground()
+    val focus = MirrorModuleLifetime.RouteFocus("focus", "mac", foreground)
+    val presentation = MirrorPresentation(Any(), MirrorMount({}, {}))
+    return MirrorAudioSession(
+      MirrorSession.PictureGrant(1, 1, scope), focus, presentation, 0, device,
+      CoroutineScope(Dispatchers.Unconfined), { true }, { it() }, {},
+    )
+  }
+
+  /**
+   * A catalog that still names the ask a denial retired is the state before a
+   * "Try again", not an answer to it: it must not stop the new ask. A catalog
+   * that names another ask as on is an answer (this one cannot win) and still
+   * stops it.
+   */
+  @Test
+  fun aRetiredAskEchoDoesNotStopTheNextOne() {
+    val session = session()
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "denied", micRequest = request))))
+    assertEquals("denied", session.status.mic)
+
+    session.set("mic", true)
+    assertEquals("pending", session.status.mic)
+
+    // The Mac's last published catalog names the retired ask as denied.
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "denied", micRequest = request))))
+    assertEquals("pending", session.status.mic)
+    assertTrue(session.accepts("mic", false))
+
+    // Another live ask is not a stale echo: it ends this one.
+    session.set("mic", false)
+    session.set("mic", true)
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "pending", micRequest = request))))
+    assertEquals("off", session.status.mic)
+  }
+
   @Test
   fun theSessionPublishesAnUnavailableSoundAndStillAcceptsTheMicrophone() {
     val foreground = MirrorModuleLifetime.Foreground()
