@@ -311,6 +311,11 @@ final class HostViewerModeSession: @unchecked Sendable {
         }
     }
 
+    /// Whether an icon could still be written: past the deadline or a choice, encoding one is waste.
+    var iconsDue: Bool {
+        lock.withLock { iconDeadline.map { .now < $0 } == true && iconGeneration == generation && chosenWindowID == nil }
+    }
+
     func invalidateIcons() {
         lock.withLock { iconDeadline = nil }
     }
