@@ -72,7 +72,7 @@ internal class HomeFilePicks(
   private val maxFiles: Int = HomeFileWire.MAX_FILES,
   private val chunkSize: Int = HomeFileWire.CHUNK_SIZE,
   /** A provider that delivers no byte for this long is given up on as unreadable. */
-  private val idleTimeoutMillis: Long = 30_000,
+  private val idleTimeoutMillis: Long = 120_000,
 ) {
   private class Entry(val id: String, val name: String, val declaredSize: Long?, val source: HomeFileSource) {
     /** The real object at pick time: size, time and the provider's own key. */
@@ -214,6 +214,12 @@ internal class HomeFilePicks(
     } catch (_: Exception) {
       return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
     }
+    // A cancelled prepare must not swap in its reader and close the one a
+    // newer batch is already using.
+    if (isCancelled()) {
+      runCatching { readable.close() }
+      return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
+    }
     val previous = synchronized(lock) { entry.readable.also { entry.readable = readable } }
     runCatching { previous?.close() }
     val picked = entry.pickedIdentity
@@ -230,7 +236,7 @@ internal class HomeFilePicks(
       val limit = minOf(chunkSize.toLong(), maxFileSize + 1 - offset).toInt()
       if (limit <= 0) return HomeFilePickResult.Failed(HomeFileReason.TOO_LARGE)
       val read = try {
-        bounded { readable.readAt(offset, buffer, limit) }
+        bounded(isCancelled) { readable.readAt(offset, buffer, limit) }
       } catch (_: Exception) {
         return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
       }
@@ -242,7 +248,7 @@ internal class HomeFilePicks(
     if (offset > maxFileSize) return HomeFilePickResult.Failed(HomeFileReason.TOO_LARGE)
     // A source that kept going past what it promised is a change, not more file.
     val grew = try {
-      bounded { readable.readAt(offset, buffer, 1) } > 0
+      bounded(isCancelled) { readable.readAt(offset, buffer, 1) } > 0
     } catch (_: Exception) {
       false
     }
@@ -363,7 +369,7 @@ internal class HomeFilePicks(
           var total = 0L
           while (true) {
             if (isCancelled()) throw Cancelled()
-            val read = bounded { input.read(buffer) }
+            val read = bounded(isCancelled) { input.read(buffer) }
             if (read < 0) break
             total += read
             if (total > maxFileSize) throw TooLarge()
@@ -386,17 +392,30 @@ internal class HomeFilePicks(
 
   /**
    * One read that may not block for ever on a wedged provider: it runs on its
-   * own thread and is interrupted when no byte arrives within the idle time.
+   * own thread and is waited for in one-second slices. A wait that passes the
+   * idle time, or a Stop, gives up without interrupting the read: an interrupt
+   * would close the pick's own channel under it.
    */
-  private fun bounded(read: () -> Int): Int {
+  private fun bounded(isCancelled: () -> Boolean, read: () -> Int): Int {
     val task = READER.submit(java.util.concurrent.Callable { read() })
-    return try {
-      task.get(idleTimeoutMillis, TimeUnit.MILLISECONDS)
-    } catch (_: TimeoutException) {
-      task.cancel(true)
-      throw Unreadable()
-    } catch (failure: ExecutionException) {
-      throw failure.cause ?: failure
+    val deadline = System.nanoTime() + idleTimeoutMillis * 1_000_000
+    while (true) {
+      if (isCancelled()) {
+        task.cancel(false)
+        throw Unreadable()
+      }
+      val leftMillis = (deadline - System.nanoTime()) / 1_000_000
+      if (leftMillis <= 0) {
+        task.cancel(false)
+        throw Unreadable()
+      }
+      try {
+        return task.get(minOf(1_000L, leftMillis), TimeUnit.MILLISECONDS)
+      } catch (_: TimeoutException) {
+        // One slice gone: check the Stop and the deadline again.
+      } catch (failure: ExecutionException) {
+        throw failure.cause ?: failure
+      }
     }
   }
 
@@ -510,10 +529,16 @@ internal class AndroidHomeFileSource private constructor(
       ParcelFileDescriptor.dup(descriptor.fileDescriptor),
     )
     var skipped = 0L
-    while (skipped < offset) {
-      val count = base.skip(offset - skipped)
-      if (count <= 0) break
-      skipped += count
+    try {
+      while (skipped < offset) {
+        val count = base.skip(offset - skipped)
+        if (count <= 0) break
+        skipped += count
+      }
+    } catch (failure: Exception) {
+      // The dup is ours: a failed skip must not leak it.
+      runCatching { base.close() }
+      throw failure
     }
     val bounded = length ?: Long.MAX_VALUE
     return object : InputStream() {

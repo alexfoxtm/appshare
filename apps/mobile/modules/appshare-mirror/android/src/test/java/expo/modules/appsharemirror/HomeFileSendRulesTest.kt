@@ -581,17 +581,19 @@ class HomeFileSendRulesTest {
     assertTrue("homeFiles is declared", AppShareMirrorModule.HOME_EVENTS.contains("homeFiles"))
   }
 
-  @Test fun onlyAStoppedActivityIsABackground() {
-    assertFalse(isRealBackground(androidx.lifecycle.Lifecycle.State.RESUMED))
+  @Test fun onlyARealStopEndsTheFilesSend() {
     assertFalse(
       "the shade or split screen only pauses",
-      isRealBackground(androidx.lifecycle.Lifecycle.State.STARTED),
+      endsFilesSendOnStop(androidx.lifecycle.Lifecycle.Event.ON_PAUSE, false),
     )
     assertTrue(
       "home, an app switch or the lock stops it",
-      isRealBackground(androidx.lifecycle.Lifecycle.State.CREATED),
+      endsFilesSendOnStop(androidx.lifecycle.Lifecycle.Event.ON_STOP, false),
     )
-    assertTrue("no activity at all is a background", isRealBackground(null))
+    assertFalse(
+      "a rotation is not a background",
+      endsFilesSendOnStop(androidx.lifecycle.Lifecycle.Event.ON_STOP, true),
+    )
   }
 
   @Test fun aCancelledCopyIsNotLeftReady() = runBlocking {
@@ -727,6 +729,25 @@ class HomeFileSendRulesTest {
     }
 
     override fun close() = Unit
+  }
+
+  @Test fun aCancelledPrefetchIsNotLeftReady() = runBlocking {
+    Harness().use { h ->
+      val peer = ready(h)
+      val first = h.add(ByteArray(200_000) { 1 })
+      val slow = BlockingStreamSource()
+      val second = h.addSource(slow)
+      h.session.send(listOf(first, second))
+      peer.readUpload()
+      // The first file is on the wire; the second file's copy runs meanwhile.
+      slow.entered.await()
+      h.session.stop()
+      slow.release.countDown()
+      h.events.await { it.stop == HomeFileStop.CANCELLED && !it.sending }
+      Thread.sleep(300)
+      val row = h.session.event().items.first { it.id == second }
+      assertEquals("FAILED/UNREADABLE", "${row.state}/${row.reason}")
+    }
   }
 
   private inner class Harness(private val ackTimeoutMillis: Long = 800) : AutoCloseable {

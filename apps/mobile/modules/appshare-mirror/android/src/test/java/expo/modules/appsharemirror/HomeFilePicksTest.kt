@@ -6,6 +6,7 @@ import java.io.InputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -269,6 +270,37 @@ class HomeFilePicksTest {
     val channel = channelField.get(first) as java.nio.channels.FileChannel
     picks.close()
     assertFalse("the first reader's channel is closed", channel.isOpen)
+  }
+
+  @Test
+  fun aStopEndsAWedgedReadAtOnce() {
+    val picks = HomeFilePicks(temp.newFolder(), idleTimeoutMillis = 60_000)
+    val entry = picks.add(WedgedSource()) ?: error("not added")
+    var checks = 0
+    val started = System.nanoTime()
+    val result = picks.prepare(entry.id) { ++checks > 2 }
+    val tookMillis = (System.nanoTime() - started) / 1_000_000
+    picks.close()
+    assertTrue("$result", result is HomeFilePickResult.Failed)
+    assertTrue("gave up after $tookMillis ms", tookMillis < 5_000)
+  }
+
+  @Test
+  fun aCancelledPrepareDoesNotCloseTheNewReader() {
+    val picks = picks()
+    val source = MemorySource("pipe.bin", bytes, declaredSize = null, seekable = false)
+    val entry = picks.add(source) ?: error("not added")
+    assertTrue(picks.prepare(entry.id) { false } is HomeFilePickResult.Ready)
+    val first = readableForTest(picks, entry.id) ?: error("no readable")
+    // This prepare is cancelled before its swap: it must leave the reader alone.
+    val result = picks.prepare(entry.id) { true }
+    val still = readableForTest(picks, entry.id)
+    val channelField = first.javaClass.getDeclaredField("channel").apply { isAccessible = true }
+    val channel = channelField.get(first) as java.nio.channels.FileChannel
+    assertTrue("$result", result is HomeFilePickResult.Failed)
+    assertSame("the reader is not swapped", first, still)
+    assertTrue("the first reader is still open", channel.isOpen)
+    picks.close()
   }
 
   private class WedgedSource : HomeFileSource {

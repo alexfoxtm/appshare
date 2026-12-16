@@ -882,19 +882,19 @@ internal class HomeFileSession(
     sendJob?.cancel()
     sendJob = null
     // An item with no offer out yet is reset by state, not by id: a prepare has
-    // no active transfer, and a Stop may land between marking the row sending
-    // and handing it its transfer.
+    // no active transfer, a Stop may land between marking the row sending and
+    // handing it its transfer, and a prefetched next file is still ready while
+    // its copy runs. A pick whose stream was taken but never copied cannot be
+    // read again: the row is unreadable, not ready.
     for (item in items.values.toList()) {
-      if (item.state == HomeFileState.PREPARING || item.state == HomeFileState.SENDING) {
-        // A stream taken but never copied cannot be read again: the row is
-        // unreadable, not ready, or the next Send fails with no explanation.
-        if (picks.isDead(item.id)) {
-          updateItem(item.id) {
-            it.copy(state = HomeFileState.FAILED, reason = HomeFileReason.UNREADABLE, sentBytes = 0)
-          }
-        } else {
-          updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
+      val unfinished = item.state == HomeFileState.PREPARING || item.state == HomeFileState.SENDING
+      if (!unfinished && item.state != HomeFileState.READY) continue
+      if (picks.isDead(item.id)) {
+        updateItem(item.id) {
+          it.copy(state = HomeFileState.FAILED, reason = HomeFileReason.UNREADABLE, sentBytes = 0)
         }
+      } else if (unfinished) {
+        updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
       }
     }
     active?.let { transfer ->

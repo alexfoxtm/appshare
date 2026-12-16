@@ -153,8 +153,7 @@ class AppShareMirrorModule : Module() {
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
-        fileBackgroundCheck?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
-        fileBackgroundCheck = null
+        clearStopWatch()
         lifetime.resume(owner)
         refreshTerminalWindow()
         HomeTerminalAdmission.setForeground(owner, true)
@@ -170,20 +169,14 @@ class AppShareMirrorModule : Module() {
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
         HomeTerminalRegistry.onBackground()
-        // The shade or split screen only pauses; a send ends on a real stop
-        // (home, app switch, screen lock). The activity's state once the stop
-        // would have run is the difference.
-        val activity = appContext.currentActivity
-        val check = Runnable {
-          val state = (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState
-          if (lifetime.isModule(owner) && isRealBackground(state)) HomeFileRegistry.onBackground()
-        }
-        fileBackgroundCheck = check
-        Handler(Looper.getMainLooper()).postDelayed(check, FILE_BACKGROUND_GRACE_MILLIS)
+        // The shade or split screen only pauses; a send ends when the activity
+        // really stops (home, app switch, screen lock), never on a rotation.
+        watchForRealStop()
       }
     }
     OnDestroy {
       stopPathWatch()
+      clearStopWatch()
       terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
       terminalFocusContext = null
       Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }
@@ -789,11 +782,11 @@ class AppShareMirrorModule : Module() {
   private class PendingPick(val owner: Int, val promise: Promise)
   private val pendingPicks = HashMap<Int, PendingPick>()
   private var pickSequence = 6300
-  /** The deferred check that decides whether a pause was a real background. */
-  private var fileBackgroundCheck: Runnable? = null
+  /** Watches a paused activity for the real stop that ends a Files send. */
+  private var fileStopObserver: androidx.lifecycle.LifecycleEventObserver? = null
+  private var fileStopLifecycle: androidx.lifecycle.Lifecycle? = null
   companion object {
     private const val PICK_OPEN_TIMEOUT_MILLIS = 5_000L
-    private const val FILE_BACKGROUND_GRACE_MILLIS = 500L
 
     /**
      * Every event this module sends. Expo refuses a send for a name that is
@@ -810,6 +803,34 @@ class AppShareMirrorModule : Module() {
       pickSequence = if (pickSequence >= 65_000) 6300 else pickSequence + 1
     }
     return pickSequence
+  }
+
+  /**
+   * A Files send ends when the activity really stops, not when it pauses: the
+   * shade and split screen only pause. A rotation stops and rebuilds it, and
+   * is not a background either.
+   */
+  private fun watchForRealStop() {
+    clearStopWatch()
+    val lifecycle = (appContext.currentActivity as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+      ?: return
+    val observer = androidx.lifecycle.LifecycleEventObserver { source, event ->
+      val changing = (source as? Activity)?.isChangingConfigurations == true
+      if (endsFilesSendOnStop(event, changing) && lifetime.isModule(owner)) {
+        clearStopWatch()
+        HomeFileRegistry.onBackground()
+      }
+    }
+    lifecycle.addObserver(observer)
+    fileStopObserver = observer
+    fileStopLifecycle = lifecycle
+  }
+
+  private fun clearStopWatch() {
+    val observer = fileStopObserver ?: return
+    fileStopLifecycle?.removeObserver(observer)
+    fileStopObserver = null
+    fileStopLifecycle = null
   }
 
   private val connectionObserver: (MirrorSession.Connection) -> Unit = {
@@ -1058,9 +1079,10 @@ class AppShareMirrorModule : Module() {
 }
 
 /**
- * A paused activity that is still visible (the notification shade, split
- * screen) is not a background: only a stopped one is. A missing activity
- * counts as gone.
+ * A stop ends a Files send unless it is a config change: a rotation is not a
+ * background, a pause (the shade, split screen) is not a stop.
  */
-internal fun isRealBackground(state: androidx.lifecycle.Lifecycle.State?): Boolean =
-  state == null || !state.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+internal fun endsFilesSendOnStop(
+  event: androidx.lifecycle.Lifecycle.Event,
+  changingConfigurations: Boolean,
+): Boolean = event == androidx.lifecycle.Lifecycle.Event.ON_STOP && !changingConfigurations
