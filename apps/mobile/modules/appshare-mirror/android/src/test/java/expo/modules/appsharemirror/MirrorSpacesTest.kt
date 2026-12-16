@@ -240,12 +240,18 @@ class MirrorSpacesTest {
       MirrorSpaceSwitchAnswer.SWITCHING,
       good.observeSwitch(facts(MirrorSpaceConsentFacts.Phase.PENDING, scope = null), now),
     )
-    // Granted with the same R, display and picture and a new C2: renewed.
+    // A list with no desktops during our switch keeps the last offer.
+    good.publish(null)
+    assertEquals(listOf("1", "2", "3"), good.offer?.ids)
+    // Granted with the same R, display and picture and a new C2: renewed,
+    // with the mark kept until the new desktop's frame.
     assertEquals(
       MirrorSpaceSwitchAnswer.RENEWED(nextScope, nextGeneration, generation),
       good.observeSwitch(facts(scope = nextScope, generation = nextGeneration), now),
     )
     assertNull(good.switchWait)
+    assertEquals("3", good.switchingSpace)
+    good.frameDrawn()
     assertNull(good.switchingSpace)
 
     // The same lists with no ask of ours: no suspension at all.

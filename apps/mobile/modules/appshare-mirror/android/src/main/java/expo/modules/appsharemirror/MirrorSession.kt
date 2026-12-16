@@ -1594,8 +1594,11 @@ class MirrorSession internal constructor(
    * a dedicated window picture has no desktop authority.
    */
   private fun syncSpacesLocked() {
+    // A switch keeps its attachment from the write until the new desktop is
+    // drawn, so the row and its mark never blink out in between.
     val lease = publishedLease?.takeIf {
-      it.owner == connectEpoch && !closing && (controlSuspendedForSwitch || leaseCurrentLocked(it))
+      it.owner == connectEpoch && !closing &&
+        (controlSuspendedForSwitch || spaces.switchMark != null || leaseCurrentLocked(it))
     }
     val attachment = lease?.takeIf { it.picture.window == null }?.let {
       MirrorSpacesAttachment(session = connectEpoch.toString(), display = it.display, grant = it.scope)
@@ -4437,6 +4440,8 @@ class MirrorSession internal constructor(
         renewed.presentation === presentation && renewed.focus?.isCurrent != false
       ) {
         renewed.awaitingFrame = false
+        // The renewed desktop is drawn: the row's switch mark is done.
+        spaces.frameDrawn()
         mountFocusKeyboard(renewed)
         publishControlSourcesLocked()
       }

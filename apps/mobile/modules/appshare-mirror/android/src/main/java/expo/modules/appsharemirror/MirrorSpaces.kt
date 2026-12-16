@@ -215,6 +215,13 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
   var suspended: Boolean = false
     private set
 
+  /**
+   * The desktop our switch is leaving for, kept past the renewal until the
+   * frame that shows the new desktop is drawn.
+   */
+  var switchMark: String? = null
+    private set
+
   private var attachment: MirrorSpacesAttachment? = null
 
   /**
@@ -225,29 +232,42 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
   val canSelect: Boolean
     get() = offer?.consentSwitch == true && ownership != null && !suspended
 
-  /** The desktop a running switch is leaving for, once the Mac showed it. */
-  val switchingSpace: String? get() = if (suspended) switchWait?.space else null
+  /**
+   * The desktop a running switch is leaving for, once the Mac showed it; a
+   * renewed switch keeps it until the new desktop is drawn.
+   */
+  val switchingSpace: String? get() = if (suspended) switchWait?.space else switchMark
 
   /**
    * Rebind to one attachment. Any field change mints a fresh ownership and
-   * settles the old switch; null clears both.
+   * settles the old switch; null clears both. A renewed switch changes the
+   * grant while its mark must still last until the frame.
    */
   fun attach(next: MirrorSpacesAttachment?) {
     if (next == attachment) return
     attachment = next
     ownership = next?.let { makeId() }
     inFlight = null
+    val mark = switchMark
     endSwitch()
+    if (next != null) switchMark = mark
   }
 
   /**
    * The Mac's current offer. A new revision settles the old tap: it cannot be
    * about the same request any more. A sent switch is not a tap: it waits for
-   * its own answer.
+   * its own answer. A list with no desktops during our switch keeps the last
+   * offer, so the row and its mark do not blink out.
    */
   fun publish(next: MirrorSpacesOffer?) {
     if (next?.revision != offer?.revision) inFlight = null
+    if (next == null && (switchWait != null || switchMark != null)) return
     offer = next
+  }
+
+  /** The frame that shows the renewed desktop was drawn: the mark is done. */
+  fun frameDrawn() {
+    switchMark = null
   }
 
   /**
@@ -282,6 +302,7 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
     switchWait = next
     switchPending = null
     suspended = false
+    switchMark = next.space
   }
 
   /**
@@ -342,7 +363,11 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
               endSwitch()
               MirrorSpaceSwitchAnswer.ENDED
             } else {
-              endSwitch()
+              // The mark outlives the renewal: only the frame that shows the
+              // new desktop may clear it.
+              switchWait = null
+              switchPending = null
+              suspended = false
               MirrorSpaceSwitchAnswer.RENEWED(scope, generation, pending)
             }
           }
@@ -369,6 +394,7 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
     switchWait = null
     switchPending = null
     suspended = false
+    switchMark = null
   }
 
   /** No offer, no ownership, no switch. */
