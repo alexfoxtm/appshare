@@ -1,3 +1,4 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist outside this feature.
 // @vitest-environment jsdom
 
 /**
@@ -181,6 +182,7 @@ function Probe(props: {
   readonly probe: { readonly mounts: { current: number }; readonly unmounts: { current: number } };
 }) {
   useEffect(() => {
+    // oxlint-disable-next-line react/immutability -- the counter objects are the probe's output; the test reads them after mount and unmount
     props.probe.mounts.current += 1;
     return () => {
       props.probe.unmounts.current += 1;
