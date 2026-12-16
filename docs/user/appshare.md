@@ -1,117 +1,57 @@
 # AppShare
 
-AppShare puts your Mac on your phone. You can watch a display or a single window, and when the Mac allows it, use it: tap, type, switch desktops. One Mac at a time.
+AppShare shows your Mac on your phone or tablet. Watch a whole display or a single window and, when the Mac allows it, use it: click, scroll, type and hear its sound. One Mac at a time.
 
 ## What you need
 
-- **On the Mac**: AppShare, open and unlocked. Allow **Screen Recording** and **Accessibility** for AppShare in **System Settings → Privacy & Security**.
-- **On the phone**: AppShare, with **Local Network** allowed on iPhone or **Nearby devices** allowed on Android.
-- **To pair nearby**: both devices on the same Wi-Fi.
-- **Away from home**: **AppShare Network** signed in on both devices with the same account.
-
-Keep the Mac awake while you mirror.
+- **On the Mac**: AppShare running, with **Screen Recording** and **Accessibility** allowed in **System Settings → Privacy & Security**. The Mac has to be awake and unlocked.
+- **On the phone**: AppShare, with **Local Network** allowed on iPhone and iPad, or **Nearby devices** on Android 14 or later.
+- **Away from home**: **AppShare Network**, signed in to the same account on both.
 
 ## Pair your Mac
 
-1. On the phone, open **Add Mac** (the + on the Macs screen).
-2. On the Mac, open **AppShare → Pair Device…** for Wi-Fi pairing, or **Settings → AppShare Network → Pair Device…** for network pairing.
-3. On the phone, tap **Find nearby Macs** for Wi-Fi pairing, or scan the QR code on iPhone for network pairing.
-4. Both screens show six digits. If they match, confirm on the phone and on the Mac.
+1. Put both devices on the same Wi-Fi. On the Mac, open **AppShare → Pair Device…**
+2. On the phone, tap **Add Mac → Find nearby Macs**, choose your Mac and scan the code it shows.
+3. Both screens show six digits. If they match, accept on the phone and press **Trust** on the Mac.
 
-Pair only devices you trust: a paired device can control your Mac and open a Terminal on it. Saved Macs stay hidden while the phone is locked.
+iPhone and iPad can also pair away from the Mac's Wi-Fi: scan the code from **Settings → AppShare Network → Pair Device…** on the Mac. Android pairs over Wi-Fi only.
 
-## Open a Mac
-
-The Macs screen keeps your paired Macs under the **Favorites**, **Devices** and **Windows** tabs, with search and a grid or list layout.
-
-- Tap a Mac to start mirroring its screen.
-- In the **Windows** tab, tap a Mac to choose one of its windows.
-- The row's action button does the other: choose a window in the Devices tab, or mirror the whole screen in the Windows tab. A row also offers **Open Terminal** and a favorite star; swipe it to **Forget**.
-- **Nearby Macs** (iPhone) lists the Macs seen on your Wi-Fi. Finding a Mac does not pair it.
+Pair only devices you own. A paired device can ask to control your Mac and to open a Terminal on it. Saved Macs stay hidden while the phone is locked.
 
 ## See a display or one window
 
-- Tap **Display** in the mirror bar to list the Mac's displays. The last used display is marked, but nothing is shared until you pick it.
-- **Match** is a display the Mac makes for your phone, sized to the picture area on your phone. Pick it for a phone-sized Mac desktop.
-- For one window, open **Window** from the ⋯ menu (or start from the Windows tab) and pick a window. Use **Load more** when the Mac has more windows than the first page.
-- A window share shows that one window only. It has no Trackpad and no key row.
+Tap a saved Mac to see its screen. Use the **Windows** tab, or **Window** in the ⋯ menu, to share just one window; nothing else on the Mac is visible then.
+
+If the Mac has several displays, **Display** lists them. **Match** is an extra display the Mac makes in the shape of your phone's screen, so text is readable without zooming. With control, AppShare moves the Mac's windows there and puts them back when you disconnect.
 
 ## Control the Mac
 
-Watching is always possible; control is not automatic.
+You can always watch; control needs a yes from the Mac. Tap **Request control** and allow it on the Mac. The Mac can take control back at any time, and so does a locked screen.
 
-- Tap **Request control**. On Android the stage also shows this button when there is room; on iPhone it lives in the ⋯ menu.
-- The Mac asks you to allow it. Until it does, the phone says it is waiting.
-- Control is for a whole display, not a single window.
-- With control you can tap and drag on the Mac, type with the keyboard, and open the key row.
-- To give control back, switch to another display or disconnect. The Mac can also end it.
-- A locked Mac, or one where someone else is signed in, cannot be controlled.
+- Your finger is the pointer, or switch to **Trackpad** to move a cursor. See [Mirror input modes](./input-modes.md).
+- A mouse or trackpad connected to the phone works too, including right-click and scrolling.
+- **⋯ → Keys** adds the keys a phone keyboard lacks: Esc, Tab, arrows, F1–F12 and ⌘ ⌥ ⇧ ⌃. A modifier applies to the next key only. Hold an arrow to repeat it.
+- A single window accepts taps and typing when the Mac allows it, but has no Trackpad and no extra keys.
 
-## Touch and type
+**Mac audio** in the ⋯ menu plays the Mac's sound on the phone, and the phone microphone can be sent to the Mac. The Mac asks before either starts.
 
-**Direct Touch** (the default) makes your finger the pointer. **Trackpad** moves a cursor with relative finger travel. The switch appears only while you control a whole display; see [Mirror input modes](./input-modes.md) for the gestures.
+## Picture size and quality
 
-With control:
+Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 
-- The keyboard button opens your phone keyboard so you can type on the Mac.
-- **⋯ → Keys** opens the key row: Esc, Tab, arrows, Return, forward delete, Home, End, Page Up and Page Down, F1–F12, sticky ⌘ ⌥ ⇧ ⌃ modifiers (the shortcut letters appear once one is on), and paste from the clipboard.
-- Hold an arrow, forward delete or Page Up/Page Down to repeat it. Other keys, including Esc, Tab, Return, Home and End, send once. With a screen reader on, holds do not repeat.
-- **Mac audio** plays the Mac's sound on the phone. **Phone mic for Codex** sends your voice to the Mac.
+**Auto** adapts the picture to your connection. If you see "Slow connection", the picture may lag behind the Mac. **Quality** in the ⋯ menu changes the Mac's own setting, so it affects every device; **Resolution** and **Frame rate** beside it limit this phone only.
 
-## Zoom and size
+## Stop, forget, revoke
 
-- Pinch to zoom the picture on your phone only; it never changes the Mac's stream. Taps still land where you tap.
-- **Fit** shows the whole picture; **Fill** fills the screen and may crop the edges. Tap the zoom chip (for example "Zoom 2×") to return to Fit. See [Mirror zoom](./zoom.md).
-- With **Match**, **Gather windows on Match** (on by default in ⋯) brings the Mac's windows onto the Match display once you control it. **Use only this display** keeps them there until you disconnect or use the Mac; **Restore Mac windows** puts them back.
-
-## Quality
-
-Open **⋯ → Quality**. It appears only when the Mac shares its quality settings.
-
-- Presets run from Low to Extreme, plus **Auto** to follow the Mac. Only the presets your Mac supports are listed, each with its rate.
-- **Quality** sets the Mac for every device, and the stream restarts for a moment. If the Mac refuses a value, it keeps the previous one and the note says so.
-- **Frame rate** and **Resolution** on the main menu cap this phone's stream. Inside Quality, the Mac's own frame rate and capture scale (Retina or Standard) are set for every device.
-- Away from home, the Quality pick sets the away-from-home quality.
-
-## Nearby, Wi-Fi and AppShare Network
-
-- On the same Wi-Fi, the phone reaches the Mac directly. This needs Local Network (iPhone) or Nearby devices (Android) allowed.
-- Away from home, both devices connect through **AppShare Network**. Sign in on both with the same account. The Mac still has to be awake.
-- **Settings → AppShare Network** shows the account, the path in use (local, AppShare Network or a relay) and its measured round trip. **Stop** disconnects this device but keeps you signed in. **Sign Out** removes the sign-in; saved Macs stay.
-
-## On the Mac while shared
-
-The Mac shares the display or window you picked; with Match it also has an extra phone-sized display. It asks before it gives control. It can take control back or stop sharing at any time, and the phone says so. Disconnecting on the phone stops the mirror there, and the Mac keeps running.
-
-## Remove a Mac or a device
-
-- **On the phone**: swipe a saved Mac's row, tap **Forget**, then confirm. This forgets it on this phone; a saved display or quality pick may linger.
-- **On the Mac**: open **Settings → Devices** and remove this phone to revoke its access.
-- **AppShare Network**: **Sign Out** on the device whose sign-in you want to remove.
+- Mirroring stops when you disconnect or leave the app. The Mac keeps running.
+- To forget a Mac, swipe its row and tap **Forget**. Macs paired through AppShare Network are managed in **Settings → AppShare Network**.
+- To revoke a lost phone, remove it on the Mac in **Settings → Devices**.
 
 ## When it doesn't work
 
-The mirror screen names the problem and the next step. Common ones:
+The phone says what is wrong and what to do next. The usual causes:
 
-- **Can't reach this Mac**: put both devices on the same Wi-Fi, or sign in to AppShare Network on both. Wake and unlock the Mac. If the pairing changed, pair again.
-- **The Mac is busy**: close the other Mirror connection.
-- **No picture**: the Mac may not be sharing yet, the shared window may have closed, or this build may not display the shared picture. Pick a display again from **Display**.
-- **Control isn't offered**: allow Screen Recording and Accessibility on the Mac, allow control on the Mac when it asks, and remember that a single window cannot be controlled. A locked Mac cannot be controlled either.
-- **Permission card**: for this phone's Local Network or Nearby devices permission, tap **Open Settings**. A Mac permission has to be changed on the Mac.
-- Mirroring stops when the app goes to the background.
-
-## iPhone and Android
-
-Both phones mirror and control the same way, with these differences:
-
-- iPhone can scan the AppShare Network pairing QR code. Android pairs over Wi-Fi only, and that needs Android 14 or later.
-- iPhone asks for **Local Network**; Android asks for **Nearby devices**.
-- On Android, the stage shows a **Request control** button when there is room, and the system Back button closes an open card first. On iPhone, Request control is in the ⋯ menu.
-
-## One phone, one Mac
-
-- One connection and one mirror view at a time: you cannot watch two Macs at once.
-- No control without the Mac's consent, and none over a single-window share.
-- No Trackpad or key row on a window share.
-- Mirroring ends when the app goes to the background.
-- Saved Macs are hidden while the phone is locked.
+- **The Mac can't be reached**: it is asleep, or the devices are on different networks. Use the same Wi-Fi, or sign in to AppShare Network on both.
+- **The Mac is busy**: another device is connected. Disconnect it first.
+- **There is no picture, or control isn't offered**: check Screen Recording and Accessibility on the Mac, and unlock it.
+- **The shared window closed**: pick another one. AppShare doesn't switch to a different window by itself.
