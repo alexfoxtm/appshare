@@ -2055,14 +2055,15 @@ it("keeps one quality change and drops an answer that outlived its connection", 
 
   const answers: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> =
     [];
+  const changeQuality = vi.fn(
+    () =>
+      new Promise((resolve, reject) => {
+        answers.push({ resolve, reject });
+      }),
+  );
   Object.assign(harness.api, {
     getHostSettings: vi.fn(async () => ({ supported: false })),
-    changeQuality: vi.fn(
-      () =>
-        new Promise((resolve, reject) => {
-          answers.push({ resolve, reject });
-        }),
-    ),
+    changeQuality,
   });
 
   let staleSuccess: unknown;
@@ -2077,7 +2078,7 @@ it("keeps one quality change and drops an answer that outlived its connection", 
     // A second tap is refused, not stacked.
     void harness.latest().quality.change(3000);
   });
-  expect(harness.api.changeQuality).toHaveBeenCalledTimes(1);
+  expect(changeQuality).toHaveBeenCalledTimes(1);
   // A reconnect retires the in-flight change: its answer settles nothing.
   await act(async () =>
     harness.api.emit("onConnectionStateChanged", {
@@ -2090,7 +2091,7 @@ it("keeps one quality change and drops an answer that outlived its connection", 
   await act(async () => {
     expect(await harness.latest().quality.change(2500)).toBeNull();
   });
-  expect(harness.api.changeQuality).toHaveBeenCalledTimes(1);
+  expect(changeQuality).toHaveBeenCalledTimes(1);
   await act(async () => {
     answers[0]!.resolve({
       field: "bitrate",
@@ -2112,7 +2113,7 @@ it("keeps one quality change and drops an answer that outlived its connection", 
         staleFailure = value;
       });
   });
-  expect(harness.api.changeQuality).toHaveBeenCalledTimes(2);
+  expect(changeQuality).toHaveBeenCalledTimes(2);
   await act(async () =>
     harness.api.emit("onConnectionStateChanged", {
       phase: "closed",
