@@ -317,6 +317,19 @@ struct MirrorSpacesProbe {
     precondition(
       detached.observeSwitch(facts(scope: nextScope, generation: nextGeneration), now: now)
         == .none)
+
+    // The 12 s bound: a silent refusal (never pending, same grant) forgets
+    // only the wait; a shown pending or a changed grant retires.
+    var refused = waiting()
+    precondition(refused.expireSwitch(stillGranted: true) == .forget)
+    precondition(refused.switchWait == nil)
+    var changed = waiting()
+    precondition(changed.expireSwitch(stillGranted: false) == .retire)
+    var shown = waiting()
+    precondition(shown.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .switching)
+    precondition(shown.expireSwitch(stillGranted: true) == .retire)
+    var idle = MirrorSpacesState()
+    precondition(idle.expireSwitch(stillGranted: true) == .none)
   }
 
   private static func gesturePayload() {

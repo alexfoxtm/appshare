@@ -2046,8 +2046,26 @@ class MirrorSession internal constructor(
       delay(MirrorSpaceSwitch.WAIT_NANOS / 1_000_000)
       shareMutex.withLock {
         if (spaces.switchWait == null) return@withLock
-        endControlSwitchLocked()
-        retireControlLinkLocked(connectEpoch)
+        // A silent refusal leaves the same grant in the list: keeping it
+        // costs nothing, while retiring it would drop control the Mac
+        // still shows.
+        val lease = publishedLease
+        val modes = windowList?.viewerModes
+        val consent = modes?.mirror?.controlConsent
+        val stillGranted = lease != null && consent is MirrorControlConsent.Granted &&
+          modes.mirror?.controlScope == lease.scope && modes.generation == lease.generation
+        when (spaces.expireSwitch(stillGranted)) {
+          MirrorSpaceTimeout.FORGET -> {
+            switchTimeout = null
+            controlSuspendedForSwitch = false
+            publishControlSourcesLocked()
+          }
+          MirrorSpaceTimeout.RETIRE -> {
+            endControlSwitchLocked()
+            retireControlLinkLocked(connectEpoch)
+          }
+          MirrorSpaceTimeout.NONE -> Unit
+        }
       }
     }
   }
