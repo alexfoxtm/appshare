@@ -1444,6 +1444,28 @@ it("keeps the key row off a live window share even with an armed control grant",
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
+it("marks the shared window as Showing on the Window card's current row", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  await ui.dismissPicker();
+  await ui.openWindow();
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(frame.promise);
+  await ui.press(requestWindow);
+  await act(async () => {
+    ui.emit(pending);
+    ui.share({ phase: "starting", target: "window" });
+  });
+  await act(async () => ui.emit(choiceOffer));
+  await ui.press("Fixture, Draft");
+  native.getShareState.mockResolvedValue(approved);
+  await act(async () => frame.resolve());
+  await ui.openWindow();
+  const row = ui.button("Fixture — Approved sample, Showing");
+  expect(row).not.toBeNull();
+  expect(row!.textContent).toContain("Showing");
+});
+
 it("keeps the native picture mounted through a foreground interruption", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));

@@ -40,6 +40,7 @@ export function MirrorDisplayPopover(props: {
   const gt = useGT();
   const requestWindowLabel = gt`Choose a window`;
   const startScreenMirrorLabel = gt`Start screen mirror`;
+  const showing = gt`Showing`;
   const screensOnly = props.picker === "screens";
   const lastUsed = gt`Last used`;
   const changingLayout = useRef(false);
@@ -182,7 +183,12 @@ export function MirrorDisplayPopover(props: {
                 />
               ) : null}
               {props.currentWindowLabel ? (
-                <PickerRow icon="macwindow" text={props.currentWindowLabel} />
+                <PickerRow
+                  icon="macwindow"
+                  text={props.currentWindowLabel}
+                  detail={showing}
+                  label={`${props.currentWindowLabel}, ${showing}`}
+                />
               ) : null}
             </>
           ) : (
