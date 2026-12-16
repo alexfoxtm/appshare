@@ -175,7 +175,10 @@ final class HomeTerminalView: ExpoView {
     accessibleGrid.accessibilityHint = "Double-tap to show or hide the keyboard."
     accessibleGrid.accessibilityTraits = .updatesFrequently
     accessibleGrid.isAccessibilityElement = false
-    accessibleGrid.text = { [weak self] in self?.terminal.nativeAccessibilityText() }
+    accessibleGrid.text = { [weak self] in
+      guard let self, self.accessibilityExposed else { return nil }
+      return self.terminal.nativeAccessibilityText()
+    }
     accessibleGrid.activate = { [weak self] in self?.activateAccessibility() ?? false }
     addSubview(accessibleGrid)
     NSLayoutConstraint.activate([
@@ -499,6 +502,9 @@ final class HomeTerminalView: ExpoView {
         Self.keyState[admitted.owner] = state
       }
       publishModifier()
+      // The dialog owns focus: the grid stops being a stop (and is rebased)
+      // until the answer returns window key status.
+      updateAccessibility()
       return
     }
     heldFocusLoss = false
@@ -536,6 +542,7 @@ final class HomeTerminalView: ExpoView {
         // a host resume while the dialog still owns the window keeps input retired.
         guard isForegroundAndKey else { return }
         heldFocusLoss = false
+        updateAccessibility()
         inputResponder.acceptsInput = viewerActive
         if viewerActive {
           _ = session?.resumeInput()
@@ -715,11 +722,12 @@ final class HomeTerminalView: ExpoView {
     }
   }
 
-  /// The grid is a VoiceOver stop only while the viewer shows it and nothing
-  /// opaque covers it: a covered or wiped grid is never read.
+  /// The grid is a VoiceOver stop only while the viewer shows it, the window
+  /// is foreground and key, and nothing opaque covers it: a covered, background
+  /// or dialog-owned grid is never read.
   private var accessibilityExposed: Bool {
     viewerActive && started && ready && !ended && !suspension.isSuspended
-      && cover.isHidden && !terminal.isHidden
+      && !heldFocusLoss && isForegroundAndKey && cover.isHidden && !terminal.isHidden
   }
 
   private func activateAccessibility() -> Bool {
@@ -1357,8 +1365,9 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
 
   @objc private func hardwareKey(_ command: UIKeyCommand) {
     guard acceptsInput, markedTextRange == nil, let input = command.input else { return }
-    // Paste is never forwarded, with or without an armed modifier.
-    if input == "v", command.modifierFlags.contains(.command) { return }
+    // Every Cmd chord belongs to iPadOS (Cmd+V is captured only to be dropped):
+    // never encode one as its unmodified key.
+    guard !command.modifierFlags.contains(.command) else { return }
     guard let key = Self.key(for: input) else { return }
     let combo = HomeTerminalHardwareKeys.Combo(
       key: key, modifiers: Self.modifiers(from: command.modifierFlags))

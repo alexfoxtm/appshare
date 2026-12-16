@@ -29,8 +29,9 @@ enum HomeTerminalHardwareKeys {
   }
 
   /// Ctrl covers every letter plus the symbols a terminal maps, each claimed
-  /// plain and with Shift (a shifted key may arrive uppercase).
-  private static let controlCharacters: [Character] = Array("abcdefghijklmnopqrstuvwxyz[\\] ")
+  /// plain and with Shift (a shifted key may arrive uppercase). Space is
+  /// absent: iPadOS owns Ctrl+Space (input source), and Ctrl+@ is NUL.
+  private static let controlCharacters: [Character] = Array("abcdefghijklmnopqrstuvwxyz@[\\]^_-?")
 
   static let combos: [Combo] = {
     var combos: [Combo] = [
@@ -93,10 +94,13 @@ enum HomeTerminalHardwareKeys {
       return String(UnicodeScalar(ascii - 96))
     }
     switch lower {
-    case " ": return "\u{0}"
+    case "@": return "\u{0}"
     case "[": return "\u{1B}"
     case "\\": return "\u{1C}"
     case "]": return "\u{1D}"
+    case "^": return "\u{1E}"
+    case "_", "-": return "\u{1F}"
+    case "?": return "\u{7F}"
     default: return nil
     }
   }

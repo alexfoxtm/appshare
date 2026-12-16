@@ -53,6 +53,8 @@ private struct HomeTerminalAccessibilityProbe {
     expect(HomeTerminalAccessibility.announcement(previous: "a\n10%", current: "a\n20%") == "20%")
     // Blank-only churn is never read.
     expect(HomeTerminalAccessibility.announcement(previous: "a\n", current: "a\n\n") == nil)
+    // A one-line scroll does not re-read a line that was already visible.
+    expect(HomeTerminalAccessibility.announcement(previous: "x\ny", current: "y\nz") == "z")
   }
 
   private static func gate() {
@@ -81,8 +83,8 @@ private struct HomeTerminalAccessibilityProbe {
       view.contains("accessibleGrid.accessibilityLabel = \"Terminal\""), "the element has a name")
     expect(view.contains("accessibleGrid.accessibilityHint"), "the element says how to type")
     expect(
-      view.contains("accessibleGrid.text = { [weak self] in self?.terminal.nativeAccessibilityText() }"),
-      "the value is read from the renderer on demand")
+      view.contains("guard let self, self.accessibilityExposed else { return nil }"),
+      "the value refuses to answer while the grid is not exposed")
     expect(
       view.contains("accessibleGrid.activate = { [weak self] in self?.activateAccessibility() ?? false }"),
       "activation reaches the keyboard")
@@ -92,6 +94,14 @@ private struct HomeTerminalAccessibilityProbe {
     expect(exposed.contains("cover.isHidden"), "the privacy cover hides the grid")
     expect(exposed.contains("suspension.isSuspended"), "a suspension hides the grid")
     expect(exposed.contains("!ended"), "an ended owner is not read")
+    expect(exposed.contains("isForegroundAndKey"), "a background window is not read")
+    expect(exposed.contains("!heldFocusLoss"), "a dialog-owned grid is not read")
+
+    // The owned Leave/End dialog flips the stop off, and back on at the gain.
+    let owned = section(view, from: "if ownedConfirmation {", to: "heldFocusLoss = false")
+    expect(owned.contains("updateAccessibility()"), "the dialog hides the stop")
+    let regained = section(view, from: "if heldFocusLoss {", to: "mountIfPossible()")
+    expect(regained.contains("updateAccessibility()"), "the dialog return restores the stop")
 
     let update = memberBody(view, "private func updateAccessibility()")
     expect(
@@ -158,5 +168,13 @@ private struct HomeTerminalAccessibilityProbe {
       ]
       .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
     return String(rest[..<next])
+  }
+
+  /// The text between two markers, for a branch that has no declaration of its own.
+  private static func section(_ source: String, from start: String, to end: String) -> String {
+    guard let startRange = source.range(of: start),
+      let endRange = source.range(of: end, range: startRange.upperBound..<source.endIndex)
+    else { preconditionFailure("missing section: \(start) ... \(end)") }
+    return String(source[startRange.upperBound..<endRange.lowerBound])
   }
 }
