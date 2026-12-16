@@ -40,6 +40,7 @@ enum class MirrorWireKind(val value: Int) {
   WINDOW_PICKER(202), // out: ask for / choose from the window list
   VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
   TERMINAL(210), // in/out: Mac Terminal attachment on the dedicated channel
+  FILE(209), // in/out: file transfer on the dedicated Files channel
 }
 
 /**
