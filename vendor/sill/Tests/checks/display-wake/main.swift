@@ -113,7 +113,7 @@ for raw in 0...255 {
     eq(fresh.activity(msg(kind, kind == .input || kind == .pen ? tap : nil), at: 100), personKinds[UInt8(raw)], "kind \(raw) (\(kind))")
 }
 // A kind added to the wire fails this until it is decided here (and in the rule).
-eq(kinds, 58, "every kind there is decided (a new kind: say here whether it is a person at the device)")
+eq(kinds, 59, "every kind there is decided (a new kind: say here whether it is a person at the device)")
 for (raw, what) in [(6, "a pick, the device's own Desktop request among them"), (9, "the viewport"), (17, "a settings change"),
                     (21, "show your pairing code"), (27, "a menu fetched"), (32, "the clipboard"),
                     (43, "the Mac's sound, which only a host sends"), (44, "a keyframe request"),
@@ -139,7 +139,8 @@ for (raw, what) in [(6, "a pick, the device's own Desktop request among them"), 
                     (219, "a native slider adjustment inside a granted App Windows share, the same class as a scoped field edit"),
                     (220, "a sudo approval frame"),
                     (221, "the shared app's existing unlock card, not someone at the device"),
-                    (222, "a finished text-selection stroke, the same class as a divider drag, not someone at the device")] as [(UInt8, String)] {
+                    (222, "a finished text-selection stroke, the same class as a divider drag, not someone at the device"),
+                    (223, "a Mirror's sound or mic request, the same class as a sound subscription, and one the app also sends by itself to withdraw it")] as [(UInt8, String)] {
     let kind = Kind(rawValue: raw)!
     eq(fresh.activity(msg(kind), at: 100), nil, "never kind \(raw), \(what)")
     eq(fresh.activity(msg(kind, tap), at: 100), nil, "never kind \(raw), whatever input rides with it")
