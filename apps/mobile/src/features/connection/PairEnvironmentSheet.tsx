@@ -37,7 +37,7 @@ import {
 } from "../../connection/homePairing";
 import {
   cancelNetworkPairing,
-  isAppSharePairingAvailable,
+  canScanPairingCode,
   scanPairing,
 } from "../../connection/pairing-command";
 import { m } from "../../i18n/messages";
@@ -50,10 +50,6 @@ import { PairingScanCard } from "./PairingScanCard";
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
-
-export function canScanPairingCode() {
-  return Platform.OS === "ios" && PairingAnchor !== null && isAppSharePairingAvailable();
-}
 
 export function PairingUnavailable() {
   const gt = useGT();
@@ -164,6 +160,8 @@ function PairingError({
 export function PairEnvironmentSheet(props: {
   readonly onClose: () => void;
   readonly onSaved: () => void;
+  /** A result may have changed the saved list even when the pairing did not complete. */
+  readonly onDevicesMayHaveChanged?: () => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -355,6 +353,7 @@ export function PairEnvironmentSheet(props: {
     const latestAccess = readLocalNetworkAccess();
     setAccess(latestAccess);
     if (result.status !== "failed") return;
+    if (result.code === "unconfirmed") props.onDevicesMayHaveChanged?.();
     const checkNearby =
       Platform.OS === "android" && result.code === "no-wifi" && latestAccess !== "granted";
     const messages: Record<Failure, string> = {
@@ -479,6 +478,8 @@ export function PairEnvironmentSheet(props: {
     restoreScanFocus.current = true;
     const cause = Cause.squash(result.cause);
     if (isAppShareError(cause)) {
+      // The Mac may already trust this phone: show the list as it really is.
+      if (cause.code === "unconfirmed") props.onDevicesMayHaveChanged?.();
       const text = appSharePairingErrorText(cause.code);
       // Only presentation failures are distinct from a failure already reported by the scanner.
       if (text !== null) {
@@ -671,7 +672,7 @@ export function PairEnvironmentSheet(props: {
               {gt`On your Mac, open Settings → AppShare Network → Pair Device…`}
             </Text>
             <Text className="text-sm text-foreground-muted">
-              {gt`For a new Mac, allow camera access and scan only the AppShare Network QR code here.`}
+              {gt`Scanning connects to the Mac that shows the code. Allow camera access first.`}
             </Text>
             {networkError ? (
               <PairingError error={networkError} pending={pendingAnnouncement} />

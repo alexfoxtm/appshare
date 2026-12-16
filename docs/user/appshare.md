@@ -14,7 +14,7 @@ AppShare shows your Mac on your phone or tablet. Watch a whole display or a sing
 2. On the phone, tap **Add Mac → Find nearby Macs**, choose your Mac and scan the code it shows.
 3. Both screens show six digits. If they match, accept on the phone and press **Trust** on the Mac.
 
-iPhone and iPad can also pair away from the Mac's Wi-Fi: scan the code from **Settings → AppShare Network → Pair Device…** on the Mac. Android pairs over Wi-Fi only.
+Away from the Mac's Wi-Fi, pair over **AppShare Network** instead: sign in to the same account on both devices, open **Settings → AppShare Network → Pair Device…** on the Mac, then tap **Add Mac → Scan to connect** on the phone and scan the code. The scan connects to the Mac showing the code, and nothing personal is sent before the six digits match. iPhone and iPad can do this too.
 
 Pair only devices you own. A paired device can control your Mac and open a Terminal on it. Saved Macs stay hidden while the phone is locked.
 
@@ -46,7 +46,7 @@ Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 ## Stop, forget, revoke
 
 - Mirroring stops when you disconnect or send the app to the background; a short interruption, like the notification shade, keeps control, and it reconnects quickly after a network change. The Mac keeps running.
-- To forget a Mac, swipe its row and tap **Forget**. Macs paired through AppShare Network are managed in **Settings → AppShare Network**.
+- To forget a Mac, swipe its row and tap **Forget**. On iPhone and iPad, Macs paired through AppShare Network are managed in **Settings → AppShare Network**; on Android they are ordinary saved Macs and Forget works the same as for a Wi-Fi pairing.
 - To revoke a lost phone, remove it on the Mac in **Settings → Devices**.
 
 ## When it doesn't work

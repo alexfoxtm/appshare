@@ -273,7 +273,7 @@ vi.mock("react-native-screens", () => ({
 
 vi.mock("../../connection/pairing-command", () => ({
   scanPairing: { kind: "scan-pairing" },
-  isAppSharePairingAvailable: () => harness.available,
+  canScanPairingCode: () => harness.available,
   cancelNetworkPairing: harness.cancelNetwork,
 }));
 
@@ -284,7 +284,7 @@ vi.mock("./PairingScanCard", async () => {
       React.createElement(
         "button",
         {
-          "aria-label": "Scan AppShare Network QR",
+          "aria-label": "Scan to connect",
           "aria-disabled": props.disabled,
           disabled: props.disabled,
           onClick: props.disabled ? undefined : props.onScanPress,
@@ -315,7 +315,7 @@ function setup() {
     );
   const scan = () =>
     [...container.querySelectorAll("button")].filter(
-      (candidate) => candidate.getAttribute("aria-label") === "Scan AppShare Network QR",
+      (candidate) => candidate.getAttribute("aria-label") === "Scan to connect",
     );
   const steps = () => [...container.querySelectorAll('[aria-label^="Step "]')];
   return {
@@ -357,8 +357,8 @@ it("keeps the Add Mac title, one exit and exactly the state's primary action", (
   const find = local.primary()[0]!;
   expect(find.getAttribute("role")).toBe("button");
   expect(find.disabled).toBe(false);
-  // iOS adds the scan route beside it; Android has no scan card.
-  expect(local.scan()).toHaveLength(harness.platform === "ios" ? 1 : 0);
+  // The scan route sits beside Find on both platforms now.
+  expect(local.scan()).toHaveLength(1);
   local[Symbol.dispose]();
 });
 
@@ -382,7 +382,7 @@ it("keeps Find, Scan and the exit drawn but disabled while pairing runs", async 
   expect(sheet.primary()[0]!.getAttribute("aria-disabled")).toBe("true");
   expect(sheet.exit()).toHaveLength(1);
   expect(sheet.exit()[0]!.disabled).toBe(true);
-  expect(sheet.scan()).toHaveLength(harness.platform === "ios" ? 1 : 0);
+  expect(sheet.scan()).toHaveLength(1);
   for (const scan of sheet.scan()) expect(scan.disabled).toBe(true);
 
   await act(async () => settle({ status: "cancelled" }));

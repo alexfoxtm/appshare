@@ -171,6 +171,9 @@ vi.mock("../../components/ui/DuoEdgeRail", () => ({
 vi.mock("../../connection/homePairing", () => ({
   home: { isHomePairingAvailable: () => env.homePairing },
 }));
+vi.mock("../../connection/pairing-command", () => ({
+  canScanPairingCode: () => env.scanPairing,
+}));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnections: () => ({
     connectedEnvironments: [],
@@ -221,7 +224,6 @@ vi.mock("./LinkSeveralEnvironments", () => ({ LinkSeveralEnvironmentsAction: () 
 vi.mock("./PairEnvironmentSheet", async () => {
   const React = await import("react");
   return {
-    canScanPairingCode: () => env.scanPairing,
     PairEnvironmentSheet: ({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) => {
       env.pairingClose = onClose;
       React.useEffect(() => {

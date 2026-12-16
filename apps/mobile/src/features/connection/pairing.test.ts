@@ -6,9 +6,11 @@ import { appSharePairingErrorText } from "./pairing";
 const generic = "Pairing didn't finish. Try again.";
 
 describe("appSharePairingErrorText", () => {
-  it.effect("is silent on cancel and on a busy native screen", () => {
+  it.effect("is silent only on a real cancel", () => {
     expect(appSharePairingErrorText("cancelled")).toBeNull();
-    expect(appSharePairingErrorText("busy")).toBeNull();
+    expect(appSharePairingErrorText("busy")).toBe(
+      "Another pairing screen is open. Close it and try again.",
+    );
     return Effect.void;
   });
 
@@ -22,13 +24,27 @@ describe("appSharePairingErrorText", () => {
   });
 
   it.effect("names the saved Mac, the old pairing, and the Mac after a lost answer", () => {
-    expect(appSharePairingErrorText("duplicate")).toBe("Check Saved Macs for this Mac.");
+    expect(appSharePairingErrorText("duplicate")).toBe(
+      "This Mac is already saved. Forget this Mac here, then pair again.",
+    );
     expect(appSharePairingErrorText("re-pair-required")).toBe(
       "Forget the old pairing on this device before pairing again.",
     );
     expect(appSharePairingErrorText("unconfirmed")).toBe(
-      "Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.",
+      "Check your Mac: pairing wasn’t confirmed here. Remove this device on the Mac before trying a new code.",
     );
+    return Effect.void;
+  });
+
+  it.effect("separates an expired code, an unreachable network and a refused Mac", () => {
+    expect(appSharePairingErrorText("expired")).toBe(
+      "The code expired. Show a new code on your Mac.",
+    );
+    expect(appSharePairingErrorText("refused-expired")).toBe(
+      "The code expired. Show a new code on your Mac.",
+    );
+    expect(appSharePairingErrorText("bridge-unavailable")).toContain("AppShare Network");
+    expect(appSharePairingErrorText("refused")).toBe("Your Mac refused the pairing. Try again.");
     return Effect.void;
   });
 

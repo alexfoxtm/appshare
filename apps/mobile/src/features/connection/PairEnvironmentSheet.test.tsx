@@ -280,7 +280,7 @@ vi.mock("react-native-screens", () => ({
 
 vi.mock("../../connection/pairing-command", () => ({
   scanPairing: { kind: "scan-pairing" },
-  isAppSharePairingAvailable: () => harness.available,
+  canScanPairingCode: () => harness.available,
   cancelNetworkPairing: harness.cancelNetwork,
 }));
 
@@ -291,7 +291,7 @@ vi.mock("./PairingScanCard", async () => {
       React.createElement(
         "button",
         {
-          "aria-label": "Scan AppShare Network QR",
+          "aria-label": "Scan to connect",
           disabled: props.disabled,
           onClick: props.onScanPress,
         },
@@ -438,7 +438,7 @@ it("on the Duo the pairing sheet has one native header Close and no sheet rail",
     return (target as unknown as Record<string, { onClick?: () => void }>)[key!]?.onClick;
   };
   await act(async () => rawClick(sheet.button("Find nearby Macs")!)!());
-  await act(async () => rawClick(sheet.button("Scan AppShare Network QR")!)!());
+  await act(async () => rawClick(sheet.button("Scan to connect")!)!());
   expect(harness.present).not.toHaveBeenCalled();
   expect(harness.scanCalls).toHaveLength(0);
 
@@ -462,7 +462,7 @@ it("starts only the native local chooser on Find and retires its exact request o
     harness.platform === "android" ? 0 : 2,
   );
   expect(harness.present).not.toHaveBeenCalled();
-  expect(Boolean(sheet.button("Scan AppShare Network QR"))).toBe(harness.platform === "ios");
+  expect(Boolean(sheet.button("Scan to connect"))).toBe(true);
   await sheet.press("Find nearby Macs");
   const request = harness.present.mock.calls[0]![0];
   expect(Object.keys(request).sort()).toEqual(["anchorTag", "copy", "mountToken", "requestId"]);
@@ -508,9 +508,11 @@ it("starts only the native local chooser on Find and retires its exact request o
   expect(closed).toHaveBeenCalledOnce();
 });
 
-const networkTest = it.runIf(harness.platform === "ios");
+const networkTest = it;
 
-networkTest("keeps nearby discovery inside the Add Mac flow as unverified information", () => {
+const discoveryTest = it.runIf(harness.platform === "ios");
+
+discoveryTest("keeps nearby discovery inside the Add Mac flow as unverified information", () => {
   harness.local = true;
   harness.anchorTag = 42;
   using sheet = setup();
@@ -544,11 +546,11 @@ networkTest(
       harness.anchorTag = tag;
       using sheet = setup();
       expect(sheet.container.querySelector("input, textarea")).toBeNull();
-      expect(sheet.button("Scan AppShare Network QR"), String(tag)).toBeNull();
+      expect(sheet.button("Scan to connect"), String(tag)).toBeNull();
     }
     harness.anchorTag = 42;
     using sheet = setup();
-    expect(sheet.button("Scan AppShare Network QR")).not.toBeNull();
+    expect(sheet.button("Scan to connect")).not.toBeNull();
   },
 );
 
@@ -566,7 +568,7 @@ networkTest(
       closed += 1;
     });
     await act(async () => {
-      sheet.button("Scan AppShare Network QR")?.click();
+      sheet.button("Scan to connect")?.click();
     });
     expect(harness.scanCalls).toEqual([
       {
@@ -601,7 +603,7 @@ networkTest("guards two presses in one frame synchronously, before state re-rend
   harness.anchorTag = 42;
   harness.pending = new Promise(() => {});
   using sheet = setup();
-  const target = sheet.button("Scan AppShare Network QR")!;
+  const target = sheet.button("Scan to connect")!;
   // The React props handler, called twice without a render in between: this is
   // the window the state-based disabled flag cannot cover.
   const propsKey = Object.keys(target).find((key) => key.startsWith("__reactProps$"));
@@ -628,7 +630,7 @@ networkTest("shows fixed anchor copy and never the native code", async () => {
     ),
   };
   using sheet = setup();
-  await sheet.press("Scan AppShare Network QR");
+  await sheet.press("Scan to connect");
   expect(sheet.text()).toContain("Couldn't open the scanner here. Try again.");
   expect(sheet.text()).not.toContain("anchor-unavailable");
   expect(sheet.text()).not.toContain("native text");
@@ -649,7 +651,7 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
     closedA += 1;
   });
   await act(async () => {
-    a.button("Scan AppShare Network QR")?.click();
+    a.button("Scan to connect")?.click();
   });
   // The first mount disappears while its scan is held.
   a[Symbol.dispose]();
@@ -657,7 +659,7 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
     closedB += 1;
   });
   await act(async () => {
-    b.button("Scan AppShare Network QR")?.click();
+    b.button("Scan to connect")?.click();
   });
   await act(async () => {
     held[0]!(paired);
@@ -681,7 +683,7 @@ networkTest("hands the scanner the permission copy it can translate", async () =
   // Hold the native presentation open: this checks what was sent, not how it ended.
   harness.pending = new Promise(() => {});
   using sheet = setup();
-  await sheet.press("Scan AppShare Network QR");
+  await sheet.press("Scan to connect");
   expect(harness.scanCalls).toHaveLength(1);
   expect(harness.scanCalls[0]!.copy).toMatchObject({
     permission: "Allow camera access to scan your Mac’s QR code.",
@@ -815,13 +817,13 @@ networkTest("stays silent on an interrupt and generic on a defect", async () => 
   harness.anchorTag = 42;
   harness.result = { _tag: "Failure", cause: Cause.interrupt(0) };
   using interrupted = setup();
-  await interrupted.press("Scan AppShare Network QR");
+  await interrupted.press("Scan to connect");
   expect(interrupted.text()).not.toContain("saved");
   expect(interrupted.text()).not.toContain("didn't finish");
 
   harness.result = { _tag: "Failure", cause: Cause.die(new Error("boom")) };
   using defect = setup();
-  await defect.press("Scan AppShare Network QR");
+  await defect.press("Scan to connect");
   expect(defect.text()).toContain("Pairing didn't finish. Try again.");
   expect(defect.text()).not.toContain("boom");
 });

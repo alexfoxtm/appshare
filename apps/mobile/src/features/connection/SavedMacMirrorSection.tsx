@@ -38,12 +38,11 @@ import { confirm } from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import {
   home,
-  PairingAnchor,
   readLocalNetworkAccess,
   type Row,
   type Snapshot,
 } from "../../connection/homePairing";
-import { isAppSharePairingAvailable } from "../../connection/pairing-command";
+import { canScanPairingCode } from "../../connection/pairing-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
 import { QuickActionGlyph } from "./QuickActionGlyph";
@@ -1238,9 +1237,7 @@ export function SavedMacMirrorSection({
   // Network scanner. The empty state otherwise leads with one instruction
   // and Add Mac; the checklist is recovery and shows only when a step
   // actually needs action.
-  const pairingAvailable =
-    home.isHomePairingAvailable() ||
-    (Platform.OS === "ios" && PairingAnchor !== null && isAppSharePairingAvailable());
+  const pairingAvailable = home.isHomePairingAvailable() || canScanPairingCode();
   const showRecoveryChecklist = deriveSetupChecklist({
     discovery: null,
     localAccess: readLocalNetworkAccess(),
