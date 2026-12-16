@@ -128,6 +128,28 @@ class TerminalNativeInputViewTest {
   }
 
   @Test
+  fun aHeldPasteChordPastesOnceAndSendsNoStrayByte() {
+    var pastes = 0
+    val text = mutableListOf<String>()
+    val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {
+      onPaste = { pastes += 1 }
+      onText = { text += it }
+      enabledForInput = true
+    }
+    val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+    fun chord(repeat: Int) =
+      KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, repeat, meta)
+
+    assertTrue(view.onKeyDown(KeyEvent.KEYCODE_V, chord(0)))
+    assertEquals(1, pastes)
+    // The held repeat is the same press: no second clipboard read, and no
+    // fall-through to a plain Ctrl+V byte either.
+    assertTrue(view.onKeyDown(KeyEvent.KEYCODE_V, chord(1)))
+    assertEquals(1, pastes)
+    assertTrue(text.isEmpty())
+  }
+
+  @Test
   fun aReplacementConnectionRetiresTheOldOneWithoutALifecycleChange() {
     val text = mutableListOf<String>()
     val view = TerminalNativeInputView(RuntimeEnvironment.getApplication()).apply {

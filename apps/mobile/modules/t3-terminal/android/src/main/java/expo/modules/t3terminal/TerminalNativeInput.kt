@@ -154,12 +154,13 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
     val keyCode = event.keyCode
     // The paste chord is checked before Ctrl mapping: Ctrl+Shift+V must not
     // become a plain Ctrl+V byte. Plain Ctrl+V still falls through to it.
+    // A held chord pastes once: its repeats are the same press, not new ones.
     if (keyCode == KeyEvent.KEYCODE_V &&
       (event.isMetaPressed || (event.isCtrlPressed && event.isShiftPressed))
     ) {
       val paste = onPaste
       if (paste != null) {
-        paste()
+        if (event.repeatCount == 0) paste()
         return true
       }
     }
