@@ -2289,10 +2289,13 @@ class MirrorSession internal constructor(
       withdrawControlLocked()
       return true
     }
-    val generation = grant?.generation ?: ask?.pending
+    // Our own switch is a suspended consent: the Mac published only the
+    // pending generation, with no scope, so Stop cancels it like a pending ask.
+    val switchPending = if (controlSuspendedForSwitch) spaces.switchPending else null
+    val generation = switchPending ?: grant?.generation ?: ask?.pending
     val display = grant?.display ?: ask?.display
     val request = grant?.request ?: ask?.request
-    val inputScope = grant?.scope
+    val inputScope = if (switchPending == null) grant?.scope else null
     val pictureScope = grant?.picture?.scope ?: ask?.picture?.scope
     val consumed = consumedControl.toSet() + setOfNotNull(generation, request, ask?.pending, grant?.scope)
     val epoch = connectEpoch

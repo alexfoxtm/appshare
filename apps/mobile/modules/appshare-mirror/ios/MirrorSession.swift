@@ -2627,13 +2627,16 @@ final class MirrorSession {
     let hadControl = controlAsk != nil || controlLease != nil
     let lease = controlLease
     let ask = controlAsk
+    // Our own switch is a suspended consent: the Mac published only the
+    // pending generation, with no scope, so Stop cancels it like a pending ask.
+    let switchPending = controlSuspendedForSwitch ? spaces.switchPending : nil
     let display = lease?.display ?? ask?.display
     let request = lease?.request ?? ask?.request
-    let scope = lease?.controlScope
+    let scope = switchPending == nil ? lease?.controlScope : nil
     let picture = lease?.picture.scope ?? ask?.picture.scope
     // Only an identity the host actually published may be cancelled: the
-    // grant A for a lease, the pending N for a committed ask.
-    let knownGeneration = lease?.grantedGeneration ?? ask?.pendingGeneration
+    // grant A for a lease, the pending N for a committed ask or a switch.
+    let knownGeneration = switchPending ?? lease?.grantedGeneration ?? ask?.pendingGeneration
     let askUnsent = ask?.sent == false
     let generation = windowList?.viewerModes?.generation
     guard hadControl else { return }
@@ -2664,7 +2667,8 @@ final class MirrorSession {
     }
     let stop = beginControlStop(
       request: request, scope: scope, display: display, picture: picture,
-      pending: lease?.pendingGeneration ?? ask?.pendingGeneration, granted: lease?.grantedGeneration,
+      pending: switchPending ?? lease?.pendingGeneration ?? ask?.pendingGeneration,
+      granted: switchPending == nil ? lease?.grantedGeneration : nil,
       generation: knownGeneration, focus: focus, isAppActive: isAppActive)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       stop.install(continuation)
