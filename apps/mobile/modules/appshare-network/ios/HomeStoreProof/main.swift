@@ -121,6 +121,27 @@ try? Data("{\"schema\":1,\"rows\":[".utf8).write(to: stale)
 check("killed-stage-ignored", (try? HomeFile.read()) == good)
 try? FileManager.default.removeItem(at: stale)
 
+// MARK: - What Network pairing refuses before contacting the Mac
+
+func network(_ pin: Data, peer: String) -> PairedMac {
+    PairedMac(peer: peer, macID: MacID.make(fingerprint: pin), fingerprint: Base64URL.encode(pin),
+              recognitionKey: Base64URL.encode(Data(repeating: 7, count: 32)), name: "Studio")
+}
+let digest = Data(repeating: 3, count: 32)
+func refusal(_ file: HomeFile = HomeFile(), network: [PairedMac] = [], legacy: [PairedMac] = [],
+             digest: Data? = digest) -> HomePairingStore.Fault? {
+    HomePairingStore.saved(pin: pinA, peer: "nodeA", file: file, network: network, legacy: legacy, digest: digest)
+}
+var blocked = HomeFile()
+blocked.blocked = [MacID.make(fingerprint: pinA)]
+check("preflight-unknown-mac-pairs", refusal() == nil)
+check("preflight-wifi-mac-is-duplicate", refusal(good) == .duplicate)
+check("preflight-wifi-mac-with-old-key", refusal(good, digest: pinB) == .continuity)
+check("preflight-legacy-mac-is-duplicate", refusal(legacy: [network(pinA, peer: "old")]) == .duplicate)
+check("preflight-same-network-mac-pairs-again", refusal(network: [network(pinA, peer: "nodeA")]) == nil)
+check("preflight-blocked-network-mac-pairs-again", refusal(blocked, network: [network(pinA, peer: "nodeA")]) == nil)
+check("preflight-network-mac-on-another-node", refusal(network: [network(pinA, peer: "nodeB")]) == .duplicate)
+
 if failures == 0 {
     print("OK home-store-proof")
 } else {
