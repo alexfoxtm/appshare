@@ -104,12 +104,17 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var pendingSent = false
     /// Generation 2: the one choose this pending window takes. A second is never another selection.
     private var chosenWindowID: String?
-    private var iconViewer: ObjectIdentifier?
-    private var iconGeneration: UUID?
-    private var iconDeadline: ContinuousClock.Instant?
-    private var nextIcon = ContinuousClock.now
+    // Artwork of one list: icons and stills share one viewer, one rate, one byte total and one 20 s
+    // deadline. A still is asked per drawn row and served from one queue in ask order.
+    private var artworkViewer: ObjectIdentifier?
+    private var artworkGeneration: UUID?
+    private var artworkDeadline: ContinuousClock.Instant?
+    private var nextArtwork = ContinuousClock.now
     private var sentIcons = Set<String>()
-    private var iconBytes = 0
+    private var sentStills = Set<String>()
+    private var artworkBytes = 0
+    private var stillQueue: [String] = []
+    private var stillAsked = Set<String>()
     /// The dedicated Terminal consent this link negotiated (`Hello.terminalConsent`): the state
     /// published in `ViewerModeState.terminalConsent`, and the only flow it may run.
     private let terminalConsent: Int?
@@ -303,6 +308,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             generation = next
             pendingSent = false
             window = .init(phase: .pending, request: request, version: 2, choices: choices)
+            clearArtworkLocked()
             return true
         }
     }
@@ -315,21 +321,60 @@ final class HostViewerModeSession: @unchecked Sendable {
                   let deadline = selection?.deadline, .now < deadline,
                   self.generation.uuidString.lowercased() == generation, pendingSent,
                   window?.phase == .pending, window?.request == offer, chosenWindowID == nil,
-                  let choices = window?.choices, !choices.isEmpty, iconViewer == nil else { return nil }
-            iconViewer = viewer
-            iconGeneration = self.generation
-            iconDeadline = min(deadline, .now + .seconds(20))
+                  let choices = window?.choices, !choices.isEmpty, artworkViewer == nil else { return nil }
+            artworkViewer = viewer
+            artworkGeneration = self.generation
+            artworkDeadline = min(deadline, .now + .seconds(20))
             return choices
         }
     }
 
-    /// Whether an icon could still be written: past the deadline or a choice, encoding one is waste.
-    var iconsDue: Bool {
-        lock.withLock { iconDeadline.map { .now < $0 } == true && iconGeneration == generation && chosenWindowID == nil }
+    /// Queues one still for a drawn row: the icon gate, unchanged, plus one ask per choice and the
+    /// same artwork deadline the icons started. A repeat, an unknown choice or another viewer is dropped.
+    func requestStill(offer: String, generation: String, choice: String, viewer: ObjectIdentifier,
+                      at revision: UInt64, foreground: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        lock.withLock {
+            guard isSingleWindowV2, dedicated, foreground, self.revision == revision,
+                  selection?.singleRequest == offer, selection?.lockRevision == revision,
+                  let deadline = selection?.deadline, now < deadline,
+                  self.generation.uuidString.lowercased() == generation, pendingSent,
+                  window?.phase == .pending, window?.request == offer, chosenWindowID == nil,
+                  let choices = window?.choices, choices.contains(where: { $0.id == choice }),
+                  artworkViewer == nil || artworkViewer == viewer,
+                  artworkDeadline.map({ now < $0 }) ?? true,
+                  stillAsked.insert(choice).inserted else { return false }
+            if artworkViewer == nil {
+                artworkViewer = viewer
+                artworkGeneration = self.generation
+                artworkDeadline = min(deadline, now + .seconds(20))
+            }
+            stillQueue.append(choice)
+            return true
+        }
     }
 
-    func invalidateIcons() {
-        lock.withLock { iconDeadline = nil }
+    /// Whether an artwork could still be written: past the deadline or a choice, encoding one is waste.
+    var artworkDue: Bool {
+        lock.withLock { artworkDeadline.map { .now < $0 } == true && artworkGeneration == generation && chosenWindowID == nil }
+    }
+
+    func invalidateArtwork() {
+        lock.withLock { artworkDeadline = nil }
+    }
+
+    /// The next still to capture, in ask order, taken from the queue. Nil once the list ends, a
+    /// choice is taken, the deadline passes, or the ask was not this viewer's.
+    func nextStill(offer: String, generation: String, viewer: ObjectIdentifier, at revision: UInt64,
+                   foreground: Bool, now: ContinuousClock.Instant = .now) -> String? {
+        lock.withLock {
+            guard artworkViewer == viewer, foreground, self.revision == revision,
+                  artworkGeneration?.uuidString.lowercased() == generation,
+                  self.generation.uuidString.lowercased() == generation,
+                  let deadline = artworkDeadline, now < deadline,
+                  chosenWindowID == nil, window?.phase == .pending, pendingSent, window?.request == offer,
+                  !stillQueue.isEmpty else { return nil }
+            return stillQueue.removeFirst()
+        }
     }
 
     /// Serialize the last check and the nonblocking handoff with choose/reset. One image per
@@ -339,19 +384,54 @@ final class HostViewerModeSession: @unchecked Sendable {
                    revoked: Bool, foreground: Bool, pendingBytes: Int, now: ContinuousClock.Instant = .now,
                    write: (Data) -> Void) {
         lock.withLock {
-            guard iconViewer == viewer, !revoked, foreground, pendingBytes == 0,
-                  iconGeneration == generation, self.revision == revision,
-                  let deadline = iconDeadline, now < deadline, now >= nextIcon,
+            guard artworkViewer == viewer, !revoked, foreground, pendingBytes == 0,
+                  artworkGeneration == generation, self.revision == revision,
+                  let deadline = artworkDeadline, now < deadline, now >= nextArtwork,
                   chosenWindowID == nil, window?.phase == .pending, pendingSent,
                   let offer = window?.request, window?.choices?.contains(where: { $0.id == choice }) == true,
                   let payload = ExactWindowIcon.encode(offer: offer, choice: choice, png: png),
-                  iconBytes + payload.count <= ExactWindowIcon.maxTotalBytes,
+                  artworkBytes + payload.count <= ExactWindowIcon.maxTotalBytes,
                   sentIcons.insert(choice).inserted else { return }
-            iconBytes += payload.count
-            nextIcon = now + .milliseconds(260)
+            artworkBytes += payload.count
+            nextArtwork = now + .milliseconds(260)
             write(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
                                 isKeyframe: false, payload: payload).serialized())
         }
+    }
+
+    /// A still's last check, exactly an icon's: the one viewer, the frozen list, the shared rate,
+    /// total and deadline, and nothing after a choice or a revoke. JPEG, so the phone sees a still.
+    func writeStill(_ jpeg: Data, choice: String, to viewer: ObjectIdentifier, at revision: UInt64,
+                    revoked: Bool, foreground: Bool, pendingBytes: Int, now: ContinuousClock.Instant = .now,
+                    write: (Data) -> Void) {
+        lock.withLock {
+            guard artworkViewer == viewer, !revoked, foreground, pendingBytes == 0,
+                  artworkGeneration == generation, self.revision == revision,
+                  let deadline = artworkDeadline, now < deadline, now >= nextArtwork,
+                  chosenWindowID == nil, window?.phase == .pending, pendingSent,
+                  let offer = window?.request, window?.choices?.contains(where: { $0.id == choice }) == true,
+                  stillAsked.contains(choice),
+                  let payload = ExactWindowStill.encode(offer: offer, choice: choice, jpeg: jpeg),
+                  artworkBytes + payload.count <= ExactWindowIcon.maxTotalBytes,
+                  sentStills.insert(choice).inserted else { return }
+            artworkBytes += payload.count
+            nextArtwork = now + .milliseconds(260)
+            write(StreamMessage(kind: .pickerPreview, timestamp: Date().timeIntervalSince1970,
+                                isKeyframe: false, payload: payload).serialized())
+        }
+    }
+
+    /// A new offer, list or session starts the artwork over: nothing asked, sent or spent carries in.
+    private func clearArtworkLocked() {
+        artworkViewer = nil
+        artworkGeneration = nil
+        artworkDeadline = nil
+        nextArtwork = ContinuousClock.now
+        sentIcons = []
+        sentStills = []
+        artworkBytes = 0
+        stillQueue = []
+        stillAsked = []
     }
 
     /// The device's one exact choice, from the list that reached it: the same pending request, the
@@ -739,6 +819,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             window = dedicated && request.singleWindow != nil
                 ? .init(phase: .pending, request: request.generation, version: request.singleWindow ?? 1) : nil
             chosenWindowID = nil
+            clearArtworkLocked()
             if let terminalRequest { terminal = ViewerTerminalConsent(phase: .pending, request: terminalRequest) }
             let control = false
             let replacesDisplay = request.mode == .mirror && active == .mirror && request.display != nil
@@ -984,6 +1065,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             self.note = note
             sentPicture = nil
             mirror = nil
+            clearArtworkLocked()
             clearMirrorControlLocked()
         }
     }

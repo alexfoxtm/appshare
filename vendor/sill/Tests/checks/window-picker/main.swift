@@ -72,6 +72,96 @@ do {
     print("Exact-window icons: unambiguous owners, one pending viewer, paced and bounded 215, pick and revoke fences.")
 }
 
+do {
+    // Stills: one ask per drawn row, served in ask order from one queue, with the icons' viewer,
+    // rate, byte total and 20 s deadline shared, and every refusal silent.
+    let session = HostViewerModeSession(singleWindow: 2)
+    let offer = session.offer([.windows], at: 4).generation
+    precondition(session.begin(.init(generation: offer, mode: .windows, singleWindow: 2), at: 4) != nil)
+    session.sentPending(session.offer([.windows], at: 4))
+    let choices = ["A", "B", "C", "D"].map {
+        ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: $0, title: "")
+    }
+    precondition(session.publishChoices(choices))
+    let list = session.offer([.windows], at: 4)
+    session.sentPending(list)
+    let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+    let pngMagic = Data([137, 80, 78, 71, 13, 10, 26, 10])
+    let now = ContinuousClock.now
+    func ask(_ id: String, generation: String? = nil, viewer: ObjectIdentifier = a,
+             askedOffer: String? = nil, foreground: Bool = true) -> Bool {
+        session.requestStill(offer: askedOffer ?? offer, generation: generation ?? list.generation, choice: id,
+                             viewer: viewer, at: 4, foreground: foreground)
+    }
+    func next(_ generation: String? = nil, viewer: ObjectIdentifier = a, revision: UInt64 = 4,
+              foreground: Bool = true, ms: Int = 0) -> String? {
+        session.nextStill(offer: offer, generation: generation ?? list.generation, viewer: viewer,
+                          at: revision, foreground: foreground, now: now + .milliseconds(ms))
+    }
+    func still(_ id: String, viewer: ObjectIdentifier = a, revision: UInt64 = 4, foreground: Bool = true,
+               revoked: Bool = false, pending: Int = 0, bytes: Data? = nil, ms: Int = 0) -> Data? {
+        var data: Data?
+        session.writeStill(bytes ?? jpeg, choice: id, to: viewer, at: revision, revoked: revoked,
+                           foreground: foreground, pendingBytes: pending, now: now + .milliseconds(ms)) { data = $0 }
+        return data
+    }
+    precondition(ask(choices[0].id))
+    precondition(!ask(choices[0].id))                                    // one ask per choice
+    precondition(!ask(choices[1].id, viewer: b))                         // one viewer
+    precondition(!ask(choices[1].id, generation: offer))                 // not the live generation
+    precondition(!ask(choices[1].id, askedOffer: list.generation))       // not the live offer
+    precondition(!ask(UUID().uuidString.lowercased()))                   // never a frozen choice
+    precondition(!ask(choices[1].id, foreground: false))
+    precondition(next() == choices[0].id)                                // served in ask order
+    precondition(next() == nil)                                         // nothing else queued
+    precondition(ask(choices[1].id))
+    precondition(still(choices[2].id) == nil)                            // never asked
+    precondition(still(choices[0].id, viewer: b) == nil)
+    precondition(still(choices[0].id, revoked: true) == nil)
+    precondition(still(choices[0].id, revision: 5) == nil)               // a lock moves the revision
+    precondition(still(choices[0].id, foreground: false) == nil)
+    precondition(still(choices[0].id, pending: 1) == nil)
+    precondition(still(choices[0].id, bytes: pngMagic) == nil)           // PNG is an icon, not a still
+    precondition(still(choices[0].id, bytes: jpeg + Data(repeating: 0, count: 16_384)) == nil)
+    precondition(still(choices[0].id, ms: 21_000) == nil)                // past the 20 s artwork deadline
+    let sent = still(choices[0].id)!
+    precondition(StreamMessage.parseHeader(sent)?.kind == .pickerPreview)
+    precondition(sent.dropFirst(StreamMessage.headerLength) == Data((offer + choices[0].id).utf8) + jpeg)
+    precondition(still(choices[0].id, ms: 260) == nil)                   // one still per choice
+    precondition(still(choices[1].id, ms: 259) == nil)                   // the shared 260 ms rate
+    let second = still(choices[1].id, ms: 260)!
+    precondition(second.dropFirst(StreamMessage.headerLength) == Data((offer + choices[1].id).utf8) + jpeg)
+    precondition(ask(choices[2].id))
+    precondition(session.chooseWindow(choices[2].id, offer: offer, at: 4, foreground: true) != nil)
+    precondition(next() == nil)                                        // a choose ends the queue
+    precondition(!ask(choices[3].id))                                   // and every later ask
+    precondition(still(choices[2].id, ms: 520) == nil)                  // and every later still
+
+    // The byte total is shared with the icons and bounds one list: 15 maximum stills fit, the 16th does not.
+    let budget = HostViewerModeSession(singleWindow: 2)
+    let budgetOffer = budget.offer([.windows], at: 4).generation
+    precondition(budget.begin(.init(generation: budgetOffer, mode: .windows, singleWindow: 2), at: 4) != nil)
+    budget.sentPending(budget.offer([.windows], at: 4))
+    let rows = (0..<16).map { ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: "App \($0)", title: "") }
+    precondition(budget.publishChoices(rows))
+    let budgetList = budget.offer([.windows], at: 4)
+    budget.sentPending(budgetList)
+    let maxJPEG = Data([0xff, 0xd8, 0xff]) + Data(repeating: 0, count: ExactWindowStill.maxJPEGBytes - 3)
+    var accepted = 0
+    for (n, row) in rows.enumerated() {
+        // Past the rate for every write, so only the shared total can refuse one.
+        let at = now + .milliseconds(260 * (n + 1))
+        precondition(budget.requestStill(offer: budgetOffer, generation: budgetList.generation, choice: row.id,
+                                         viewer: a, at: 4, foreground: true))
+        precondition(budget.nextStill(offer: budgetOffer, generation: budgetList.generation, viewer: a, at: 4,
+                                      foreground: true, now: at) == row.id)
+        budget.writeStill(maxJPEG, choice: row.id, to: a, at: 4, revoked: false, foreground: true, pendingBytes: 0,
+                          now: at) { _ in accepted += 1 }
+    }
+    precondition(accepted == 15)
+    print("Exact-window stills: one ask per drawn row, the icon gate, shared rate and total, JPEG only, ended by a choose.")
+}
+
 /// A request answered with the list at once: `lookup`, then the catalog fills it. No approval anywhere.
 func ready(_ session: ObjectIdentifier, _ key: Data, at now: TimeInterval,
            sources: [WindowPickerBroker.Source] = [one, two]) -> WindowPickerState {
@@ -603,6 +693,38 @@ precondition(iconBroker.request(from: a, key: keyA, page: 1, offer: iconPage.off
 let nextIconPage = iconBroker.state(for: a, key: keyA)
 precondition(iconPage.choices?.first?.appID == nextIconPage.choices?.first?.appID)
 precondition(nextIconPage.choices?.compactMap(\.iconPNG) == [encodedIcon])
+
+// The still ask and its 215: exactly five string keys of canonical distinct UUIDs, and a JPEG under
+// the icon's per-image cap. The wire parses it; whether the choice is in the frozen list is the
+// session's, above.
+let stillOffer = UUID().uuidString.lowercased()
+let stillGeneration = UUID().uuidString.lowercased()
+let stillChoice = UUID().uuidString.lowercased()
+let stillAsk = #"{"action":"artwork","kind":"still","offer":"\#(stillOffer)","generation":"\#(stillGeneration)","choice":"\#(stillChoice)"}"#
+precondition(Data(stillAsk.utf8).count == 182, "the documented ask is 182 bytes")
+precondition(WindowPickerMessage.parseExactStill(Data(stillAsk.utf8))?.offer == stillOffer
+             && WindowPickerMessage.parseExactStill(Data(stillAsk.utf8))?.generation == stillGeneration
+             && WindowPickerMessage.parseExactStill(Data(stillAsk.utf8))?.choice == stillChoice)
+for invalid in [stillAsk.replacingOccurrences(of: "\"still\"", with: "\"icon\""),
+                stillAsk.replacingOccurrences(of: "\"choice\"", with: "\"extra\":\"x\",\"choice\""),
+                stillAsk.replacingOccurrences(of: "\"still\"", with: "\"still\",\"kind\":\"still\""),
+                stillAsk.replacingOccurrences(of: stillOffer, with: stillGeneration),
+                stillAsk.replacingOccurrences(of: stillChoice, with: stillOffer),
+                stillAsk.replacingOccurrences(of: stillChoice, with: stillGeneration),
+                stillAsk.replacingOccurrences(of: stillOffer, with: stillOffer.uppercased()),
+                stillAsk.replacingOccurrences(of: stillChoice, with: "not-a-uuid")] {
+    precondition(WindowPickerMessage.parseExactStill(Data(invalid.utf8)) == nil, "accepted \(invalid)")
+}
+precondition(WindowPickerMessage.parseExactStill(Data(repeating: 32, count: 513)) == nil)
+precondition(WindowPickerMessage.parseExactIcons(Data(stillAsk.utf8)) == nil)
+precondition(WindowPickerMessage.parse(Data(stillAsk.utf8)) == nil, "not the generic picker")
+let stillBytes = Data([0xff, 0xd8, 0xff, 0xd9])
+precondition(ExactWindowStill.encode(offer: stillOffer, choice: stillChoice, jpeg: stillBytes)
+             == Data((stillOffer + stillChoice).utf8) + stillBytes)
+precondition(ExactWindowStill.encode(offer: stillOffer, choice: stillOffer, jpeg: stillBytes) == nil)
+precondition(ExactWindowStill.encode(offer: stillOffer, choice: stillChoice, jpeg: png) == nil)
+precondition(ExactWindowStill.encode(offer: stillOffer, choice: stillChoice,
+                                     jpeg: stillBytes + Data(repeating: 0, count: ExactWindowStill.maxJPEGBytes)) == nil)
 
 // Invalid icon types keep labels selectable. Bound a full page including worst-case JSON slash escaping.
 let badIcon = #"{"id":"\#(u)","app":"A","title":"T","iconPNG":42}"#

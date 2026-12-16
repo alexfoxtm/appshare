@@ -1404,6 +1404,20 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
         return (offer, generation)
     }
 
+    /// The still ask for one drawn row: `{"action":"artwork","kind":"still","offer":O,"generation":G,
+    /// "choice":C}`, exactly five string keys, all canonical, distinct UUIDs. Whether C is a choice
+    /// of the frozen list is the session's to know, not the wire's.
+    public static func parseExactStill(_ payload: Data) -> (offer: String, generation: String, choice: String)? {
+        guard payload.count <= maxPayloadBytes, payload.filter({ $0 == 58 }).count == 5,
+              let fields = try? JSONSerialization.jsonObject(with: payload) as? [String: String],
+              fields.count == 5, fields["action"] == "artwork", fields["kind"] == "still",
+              let offer = fields["offer"], let generation = fields["generation"], let choice = fields["choice"],
+              offer != generation, choice != offer, choice != generation,
+              ViewerMirrorState.isDisplayID(offer), ViewerMirrorState.isDisplayID(generation),
+              ViewerMirrorState.isDisplayID(choice) else { return nil }
+        return (offer, generation, choice)
+    }
+
     public static func isLowercaseUUID(_ text: String) -> Bool {
         guard text.count == 36, let uuid = UUID(uuidString: text) else { return false }
         return uuid.uuidString.lowercased() == text
@@ -1414,13 +1428,26 @@ public struct WindowPickerMessage: Codable, Equatable, Sendable {
 public enum ExactWindowIcon {
     public static let pixels = 96
     public static let maxPNGBytes = 16_384
-    /// Every icon payload of one list together.
+    /// Every artwork payload of one list together, icons and stills.
     public static let maxTotalBytes = 262_144
 
     public static func encode(offer: String, choice: String, png: Data) -> Data? {
         guard ViewerMirrorState.isDisplayID(offer), ViewerMirrorState.isDisplayID(choice), offer != choice,
               png.count <= maxPNGBytes, png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { return nil }
         return Data((offer + choice).utf8) + png
+    }
+}
+
+/// Dedicated v2 kind 215 for a still: the same 72 ASCII id bytes, then a bounded JPEG. The magic
+/// decides the kind (PNG is an icon, JPEG a still), so no new kind number or length field is needed.
+public enum ExactWindowStill {
+    /// The icon's per-image cap: a 208x132 picture is a few KiB.
+    public static let maxJPEGBytes = 16_384
+
+    public static func encode(offer: String, choice: String, jpeg: Data) -> Data? {
+        guard ViewerMirrorState.isDisplayID(offer), ViewerMirrorState.isDisplayID(choice), offer != choice,
+              jpeg.count <= maxJPEGBytes, jpeg.starts(with: [0xff, 0xd8, 0xff]) else { return nil }
+        return Data((offer + choice).utf8) + jpeg
     }
 }
 

@@ -601,6 +601,19 @@ final class WindowCatalog {
         }
     }
 
+    /// Whether the window server still lists this exact window as on screen, opaque and shareable:
+    /// the same row test MirrorDesktopLayout uses for a window it may move. A still of anything
+    /// else is not taken.
+    nonisolated static func stillShareable(windowID: UInt32, pid: pid_t) -> Bool {
+        guard let values = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let row = values.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == windowID }),
+              (row[kCGWindowOwnerPID as String] as? pid_t) == pid,
+              (row[kCGWindowIsOnscreen as String] as? Bool) == true,
+              (row[kCGWindowAlpha as String] as? Double ?? 0) > 0,
+              let sharing = row[kCGWindowSharingState as String] as? UInt32 else { return false }
+        return sharing == CGWindowSharingType.readOnly.rawValue || sharing == CGWindowSharingType.readWrite.rawValue
+    }
+
     private enum Grabbed {
         case image(CGImage)
         case timedOut
