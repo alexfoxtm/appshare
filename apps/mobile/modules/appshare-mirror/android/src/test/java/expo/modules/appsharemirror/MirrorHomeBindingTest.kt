@@ -1270,10 +1270,14 @@ class MirrorHomeBindingTest {
   fun approvedDesktopStopsOnSyncLossBeforeItsFirstAck() =
     desktopChangeBeforeFirstAck(syncLoss = true)
 
-  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean) = onMain {
+  @Test
+  fun lateSurfaceWithdrawalStopsTheSameDesktopGrantAfterAQueuedResize() =
+    desktopChangeBeforeFirstAck(syncLoss = false, hideDuringResize = true)
+
+  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean, hideDuringResize: Boolean = false) = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
-      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2, withdrawOnHide = hideDuringResize)
       val session = viewer.session
       val sink = viewer.sink
       val display = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
@@ -1368,6 +1372,33 @@ class MirrorHomeBindingTest {
         val initial = requireNotNull(session.controlLease)
         assertEquals(packets.choiceId, initial.scope)
         assertEquals(sink.readinessGeneration, initial.readiness)
+        if (hideDuringResize) {
+          val surface = requireNotNull(initial.presentation)
+          viewer.notice = CompletableDeferred()
+          var resized: MirrorControlLease? = null
+          session.onShare = { resized = session.controlLease }
+          // Queue the render first. The view hides before Main accepts it and runs the withdrawal.
+          sink.readinessGeneration++
+          render(1920.0)
+          assertNull(resized)
+          surface.mount.hide()
+          confirm()
+          session.onShare = null
+          val replacement = requireNotNull(resized)
+          assertTrue(replacement !== initial)
+          assertEquals(sink.readinessGeneration, replacement.readiness)
+          assertEquals(initial.request, replacement.request)
+          assertEquals(initial.generation, replacement.generation)
+          assertEquals(initial.scope, replacement.scope)
+          assertEquals(initial.revision, replacement.revision)
+          assertNull(session.controlLease)
+          assertNull(session.sources.controlState)
+          val stop = withContext(Dispatchers.IO) { peer.read(216) }
+          assertEquals(initial.generation, stop.getString("generation"))
+          assertFalse(stop.getBoolean("control"))
+          assertFalse(stop.has("mirrorControlConsent"))
+          return@use
+        }
         val revision = requireNotNull(session.sources.controlRevision)
         expectError("superseded") { session.setOnlyDisplay(viewer.owner, viewer.focus, packets.scope, true) }
         for (enabled in listOf(true, false)) {
