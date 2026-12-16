@@ -63,7 +63,8 @@ and `RNSStackScreenComponentView` on iOS; the screen view and its fragment conta
 `StackScreenFragment`) on Android. The new-arch `StackHost`/`StackContainer` views also always
 hit-test. So the card still eats every touch even when its JS subtree opts out.
 
-The pass-through therefore belongs in the
+The pnpm patch on `@react-navigation/native-stack` covers only React Navigation's wrapper, not the
+individual `react-native-screens` screens. The pass-through therefore belongs in the
 [react-native-screens fork](../../apps/mobile/deps/README.md#react-native-screens), versioned as
 a new `5.0.0-t3.N` tarball: a per-screen opt-in that propagates
 `pointerEvents="box-none"`/`"none"` from the screen item to the screen content wrapper natively —
