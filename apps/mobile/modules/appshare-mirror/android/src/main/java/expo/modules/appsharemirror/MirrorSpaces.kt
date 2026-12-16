@@ -149,6 +149,24 @@ sealed interface MirrorSpaceSwitchAnswer {
   data object ENDED : MirrorSpaceSwitchAnswer
 }
 
+/** What the phone's own 12 s bound should do when it fires. */
+enum class MirrorSpaceTimeout {
+  /** No switch was waiting. */
+  NONE,
+
+  /**
+   * The Mac never showed the switch running and still grants the exact
+   * lease: it refused the tap, so only the wait is forgotten.
+   */
+  FORGET,
+
+  /**
+   * End the switch and withdraw or close: the Mac may still hold a grant
+   * this phone can no longer trust.
+   */
+  RETIRE,
+}
+
 /**
  * One switch this phone sent under its live whole-display lease, waiting for
  * the Mac. Frozen at the write: only the exact request, display and picture it
@@ -331,6 +349,19 @@ class MirrorSpacesState(private val makeId: () -> String = { UUID.randomUUID().t
         }
       }
     }
+  }
+
+  /**
+   * The phone's 12 s bound fired. A Mac that never showed the switch running
+   * and still grants the exact lease refused the tap silently: nothing was
+   * consumed, so only the wait is forgotten. After a pending, or with the
+   * grant gone, the lease is no longer trustworthy.
+   */
+  fun expireSwitch(stillGranted: Boolean): MirrorSpaceTimeout {
+    if (switchWait == null) return MirrorSpaceTimeout.NONE
+    val sawPending = switchPending != null
+    endSwitch()
+    return if (!sawPending && stillGranted) MirrorSpaceTimeout.FORGET else MirrorSpaceTimeout.RETIRE
   }
 
   /** Forget the switch without touching the offer or the attachment. */

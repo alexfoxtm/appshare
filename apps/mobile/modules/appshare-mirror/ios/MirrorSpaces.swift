@@ -142,6 +142,18 @@ enum MirrorSpaceSwitchAnswer: Equatable {
   case ended
 }
 
+/// What the phone's own 12 s bound should do when it fires.
+enum MirrorSpaceTimeout: Equatable {
+  /// No switch was waiting.
+  case none
+  /// The Mac never showed the switch running and still grants the exact
+  /// lease: it refused the tap, so only the wait is forgotten.
+  case forget
+  /// End the switch and withdraw or close: the Mac may still hold a grant
+  /// this phone can no longer trust.
+  case retire
+}
+
 /// One switch this phone sent under its live whole-display lease, waiting for
 /// the Mac. Frozen at the write: only the exact request, display and picture it
 /// was sent under can answer it.
@@ -303,6 +315,17 @@ struct MirrorSpacesState {
       endSwitch()
       return .renewed(scope: scope, generation: generation, pending: pending)
     }
+  }
+
+  /// The phone's 12 s bound fired. A Mac that never showed the switch running
+  /// and still grants the exact lease refused the tap silently: nothing was
+  /// consumed, so only the wait is forgotten. After a pending, or with the
+  /// grant gone, the lease is no longer trustworthy.
+  mutating func expireSwitch(stillGranted: Bool) -> MirrorSpaceTimeout {
+    guard switchWait != nil else { return .none }
+    let sawPending = switchPending != nil
+    endSwitch()
+    return !sawPending && stillGranted ? .forget : .retire
   }
 
   /// Forget the switch without touching the offer or the attachment.
