@@ -63,7 +63,7 @@ final class PermissionsModel {
     var screenSetupDetail: String? {
         guard captureReadiness != .checking, captureReadiness != .unavailable(.locked) else { return nil }
         if screenSetupStarted && !screenRecording && (captureReadiness == .unchecked || captureReadiness == .denied) {
-            return "Turn on AppShare in Privacy & Security › Screen & System Audio Recording, then return here and check access. If macOS reopens AppShare, go to Settings › Permissions."
+            return "Turn on AppShare in Privacy & Security › Screen & System Audio Recording, then return here and check access. If macOS reopens AppShare, go to AppShare Settings › Permissions."
         }
         if checks.captureReadiness(coordinator) == nil { return "The Mac host must be running to verify window capture." }
         if captureReadiness == .unchecked {
