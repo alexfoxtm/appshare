@@ -70,9 +70,13 @@ internal object PairingScanPolicy {
   fun safeFailure(reason: String): String = when (reason) {
     "unsupported-os", "pairing-unavailable" -> "pairing-unavailable"
     "cancelled", "superseded", "stopped", "logged-out", "forgotten", "reset" -> "cancelled"
-    "timeout", "identity-mismatch", "identity-unavailable", "not-paired", "unconfirmed",
+    "timeout", "identity-mismatch", "identity-unavailable", "not-paired", "unconfirmed", "denied",
     PairingRefused.DUPLICATE, PairingRefused.RE_PAIR_REQUIRED, PairingRefused.UNAVAILABLE -> reason
     "no-path", "not-running", "peer-offline" -> "bridge-unavailable"
+    // The phone itself was already pairing; the Mac was never asked.
+    "phone-busy" -> "busy"
+    // The connection broke before the Mac could be identified.
+    "pairing-failed" -> "not-paired"
     "code", "closed", "expired", "busy", "declined" -> "refused-$reason"
     "refused-stopped" -> reason
     "storage" -> "refused"

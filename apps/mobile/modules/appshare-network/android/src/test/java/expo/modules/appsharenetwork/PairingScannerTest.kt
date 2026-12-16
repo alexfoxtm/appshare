@@ -184,7 +184,7 @@ class PairingScannerTest {
     val rejectedScan = rejected.start()
     rejectedScan.drain()
     assertEquals(PairingScanUpdate.Admitted(1), rejectedScan.updates.first())
-    rejectedScan.assertFailed(1, "pairing-failed", "refused")
+    rejectedScan.assertFailed(1, "pairing-failed", "not-paired")
 
     val deniedActivity = Fixture()
     val denied = deniedActivity.open()
@@ -331,7 +331,7 @@ class PairingScannerTest {
         assertEquals(1, retiring.dismissed)
         assertTrue(retiring.replies.isEmpty())
         val another = cancelling.open()
-        assertEquals(listOf("""{"ok":false,"error":"refused-busy"}"""), another.replies)
+        assertEquals(listOf("""{"ok":false,"error":"busy"}"""), another.replies)
       }.get(2, TimeUnit.SECONDS)
       closing.release()
       queuedClose.get(2, TimeUnit.SECONDS)
@@ -475,6 +475,17 @@ class PairingScannerTest {
   }
 
   @Test
+  fun aCameraThatCannotStartSaysSo() {
+    val f = Fixture()
+    f.cameraFails = true
+    val scan = f.open()
+
+    // Not a missing feature: the camera itself could not start.
+    assertEquals(listOf("""{"ok":false,"error":"camera-unavailable"}"""), scan.replies)
+    assertEquals(1, scan.dismissed)
+  }
+
+  @Test
   fun aBuildThatSavesToHomeNeverDeletesTheSharedKey() {
     val f = Fixture()
     val scan = f.open()
@@ -568,6 +579,7 @@ class PairingScannerTest {
     var votes: () -> Unit = {}
     var afterSave: () -> Unit = {}
     var closeTransport: () -> Unit = {}
+    var cameraFails = false
     var duringPrepare: (() -> Unit)? = null
     var onClock: () -> Unit = {}
     val home = FakePairingHome()
@@ -602,7 +614,7 @@ class PairingScannerTest {
       preparations++
       duringPrepare?.also { duringPrepare = null }?.invoke()
       coordinator
-    }, selectedPeer)
+    }, selectedPeer, cameraFails)
 
     fun start(): Scan {
       val scan = open()
@@ -612,8 +624,8 @@ class PairingScannerTest {
     }
   }
 
-  private class Scan(provider: PairingScanProvider, peer: String?) {
-    val camera = FakeCamera()
+  private class Scan(provider: PairingScanProvider, peer: String?, cameraFails: Boolean = false) {
+    val camera = FakeCamera(cameraFails)
     val prompts = mutableListOf<PairingScanPrompt>()
     val replies = mutableListOf<String>()
     val updates = mutableListOf<PairingScanUpdate>()
@@ -662,11 +674,12 @@ class PairingScannerTest {
     }
   }
 
-  private class FakeCamera : PairingScanCamera {
+  private class FakeCamera(private val fails: Boolean = false) : PairingScanCamera {
     private lateinit var frame: (PairingScanFrame) -> Unit
     var stops = 0
 
     override fun start(onFrame: (PairingScanFrame) -> Unit, onFailure: () -> Unit) {
+      if (fails) return onFailure()
       frame = onFrame
     }
 

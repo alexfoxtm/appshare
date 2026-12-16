@@ -101,7 +101,7 @@ NetworkRuntime.dialSession(peer) // Mirror/Terminal's seam
    supersede, stop, logout or reset that wins first leaves no save and no
    success card. In Home builds the write goes to Home's paired-Mac list
    through `NetworkPairingHome`; its one-way gate is asked last, so a Forget,
-   blur, stop or module replacement that won leaves no row.
+   leaving the screen, stop or module replacement that won leaves no row.
 
 ## Identity and storage
 

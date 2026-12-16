@@ -316,13 +316,24 @@ vi.mock("../../state/use-atom-command", () => ({
     },
 }));
 
-function setup(onClose: () => void = () => {}) {
+function setup(
+  onClose: () => void = () => {},
+  props: { readonly onDevicesMayHaveChanged?: () => void } = {},
+) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
   const onSaved = vi.fn();
   const render = () =>
-    act(() => root.render(<PairEnvironmentSheet onClose={onClose} onSaved={onSaved} />));
+    act(() =>
+      root.render(
+        <PairEnvironmentSheet
+          onClose={onClose}
+          onSaved={onSaved}
+          onDevicesMayHaveChanged={props.onDevicesMayHaveChanged}
+        />,
+      ),
+    );
   render();
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find(
@@ -636,6 +647,31 @@ networkTest("shows fixed anchor copy and never the native code", async () => {
   expect(sheet.text()).not.toContain("native text");
   expect(sheet.onSaved).not.toHaveBeenCalled();
 });
+
+networkTest(
+  "asks the parent to reload Devices when the Mac may already trust this phone",
+  async () => {
+    const { AppShareError } = await import("@t3tools/client-runtime/connection").then(
+      (module) => module.AppShareConnection,
+    );
+    const Cause = await import("effect/Cause");
+    harness.available = true;
+    harness.anchorTag = 42;
+    harness.result = {
+      _tag: "Failure",
+      cause: Cause.fail(
+        new AppShareError({ op: "scanAndPair", code: "unconfirmed", detail: "native text" }),
+      ),
+    };
+    const changed = vi.fn();
+    using sheet = setup(() => {}, { onDevicesMayHaveChanged: changed });
+    await sheet.press("Scan to connect");
+    // The Mac may already list this phone: the saved list is re-read, not trusted as is.
+    expect(changed).toHaveBeenCalledOnce();
+    expect(sheet.text()).toContain("Check your Mac");
+    expect(sheet.text()).not.toContain("unconfirmed");
+  },
+);
 
 networkTest("does not let a stale completion dismiss a newer sheet", async () => {
   harness.available = true;

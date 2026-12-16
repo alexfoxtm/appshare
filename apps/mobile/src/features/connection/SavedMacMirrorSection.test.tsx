@@ -1301,10 +1301,10 @@ it("gives a Network row its menu without a Forget", async () => {
   expect(section.labelled("Forget")).toBeNull();
 });
 
-it("keeps Forget for a Mac saved over AppShare Network as an ordinary Home row", async () => {
-  // Android saves a Network pairing as a plain Home row (source "wifi") with its
-  // peer as a routing hint. Only the source may hide Forget, never the peer.
-  harness.rows = [{ ...studio, peer: "peer-a" }];
+it("keeps Forget for a legacy pairing row", async () => {
+  // A legacy row is a real shape (Apple, no peer) and only the Network source
+  // may hide Forget. A wifi row carrying a peer is not: the list parser refuses it.
+  harness.rows = [{ ...studio, source: "legacy" }];
   vi.mocked(home.forgetHomeMac).mockResolvedValueOnce({ status: "forgotten" });
   vi.mocked(harness.savePreferences).mockResolvedValueOnce(AsyncResult.success({}));
   let confirmed: (() => void) | null = null;

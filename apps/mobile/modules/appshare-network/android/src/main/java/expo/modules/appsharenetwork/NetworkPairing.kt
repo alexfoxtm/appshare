@@ -180,7 +180,8 @@ object PairingCodes {
     is AttemptCancelled -> "cancelled"
     is StorageUnreadable -> "storage"
     is PairingRefused -> error.code
-    is Pairing.Declined -> "declined"
+    // The phone's own Don't Match (or its person never accepted): never the Mac's refusal.
+    is Pairing.Declined -> "denied"
     is Tls.PinRefused -> "identity-mismatch"
     is Tls.AlpnRefused -> "alpn-refused"
     is SocketTimeoutException -> "timeout"

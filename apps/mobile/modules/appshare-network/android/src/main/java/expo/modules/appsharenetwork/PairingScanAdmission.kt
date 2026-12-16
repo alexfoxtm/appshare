@@ -67,7 +67,8 @@ internal class PairingScanAdmission(
   fun provider(owner: Any, prepare: () -> PairingCoordinator) = PairingScanProvider { peer, update ->
     synchronized(leases) {
       if (module !== owner) throw NetError("cancelled")
-      if (active != null) throw NetError("busy")
+      // This phone is busy, not the Mac: a separate code keeps the two causes apart.
+      if (active != null) throw NetError("phone-busy")
       Lease(peer, prepare, update).also { active = it }
     }
   }
