@@ -1,0 +1,5 @@
+# `mic-route`
+
+**Checks:** live voice into a shared app (`Sources/SillHost/MicrophoneReaders.swift`, `Sources/SillHost/MicrophoneRoute.swift`, mic/README.md) with fake process facts and a fake Core Audio, opening no audio device and changing no default: demand and the driver's allow list bound to the granted app (its own pid while alive, or a helper inside its bundle, signed by its team and descended from it; nothing while unbound; a matching bundle ID, another team, an unsigned helper, a sibling or climbing path, a non-descendant or a parent loop refused; concurrent readers narrowed to the app's), the driver's reader list parsed defensively, and the share's optional default-input route (journal before the switch, refused over a live call, kept across a handoff, yielding to the person's own choice and never taking it back, restored at the end to the previous input or the built-in one, the journal kept when there is no target, recovered at launch after a crash, the driver non-routable after every exit)
+
+**Compiles:** `Sources/SillHost/MicrophoneReaders.swift`, `Sources/SillHost/MicrophoneRoute.swift`

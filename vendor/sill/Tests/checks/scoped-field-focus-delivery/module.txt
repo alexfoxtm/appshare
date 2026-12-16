@@ -1,0 +1,17 @@
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/ScopedFieldEdit.swift
+Sources/StreamProtocol/ScopedFieldFocus.swift
+Sources/StreamProtocol/ScopedFieldTap.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/SillHost/ScopedFocusSample.swift
+Sources/SillHost/ScopedPopupClick.swift
+Sources/SillHost/ScopedWheelScroll.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/SillHost/DarkenFacts.swift
+Sources/SillHost/KeyStrokes.swift
+Sources/SillHost/ScopedKeyboardLayout.swift
+Sources/SillHost/ScopedKeyboardDelivery.swift
+flags: -package-name sill
