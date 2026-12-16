@@ -16456,5 +16456,39 @@
       "minutes"
     ],
     " min"
+  ],
+  "dbb4970dd513dfd6": "Wyślij pliki…",
+  "ee70e4025c5c5a93": "Nie można wysłać plików",
+  "6236209fb43b7f13": "Otwórz zapisany Mac, aby wysłać pliki.",
+  "0003dbb664d3338a": "Zatrzymać wysyłanie?",
+  "9c00cabdbd7c96ad": [
+    "Wysłane pliki pozostaną na ",
+    [
+      "macName"
+    ],
+    ". Reszta zostanie zatrzymana."
+  ],
+  "c5fd741ffd610701": "Zatrzymaj i wyjdź",
+  "b892f8c605b3ed72": "Kontynuuj wysyłanie",
+  "2511766c65226760": "Przygotowywanie",
+  "5d91deb6e6c5cb88": "Gotowe",
+  "e3ab2e2511c53475": "Wysyłanie",
+  "c930ca0e06c3a9c7": "Wybierz zdjęcia",
+  "e30b684aa708d39e": "Dodaj więcej",
+  "d7d74ac6a9f96f6a": "Zatrzymaj",
+  "38aa4af8bed10605": "Wyślij pozostałe",
+  "ca223b655af981e9": "Wyślij więcej",
+  "71c933dbab71e43c": [
+    "Wyślij do ",
+    [
+      "macName"
+    ]
+  ],
+  "9d51815f9a6276d9": "Wyślij ponownie",
+  "ab40524c6421988a": [
+    "Wyślij ponownie: ",
+    [
+      "name"
+    ]
   ]
 }

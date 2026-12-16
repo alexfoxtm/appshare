@@ -75,6 +75,8 @@ const harness = vi.hoisted(() => ({
   touchHeld: false,
   /** Platform Back listeners registered while a menu is open. */
   backHandlers: [] as Array<() => boolean>,
+  /** The optional native module this build links; null is a build without it. */
+  nativeModule: null as unknown,
 }));
 
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
@@ -84,7 +86,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: () => harness.nativeModule,
   requireNativeView: () => null,
 }));
 
@@ -162,6 +164,7 @@ vi.mock("react-native", async () => {
         });
       const deleteAction = hasAction("delete") ? customAction("delete") : null;
       const moreAction = hasAction("more") ? customAction("more") : null;
+      const sendAction = hasAction("send-files") ? customAction("send-files") : null;
       const longPress = props.onLongPress
         ? React.createElement("button", {
             "aria-label": props.accessibilityLabel + " long press",
@@ -210,6 +213,7 @@ vi.mock("react-native", async () => {
         ),
         deleteAction,
         moreAction,
+        sendAction,
         longPress,
       );
     },
@@ -1330,4 +1334,52 @@ it("retires the menu when the tab under it changes", async () => {
   await section.rerender({ layout: "list", tab: "windows" });
   expect(section.labelled("Cancel")).toBeNull();
   expect(section.labelled("Choose a window · Mac Studio")).not.toBeNull();
+});
+
+it("offers Send files only when the build can open a run, from the menu and the custom action", async () => {
+  harness.rows = [studio];
+  harness.nativeModule = null;
+  {
+    using section = await setup({ layout: "list" });
+    await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+    // A build without openHomeFiles gets no dead entry.
+    expect(section.labelled("Send files…")).toBeNull();
+    expect(section.labelled("Cancel")).not.toBeNull();
+  }
+
+  harness.nativeModule = {
+    openHomeFiles: vi.fn(),
+    pickHomeFiles: vi.fn(),
+    removeHomeFile: vi.fn(),
+    sendHomeFiles: vi.fn(),
+    stopHomeFiles: vi.fn(),
+    closeHomeFiles: vi.fn(),
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+  };
+  {
+    using section = await setup({ layout: "list" });
+    await act(async () => section.labelled("Start screen mirror · Mac Studio long press")?.click());
+    expect(section.labelled("Send files…")).not.toBeNull();
+    await act(async () => section.labelled("Send files…")?.click());
+    expect(harness.navigation.navigate).toHaveBeenCalledOnce();
+    const [, params] = harness.navigation.navigate.mock.calls[0] ?? [];
+    expect(harness.navigation.navigate.mock.calls[0]?.[0]).toBe("SendFiles");
+    expect(params.selection).toMatchObject({
+      macId: studio.macId,
+      revision: studio.revision,
+      name: studio.name,
+    });
+    expect(typeof params.selection.owner).toBe("number");
+  }
+
+  harness.navigation.navigate.mockClear();
+  {
+    using section = await setup({ layout: "list" });
+    // The same entry for a screen reader, without opening the menu.
+    const custom = section.labelled("Start screen mirror · Mac Studio send-files");
+    expect(custom).not.toBeNull();
+    await act(async () => custom?.click());
+    expect(harness.navigation.navigate).toHaveBeenCalledOnce();
+    expect(harness.navigation.navigate.mock.calls[0]?.[0]).toBe("SendFiles");
+  }
 });

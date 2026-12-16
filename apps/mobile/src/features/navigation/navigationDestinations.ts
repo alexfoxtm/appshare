@@ -41,7 +41,7 @@ export const ROOT_NAVIGATION_DESTINATIONS: readonly RootNavigationDestination[] 
 ];
 
 /** Screens that own the whole surface and keep their own chrome. */
-const FULL_SCREEN_ROUTES: ReadonlySet<string> = new Set(["Mirror", "HomeTerminal"]);
+const FULL_SCREEN_ROUTES: ReadonlySet<string> = new Set(["Mirror", "HomeTerminal", "SendFiles"]);
 
 export function shouldShowRootNavigation(routeName: string | undefined): boolean {
   return routeName !== undefined && !FULL_SCREEN_ROUTES.has(routeName);

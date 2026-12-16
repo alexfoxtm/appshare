@@ -9,6 +9,8 @@ import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteSc
 import type { HomeSelection } from "./features/connection/savedMacs";
 import type { TerminalSelection } from "./features/connection/terminalSelection";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
+import { SendFilesRouteScreen } from "./features/send-files/SendFilesRouteScreen";
+import type { SendSelection } from "./features/send-files/sendFilesSelection";
 import { rememberMirrorDisplay, rememberMirrorQuality } from "./persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
 import { useAtomCommand } from "./state/use-atom-command";
@@ -25,6 +27,7 @@ export type RootStackParamList = {
   Connections: { compose?: number } | undefined;
   Mirror: { selection: HomeSelection };
   HomeTerminal: { selection: TerminalSelection };
+  SendFiles: { selection: SendSelection };
   SettingsAppearance: undefined;
   SettingsAppShareNetwork: undefined;
   SettingsOpenSourceLicenses: undefined;
@@ -130,6 +133,12 @@ export function RootStack({
           contentStyle: { backgroundColor: "transparent" },
           gestureEnabled: false,
         }}
+      />
+      <Stack.Screen
+        name="SendFiles"
+        component={SendFilesRouteScreen}
+        // Back while sending is confirmed inside the route through
+        // beforeRemove; the native swipe-back goes through the same listener.
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
       <Stack.Screen name="SettingsAppShareNetwork" component={SettingsAppShareNetworkRouteScreen} />
