@@ -9,6 +9,7 @@ import expo.modules.appsharenetwork.WifiHomeOwners
 import sill.protocol.B64u
 import sill.protocol.Crypto
 import sill.protocol.DeviceIdentity
+import sill.protocol.EmbeddedIds
 import sill.protocol.Json
 import sill.protocol.MacId
 import java.io.File
@@ -22,22 +23,31 @@ internal class HomeFailure(val code: String) : Exception()
 
 internal data class HomeRecord(
   val macID: String, val pin: String, val name: String, val recognition: String, val device: String,
+  val node: String? = null,
   val version: String = UUID.randomUUID().toString(), val retired: Boolean = false,
 ) {
-  fun fields() = mapOf("macID" to macID, "pin" to pin, "name" to name,
-    "recognition" to recognition, "device" to device, "version" to version, "retired" to retired)
+  fun fields(): Map<String, Any> {
+    val fields = linkedMapOf<String, Any>("macID" to macID, "pin" to pin, "name" to name,
+      "recognition" to recognition, "device" to device)
+    // Absent, not null, so a row saved before the hint existed stays canonical.
+    if (node != null) fields["node"] = node
+    fields["version"] = version
+    fields["retired"] = retired
+    return fields
+  }
 
   companion object {
     fun parse(value: Any?): HomeRecord {
       val fields = value as Map<*, *>
       val row = HomeRecord(fields["macID"] as String, fields["pin"] as String, fields["name"] as String,
-        fields["recognition"] as String, fields["device"] as String, fields["version"] as String,
-        fields["retired"] as Boolean)
+        fields["recognition"] as String, fields["device"] as String, fields["node"] as String?,
+        fields["version"] as String, fields["retired"] as Boolean)
       require(fields == row.fields() && token.matches(row.version) &&
         MacId.make(canonicalBytes(row.pin, 32)) == row.macID && row.name.isNotBlank() &&
         row.name.length <= 64 && !unsafeText.containsMatchIn(row.name))
       canonicalBytes(row.recognition, 32)
       canonicalBytes(row.device, 32)
+      row.node?.let { require(EmbeddedIds.isStable(it)) }
       return row
     }
   }
@@ -50,7 +60,7 @@ internal class HomePairingStore(private val context: Context) : WifiHomeOwners {
   private class Published(val record: HomeRecord) {
     val revision = UUID.randomUUID().toString()
     val owner = if (record.retired) null else LanOwner(record.macID, record.name,
-      canonicalBytes(record.pin, 32), canonicalBytes(record.recognition, 32))
+      canonicalBytes(record.pin, 32), canonicalBytes(record.recognition, 32), record.node)
   }
   @Volatile private var rows = emptyList<Published>()
   private val removedVersions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
