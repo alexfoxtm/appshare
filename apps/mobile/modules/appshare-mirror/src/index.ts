@@ -580,6 +580,8 @@ export type AppShareMirrorViewProps = ViewProps & {
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** The picture was touched, or a key typed, while another device has control. */
   onTakeControl?: () => void;
+  /** One short line the mirror could not show any other way (e.g. a paste too long to send). */
+  onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
 };
