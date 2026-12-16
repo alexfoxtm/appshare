@@ -339,6 +339,9 @@ class MirrorLiveTransportTest {
       val next = withTimeout(4_000) { events.receive() } as MirrorInbound
       assertEquals(MirrorWireKind.WINDOW_LIST, next.kind)
       assertFalse(closed.isCompleted)
+      // Past the ordinary packet limit it is no icon: the link ends as for any kind.
+      peer.send(header(MirrorWireKind.WINDOW_ARTWORK.value, 0, (4 shl 20) + 1))
+      withTimeout(2_000) { closed.await() }
       link.close()
     }
   }

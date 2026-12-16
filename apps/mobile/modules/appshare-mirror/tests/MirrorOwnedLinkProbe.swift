@@ -1263,6 +1263,7 @@ struct MirrorOwnedLinkProbe {
     if let exact = Self.png(96, 96), let wrong = Self.png(95, 96) {
       check(decodesWindowArtwork(exact), "Artwork: a 96 by 96 PNG decodes")
       check(!decodesWindowArtwork(wrong), "Artwork: another size is refused")
+      check(!decodesWindowArtwork(exact.prefix(exact.count / 2)), "Artwork: a cut-off PNG is refused")
     } else {
       check(false, "Artwork: could not make a PNG fixture")
     }
@@ -1331,6 +1332,9 @@ struct MirrorOwnedLinkProbe {
     link.receive(
       MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(choice: other, image: iconPNG)))
     check(session.windowArtwork.count == 1, "Artwork flow: an unknown choice is dropped at once")
+
+    session.retireRouteFocus(MirrorRouteFocus(macId: "A"))
+    check(session.windowArtwork.count == 1, "Artwork flow: an old screen leaving keeps the live icons")
 
     let choose = Task {
       try await session.shareWindow(

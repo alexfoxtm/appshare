@@ -50,7 +50,8 @@ private final class RouteLink: MirrorLink {
         writeCount += 1
         wrote.fire()
       }
-      if kind == .windowPicker {
+      if kind == .windowPicker, let payload,
+        (try? JSONSerialization.jsonObject(with: payload) as? NSDictionary)?["action"] as? String == "choose" {
         lastChoice = payload
         choiceCount += 1
       }
