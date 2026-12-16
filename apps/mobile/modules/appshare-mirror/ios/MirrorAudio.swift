@@ -73,6 +73,10 @@ final class MirrorAudio {
 
   private var current: Bool { session?.audioCurrent(self) == true }
 
+  /// The sound is playback, not input: a brief loss of the presentation keeps it
+  /// while the exact picture, focus and owner still hold (MirrorSession.audioSoundCurrent).
+  private var soundCurrent: Bool { session?.audioSoundCurrent(self) == true }
+
   func set(_ feature: Feature, enabled: Bool) async throws {
     guard current else { throw MirrorModuleError.superseded }
     guard enabled else {
@@ -174,9 +178,11 @@ final class MirrorAudio {
   }
 
   func suspend() {
-    // The system permission sheet itself may deactivate the scene. Only the
-    // unanswered permission prompt can survive it, never a Mac request.
-    stop(.sound)
+    // A brief presentation loss (screenshot, notification shade, Control Center)
+    // keeps the Mac's sound: it is playback, and every packet still proves the
+    // picture, focus and owner (soundCurrent). The microphone is input and stops:
+    // the system permission sheet itself may deactivate the scene, and only the
+    // unanswered permission prompt can survive that, never a Mac request.
     if requests[.mic] != nil { stop(.mic) }
   }
 
@@ -301,7 +307,7 @@ final class MirrorAudio {
 
   func sound(_ data: Data) {
     guard let request = requests[.sound], request.subscribed else { return }
-    guard current else { stop(.sound); return }
+    guard soundCurrent else { stop(.sound); return }
     do {
       if data.first == 1 {
         // Attribute it first. A format of another subscription or grant leaves the
