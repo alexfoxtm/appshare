@@ -1097,13 +1097,14 @@ export function MirrorStage(props: {
   const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
   const controlsColumn = railChrome.vertical;
   // The chip rides the picture slot's first free corner: the slot already
-  // clears the rail, bars and key row, and the planner adds the deck and fold.
+  // clears the rail, bars and key row, and the planner adds the deck, fold and floating toolbar.
   const zoomChipRect =
-    showPicture && zoom.scale > 1
+    // Below 1.05 it would read 1.0× while offering to fit.
+    showPicture && zoom.scale >= 1.05
       ? deriveZoomChipRect({
           picture: pictureRect,
           hinge,
-          avoid: trackpadDeck === null ? [] : [trackpadDeck],
+          avoid: [trackpadDeck, floatingPanel].filter((rect) => rect !== null),
         })
       : null;
 

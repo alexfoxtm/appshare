@@ -22,7 +22,7 @@ export function MirrorZoomChip(props: {
   const gt = useGT();
   const locale = useFormattingLocale();
   // One decimal, in the locale's own digits and separator: 1.5× reads 1,5×
-  // where the comma is the decimal mark, and a near-fit 1.02× never claims 1×.
+  // where the comma is the decimal mark.
   const factor = useMemo(
     () =>
       new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(

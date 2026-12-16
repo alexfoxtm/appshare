@@ -50,10 +50,12 @@ export function deriveZoomChipRect(input: {
   const top = picture.y + MIRROR_ZOOM_CHIP_INSET;
   const right = picture.x + picture.width - MIRROR_ZOOM_CHIP_INSET - width;
   const bottom = picture.y + picture.height - MIRROR_ZOOM_CHIP_INSET - height;
+  // Bottom left first: a Mac puts its menus, close buttons and status items at
+  // the top, and Galaxy's Request control button sits at the bottom right.
   for (const corner of [
-    { x: left, y: top },
-    { x: right, y: top },
     { x: left, y: bottom },
+    { x: right, y: top },
+    { x: left, y: top },
     { x: right, y: bottom },
   ]) {
     const rect = { ...corner, width, height };
