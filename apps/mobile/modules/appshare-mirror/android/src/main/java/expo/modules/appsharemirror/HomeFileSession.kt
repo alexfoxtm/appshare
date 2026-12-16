@@ -72,6 +72,8 @@ internal class HomeFileSession(
   private val hello: MirrorNegotiatedHello,
   private val picks: HomeFilePicks,
   private val publish: (HomeFilesEvent) -> Unit,
+  /** The window flag: true only while a file is really sending, false at every end. */
+  private val keepAwake: (Boolean) -> Unit = {},
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
   private val timings: Timings = Timings(),
 ) {
@@ -119,6 +121,10 @@ internal class HomeFileSession(
   private var gateOwner: String? = null
   /** Each explicit Send is its own batch: a stopped one can never act again. */
   private var batchGeneration = 0L
+  /** The window flag is held only while bytes are really going to the Mac. */
+  private var awake = false
+  /** A Send tapped with no live link goes out on the grant; it never dials twice. */
+  private var queuedSend: List<String>? = null
 
   fun start() {
     openLink()
@@ -147,27 +153,45 @@ internal class HomeFileSession(
 
   /** The one explicit tap. Only ids the model names; an unconfirmed item comes only from Send Again. */
   fun send(ids: List<String>) {
-    synchronized(lock) {
-      if (closed || sending || link != HomeFileLink.READY) return
-      val allowed = ids.distinct().filter { id ->
-        when (val item = items[id]) {
-          null -> false
-          else -> when (item.state) {
-            HomeFileState.READY, HomeFileState.UNCONFIRMED -> true
-            HomeFileState.FAILED ->
-              item.reason == HomeFileReason.REFUSED || item.reason == HomeFileReason.NO_ANSWER
-            else -> false
-          }
+    val dial = synchronized(lock) {
+      if (closed || sending) return
+      if (link != HomeFileLink.READY) {
+        if (link == HomeFileLink.LOCKED) return
+        // Send Remaining with no live link: this tap dials once, and the
+        // picks go out on the grant. A failed dial waits for the next tap.
+        queuedSend = ids.distinct()
+        return@synchronized opening == null && owned == null && pending == null && foreground
+      }
+      beginBatchLocked(ids)
+      false
+    }
+    if (dial) openLink()
+  }
+
+  /** Starts the one batch of this Send; shared by the tap and its queued grant. */
+  private fun beginBatchLocked(ids: List<String>) {
+    val allowed = ids.distinct().filter { id ->
+      when (val item = items[id]) {
+        null -> false
+        else -> when (item.state) {
+          HomeFileState.READY, HomeFileState.UNCONFIRMED -> true
+          HomeFileState.FAILED ->
+            item.reason == HomeFileReason.REFUSED || item.reason == HomeFileReason.NO_ANSWER
+          else -> false
         }
       }
-      if (allowed.isEmpty()) return
-      sending = true
-      stop = null
-      batchGeneration += 1
-      val batch = batchGeneration
-      publishLocked()
-      sendJob = scope.launch { runBatch(allowed, batch) }
     }
+    if (allowed.isEmpty()) {
+      queuedSend = null
+      return
+    }
+    queuedSend = null
+    sending = true
+    stop = null
+    batchGeneration += 1
+    val batch = batchGeneration
+    publishLocked()
+    sendJob = scope.launch { runBatch(allowed, batch) }
   }
 
   /** Stop the batch; finished items keep their receipts. */
@@ -308,6 +332,8 @@ internal class HomeFileSession(
           // so Try Again can dial at once.
           if (failure != null && isCurrentLocked(generation)) {
             link = failure
+            // A tap that could not dial is not retried by itself.
+            queuedSend = null
             publishLocked()
           }
         }
@@ -358,6 +384,8 @@ internal class HomeFileSession(
     opening = null
     statusEpoch += 1
     grant = null
+    queuedSend = null
+    setAwakeLocked(false)
     filesOnlyAnswered = false
     deadlinesStarted = false
     pending?.cancel()
@@ -430,6 +458,8 @@ internal class HomeFileSession(
       } else if (!sending && link == HomeFileLink.READY && nextGrant == null) {
         link = HomeFileLink.NOT_ALLOWED
       }
+      // The grant a queued Send waited for: it starts now, once.
+      if (link == HomeFileLink.READY && !sending) queuedSend?.let { beginBatchLocked(it) }
       publishLocked()
     }
   }
@@ -535,7 +565,10 @@ internal class HomeFileSession(
         val offer = HomeFileWire.offer(
           offerId, prepared.name, prepared.size, prepared.sha256, prepared.mimeType, currentGrant,
         )
+        // The offer is the first byte that reaches the Mac: the screen is held
+        // from here until the batch's end.
         val ownedLink = synchronized(lock) { owned } ?: return
+        synchronized(lock) { setAwakeLocked(true) }
         if (prepared.size == 0L) {
           // The offer is the whole file for an empty one: it may commit it.
           synchronized(lock) {
@@ -773,6 +806,7 @@ internal class HomeFileSession(
       sendJob = null
       active?.events?.close()
       active = null
+      setAwakeLocked(false)
       publishLocked()
     }
   }
@@ -781,6 +815,7 @@ internal class HomeFileSession(
   private fun endBatchLocked(reason: HomeFileStop) {
     stop = reason
     sending = false
+    setAwakeLocked(false)
     // A stopped batch is never live again, whatever its coroutine does later.
     batchGeneration += 1
     sendJob?.cancel()
@@ -831,6 +866,13 @@ internal class HomeFileSession(
   private fun publishLocked() {
     lastProgressAt = now()
     publish(eventLocked())
+  }
+
+  /** One window flag at most: the screen is held only while a send is live. */
+  private fun setAwakeLocked(value: Boolean) {
+    if (awake == value) return
+    awake = value
+    keepAwake(value)
   }
 
   private fun publishProgressLocked() {

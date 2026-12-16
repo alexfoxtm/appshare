@@ -121,6 +121,8 @@ internal class HomeFilePicks(
   private val lock = Any()
   private val entries = LinkedHashMap<String, Entry>()
   private var copiedBytes = 0L
+  /** A closed store adopts nothing: its run directory is gone. */
+  private var closed = false
   private val runDir = File(copyRoot, "run-${UUID.randomUUID()}")
   private val runLock: FileLock?
 
@@ -139,8 +141,12 @@ internal class HomeFilePicks(
     }
   }
 
-  /** Adds one opened pick. False when the list is full or the declared size is already too large. */
+  /** Adds one opened pick. False when the list is full, closed, or the declared size is already too large. */
   fun add(source: HomeFileSource): HomeFileEntry? = synchronized(lock) {
+    if (closed) {
+      runCatching { source.close() }
+      return null
+    }
     if (entries.size >= maxFiles) {
       runCatching { source.close() }
       return null
@@ -175,7 +181,10 @@ internal class HomeFilePicks(
    * event ends the read without touching the Mac.
    */
   fun prepare(id: String, isCancelled: () -> Boolean): HomeFilePickResult {
-    val entry = synchronized(lock) { entries[id] } ?: return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
+    val entry = synchronized(lock) {
+      if (closed) return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
+      entries[id]
+    } ?: return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
     val readable = try {
       readableFor(entry, isCancelled) ?: return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
     } catch (_: TooLarge) {
@@ -276,6 +285,8 @@ internal class HomeFilePicks(
 
   fun close() {
     val all = synchronized(lock) {
+      if (closed) return
+      closed = true
       val copy = entries.values.toList()
       entries.clear()
       copy

@@ -29,7 +29,8 @@ internal object HomeFileRegistry {
   fun open(
     moduleOwner: Any, owner: Int, macId: String, revision: String,
     source: MirrorHomeRouteSource, hello: MirrorNegotiatedHello,
-    picks: HomeFilePicks, publish: (HomeFilesEvent) -> Unit,
+    picks: HomeFilePicks, keepAwake: (Boolean) -> Unit = {},
+    publish: (HomeFilesEvent) -> Unit,
   ): HomeFileSession? {
     val replaced: HomeFileSession?
     val session: HomeFileSession
@@ -39,7 +40,7 @@ internal object HomeFileRegistry {
       if (existing != null && existing.macId == macId && existing.revision == revision) return existing
       replaced = existing
       if (existing != null) sessions.remove(owner)
-      session = HomeFileSession(owner, macId, revision, source, hello, picks, publish)
+      session = HomeFileSession(owner, macId, revision, source, hello, picks, publish, keepAwake)
       sessions[owner] = session
     }
     // The same owner number for another Mac is a new session, never the old one.

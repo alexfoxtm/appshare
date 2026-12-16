@@ -67,6 +67,24 @@ class AppShareMirrorModule : Module() {
     else Handler(Looper.getMainLooper()).post(refresh)
   }
 
+  /**
+   * The Files screen holds the screen on only while a file is really sending.
+   * The session calls this from its own thread; the window flag is main-thread.
+   */
+  private fun keepScreenOn(on: Boolean) {
+    val activity = appContext.currentActivity ?: return
+    val apply = Runnable {
+      val window = activity.window ?: return@Runnable
+      if (on) {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      } else {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) apply.run()
+    else Handler(Looper.getMainLooper()).post(apply)
+  }
+
   override fun definition() = ModuleDefinition {
     Name("AppShareMirror")
 
@@ -495,6 +513,7 @@ class AppShareMirrorModule : Module() {
       }
       val session = HomeFileRegistry.open(
         owner, ownerToken, macId, revision, source, hello, picks,
+        keepAwake = ::keepScreenOn,
       ) { event ->
         if (lifetime.isModule(owner)) sendEvent("homeFiles", homeFilesPayload(event))
       } ?: throw MirrorModuleError("cancelled", "Cancelled.")
@@ -517,6 +536,12 @@ class AppShareMirrorModule : Module() {
     }
 
     AsyncFunction("closeHomeFiles").Coroutine { ownerToken: Int ->
+      // A system picker cannot be dismissed from here, so its late result is
+      // dropped and the waiting promise is answered as nothing picked.
+      val waiting = pendingPicks.filterValues { it.owner == ownerToken }.keys.toList()
+      for (request in waiting) {
+        pendingPicks.remove(request)?.promise?.resolve(mapOf("added" to 0, "refused" to 0))
+      }
       HomeFileRegistry.remove(ownerToken)?.let { session ->
         withContext(Dispatchers.IO) { session.close() }
       }
