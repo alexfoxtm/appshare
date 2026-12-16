@@ -17,6 +17,9 @@ private final class Signal {
     waiter?.resume()
     waiter = nil
   }
+
+  /// Whether it already fired, without waiting.
+  var hasFired: Bool { ready }
 }
 
 /// Deterministic stand-in for MirrorSession's retry and stable timers. Each
@@ -97,10 +100,11 @@ private final class FakeLink: MirrorLink {
       await holdWrites.wait()
       writeFinished.fire()
     }
-    guard commit({
+    let ok = commit({
       writes.append((kind, payload))
       didWrite?(kind)
-    }) else { throw MirrorLiveTransportError.unauthorized }
+    })
+    guard ok else { throw MirrorLiveTransportError.unauthorized }
   }
 
   func close() async {
@@ -480,6 +484,152 @@ struct MirrorOwnedLinkProbe {
       if case let .closed(_, reason, _) = session.connection { check(reason == "userDisconnected", "S11 signed out") }
       else { check(false, "S11 terminal") }
     }
+  }
+
+  /// A long committed string is paced onto a slow link: a few writes at a
+  /// time, later typing behind it, a press or Stop dropping the rest, and the
+  /// link up throughout.
+  private static func pacedText() async throws {
+    let (session, _, link) = try await connected()
+    let focus = MirrorRouteFocus(macId: "A")
+    session.registerControlFocus(focus)
+    session.viewCallbackOwner = UUID()
+    session.canPresentControl = { true }
+    let view = AppShareMirrorView()
+    session.liveViewHost = view
+    check(session.installAdmissionSource { 3 }, "Paced text: sequence 3 is the next admission")
+    link.list(offer(1, active: false))
+    let start = Task { try await session.shareScreen(displayId: nil, preferences: auto) }
+    await link.attempted.wait()
+    link.list(offer(2, consent: "offered"))
+    let grant = session.pictureGrant(owner: link.owner)!
+    session.surfaceAccepted(grant, sequence: 1, size: size)
+    try await start.value
+    let owner = session.ownerToken!
+    let revision = session.sources.controlRevision!
+    try await session.requestControl(owner: owner, focus: focus, revision: revision, isAppActive: { true })
+    link.list(offer(3, consent: "pending"))
+    link.list(offer(4, control: true))
+    session.surfaceAccepted(grant, sequence: 2, size: size)
+    session.surfaceAccepted(grant, sequence: 3, size: size)
+    check(session.controlInputArmed, "Paced text: control is armed")
+    let stroke = session.beginKeyboardStroke(from: view, registration: session.viewCallbackOwner)!
+    let closes = link.closes
+    let paste = (0..<200).map { "line \($0)\n" }.joined()
+    let pasteEvents = MirrorCommittedText.events(paste)
+
+    // 200 lines on a held link: the paste is paced, not dumped.
+    let hold = Signal()
+    link.holdWrites = hold
+    link.heldWriteEntered = Signal()
+    let pasteStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    // The first write must enter the slow link; a paste that takes the whole
+    // queue closes it instead, which is the fault this test pins.
+    var entered = false
+    for _ in 0..<2_000 {
+      if link.heldWriteEntered.hasFired { entered = true; break }
+      if link.closing.hasFired { break }
+      await Task.yield()
+    }
+    check(!link.closing.hasFired && link.closes == closes, "Paced text never closes the link")
+    check(entered, "The first piece reaches the slow link")
+    await link.heldWriteEntered.wait()
+    // Typing during the paste waits behind it.
+    stroke.send(committedText: MirrorCommittedText.events("typed"))
+    let done = Signal()
+    link.didWrite = { _ in
+      let written = link.writes.count - pasteStart
+      if written == pasteEvents.count + 1 { done.fire() }
+    }
+    hold.fire()
+    // Give a runaway close its turn before judging, after the held write
+    // completes: pacing must leave the link alone even under a slow link.
+    for _ in 0..<100 { await Task.yield() }
+    check(link.closes == closes, "The link stays up through the paste")
+    await done.wait()
+    check(link.closes == closes, "The link stays up to the last piece")
+    let texts = link.writes.dropFirst(pasteStart).compactMap { kind, payload -> String? in
+      guard kind == .input, let payload,
+        let object = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary,
+        let text = (object["text"] as? NSDictionary)?["_0"] as? String
+      else { return nil }
+      return text
+    }
+    var expectedTexts: [String] = []
+    for event in pasteEvents { if case let .text(text) = event { expectedTexts.append(text) } }
+    expectedTexts.append("typed")
+    check(texts == expectedTexts, "Every piece arrives in order, later typing last")
+
+    // 64 KiB with a line break every 8 KiB.
+    let big = String(repeating: String(repeating: "a", count: 8_191) + "\n", count: 8)
+    check(big.utf8.count == MirrorCommittedText.maxEventBytes, "The 64 KiB text is exact")
+    let bigEvents = MirrorCommittedText.events(big)
+    let hold2 = Signal()
+    link.holdWrites = hold2
+    link.heldWriteEntered = Signal()
+    let bigStart = link.writes.count
+    stroke.send(committedText: bigEvents)
+    await link.heldWriteEntered.wait()
+    check(link.closes == closes, "64 KiB with line breaks keeps the link")
+    let bigDone = Signal()
+    link.didWrite = { _ in
+      if link.writes.count == bigStart + bigEvents.count { bigDone.fire() }
+    }
+    hold2.fire()
+    await bigDone.wait()
+    check(link.closes == closes, "64 KiB arrives whole")
+
+    // A tap in the middle drops the rest of the paste.
+    let hold3 = Signal()
+    link.holdWrites = hold3
+    link.heldWriteEntered = Signal()
+    let tapStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    await link.heldWriteEntered.wait()
+    stroke.send(.pointer(action: "leftDown", x: 0.5, y: 0.5))
+    let tapped = Signal()
+    link.didWrite = { kind in
+      guard kind == .input, let payload = link.writes.last?.1,
+        let object = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary,
+        object["pointer"] != nil
+      else { return }
+      tapped.fire()
+    }
+    hold3.fire()
+    await tapped.wait()
+    check(link.writes.count < tapStart + pasteEvents.count, "A press drops the rest of the paste")
+    check(link.closes == closes, "The tap keeps the link")
+    let released = Signal()
+    link.didWrite = { kind in
+      guard kind == .input, let payload = link.writes.last?.1,
+        let object = try? JSONSerialization.jsonObject(with: payload) as? NSDictionary,
+        let pointer = object["pointer"] as? NSDictionary, pointer["_0"] as? String == "leftUp"
+      else { return }
+      released.fire()
+    }
+    stroke.send(.pointer(action: "leftUp", x: 0.5, y: 0.5))
+    await released.wait()
+
+    // Stop in the middle drops the rest and keeps the link.
+    let hold4 = Signal()
+    link.holdWrites = hold4
+    link.heldWriteEntered = Signal()
+    let stopStart = link.writes.count
+    stroke.send(committedText: pasteEvents)
+    await link.heldWriteEntered.wait()
+    let stop = Task {
+      try await session.stopControl(owner: owner, focus: focus, revision: revision, isAppActive: { true })
+    }
+    let stopped = Signal()
+    link.didWrite = { kind in if kind == .viewerModeRequest { stopped.fire() } }
+    hold4.fire()
+    await stopped.wait()
+    link.list(offer(5, consent: "offered"))
+    _ = try? await stop.value
+    check(link.closes == closes, "Stop keeps the link")
+    check(link.writes.count - stopStart < pasteEvents.count, "Stop drops the rest of the paste")
+    await session.disconnect()
   }
 
   private static func viewportWidths(_ link: FakeLink) -> [Double] {
@@ -1372,6 +1522,7 @@ struct MirrorOwnedLinkProbe {
     try windowArtwork()
     try await windowArtworkFlow()
     try await streamChoices()
+    try await pacedText()
     try await keyboardOwnerRule()
     try await retiredChoices()
     try await retryRows()
