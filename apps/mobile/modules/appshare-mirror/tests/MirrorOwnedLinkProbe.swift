@@ -763,6 +763,23 @@ struct MirrorOwnedLinkProbe {
     stillHeld = false
     link.didWrite = nil
 
+    // A refused piece ends the paste at its tail: the rest is dropped, never
+    // typed after a hole. The piece already on the wire is not recalled.
+    let hold8 = Signal()
+    link.holdWrites = hold8
+    link.heldWriteEntered = Signal()
+    let refusedStart = link.writes.count
+    let overlong = MirrorInput.text(
+      String(repeating: "a", count: MirrorCommittedText.maxEventBytes + 1))
+    stroke.send(committedText: [overlong, .text("after")])
+    hold8.fire()
+    await settleWrites()
+    let afterRefusal = link.writes.dropFirst(refusedStart).compactMap(textPiece)
+    check(!afterRefusal.contains("after"), "A refused piece ends the paste, never a gap")
+    check(link.closes == closes, "A refused piece keeps the link")
+    link.holdWrites = nil
+    link.didWrite = nil
+
     // Stop in the middle drops the rest and keeps the link.
     let hold4 = Signal()
     link.holdWrites = hold4

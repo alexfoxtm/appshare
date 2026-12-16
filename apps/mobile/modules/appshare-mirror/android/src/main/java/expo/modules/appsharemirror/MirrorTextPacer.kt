@@ -20,7 +20,12 @@ internal class MirrorTextPacer(
   // through these, never through the closures of the pump that handed it: an
   // old lease's check must not drop the replacement lease's text.
   private var liveCheck: () -> Boolean = { true }
-  private var liveHand: (MirrorControlEvent, () -> Unit) -> Unit = { _, settle -> settle() }
+  private var liveHand: (MirrorControlEvent, (Boolean) -> Unit) -> Unit = { _, settle ->
+    settle(true)
+  }
+  // Bumped by every [drop]. A unit settles against the queue it was handed
+  // from: a refusal of an older lease's piece must not drop a newer one's.
+  private var generation = 0
 
   val isEmpty: Boolean get() = units.isEmpty()
   val inFlightUnits: Int get() = inFlight
@@ -43,6 +48,7 @@ internal class MirrorTextPacer(
 
   fun drop() {
     units.clear()
+    generation += 1
   }
 
   /**
@@ -65,13 +71,14 @@ internal class MirrorTextPacer(
   /**
    * Hands over as many units as [freeWrites] allows. [isCurrent] is read
    * before each hand: when it turns false the rest is dropped. [hand] gets one
-   * event and the settle callback for its unit, which the caller must run
-   * exactly once when that write has committed, been refused or failed.
+   * event and the settle callback for it, which the caller must run exactly
+   * once with whether that write committed: a refused text run or key down
+   * drops what is left, so a paste can lose its tail but never its middle.
    */
   fun pump(
     freeWrites: () -> Int,
     isCurrent: () -> Boolean,
-    hand: (MirrorControlEvent, () -> Unit) -> Unit,
+    hand: (MirrorControlEvent, (Boolean) -> Unit) -> Unit,
   ) {
     if (pumping) return
     liveCheck = isCurrent
@@ -88,14 +95,23 @@ internal class MirrorTextPacer(
         units.removeFirst()
         inFlight += 1
         var remaining = unit.size
-        val settle = {
-          remaining -= 1
-          if (remaining == 0) {
-            inFlight -= 1
-            pump(freeWrites, liveCheck, liveHand)
+        var lost = false
+        val mine = generation
+        for (event in unit) {
+          liveHand(event) { committed ->
+            remaining -= 1
+            if (!committed && (event is MirrorControlEvent.Text ||
+                (event is MirrorControlEvent.Key && event.down))
+            ) {
+              lost = true
+            }
+            if (remaining == 0) {
+              inFlight -= 1
+              if (lost && generation == mine) drop()
+              pump(freeWrites, liveCheck, liveHand)
+            }
           }
         }
-        for (event in unit) liveHand(event, settle)
       }
     } finally {
       pumping = false

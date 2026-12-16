@@ -3648,34 +3648,39 @@ class MirrorSession internal constructor(
 
   private fun submitControlEvent(
     event: MirrorControlEvent, lease: MirrorControlLease, release: Boolean = false,
-    current: () -> Boolean = { true }, paced: Boolean = false, onSettled: (() -> Unit)? = null,
+    current: () -> Boolean = { true }, paced: Boolean = false,
+    onSettled: ((Boolean) -> Unit)? = null,
   ) {
     // A committed string in flight owns the order: a later text or key press
     // joins its queue, a press takes the wire and drops the rest, a release
-    // still goes so a key already on the wire is never stranded.
-    if (!paced && pendingTextLease != null) {
-      when (event) {
-        is MirrorControlEvent.Text -> {
-          textPacer.enqueue(listOf(event))
-          pumpText()
-          return
-        }
-        is MirrorControlEvent.Key -> {
-          if (event.down) {
+    // still goes so a key already on the wire is never stranded. A string
+    // from another lease is not this event's queue: it is dropped first.
+    if (!paced) {
+      if (pendingTextLease != null && pendingTextLease !== lease) dropPendingText()
+      if (pendingTextLease != null) {
+        when (event) {
+          is MirrorControlEvent.Text -> {
             textPacer.enqueue(listOf(event))
             pumpText()
             return
           }
-          // Its down may still wait behind the string: the up joins that same
-          // unit, never goes out first, and a drop removes both or neither.
-          if (textPacer.pairRelease(event)) {
-            pumpText()
-            return
+          is MirrorControlEvent.Key -> {
+            if (event.down) {
+              textPacer.enqueue(listOf(event))
+              pumpText()
+              return
+            }
+            // Its down may still wait behind the string: the up joins that same
+            // unit, never goes out first, and a drop removes both or neither.
+            if (textPacer.pairRelease(event)) {
+              pumpText()
+              return
+            }
           }
+          is MirrorControlEvent.Pointer ->
+            if (event.action == "leftDown" || event.action == "rightDown") dropPendingText()
+          is MirrorControlEvent.Scroll -> {}
         }
-        is MirrorControlEvent.Pointer ->
-          if (event.action == "leftDown" || event.action == "rightDown") dropPendingText()
-        is MirrorControlEvent.Scroll -> {}
       }
     }
     // A release always balances, so it is never gated on the editor that
@@ -3687,7 +3692,7 @@ class MirrorSession internal constructor(
     val pacedRelease = paced && release
     var quietSkip = false
     if (controlRetiring || (gated && !current())) {
-      onSettled?.invoke()
+      onSettled?.invoke(false)
       return
     }
     // Validate before scheduling: a bad payload must never throw inside the
@@ -3696,20 +3701,20 @@ class MirrorSession internal constructor(
       event.payload(lease.scope)
     } catch (_: IllegalArgumentException) {
       if (release) revokeControl(lease, ControlStopReason.INVALID_INPUT)
-      onSettled?.invoke()
+      onSettled?.invoke(false)
       return
     }
     val pointer = event as? MirrorControlEvent.Pointer
     val move = if (pointer?.action == "move") {
       if (publishedLease !== lease) {
-        onSettled?.invoke()
+        onSettled?.invoke(false)
         return
       }
       val pending = pendingControlMove
       if (pending != null && pending.lease === lease) {
         pending.pointer = pointer
         pending.payload = payload
-        onSettled?.invoke()
+        onSettled?.invoke(false)
         return
       }
       PendingControlMove(lease, pointer, payload)
@@ -3717,7 +3722,7 @@ class MirrorSession internal constructor(
     if (controlWrites >= MAX_CONTROL_WRITES) {
       // Never queue without bound: revoke rather than lose a key pair or text.
       revokeControl(lease, ControlStopReason.QUEUE_SATURATION)
-      onSettled?.invoke()
+      onSettled?.invoke(false)
       return
     }
     // A press, release, scroll or key seals the preceding position in wire order.
@@ -3738,14 +3743,18 @@ class MirrorSession internal constructor(
     val modeDependent = event is MirrorControlEvent.Pointer || event is MirrorControlEvent.Scroll
     val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press, modeDependent)
     var fenceRefused = false
+    var committed = false
     fun finishWrite() {
       controlWrites -= 1
       if (move != null && pendingControlMove === move) pendingControlMove = null
-      onSettled?.invoke()
+      onSettled?.invoke(committed)
       pumpText()
     }
     fun releaseSkipped() {
       if (!release || publishedLease !== lease) return
+      // A paced up whose down never reached the wire balances nothing: its
+      // skip is quiet, not a picture loss.
+      if (pacedRelease && event is MirrorControlEvent.Key && event.hidUsage !in lease.heldKeys) return
       // The Mac already released everything when it suspended C for our
       // switch, and a renewed lease waits for its frame: a refused release
       // there is not a picture loss.
@@ -3790,6 +3799,7 @@ class MirrorSession internal constructor(
                 }
                 if (press != null) lease.heldEdges += if (release) -1 else 1
                 (move?.pointer ?: pointer)?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
+                committed = true
               }
               true
             }
