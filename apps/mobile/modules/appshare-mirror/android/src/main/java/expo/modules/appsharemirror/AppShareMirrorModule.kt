@@ -21,6 +21,12 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * `AppShareMirror`: functions and events for Macs, the connection and what
@@ -123,7 +129,7 @@ class AppShareMirrorModule : Module() {
       "onShareStateChanged",
       "onHostSettingsChanged",
       "onSlowLinkChanged",
-      "onHomeFiles",
+      "homeFiles",
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -468,6 +474,14 @@ class AppShareMirrorModule : Module() {
       MirrorSessionStore.awaitHomeSettled()
       if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
       require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+      // The same owner is the same session: Try Again reconnects and keeps the
+      // picks from every closed or failed link state, and never leaks a second
+      // picks folder.
+      val existing = HomeFileRegistry.session(ownerToken)
+      if (existing != null && existing.macId == macId && existing.revision == revision) {
+        existing.reconnectForStatus()
+        return@Coroutine
+      }
       val source = MirrorSessionStore.homeSource()
         ?: throw MirrorModuleError("homeRouteUnavailable", "This saved Mac isn’t available on your local network.")
       val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -475,11 +489,14 @@ class AppShareMirrorModule : Module() {
         info.versionName ?: "0", info.longVersionCode.toString(), 1, Build.MODEL ?: "Android",
         filesOnly = true,
       )
-      val picks = HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
+      // The sweep and lock of the copies folder are disk work, never main-thread.
+      val picks = withContext(Dispatchers.IO) {
+        HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
+      }
       val session = HomeFileRegistry.open(
         owner, ownerToken, macId, revision, source, hello, picks,
       ) { event ->
-        if (lifetime.isModule(owner)) sendEvent("onHomeFiles", homeFilesPayload(event))
+        if (lifetime.isModule(owner)) sendEvent("homeFiles", homeFilesPayload(event))
       } ?: throw MirrorModuleError("cancelled", "Cancelled.")
       session.start()
     }.runOnQueue(Queues.MAIN)
@@ -499,8 +516,10 @@ class AppShareMirrorModule : Module() {
       Unit
     }
 
-    AsyncFunction("closeHomeFiles") { ownerToken: Int ->
-      HomeFileRegistry.remove(ownerToken)?.close()
+    AsyncFunction("closeHomeFiles").Coroutine { ownerToken: Int ->
+      HomeFileRegistry.remove(ownerToken)?.let { session ->
+        withContext(Dispatchers.IO) { session.close() }
+      }
       Unit
     }.runOnQueue(Queues.MAIN)
 
@@ -545,27 +564,34 @@ class AppShareMirrorModule : Module() {
       val pending = pendingPicks.remove(requestCode) ?: return@OnActivityResult
       val session = HomeFileRegistry.session(pending.owner)
       val context = activity ?: appContext.reactContext
-      var added = 0
-      var refused = 0
-      if (resultCode == Activity.RESULT_OK && data != null && session != null && context != null) {
-        val uris = ArrayList<Uri>()
-        data.clipData?.let { clip ->
-          for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
-        }
-        data.data?.let { uris.add(it) }
+      if (resultCode != Activity.RESULT_OK || data == null || session == null || context == null) {
+        pending.promise.resolve(mapOf("added" to 0, "refused" to 0))
+        return@OnActivityResult
+      }
+      // The same URI can arrive in both data and clipData.
+      val uris = LinkedHashSet<Uri>()
+      data.clipData?.let { clip ->
+        for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
+      }
+      data.data?.let { uris.add(it) }
+      // Opening up to 50 provider descriptors is I/O: never on the main thread,
+      // and one stuck provider must not hang the app.
+      CoroutineScope(Dispatchers.IO).launch {
+        var added = 0
+        var refused = 0
         for (uri in uris) {
-          val source = try {
-            AndroidHomeFileSource.open(context, uri)
-          } catch (_: Exception) {
-            null
+          val source = withTimeoutOrNull(PICK_OPEN_TIMEOUT_MILLIS) {
+            runInterruptible { AndroidHomeFileSource.open(context, uri) }
           }
           if (source != null && session.add(source)) added++ else refused++
         }
         // The picker backgrounded the app; the list stays and the link is
         // reacquired for status only. Nothing sends without a new tap.
         session.reconnectForStatus()
+        withContext(Dispatchers.Main) {
+          pending.promise.resolve(mapOf("added" to added, "refused" to refused))
+        }
       }
-      pending.promise.resolve(mapOf("added" to added, "refused" to refused))
     }
 
     // MARK: - Dedicated Terminal admission (§ terminal)
@@ -665,6 +691,9 @@ class AppShareMirrorModule : Module() {
   private class PendingPick(val owner: Int, val promise: Promise)
   private val pendingPicks = HashMap<Int, PendingPick>()
   private var pickSequence = 6300
+  private companion object {
+    const val PICK_OPEN_TIMEOUT_MILLIS = 5_000L
+  }
 
   private fun nextPickRequest(): Int {
     while (pendingPicks.containsKey(pickSequence)) {

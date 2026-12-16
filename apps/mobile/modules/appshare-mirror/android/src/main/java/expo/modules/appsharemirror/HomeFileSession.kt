@@ -66,8 +66,8 @@ internal data class HomeFilesEvent(
  */
 internal class HomeFileSession(
   val owner: Int,
-  private val macId: String,
-  private val revision: String,
+  val macId: String,
+  val revision: String,
   private val source: MirrorHomeRouteSource,
   private val hello: MirrorNegotiatedHello,
   private val picks: HomeFilePicks,
@@ -87,6 +87,7 @@ internal class HomeFileSession(
 
   private class ActiveTransfer(val itemId: String, val offerId: String) {
     val events = Channel<HomeFileWire.Inbound>(Channel.UNLIMITED)
+    var accepted = false
     var lastSent: Long = 0
   }
 
@@ -105,11 +106,19 @@ internal class HomeFileSession(
   private var grant: String? = null
   private var filesOnlyAnswered = false
   private var locked = false
+  /** The 2 s/3 s hints run from the first unlocked list, not from the socket. */
+  private var deadlinesStarted = false
   private var active: ActiveTransfer? = null
   private var sendJob: Job? = null
   private var nextOfferAt = 0L
   private var lastProgressAt = 0L
   private var foreground = true
+  /** The generation of the one open attempt in flight, if any. */
+  private var opening: Long? = null
+  /** The exact reservation this session's open attempt holds, if any. */
+  private var gateOwner: String? = null
+  /** Each explicit Send is its own batch: a stopped one can never act again. */
+  private var batchGeneration = 0L
 
   fun start() {
     openLink()
@@ -140,18 +149,24 @@ internal class HomeFileSession(
   fun send(ids: List<String>) {
     synchronized(lock) {
       if (closed || sending || link != HomeFileLink.READY) return
-      val allowed = ids.filter { id ->
-        when (items[id]?.state) {
-          HomeFileState.READY -> true
-          HomeFileState.UNCONFIRMED -> true
-          else -> false
+      val allowed = ids.distinct().filter { id ->
+        when (val item = items[id]) {
+          null -> false
+          else -> when (item.state) {
+            HomeFileState.READY, HomeFileState.UNCONFIRMED -> true
+            HomeFileState.FAILED ->
+              item.reason == HomeFileReason.REFUSED || item.reason == HomeFileReason.NO_ANSWER
+            else -> false
+          }
         }
       }
       if (allowed.isEmpty()) return
       sending = true
       stop = null
+      batchGeneration += 1
+      val batch = batchGeneration
       publishLocked()
-      sendJob = scope.launch { runBatch(allowed) }
+      sendJob = scope.launch { runBatch(allowed, batch) }
     }
   }
 
@@ -171,10 +186,10 @@ internal class HomeFileSession(
       if (sending) {
         stop = HomeFileStop.BACKGROUND
         endBatchLocked(HomeFileStop.BACKGROUND)
-      } else {
-        retireLinkLocked()
-        publishLocked()
       }
+      // Leaving always gives the Home route back, sending or not.
+      retireLinkLocked()
+      publishLocked()
     }
   }
 
@@ -210,19 +225,22 @@ internal class HomeFileSession(
   private fun openLink() {
     val generation: Long
     synchronized(lock) {
-      if (closed || sending || owned != null || pending != null) return
+      if (closed || sending || opening != null || owned != null || pending != null) return
       if (!foreground) return
       generation = ++linkGeneration
+      opening = generation
       link = HomeFileLink.CONNECTING
       grant = null
       filesOnlyAnswered = false
       locked = false
+      deadlinesStarted = false
       statusEpoch += 1
       publishLocked()
     }
     scope.launch {
+      val token = "files:$owner:$generation"
       val blocker = HomeTerminalAdmission.filesBlocker()
-      if (!HomeTerminalAdmission.reserveFiles(ownerToken)) {
+      if (!HomeTerminalAdmission.reserveFiles(token)) {
         setLink(generation, when (blocker) {
           "mirror" -> HomeFileLink.BLOCKED_BY_MIRROR
           "terminal" -> HomeFileLink.BLOCKED_BY_TERMINAL
@@ -230,7 +248,11 @@ internal class HomeFileSession(
         })
         return@launch
       }
+      synchronized(lock) { if (isCurrentLocked(generation)) gateOwner = token }
       var handedOff = false
+      var open: MirrorHomeOpen? = null
+      var unwatchThis: (() -> Unit)? = null
+      var failure: HomeFileLink? = null
       try {
         val deadline = System.nanoTime() + timings.dialTimeoutMillis * 1_000_000
         val ticket = try {
@@ -238,10 +260,10 @@ internal class HomeFileSession(
             isCurrent(generation)
           }
         } catch (_: Exception) {
-          setLink(generation, HomeFileLink.UNREACHABLE)
+          failure = HomeFileLink.UNREACHABLE
           return@launch
         }
-        val open = MirrorHomeOpen(
+        open = MirrorHomeOpen(
           macId, OWNER_SEQUENCE.incrementAndGet(), ticket, deadline, { isCurrent(generation) },
           hello, channel = MirrorLiveChannel.FILES,
         )
@@ -252,13 +274,14 @@ internal class HomeFileSession(
           }
           pending = open
         }
-        unwatch = ticket.observeRevocation { setLink(generation, HomeFileLink.CLOSED) }
+        unwatchThis = ticket.observeRevocation { onRevoked(generation) }
+        synchronized(lock) { if (isCurrentLocked(generation)) unwatch = unwatchThis }
         val ownedLink = try {
           open.open({ inbound -> onInbound(generation, inbound) }) { goodbye ->
             onGoodbye(generation, goodbye)
           }
         } catch (_: Exception) {
-          setLink(generation, HomeFileLink.UNREACHABLE)
+          failure = HomeFileLink.UNREACHABLE
           return@launch
         }
         synchronized(lock) {
@@ -272,8 +295,22 @@ internal class HomeFileSession(
         }
         scheduleStatusDeadlines(generation)
       } finally {
-        // The reservation lives exactly as long as the link it admitted.
-        if (!handedOff) HomeTerminalAdmission.releaseFiles(ownerToken)
+        synchronized(lock) {
+          if (opening == generation) opening = null
+          if (pending === open) pending = null
+          if (!handedOff) {
+            unwatchThis?.invoke()
+            if (unwatch === unwatchThis) unwatch = null
+            HomeTerminalAdmission.releaseFiles(token)
+            if (gateOwner == token) gateOwner = null
+          }
+          // The failure is published only after the attempt released everything,
+          // so Try Again can dial at once.
+          if (failure != null && isCurrentLocked(generation)) {
+            link = failure
+            publishLocked()
+          }
+        }
       }
     }
   }
@@ -296,22 +333,33 @@ internal class HomeFileSession(
     synchronized(lock) {
       if (!isCurrentLocked(generation)) return
       if (goodbye.removed) unwatch?.invoke()
-      if (sending) {
-        endBatchLocked(HomeFileStop.LOST)
-      } else {
-        retireLinkLocked()
-        link = HomeFileLink.CLOSED
-        publishLocked()
-      }
+      if (sending) endBatchLocked(HomeFileStop.LOST)
+      // A lost link is never left half-open: the next connect starts fresh.
+      retireLinkLocked()
+      publishLocked()
+    }
+  }
+
+  /** The saved Mac was revoked under this link: stop and give the route back. */
+  private fun onRevoked(generation: Long) {
+    synchronized(lock) {
+      if (!isCurrentLocked(generation)) return
+      if (sending) endBatchLocked(HomeFileStop.LOST)
+      retireLinkLocked()
+      publishLocked()
     }
   }
 
   /** Drops the link and its gate reservation; the list stays. */
   private fun retireLinkLocked() {
     linkGeneration += 1
+    // The retired attempt may still be unwinding its dial; it no longer
+    // holds the next attempt back.
+    opening = null
     statusEpoch += 1
     grant = null
     filesOnlyAnswered = false
+    deadlinesStarted = false
     pending?.cancel()
     pending = null
     unwatch?.invoke()
@@ -321,11 +369,10 @@ internal class HomeFileSession(
     if (linkToClose != null) {
       CoroutineScope(Dispatchers.IO).launch { runCatching { linkToClose.close() } }
     }
-    HomeTerminalAdmission.releaseFiles(ownerToken)
+    gateOwner?.let { HomeTerminalAdmission.releaseFiles(it) }
+    gateOwner = null
     link = HomeFileLink.CLOSED
   }
-
-  private val ownerToken: String get() = "files:$owner"
 
   // MARK: - Ingress
 
@@ -352,13 +399,21 @@ internal class HomeFileSession(
         }
         return
       }
+      val wasLocked = locked
       locked = false
+      if (wasLocked || !deadlinesStarted) {
+        // The 2 s and 3 s hints start at each first unlocked list.
+        deadlinesStarted = true
+        statusEpoch += 1
+        scheduleStatusDeadlines(generation)
+      }
       if (status.filesOnly) filesOnlyAnswered = true
       val nextGrant = status.uploadGrant
       if (nextGrant != null) {
         if (sending && grant != null && nextGrant != grant) {
           // A new grant is a new authorization: the current batch is over.
           grant = nextGrant
+          link = HomeFileLink.NOT_ALLOWED
           endBatchLocked(HomeFileStop.NOT_ALLOWED)
           return
         }
@@ -366,6 +421,7 @@ internal class HomeFileSession(
       } else if (sending && grant != null) {
         // The Mac drops the grant before it can send a cancel; stop at once.
         grant = null
+        link = HomeFileLink.NOT_ALLOWED
         endBatchLocked(HomeFileStop.NOT_ALLOWED)
         return
       }
@@ -398,7 +454,7 @@ internal class HomeFileSession(
       delay(timings.notAllowedMillis)
       synchronized(lock) {
         if (!isCurrentLocked(generation) || statusEpoch != epoch || locked) return@synchronized
-        if (grant == null && link == HomeFileLink.CONNECTING) {
+        if (grant == null && link != HomeFileLink.READY) {
           link = HomeFileLink.NOT_ALLOWED
           publishLocked()
         }
@@ -416,10 +472,9 @@ internal class HomeFileSession(
 
   // MARK: - Sending
 
-  private suspend fun runBatch(ids: List<String>) {
-    val batch = synchronized(lock) { linkGeneration }
+  private suspend fun runBatch(ids: List<String>, batch: Long) {
     for (id in ids) {
-      if (!batchLive(batch)) return finishBatch(batch)
+      if (!batchLive(batch)) return
       try {
         sendOne(id, batch)
       } catch (failure: kotlinx.coroutines.CancellationException) {
@@ -433,19 +488,24 @@ internal class HomeFileSession(
   }
 
   private fun batchLive(batch: Long): Boolean = synchronized(lock) {
-    !closed && sending && batch == linkGeneration
+    !closed && sending && batch == batchGeneration
   }
 
   private suspend fun sendOne(id: String, batch: Long) {
     val entry = picks.entry(id) ?: return failItem(id, HomeFileReason.UNREADABLE)
     synchronized(lock) {
       if (!batchLive(batch)) return
+      val state = items[id]?.state ?: return
+      if (state != HomeFileState.READY && state != HomeFileState.UNCONFIRMED && state != HomeFileState.FAILED) {
+        return
+      }
       updateItem(id) { it.copy(state = HomeFileState.PREPARING, reason = null, sentBytes = 0) }
       publishLocked()
     }
     val prepared = picks.prepare(id) { !batchLive(batch) }
     if (prepared is HomeFilePickResult.Failed) {
-      failItem(id, prepared.reason)
+      // A cancelled prepare was already reset by the batch's end.
+      if (batchLive(batch)) failItem(id, prepared.reason)
       return
     }
     prepared as HomeFilePickResult.Ready
@@ -467,9 +527,13 @@ internal class HomeFileSession(
       try {
         val wait = synchronized(lock) { (nextOfferAt - now()).coerceAtLeast(0) }
         if (wait > 0) delay(wait)
+        val currentGrant = synchronized(lock) { grant }
+        if (currentGrant == null) {
+          endBatchIfLive(batch, HomeFileStop.NOT_ALLOWED)
+          return
+        }
         val offer = HomeFileWire.offer(
-          offerId, prepared.name, prepared.size, prepared.sha256, prepared.mimeType,
-          synchronized(lock) { grant },
+          offerId, prepared.name, prepared.size, prepared.sha256, prepared.mimeType, currentGrant,
         )
         val ownedLink = synchronized(lock) { owned } ?: return
         if (prepared.size == 0L) {
@@ -486,6 +550,7 @@ internal class HomeFileSession(
         val first = nextEvent(transfer, timings.ackTimeoutMillis) ?: return noAnswer(id)
         when (first) {
           is HomeFileWire.Inbound.Accept -> {
+            transfer.accepted = true
             val outcome = streamChunks(id, prepared, first.window, transfer, batch)
             when (outcome) {
               is ChunkOutcome.Finished -> Unit
@@ -496,7 +561,6 @@ internal class HomeFileSession(
                 continue
               }
               is ChunkOutcome.Stopped -> return
-              is ChunkOutcome.Unconfirmed -> return
             }
             awaitReceipt(id, transfer, batch)
             return
@@ -524,11 +588,23 @@ internal class HomeFileSession(
     }
   }
 
+  private fun endBatchIfLive(batch: Long, reason: HomeFileStop) {
+    synchronized(lock) { if (batchLive(batch)) endBatchLocked(reason) }
+  }
+
+  /** Tells the Mac to drop a transfer that ended without a receipt. */
+  private suspend fun cancelTransfer(transfer: ActiveTransfer, reason: String) {
+    if (!transfer.accepted) return
+    val ownedLink = synchronized(lock) { owned } ?: return
+    runCatching {
+      ownedLink.send(MirrorWireKind.FILE, HomeFileWire.cancel(transfer.offerId, reason)) { true }
+    }
+  }
+
   private sealed interface ChunkOutcome {
     object Finished : ChunkOutcome
     object RateLimited : ChunkOutcome
     object Stopped : ChunkOutcome
-    object Unconfirmed : ChunkOutcome
   }
 
   private suspend fun streamChunks(
@@ -567,11 +643,13 @@ internal class HomeFileSession(
       ).toInt()
       val read = picks.read(id, sent, buffer, length)
       if (read != length) {
+        cancelTransfer(transfer, "changed")
         failItem(id, HomeFileReason.CHANGED)
         return ChunkOutcome.Stopped
       }
       if (sent + length == prepared.size) {
         if (!picks.unchanged(id)) {
+          cancelTransfer(transfer, "changed")
           failItem(id, HomeFileReason.CHANGED)
           return ChunkOutcome.Stopped
         }
@@ -615,6 +693,7 @@ internal class HomeFileSession(
         is HomeFileWire.Inbound.Ack -> Unit
         is HomeFileWire.Inbound.Accept -> Unit
         null -> {
+          cancelTransfer(transfer, "timeout")
           noAnswer(id)
           return
         }
@@ -689,7 +768,7 @@ internal class HomeFileSession(
 
   private fun finishBatch(batch: Long) {
     synchronized(lock) {
-      if (batch != linkGeneration) return
+      if (batch != batchGeneration) return
       sending = false
       sendJob = null
       active?.events?.close()
@@ -702,8 +781,16 @@ internal class HomeFileSession(
   private fun endBatchLocked(reason: HomeFileStop) {
     stop = reason
     sending = false
+    // A stopped batch is never live again, whatever its coroutine does later.
+    batchGeneration += 1
     sendJob?.cancel()
     sendJob = null
+    // A prepare has no active transfer yet; it is reset by state, not by id.
+    for (item in items.values.toList()) {
+      if (item.state == HomeFileState.PREPARING) {
+        updateItem(item.id) { it.copy(state = HomeFileState.READY, sentBytes = 0) }
+      }
+    }
     active?.let { transfer ->
       val item = items[transfer.itemId]
       if (item != null) {
