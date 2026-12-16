@@ -202,6 +202,9 @@ private struct HomeTerminalPasteProbe {
     expect(
       memberBody(view, "private func deliverPendingPaste()").contains("pendingPaste = nil"),
       "the one attempt forgets it first")
+    expect(
+      memberBody(view, "private func deliverPendingPaste()").contains("releasePasteRead()"),
+      "the prompt's hold ends with the attempt")
     // The soft keyboard's armed Cmd+V pastes, exactly as on Android.
     let sendText = memberBody(view, "private func sendUserText(")
     expect(sendText.contains("pasteFromClipboard()"), "armed Cmd then v pastes on the keyboard")

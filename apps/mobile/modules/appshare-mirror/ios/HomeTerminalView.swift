@@ -80,6 +80,8 @@ final class HomeTerminalView: ExpoView {
   // paste prompt; never the clipboard text. One-shot: the owned focus return
   // finishes it, and a real loss or a covered viewer drops it.
   private var pendingPaste: (encoded: Data, bracketed: Bool)?
+  // The confirmation hold taken across the prompt's read, if it is still held.
+  private var pasteReadToken: Double?
   // The grid's one VoiceOver stop, its announcement rate and the pending read.
   private let accessibleGrid = HomeTerminalAccessibleGrid()
   private var announcementGate = HomeTerminalAnnouncementGate()
@@ -524,6 +526,7 @@ final class HomeTerminalView: ExpoView {
     heldFocusLoss = false
     // A real loss drops a paste waiting on the prompt: it is one-shot.
     pendingPaste = nil
+    releasePasteRead()
     let now = HomeTerminalSuspension.now
     guard suspension.suspend(now: now) else { return }
     // A Select Text sheet or menu is presented outside the cover; dismiss it
@@ -634,6 +637,7 @@ final class HomeTerminalView: ExpoView {
     pasteAlert?.dismiss(animated: false)
     pasteAlert = nil
     pendingPaste = nil
+    pasteReadToken = nil
     heldFocusLoss = false
     suspendExpiry?.cancel()
     suspendExpiry = nil
@@ -730,6 +734,7 @@ final class HomeTerminalView: ExpoView {
       // A covered viewer drops a paste waiting on the prompt: it may never be
       // delivered into whatever shows next.
       pendingPaste = nil
+      releasePasteRead()
       // User bytes queued before the blur still carry the old generation:
       // retire it now so a later return can never deliver them.
       session?.suspendInput()
@@ -900,9 +905,10 @@ final class HomeTerminalView: ExpoView {
     pasteAlertToken -= 1
     let readToken = pasteAlertToken
     confirmation.hold(readToken)
+    pasteReadToken = readToken
     let text = UIPasteboard.general.string
     if UIApplication.shared.applicationState == .active {
-      confirmation.release(readToken)
+      releasePasteRead()
     }
     guard let text, !text.isEmpty,
       let encoded = terminal.encodeNativePaste(HomeTerminalPaste.normalizedText(text)),
@@ -910,7 +916,7 @@ final class HomeTerminalView: ExpoView {
     else {
       // Nothing to deliver (an empty clipboard, or the person said Don't
       // Allow): the hold ends here even if the prompt is still up.
-      confirmation.release(readToken)
+      releasePasteRead()
       return
     }
     let bracketed = HomeTerminalPaste.isBracketed(encoded)
@@ -957,10 +963,19 @@ final class HomeTerminalView: ExpoView {
   private func deliverPendingPaste() {
     guard let paste = pendingPaste else { return }
     pendingPaste = nil
+    releasePasteRead()
     guard viewerActive, ready, !suspension.isSuspended, isForegroundAndKey,
       UIApplication.shared.applicationState == .active
     else { return }
     finishPaste(paste.encoded, bracketed: paste.bracketed)
+  }
+
+  /// Ends the hold taken across the system paste prompt, if it is still held:
+  /// after this, a window loss is a real one again.
+  private func releasePasteRead() {
+    guard let token = pasteReadToken else { return }
+    pasteReadToken = nil
+    confirmation.release(token)
   }
 
   /// A paste is not a key: an armed one-shot modifier is cleared, never applied.
