@@ -165,6 +165,9 @@ final class HomeFileSession {
   private var runToken = 0
   private var linkLost = false
   private var grantEnded = false
+  /// Why the grant ended, remembered: the Mac may unlock again before the
+  /// stop is read, and the reason must not turn into "not allowed".
+  private var grantEndedReason: HomeFilesStop = .notAllowed
   private var timedOut = false
   private var lastOfferAt = -Double.infinity
   private var lastPublishAt = -Double.infinity
@@ -179,7 +182,9 @@ final class HomeFileSession {
   private var prepareToken: UUID?
   private var prepareTarget: String?
   private var prepareCancelled: OSAllocatedUnfairLock<Bool>?
-  private var prepared: (id: String, result: Result<String, HomeFilesItemReason>?)?
+  /// Digests already read, by id. One read runs at a time; a finished digest
+  /// is kept across a stop, so a retry never reads the whole file again.
+  private var digests: [String: Result<String, HomeFilesItemReason>] = [:]
 
   init(
     owner: Int, picks: HomeFilePickStore, authority: HomeFilesAuthority,
@@ -233,7 +238,9 @@ final class HomeFileSession {
     listRecheck?.cancel()
     listRecheck = nil
     snapshot.link = .connecting
-    snapshot.stop = nil
+    // A return reconnects, but the reason sending stopped (leaving the app)
+    // stays until the person sends again.
+    if snapshot.stop != .background { snapshot.stop = nil }
     setSending(false)
     syncItems()
     publish(force: true)
@@ -300,7 +307,7 @@ final class HomeFileSession {
     publishTask = nil
     hashCancelled?.withLock { $0 = true }
     cancelPrepare()
-    prepared = nil
+    digests.removeAll()
     signal()
     setSending(false)
     snapshot.link = .closed
@@ -323,11 +330,10 @@ final class HomeFileSession {
     batch += 1
     snapshot.stop = nil
     grantEnded = false
-    queued.append(contentsOf: fresh)
     // No live link (lost, left, or a failed connect): this tap reconnects
     // once by itself, and the queued picks go out when a grant arrives. A
     // dial that fails is not retried until the person taps again.
-    if !isLive, let target {
+    if !isLive, target != nil {
       // Leaving the app ended the admission; this tap is the person asking
       // again, so take the current one before dialing. Without it the run
       // starts against a dead admission and can never connect.
@@ -336,6 +342,9 @@ final class HomeFileSession {
         publish(force: true)
         return
       }
+    }
+    queued.append(contentsOf: fresh)
+    if !isLive, let target {
       reopen(macId: target.macId, revision: target.revision)
     } else {
       signal()
@@ -346,7 +355,7 @@ final class HomeFileSession {
   func remove(_ id: String) {
     guard activeItem != id else { return }
     if prepareTarget == id { cancelPrepare() }
-    if prepared?.id == id { prepared = nil }
+    digests[id] = nil
     picks.remove(id)
     snapshot.items.removeAll { $0.id == id }
     publish(force: true)
@@ -542,13 +551,17 @@ final class HomeFileSession {
       signal()
     case .grantLost:
       grant = nil
-      if snapshot.link == .ready { grantEnded = true }
+      if snapshot.link == .ready {
+        grantEnded = true
+        grantEndedReason = list.isLocked ? .locked : .notAllowed
+      }
       snapshot.link = list.isLocked ? .locked : .notAllowed
       publish(force: true)
       signal()
     case .grantChanged(let id):
       grant = id
       grantEnded = true
+      grantEndedReason = .notAllowed
       snapshot.link = .ready
       publish(force: true)
       signal()
@@ -584,6 +597,7 @@ final class HomeFileSession {
         }
         snapshot.folder = receipt.savedFolder
         picks.remove(id)
+        digests[id] = nil
       }
       publish(force: true)
     case .cancel(let cancel):
@@ -599,6 +613,7 @@ final class HomeFileSession {
     guard !finished, epoch == self.epoch else { return }
     linkLost = true
     hashCancelled?.withLock { $0 = true }
+    cancelPrepare()
     snapshot.link = .closed
     publish(force: true)
     signal()
@@ -634,6 +649,21 @@ final class HomeFileSession {
       guard grantEnded == false, grant != nil, snapshot.link == .ready,
         let id = queued.first
       else {
+        if !queued.isEmpty {
+          // A tap that cannot start now must say why, not wait in silence.
+          // Only a lock is refused: a not-allowed hint can still turn into a
+          // late grant, which the queue must keep waiting for.
+          if snapshot.link == .locked {
+            refuseQueued(.locked)
+            continue
+          }
+          // A new grant between two files is usable: do not make the person
+          // tap again for it.
+          if grantEnded, grant != nil {
+            grantEnded = false
+            continue
+          }
+        }
         await waitForChange()
         continue
       }
@@ -660,7 +690,7 @@ final class HomeFileSession {
   }
 
   private func finishBatch(_ reason: HomeFilesStop) {
-    if let id = activeItem {
+    if let id = activeItem, sender?.phase != .completed {
       if let sender {
         if sender.lastPieceMayHaveLeft {
           update(id) { $0.state = .unconfirmed; $0.reason = nil }
@@ -674,6 +704,16 @@ final class HomeFileSession {
     }
     sender = nil
     activeItem = nil
+    queued.removeAll()
+    cancelPrepare()
+    setSending(false)
+    snapshot.stop = reason
+    publish(force: true)
+  }
+
+  /// Ends a queue that cannot start now with the Mac's own reason, so the
+  /// screen says why instead of waiting in silence.
+  private func refuseQueued(_ reason: HomeFilesStop) {
     queued.removeAll()
     cancelPrepare()
     setSending(false)
@@ -699,6 +739,13 @@ final class HomeFileSession {
     let hashed: Result<String, HomeFilesItemReason>?
     if let ready = await preparedDigest(id) {
       hashed = ready
+    } else if finished || linkLost || stopRequested != nil {
+      // The read-ahead was cancelled by a stop or a lost link: do not read
+      // the whole file again only to throw the result away.
+      update(id) { $0.state = .ready }
+      publish(force: true)
+      activeItem = nil
+      return .next
     } else {
       let picks = self.picks
       let cancelled = OSAllocatedUnfairLock(initialState: false)
@@ -708,6 +755,8 @@ final class HomeFileSession {
       }.value
       hashCancelled = nil
     }
+    // Kept even past a stop, so a retry never reads the whole file again.
+    if let hashed { digests[id] = hashed }
     guard !finished, stopRequested == nil else {
       update(id) { $0.state = .ready }
       publish(force: true)
@@ -744,7 +793,7 @@ final class HomeFileSession {
         if grantEnded {
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
           activeItem = nil
-          return .stop(snapshot.link == .locked ? .locked : .notAllowed)
+          return .stop(grantEndedReason)
         }
         guard stopRequested == nil, let grant, snapshot.link == .ready else {
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
@@ -773,7 +822,7 @@ final class HomeFileSession {
           sender = nil
           activeItem = nil
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
-          return .stop(snapshot.link == .locked ? .locked : .notAllowed)
+          return .stop(grantEndedReason)
         }
         guard !finished, stopRequested == nil, !linkLost, self.grant == grant,
           let link, let payload = HomeFilesOutbound.offer(offer).encoded()
@@ -790,6 +839,13 @@ final class HomeFileSession {
         do {
           try await write(kind: .fileTransfer, payload: payload, epoch: epoch)
         } catch {
+          // A receipt already saved it: a Stop or a failed write right after
+          // must never hide that sent row.
+          if sender?.phase == .completed {
+            sender = nil
+            activeItem = nil
+            return .next
+          }
           if finished { return .stop(.cancelled) }
           if let pending = stopRequested {
             stopRequested = nil
@@ -843,7 +899,7 @@ final class HomeFileSession {
           }
           if grantEnded {
             await cancelActive(reason: "unconsented", epoch: epoch)
-            let reason: HomeFilesStop = snapshot.link == .locked ? .locked : .notAllowed
+            let reason = grantEndedReason
             update(id) { item in
               if self.sender?.lastPieceMayHaveLeft == true {
                 item.state = .unconfirmed
@@ -968,6 +1024,13 @@ final class HomeFileSession {
               do {
                 try await write(kind: .fileTransfer, payload: payload, epoch: epoch)
               } catch {
+                // A receipt already saved it: a Stop or a failed write right
+                // after must never hide that sent row.
+                if sender?.phase == .completed {
+                  sender = nil
+                  activeItem = nil
+                  return .next
+                }
                 if finished { return .stop(.cancelled) }
                 if let pending = stopRequested {
                   stopRequested = nil
@@ -1003,10 +1066,11 @@ final class HomeFileSession {
   /// going. Its digest is then taken instead of recomputed when its turn
   /// comes, so the next offer does not wait on a full read.
   private func prepareNext() {
-    guard prepareTask == nil, prepared == nil,
-      let next = queued.first(where: { $0 != activeItem })
+    guard prepareTask == nil,
+      let next = queued.first(where: {
+        $0 != activeItem && digests[$0] == nil && picks.contains($0)
+      })
     else { return }
-    guard picks.contains(next) else { return }
     let cancelled = OSAllocatedUnfairLock(initialState: false)
     let token = UUID()
     prepareToken = token
@@ -1022,8 +1086,14 @@ final class HomeFileSession {
       self.prepareToken = nil
       self.prepareTarget = nil
       self.prepareCancelled = nil
-      if !Task.isCancelled, !cancelled.withLock({ $0 }) {
-        self.prepared = (next, result)
+      let stopped = Task.isCancelled || cancelled.withLock { $0 }
+      if !stopped, let result {
+        self.digests[next] = result
+      }
+      // Start the one after it at once: a small file in front of a large one
+      // must not leave the large one's read to start only on its turn.
+      if !stopped {
+        self.prepareNext()
       }
     }
   }
@@ -1040,15 +1110,12 @@ final class HomeFileSession {
   /// The digest read ahead for this id; a read still running is waited for,
   /// never thrown away and started over.
   private func preparedDigest(_ id: String) async -> Result<String, HomeFilesItemReason>? {
-    if let ready = prepared, ready.id == id {
-      prepared = nil
-      return ready.result
+    if let ready = digests[id] {
+      return ready
     }
     guard prepareTarget == id, let task = prepareTask else { return nil }
     await task.value
-    guard let ready = prepared, ready.id == id else { return nil }
-    prepared = nil
-    return ready.result
+    return digests[id]
   }
 
   private func cancelActive(reason: String, epoch: Int) async {

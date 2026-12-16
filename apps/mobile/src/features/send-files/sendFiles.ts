@@ -316,6 +316,8 @@ function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
     case "blocked-by-terminal":
       return "blocked-by-terminal";
     case "closed":
+      // A Stop that closed the link is still a Stop, never a lost connection.
+      if (event.stop && event.stop !== "lost" && event.stop !== "background") return "stopped";
       return hasList(event) ? "broken-off" : "closed";
     case "ready":
       break;
@@ -360,11 +362,12 @@ function buttonsFor(state: SendFilesScreenState, canSendRemaining: boolean): Sen
     case "stopped":
     case "broken-off":
       return canSendRemaining ? ["send-remaining", "done"] : ["done"];
+    case "blocked-by-mirror":
+    case "blocked-by-terminal":
+      return ["try-again"];
     case "not-allowed":
     case "locked":
     case "outdated":
-    case "blocked-by-mirror":
-    case "blocked-by-terminal":
       return [];
   }
 }

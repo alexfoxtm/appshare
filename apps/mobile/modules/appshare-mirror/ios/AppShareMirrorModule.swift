@@ -904,10 +904,18 @@ public final class AppShareMirrorModule: Module {
 
     OnAppEntersForeground {
       Self.lifecycle.enterForeground(self.ownerID)
-      let owner = self.ownerID
       Task { @MainActor in
         // A retry that survived a brief inactive period dials at once on return.
         MirrorSessionStore.shared.session.appReturnedToForeground()
+      }
+    }
+
+    // The files reconnect runs here, never at "will enter foreground": its
+    // first step refuses a background app, and iOS has not changed the state
+    // yet at that earlier event.
+    OnAppBecomesActive {
+      let owner = self.ownerID
+      Task { @MainActor in
         // The same for the files screen: renew its admission and reconnect,
         // so its state is real again and Send Remaining can dial.
         if case .success(let admission) = Self.lifecycle.admission(for: owner) {

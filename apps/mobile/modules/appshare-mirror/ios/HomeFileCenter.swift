@@ -155,17 +155,6 @@ final class HomeFileCenter {
     for entry in entries.values { entry.session.background() }
   }
 
-  /// Retires sessions whose module admission already ended (a module
-  /// replacement or a background), keeping nothing that cannot be used.
-  func admissionEnded() {
-    let ended = HomeFilesAdmission.shared.retireEnded()
-    for token in ended {
-      guard let entry = entries.removeValue(forKey: token) else { continue }
-      entry.session.close()
-      entry.picks.close()
-    }
-  }
-
   /// A return to the foreground: the module admission that ended on the way
   /// out is replaced for every run, and each link reconnects so the screen
   /// shows the real state and Send Remaining can dial again.

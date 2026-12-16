@@ -306,6 +306,11 @@ private struct HomeFileProbe {
     await keep("f21-stop-after-receipt-keeps-sent", stopAfterReceiptKeepsSent)
     await keep("f22-slow-next-file-has-no-gap", nextFileReadAhead)
     await keep("f23-timeout-does-not-carry", timedOutDoesNotCarry)
+    await keep("f24-small-before-large-read-ahead", smallBeforeLargeReadAhead)
+    await keep("f25-background-reason-kept", backgroundReasonKept)
+    await keep("f26-refused-renew-keeps-queue-clean", refusedRenewKeepsQueueClean)
+    await keep("f27-queued-tap-while-locked-stops", queuedTapWhileLockedStops)
+    await keep("f28-stop-during-prepare-ends-fast", stopDuringPrepareEndsFast)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1671,6 +1676,198 @@ private struct HomeFileProbe {
     else {
       throw ProbeFault(description: "the next file was failed by the previous file's timeout")
     }
+    session.close()
+  }
+
+  // MARK: - The third send review
+
+  /// Finding 1: the read-ahead chains on when one read finishes, so a small
+  /// file in front of a large one does not leave the large one unread.
+  static func smallBeforeLargeReadAhead() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "first.bin", bytes: 65536))
+    let second = try adopt(store, try makeFile(root, "second.bin", bytes: 1000))
+    let third = try adopt(store, try makeSparse(root, "third.bin", bytes: 32 << 20))
+    store.setHashPause(0.002)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
+        acceptDeadline: 10, idleTimeout: 30, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id, second.id, third.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 5), let offer = UploadFrame(upload),
+      offer.op == .offer
+    else { throw ProbeError.unexpected }
+    let offerID = offer.json?["id"] as? String ?? ""
+    try mac.sendUpload(14, ["id": offerID, "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 5), UploadFrame(piece)?.op == .chunk else {
+      throw ProbeError.unexpected
+    }
+    // A slow answer keeps the first file in flight while the next reads run.
+    try? await Task.sleep(for: .seconds(2))
+    try mac.sendUpload(16, ["id": offerID, "received": 65536])
+    try mac.sendUpload(17, receipt(offerID, "first.bin"))
+    guard let secondUpload = try await mac.readUploadAsync(timeout: 5),
+      let secondOffer = UploadFrame(secondUpload), secondOffer.op == .offer
+    else { throw ProbeError.unexpected }
+    let secondID = secondOffer.json?["id"] as? String ?? ""
+    try mac.sendUpload(14, ["id": secondID, "window": 65536])
+    guard let secondPiece = try await mac.readUploadAsync(timeout: 5),
+      UploadFrame(secondPiece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    let at = Date()
+    try mac.sendUpload(17, receipt(secondID, "second.bin"))
+    guard let thirdUpload = try await mac.readUploadAsync(timeout: 5),
+      let thirdOffer = UploadFrame(thirdUpload), thirdOffer.op == .offer,
+      thirdOffer.json?["name"] as? String == "third.bin"
+    else { throw ProbeError.unexpected }
+    let gap = Date().timeIntervalSince(at)
+    try expect(gap < 0.5, "the third offer came \(String(format: "%.2f", gap)) s after the second ended")
+    session.close()
+  }
+
+  /// Finding 3: leaving the app stops the batch with a reason, and a return
+  /// reconnects without clearing it: only a new Send does that.
+  static func backgroundReasonKept() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "kept.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let on = Box(true)
+    let authority = HomeFilesAuthority(isCurrent: { on.v }, whileActive: { c in on.v && c() })
+    let session = makeSession(recorder, store: store, mac: mac, authority: authority)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    // The app leaves: the module admission ends and the batch stops.
+    on.v = false
+    session.background()
+    guard await waitFor(3, { recorder.last?.stop == .background }) else { throw ProbeError.unexpected }
+    guard await waitFor(3, { !session.isLive }) else { throw ProbeError.unexpected }
+    // It comes back with a fresh admission and reconnects.
+    on.v = true
+    session.reopen(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.connectionCount == 2 }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try expect(recorder.last?.stop == .background, "a return must keep the background reason")
+    // A new Send is what clears it.
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard await waitFor(3, { recorder.last?.stop == nil }) else {
+      throw ProbeFault(description: "Send must clear the old reason")
+    }
+    session.close()
+  }
+
+  /// Finding 4: a refused renew leaves nothing queued, so the next tap is a
+  /// real attempt again, with a dial.
+  static func refusedRenewKeepsQueueClean() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "renew.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let renewing = Box(false)
+    let authority = HomeFilesAuthority(
+      isCurrent: { true }, whileActive: { $0() }, renew: { renewing.v })
+    let session = makeSession(recorder, store: store, mac: mac, authority: authority)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    mac.shutdownWrite()
+    guard await waitFor(3, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    // The admission cannot be renewed: the tap is answered but nothing queues.
+    session.send([record.id])
+    try? await Task.sleep(for: .milliseconds(200))
+    try expect(mac.connectionCount == 1, "a refused renew must not dial")
+    // A later admission renews: the same tap must dial and send.
+    renewing.v = true
+    session.send([record.id])
+    guard await waitFor(3, { mac.connectionCount == 2 }) else {
+      throw ProbeFault(description: "the tap after a refused renew did nothing")
+    }
+    guard let hello = try await mac.readFrameAsync(timeout: 3), hello.kind == 23 else {
+      throw ProbeError.unexpected
+    }
+    try mac.sendJSON(2, grantedList())
+    guard let upload = try await mac.readUploadAsync(timeout: 3), UploadFrame(upload)?.op == .offer
+    else { throw ProbeFault(description: "the queued file did not go after the renew") }
+    session.close()
+  }
+
+  /// Finding 5: a tap that cannot start now is answered with the Mac's own
+  /// reason, never queued in silence.
+  static func queuedTapWhileLockedStops() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "wait.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, ["filesOnly": 1, "locked": true])
+    guard await waitFor(3, { recorder.last?.link == .locked }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard await waitFor(3, { recorder.last?.stop == .locked }) else {
+      throw ProbeFault(description: "a Send while locked must say locked, not wait in silence")
+    }
+    // The Mac unlocks: the same file still goes with a new tap.
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([record.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 3), UploadFrame(upload)?.op == .offer
+    else {
+      throw ProbeFault(description: "the file did not go after the unlock")
+    }
+    session.close()
+  }
+
+  /// Finding 6: a stop during "Preparing" ends the row at once, without
+  /// reading the whole file again.
+  static func stopDuringPrepareEndsFast() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let big = try adopt(store, try makeSparse(root, "big.mov", bytes: 32 << 20))
+    store.setHashPause(0.002)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([big.id])
+    guard await waitFor(2, { recorder.last?.items.first?.state == .preparing })
+    else { throw ProbeError.unexpected }
+    let at = Date()
+    session.stop()
+    guard await waitFor(1, { recorder.last?.items.first?.state == .ready }) else {
+      throw ProbeFault(description: "the row stayed preparing after a stop")
+    }
+    let spent = Date().timeIntervalSince(at)
+    try expect(spent < 0.5, "the stop took \(String(format: "%.2f", spent)) s, as if the file were read again")
     session.close()
   }
 
