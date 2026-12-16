@@ -72,36 +72,28 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
     replacementString string: String
   ) -> Bool {
     guard !isDiscarding else { return false }
-    // While the IME owns marked text, UIKit edits it locally; the commit is
-    // read in textFieldDidChangeSelection and sent once.
-    if textField.markedTextRange != nil { return true }
-    if string.isEmpty, range.length > 0 {
-      send([
-        .key(hidUsage: MirrorHID.backspace, down: true, modifiers: 0),
-        .key(hidUsage: MirrorHID.backspace, down: false, modifiers: 0),
-      ])
-      return false
-    }
-    guard !string.isEmpty else { return false }
-    send([.text(string)])
-    return false
+    let plan = MirrorKeyboardText.edit(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil,
+      range: range, replacement: string)
+    if plan.clearField { textField.text = "" }
+    send(plan.events)
+    return plan.acceptEdit
   }
 
   func textFieldDidChangeSelection(_ textField: UITextField) {
     guard !isDiscarding else { return }
-    guard textField.markedTextRange == nil else { return }
-    let text = textField.text ?? ""
-    guard !text.isEmpty else { return }
-    textField.text = ""
-    send([.text(text)])
+    let plan = MirrorKeyboardText.selection(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
+    if plan.clearField { textField.text = "" }
+    send(plan.events)
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     guard !isDiscarding else { return false }
-    send([
-      .key(hidUsage: MirrorHID.returnKey, down: true, modifiers: 0),
-      .key(hidUsage: MirrorHID.returnKey, down: false, modifiers: 0),
-    ])
+    let plan = MirrorKeyboardText.returnKey(
+      fieldText: textField.text ?? "", marked: textField.markedTextRange != nil)
+    if plan.clearField { textField.text = "" }
+    send(plan.events)
     return false
   }
 
@@ -155,7 +147,8 @@ final class MirrorKeyboardField: UITextField {
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     let ordered = Array(presses)
-    let (downs, forward) = partition.began(ordered.map(describe))
+    let (downs, forward) = partition.began(
+      ordered.map(describe), marked: markedTextRange != nil)
     for down in downs {
       keyHandler?(down.usage, down.modifiers, true)
     }
