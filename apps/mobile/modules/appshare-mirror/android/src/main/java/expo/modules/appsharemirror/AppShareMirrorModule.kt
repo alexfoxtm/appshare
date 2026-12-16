@@ -111,6 +111,7 @@ class AppShareMirrorModule : Module() {
       "onSourcesChanged",
       "onShareStateChanged",
       "onHostSettingsChanged",
+      "onSlowLinkChanged",
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -350,6 +351,13 @@ class AppShareMirrorModule : Module() {
       sharePayload()
     }.runOnQueue(Queues.MAIN)
 
+    // The last slow-link verdict, so a screen that mounts late never waits
+    // for an event. Absent on a native build before it: JS shows nothing.
+    AsyncFunction("getSlowLink") {
+      ensureObservers()
+      session.isSlowLink
+    }.runOnQueue(Queues.MAIN)
+
     // MARK: - Stream quality (host settings, kinds 16/17)
     //
     // The Mac's own settings are the only quality state: these read them and
@@ -536,6 +544,9 @@ class AppShareMirrorModule : Module() {
   private val hostSettingsObserver: (MirrorHostSettings) -> Unit = {
     if (lifetime.isModule(owner)) sendEvent("onHostSettingsChanged", hostSettingsPayload())
   }
+  private val slowLinkObserver: (Boolean) -> Unit = { slow ->
+    if (lifetime.isModule(owner)) sendEvent("onSlowLinkChanged", mapOf("slow" to slow))
+  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -555,6 +566,7 @@ class AppShareMirrorModule : Module() {
     current.onShare = shareObserver
     current.onSources = sourcesObserver
     current.onHostSettings = hostSettingsObserver
+    current.onSlowLink = slowLinkObserver
   }
 
   private fun removeObservers() {
@@ -563,6 +575,7 @@ class AppShareMirrorModule : Module() {
     if (current.onShare === shareObserver) current.onShare = null
     if (current.onSources === sourcesObserver) current.onSources = null
     if (current.onHostSettings === hostSettingsObserver) current.onHostSettings = null
+    if (current.onSlowLink === slowLinkObserver) current.onSlowLink = null
     observed = null
   }
 

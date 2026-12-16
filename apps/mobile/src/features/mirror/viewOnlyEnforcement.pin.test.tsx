@@ -489,5 +489,7 @@ it("the initial share request still carries control:false end to end", () => {
     ),
     "utf8",
   );
-  expect(androidSession).toMatch(/shareScreen\(displayId, null, RouteShare\(owner, focus\), preferences, epoch\)/);
+  expect(androidSession).toMatch(
+    /shareScreen\(displayId, null, RouteShare\(owner, focus\), preferences, epoch\)/,
+  );
 });

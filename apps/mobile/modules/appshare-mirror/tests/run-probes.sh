@@ -146,6 +146,7 @@ session_sources() {
     MirrorGeometry.swift \
     HomeTerminalWire.swift \
     MirrorRemoteLiveness.swift \
+    MirrorSlowLink.swift \
     MirrorLiveTransport.swift \
     MirrorAudio.swift \
     MirrorAudioEngine.swift \
@@ -197,6 +198,9 @@ probe_sources() {
       ;;
     MirrorReconnectPolicyProbe)
       printf '%s\n' MirrorReconnectPolicy.swift MirrorRemoteLiveness.swift
+      ;;
+    MirrorSlowLinkProbe)
+      printf '%s\n' MirrorSlowLink.swift
       ;;
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift

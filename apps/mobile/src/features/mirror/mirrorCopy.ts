@@ -130,6 +130,7 @@ export const mirrorStatusCopy = {
   waitingOtherUser: () => m(msg("Another user is on screen")),
   waitingNotOffered: () => m(msg("The Mac is not offering a mirror right now.")),
   startingShare: () => m(msg("Starting the share…")),
+  slowLink: () => m(msg("Slow connection. The picture may lag.")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
   foreignMac: () => m(msg("This route opened a different Mac.")),
   foreignMacGuidance: () => m(msg("Go back and open the right one.")),

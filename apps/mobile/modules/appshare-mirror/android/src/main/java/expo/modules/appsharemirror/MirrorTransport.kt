@@ -804,6 +804,15 @@ interface MirrorTransport {
   ): MirrorLink
 }
 
+/**
+ * Optional link capability: each matched ping round trip, in monotonic
+ * milliseconds, reported from the reader as it is measured. A link that never
+ * probes (the dedicated Terminal) does not implement it.
+ */
+internal interface MirrorRoundTripLink {
+  var onRoundTrip: ((at: Long, rttMillis: Long) -> Unit)?
+}
+
 /** Read by the adapter from the wire header of this link. */
 data class MirrorInbound(
   val owner: Int,

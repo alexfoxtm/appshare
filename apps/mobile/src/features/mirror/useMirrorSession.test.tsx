@@ -109,6 +109,7 @@ function makeApi() {
     onConnectionStateChanged: [],
     onSourcesChanged: [],
     onShareStateChanged: [],
+    onSlowLinkChanged: [],
   };
   /** Native subscriptions: a remove that actually detaches, so a leak shows. */
   const listenerStats = { added: 0, removed: 0 };
@@ -612,6 +613,26 @@ it("does not revive an inactive View on foreground", async () => {
   harness.api.flags.active = true;
   await harness.rerender();
   expect(harness.api.calls).not.toContain("connect");
+  await harness.dispose();
+});
+
+it("shows the native slow-link line only while the link is live", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, share: sharingD1 });
+  expect(harness.latest().slowLink).toBe(false);
+  await act(async () => harness.api.emit("onSlowLinkChanged", { slow: true }));
+  expect(harness.latest().slowLink).toBe(true);
+  // A reconnect is a new link: the line clears even before native says so.
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "reconnecting",
+      macId: MAC_A,
+      attempt: 1,
+    }),
+  );
+  expect(harness.latest().slowLink).toBe(false);
   await harness.dispose();
 });
 

@@ -50,14 +50,17 @@ struct MirrorRemoteLiveness {
   }
 
   /// One kind 11 frame. Only a payload this link sent measures a round trip,
-  /// but any pong is inbound proof of the far end.
-  mutating func pong(_ payload: Data, at now: TimeInterval) {
+  /// but any pong is inbound proof of the far end. Returns the measured round
+  /// trip in seconds, or nil when this pong matched no probe of this link.
+  @discardableResult
+  mutating func pong(_ payload: Data, at now: TimeInterval) -> TimeInterval? {
     received(at: now)
-    guard let index = pending.firstIndex(where: { $0.payload == payload }) else { return }
+    guard let index = pending.firstIndex(where: { $0.payload == payload }) else { return nil }
     let sent = pending[index].sentAt
     pending.removeSubrange(0...index)
     samples.removeAll { now - $0.at > timing.rttLifetime }
     samples.append((now, now - sent))
+    return now - sent
   }
 
   func silenceLimit(at now: TimeInterval) -> TimeInterval {

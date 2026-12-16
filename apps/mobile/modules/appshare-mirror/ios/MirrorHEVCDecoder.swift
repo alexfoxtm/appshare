@@ -173,7 +173,7 @@ struct MirrorHEVCDecodedPixel {
 /// - `onNeedsKeyframe` is the kind-44 sender hook (writer binds it to
 ///   `transport.send(kind: .keyframeRequest, …)`; throttled per owner here,
 ///   retired asks discarded before delivery).
-final class MirrorHEVCDecoder: MirrorFrameDecoder {
+final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
   /// Ported caps (StreamMessage.maxFramePayload / maxOtherHostPayload).
   static let maxFramePayload = 32 << 20
   static let maxParameterSetsPayload = 4 << 20

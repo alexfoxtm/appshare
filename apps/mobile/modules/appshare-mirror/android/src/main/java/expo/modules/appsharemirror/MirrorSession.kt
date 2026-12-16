@@ -107,6 +107,18 @@ class MirrorSession internal constructor(
   var onSources: ((Sources) -> Unit)? = null
   var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
 
+  /**
+   * The slow-link verdict changed. Fed by the live link's own ping round
+   * trips; only a change is published, never a periodic repeat.
+   */
+  var onSlowLink: ((Boolean) -> Unit)? = null
+
+  private val slowLink = MirrorSlowLinkRule()
+  @Volatile private var slowLinkValue = false
+
+  /** The last published verdict; the module's getter serves a late screen. */
+  internal val isSlowLink: Boolean get() = slowLinkValue
+
   /** One change's outcome: what was asked, whether the Mac took it, and the state it answered with. */
   data class MirrorQualityAnswer(
     val field: MirrorQualityField,
@@ -618,6 +630,25 @@ class MirrorSession internal constructor(
   private fun connectionOwner(owner: Int, admitted: MirrorModuleLifetime.Foreground?): () -> Boolean =
     { connectEpoch == owner && revokedEpoch != owner && admitted?.isCurrent != false }
 
+  /**
+   * One measured round trip from the live link, on the main queue. Round trip
+   * only: a still desktop sends no frames but answers pings on time, so the
+   * picture's age is never the input. The decoder's own recovery and the
+   * absence of a live share suppress the verdict instead of blaming the link.
+   */
+  private fun judgeSlowLink(at: Long, rttMillis: Long) {
+    val sharing = share is Share.SharingScreen || share is Share.SharingWindow
+    val recovering = pictureBinding?.recovering == true
+    publishSlowLink(slowLink.sample(at, rttMillis, recovering, sharing))
+  }
+
+  /** One event per change, never a repeat of the same verdict. */
+  private fun publishSlowLink(value: Boolean) {
+    if (value == slowLinkValue) return
+    slowLinkValue = value
+    onSlowLink?.invoke(value)
+  }
+
   private suspend fun open(
     transport: MirrorTransport?, home: MirrorHomeOpen?, owner: Int, macId: String, macName: String,
     isCurrent: () -> Boolean, retrying: Boolean = false,
@@ -678,6 +709,11 @@ class MirrorSession internal constructor(
         val publish = {
           pendingHome = null
           link = opened
+          (opened as? MirrorRoundTripLink)?.onRoundTrip = { at, rtt ->
+            scope.launch(Dispatchers.Main.immediate) {
+              if (link === opened) judgeSlowLink(at, rtt)
+            }
+          }
           connectionState = connected
           true
         }
@@ -822,6 +858,10 @@ class MirrorSession internal constructor(
     if (!keepOwner) foreground = null
     val owned = link
     link = null
+    // A retired link takes its slow-link episode with it: the next sample
+    // starts over, and a note on screen never outlives the connection.
+    slowLink.reset()
+    publishSlowLink(false)
     wireTurn = null
     cancelKeyframeFlushLocked()
     keyframeThrottle.retire()

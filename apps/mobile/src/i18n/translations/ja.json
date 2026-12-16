@@ -14132,5 +14132,6 @@
   "1caaf270f2a5d176": "Mac で AppShare に画面収録が許可されているか確認してください。",
   "05a2171d0b2bd0af": [["count", "plural", {"other": [["count"], " ウィンドウ"]}]],
   "5f5b738191a794a5": [["shown"], " / ", ["count", "plural", {"other": [["count"], " ウィンドウ"]}]],
-  "59645aa7552c81a8": ["最初の ", ["count", "plural", {"other": [["count"], " ウィンドウ"]}]]
+  "59645aa7552c81a8": ["最初の ", ["count", "plural", {"other": [["count"], " ウィンドウ"]}]],
+  "06cbda798f6728ad": "接続が遅いです。映像が遅れる場合があります。"
 }

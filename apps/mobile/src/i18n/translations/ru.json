@@ -15799,5 +15799,6 @@
   "1caaf270f2a5d176": "Проверьте, разрешена ли AppShare запись экрана на Mac.",
   "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " окно"], "few": [["count"], " окна"], "many": [["count"], " окон"], "other": [["count"], " окон"]}]],
   "5f5b738191a794a5": [["shown"], " из ", ["count", "plural", {"one": [["count"], " окна"], "few": [["count"], " окон"], "many": [["count"], " окон"], "other": [["count"], " окон"]}]],
-  "59645aa7552c81a8": ["Первые ", ["count", "plural", {"one": [["count"], " окно"], "few": [["count"], " окна"], "many": [["count"], " окон"], "other": [["count"], " окон"]}]]
+  "59645aa7552c81a8": ["Первые ", ["count", "plural", {"one": [["count"], " окно"], "few": [["count"], " окна"], "many": [["count"], " окон"], "other": [["count"], " окон"]}]],
+  "06cbda798f6728ad": "Медленное соединение. Изображение может запаздывать."
 }

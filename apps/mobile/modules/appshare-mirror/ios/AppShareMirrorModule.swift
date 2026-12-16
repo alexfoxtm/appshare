@@ -42,7 +42,8 @@ public final class AppShareMirrorModule: Module {
       "onMacsChanged",
       "onConnectionStateChanged",
       "onSourcesChanged",
-      "onShareStateChanged"
+      "onShareStateChanged",
+      "onSlowLinkChanged"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -310,6 +311,14 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("getShareState") { (promise: Promise) in
       Task { @MainActor in
         promise.resolve(self.sharePayload(self.session.share))
+      }
+    }
+
+    // The last slow-link verdict, so a screen that mounts late never waits
+    // for an event. Absent on a native build before it: JS shows nothing.
+    AsyncFunction("getSlowLink") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.session.isSlowLink)
       }
     }
 
@@ -639,6 +648,9 @@ public final class AppShareMirrorModule: Module {
         store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
         store.session.onShare = { [weak self] state in self?.sendShare(state) }
         store.session.onSources = { [weak self] state in self?.sendSources(state) }
+        store.session.onSlowLink = { [weak self] slow in
+          self?.sendEvent("onSlowLinkChanged", ["slow": slow])
+        }
       }
     }
 

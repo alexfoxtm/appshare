@@ -1151,6 +1151,18 @@ export function MirrorStage(props: {
         })
       : null;
 
+  // Comes and goes by itself, so it takes a free corner like the zoom chip and
+  // no touch: a band here would move the picture and cancel a drag under way.
+  const slowLinkRect =
+    session.slowLink && showPicture && session.share?.phase === "sharing" && !dropdownOpen
+      ? deriveZoomChipRect({
+          picture: pictureRect,
+          hinge,
+          avoid: [trackpadDeck, floatingPanel, zoomChipRect].filter((rect) => rect !== null),
+          size: { width: 260, height: 44 },
+        })
+      : null;
+
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
     () => ({
@@ -1985,6 +1997,29 @@ export function MirrorStage(props: {
               scale={zoom.scale}
               onFit={() => selectZoomMode("fit")}
             />
+          ) : null}
+          {slowLinkRect !== null ? (
+            <View
+              testID="mirror-slow-link"
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                left: slowLinkRect.x,
+                top: slowLinkRect.y,
+                width: slowLinkRect.width,
+                height: slowLinkRect.height,
+              }}
+              className="items-center justify-center rounded-full border border-white/15 bg-black/60 px-3"
+            >
+              <AppText
+                accessibilityLiveRegion="polite"
+                numberOfLines={2}
+                adjustsFontSizeToFit
+                className="text-center text-xs font-t3-medium text-[#F5F5F5]"
+              >
+                {mirrorStatusCopy.slowLink()}
+              </AppText>
+            </View>
           ) : null}
 
           {railChrome.device === "galaxy" &&

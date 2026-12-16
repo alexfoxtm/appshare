@@ -37,6 +37,15 @@ internal interface MirrorSyncLossSink {
 }
 
 /**
+ * Optional sink capability: the decoder is waiting for its own keyframe after
+ * a reference loss. The slow-link rule stays silent while it is true: the
+ * link is not what froze the picture.
+ */
+internal interface MirrorRecoverySink {
+  val isRecovering: Boolean
+}
+
+/**
  * Optional sink capability: one exact generation for the decoder and Surface
  * attachment readiness. It moves synchronously under the decoder lock on a
  * reference-chain loss, a terminal failure and any codec or attachment

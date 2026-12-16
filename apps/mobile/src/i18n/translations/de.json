@@ -14964,5 +14964,6 @@
   "1caaf270f2a5d176": "Prüfe, ob AppShare den Bildschirm auf deinem Mac aufnehmen darf.",
   "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " Fenster"], "other": [["count"], " Fenster"]}]],
   "5f5b738191a794a5": [["shown"], " von ", ["count", "plural", {"one": [["count"], " Fenster"], "other": [["count"], " Fenstern"]}]],
-  "59645aa7552c81a8": ["Erste ", ["count", "plural", {"one": [["count"], " Fenster"], "other": [["count"], " Fenster"]}]]
+  "59645aa7552c81a8": ["Erste ", ["count", "plural", {"one": [["count"], " Fenster"], "other": [["count"], " Fenster"]}]],
+  "06cbda798f6728ad": "Langsame Verbindung. Das Bild kann verzögert sein."
 }

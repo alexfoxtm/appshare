@@ -14969,5 +14969,6 @@
   "1caaf270f2a5d176": "Vérifiez qu’AppShare peut enregistrer l’écran sur votre Mac.",
   "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " fenêtre"], "other": [["count"], " fenêtres"]}]],
   "5f5b738191a794a5": [["shown"], " sur ", ["count", "plural", {"one": [["count"], " fenêtre"], "other": [["count"], " fenêtres"]}]],
-  "59645aa7552c81a8": ["Premières ", ["count", "plural", {"one": [["count"], " fenêtre"], "other": [["count"], " fenêtres"]}]]
+  "59645aa7552c81a8": ["Premières ", ["count", "plural", {"one": [["count"], " fenêtre"], "other": [["count"], " fenêtres"]}]],
+  "06cbda798f6728ad": "Connexion lente. L’image peut être en retard."
 }

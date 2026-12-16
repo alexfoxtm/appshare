@@ -60,6 +60,8 @@ export type MirrorSessionSnapshot = {
   readonly share: ShareState | null;
   /** The Mac's host settings (quality); null until it sends one. */
   readonly hostSettings: HostSettings | null;
+  /** The native slow-link verdict; false on a build without the event. */
+  readonly slowLink: boolean;
   readonly pendingWindow?: MirrorActionToken | null;
   readonly loading: boolean;
   readonly displaced?: boolean;
@@ -522,6 +524,7 @@ export function useMirrorSession(
     windowEpoch: 0,
     share: null,
     hostSettings: null,
+    slowLink: false,
     loading: true,
     error: null,
     unavailableNotice: null,
@@ -1206,7 +1209,13 @@ export function useMirrorSession(
         }
         diagnosis.observe(connection);
         acceptConnection(connection);
-        setSnapshot((prev) => ({ ...prev, connection }));
+        setSnapshot((prev) => ({
+          ...prev,
+          connection,
+          // A slow note belongs to one live link: a retry, close or
+          // replacement clears it even if its own clear event is lost.
+          slowLink: connection.phase === "connected" ? prev.slowLink : false,
+        }));
         if (connection.phase === "connected") {
           const directNotice = settleDirectOffer(sourcesRef.current ?? emptySources);
           if (directNotice !== null) setDirectError(directNotice);
@@ -1300,7 +1309,11 @@ export function useMirrorSession(
           if (sourcesRef.current?.window.devicePicker) windowEpochRef.current += 1;
         }
         if (share.phase === "sharing" && share.target === "window") setConfirmed(null);
-        setSnapshot((prev) => ({ ...prev, share }));
+        setSnapshot((prev) => ({
+          ...prev,
+          share,
+          slowLink: share.phase === "none" || share.phase === "ended" ? false : prev.slowLink,
+        }));
       }),
     ];
     if (isHostQualityAvailable() || isHostQualityFieldAvailable()) {
@@ -1315,6 +1328,15 @@ export function useMirrorSession(
         }),
       );
     }
+    // Native decides from its own ping round trips and publishes one event per
+    // change. An older build without the event leaves this a no-op: nothing is
+    // inferred from frames here, because a still desktop sends none.
+    listeners.push(
+      api.addListener("onSlowLinkChanged", ({ slow }) => {
+        if (!alive || !mayObserve()) return;
+        setSnapshot((prev) => (prev.slowLink === slow ? prev : { ...prev, slowLink: slow }));
+      }),
+    );
     const tryConnect = () => {
       if (!alive || !snapshotReady || connectAttemptedRef.current || !mayAct()) return;
       const current = connectionRef.current;
@@ -1404,13 +1426,14 @@ export function useMirrorSession(
 
     // Each getter stands alone: one rejection must not skip the others.
     void (async () => {
-      const [connection, sources, share, hostSettings] = await Promise.all([
+      const [connection, sources, share, hostSettings, slowLink] = await Promise.all([
         api.getConnectionState().catch(() => null),
         api.getSources().catch(() => null),
         api.getShareState().catch(() => null),
         isHostQualityAvailable() || isHostQualityFieldAvailable()
           ? (api.getHostSettings?.().catch(() => null) ?? Promise.resolve(null))
           : Promise.resolve(null),
+        api.getSlowLink?.().catch(() => false) ?? Promise.resolve(false),
       ]);
       if (!alive || !mayAct()) return;
       // Fresh only: a failed getter with no event never admits a connect from
@@ -1428,6 +1451,7 @@ export function useMirrorSession(
         connection: nextConnection,
         sources: null,
         share: null,
+        slowLink: nextConnection?.phase === "connected" ? slowLink : false,
         hostSettings:
           nextConnection?.phase === "connected" && !hostSettingsSeenRef.current
             ? hostSettings

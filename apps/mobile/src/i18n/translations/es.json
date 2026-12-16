@@ -14936,5 +14936,6 @@
   "1caaf270f2a5d176": "Comprueba que AppShare pueda grabar la pantalla en tu Mac.",
   "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]],
   "5f5b738191a794a5": [["shown"], " de ", ["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]],
-  "59645aa7552c81a8": ["Primeras ", ["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]]
+  "59645aa7552c81a8": ["Primeras ", ["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]],
+  "06cbda798f6728ad": "Conexión lenta. Puede que la imagen se retrase."
 }

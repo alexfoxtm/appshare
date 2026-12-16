@@ -73,6 +73,9 @@ final class MirrorSession {
   var onConnection: ((Connection) -> Void)?
   var onShare: ((Share) -> Void)?
   var onSources: ((Sources) -> Void)?
+  /// The slow-link verdict changed. Fed by the live link's own ping round
+  /// trips; only a change is published, never a periodic repeat.
+  var onSlowLink: ((Bool) -> Void)?
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
@@ -89,6 +92,11 @@ final class MirrorSession {
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
+  private var slowLink = MirrorSlowLink()
+  private var slowLinkValue = false
+
+  /// The last published slow-link verdict; the module's getter serves a late screen.
+  var isSlowLink: Bool { slowLinkValue }
 
   typealias PictureGrant = MirrorPictureGrantTag
 
@@ -541,6 +549,10 @@ final class MirrorSession {
         throw admission?.failure ?? MirrorModuleError.superseded
       }
       link = opened
+      (opened as? MirrorRoundTripLink)?.onRoundTrip = { [weak self] at, rtt in
+        guard let self, self.link === opened else { return }
+        self.judgeSlowLink(at: at, rttMillis: rtt)
+      }
       // A list can arrive before open returns. Only a successful open starts the wait.
       if viewOnly, windowList == nil {
         let deadline = offerNow() + .seconds(3)
@@ -679,6 +691,10 @@ final class MirrorSession {
     transportTurn?.cancel()
     let owned = link
     link = nil
+    // A retired link takes its slow-link episode with it: the next sample
+    // starts over, and a note on screen never outlives the connection.
+    slowLink.reset()
+    publishSlowLink(false)
     streamPreferences = nil
     matchRequestSize = nil
     retireAudio()
@@ -709,6 +725,28 @@ final class MirrorSession {
     _ = onCapturePointerRelease?()
     if hadPicture { onShareEnded?() }
     return owned.map { owned in Task { @MainActor in await owned.close() } }
+  }
+
+  /// One measured round trip from the live link, on the main actor. Round
+  /// trip only: a still desktop sends no frames but answers pings on time, so
+  /// the picture's age is never the input. The decoder's own recovery and the
+  /// absence of a live share suppress the verdict instead of blaming the link.
+  private func judgeSlowLink(at: Int, rttMillis: Int) {
+    let sharing: Bool
+    switch share {
+    case .sharingScreen, .sharingWindow: sharing = true
+    default: sharing = false
+    }
+    let recovering = (decoder as? MirrorRecoveryReporting)?.isWaitingForKeyframe == true
+    publishSlowLink(
+      slowLink.sample(at: at, rttMillis: rttMillis, recovering: recovering, sharing: sharing))
+  }
+
+  /// One event per change, never a repeat of the same verdict.
+  private func publishSlowLink(_ value: Bool) {
+    guard value != slowLinkValue else { return }
+    slowLinkValue = value
+    onSlowLink?(value)
   }
 
   // MARK: - Reconnect owner

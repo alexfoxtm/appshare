@@ -692,6 +692,14 @@ extension MirrorLink {
   }
 }
 
+/// Optional link capability: each matched ping round trip, in monotonic
+/// milliseconds, reported from the reader as it is measured. A link that
+/// never probes (the dedicated Terminal) does not conform.
+@MainActor
+protocol MirrorRoundTripLink: AnyObject {
+  var onRoundTrip: ((_ at: Int, _ rttMillis: Int) -> Void)? { get set }
+}
+
 struct MirrorHomeSelection: Sendable {
   let revision: String
   let current: @Sendable () -> Bool
@@ -764,6 +772,13 @@ protocol MirrorFrameDecoder: AnyObject {
   var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)? { get set }
   func requestKeyframe() async
   var onFirstFrame: ((MirrorGeometry.Size) -> Void)? { get set }
+}
+
+/// Optional decoder capability: waiting for its own keyframe after a reference
+/// loss or at start. The slow-link rule stays silent while it is true: the
+/// link is not what froze the picture.
+protocol MirrorRecoveryReporting: AnyObject {
+  var isWaitingForKeyframe: Bool { get }
 }
 
 /// Round 1 stand-in: no decoder, no picture, no drawing. `getViewport()`

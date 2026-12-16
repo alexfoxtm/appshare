@@ -201,7 +201,7 @@ private class MirrorLiveSocket(
   private val channel: MirrorLiveChannel,
   private val livenessTiming: MirrorRemoteLiveness.Timing,
   private val nowMillis: () -> Long,
-) : MirrorLink {
+) : MirrorLink, MirrorRoundTripLink {
   private class Write(
     val packet: ByteArray,
     val deadline: Long,
@@ -225,6 +225,9 @@ private class MirrorLiveSocket(
   private val queue = Channel<Write>(capacity = 1, onUndeliveredElement = { write ->
     write.result.completeExceptionally(IOException("Mirror connection closed"))
   })
+
+  /** The slow-link rule's feed: each matched round trip, on the reader. */
+  override var onRoundTrip: ((at: Long, rttMillis: Long) -> Unit)? = null
 
   init {
     CoroutineScope(writers + Dispatchers.IO).launch {
@@ -530,7 +533,8 @@ private class MirrorLiveSocket(
         if (length > MAX_PROBE_PAYLOAD) throw IOException("Oversized Mirror probe packet")
         val payload = ByteArray(length.toInt())
         readFully(input, payload)
-        liveness.pong(payload, nowMillis())
+        val now = nowMillis()
+        liveness.pong(payload, now)?.let { rtt -> onRoundTrip?.invoke(now, rtt) }
         continue
       }
       val cap = when (first) {

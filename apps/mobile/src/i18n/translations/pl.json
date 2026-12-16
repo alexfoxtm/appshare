@@ -16024,5 +16024,6 @@
   "1caaf270f2a5d176": "Sprawdź, czy AppShare może nagrywać ekran na Twoim Macu.",
   "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]],
   "5f5b738191a794a5": [["shown"], " / ", ["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]],
-  "59645aa7552c81a8": ["Pierwsze ", ["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]]
+  "59645aa7552c81a8": ["Pierwsze ", ["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]],
+  "06cbda798f6728ad": "Wolne połączenie. Obraz może się opóźniać."
 }

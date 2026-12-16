@@ -13756,5 +13756,6 @@
   "1caaf270f2a5d176": "请检查 Mac 上的 AppShare 是否已获准录制屏幕。",
   "05a2171d0b2bd0af": [["count", "plural", {"other": [["count"], " 个窗口"]}]],
   "5f5b738191a794a5": [["shown"], " / ", ["count", "plural", {"other": [["count"], " 个窗口"]}]],
-  "59645aa7552c81a8": ["前 ", ["count", "plural", {"other": [["count"], " 个窗口"]}]]
+  "59645aa7552c81a8": ["前 ", ["count", "plural", {"other": [["count"], " 个窗口"]}]],
+  "06cbda798f6728ad": "连接缓慢。画面可能会延迟。"
 }

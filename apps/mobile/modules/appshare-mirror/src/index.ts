@@ -93,6 +93,11 @@ export type MirrorNativeEvents = {
   onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
   onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
   onHostSettingsChanged: (event: NativeSyntheticEvent<HostSettings>) => void;
+  /**
+   * The native slow-link verdict changed. An older native build never emits
+   * it, so its listener stays silent and nothing is shown.
+   */
+  onSlowLinkChanged: (event: NativeSyntheticEvent<{ slow: boolean }>) => void;
 };
 
 export type MirrorStartOutcome =
@@ -197,6 +202,11 @@ export type AppShareMirrorModule = {
   ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
+  /**
+   * The native slow-link verdict for the live share. Absent on a native build
+   * before it; the facade resolves false then.
+   */
+  getSlowLink?: () => Promise<boolean>;
   shareScreen: (
     opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
   ) => Promise<void>;
@@ -360,6 +370,11 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
+    getSlowLink: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);
+      return call(() => native.getSlowLink!());
+    },
     shareScreen: (opts) => invoke("shareScreen", [opts]),
     requestWindowChoices: (opts) => invoke("requestWindowChoices", [opts]),
     shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),

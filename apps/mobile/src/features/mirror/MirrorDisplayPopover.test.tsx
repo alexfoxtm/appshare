@@ -870,6 +870,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
     emitHostSettings: (settings: HostSettings) => hostSettings(settings),
+    slowLink: (slow: boolean) => emitNative("onSlowLinkChanged", { slow }),
     emitViewport(viewport: Viewport) {
       captured.viewport?.(viewport);
     },
@@ -1786,6 +1787,25 @@ const approved: ShareState = {
   title: "Approved sample",
   picture: { width: 640, height: 480 },
 };
+
+it("names a slow connection without moving the picture or taking a touch", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.share(sharing));
+  const label = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-slow-link"]');
+  const place = () => {
+    const at: string[] = [];
+    let node = ui.container.querySelector<HTMLElement>('[role="img"]');
+    for (; node !== null && node !== ui.container; node = node.parentElement)
+      at.push(node.style.cssText);
+    return at;
+  };
+  const before = place();
+  await act(async () => ui.slowLink(true));
+  expect(label()?.textContent).toBe("Slow connection. The picture may lag.");
+  expect(place()).toEqual(before);
+  await act(async () => ui.slowLink(false));
+  expect(label()).toBeNull();
+});
 
 it("chooses one exact window on the paired device and waits for its own visible picture", async () => {
   await using ui = await openPopover();

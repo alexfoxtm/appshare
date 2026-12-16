@@ -64,7 +64,8 @@ sealed class MirrorDecoderError {
 internal class MirrorHevcDecoder(
   override val attachmentLedger: MirrorAttachmentLedger = MirrorAttachmentLedger(),
   private val main: Handler = Handler(Looper.getMainLooper()),
-) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink, MirrorSyncLossSink, MirrorReadinessSink {
+) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink, MirrorSyncLossSink, MirrorReadinessSink,
+  MirrorRecoverySink {
   private val lock = Any()
   private val tokens = OwnerTokens()
   private val driver = DriverLane()
@@ -96,6 +97,14 @@ internal class MirrorHevcDecoder(
   override fun requestRenderReport() {
     synchronized(lock) { owner?.renderReports?.invalidate() }
   }
+
+  /**
+   * True from a codec start or a reference loss until a fresh keyframe
+   * renders. Read by the slow-link rule, which stays silent while the
+   * decoder, not the link, is what froze the picture.
+   */
+  override val isRecovering: Boolean
+    get() = synchronized(lock) { owner?.recovery?.waiting == true }
 
   /** Release failures per Surface attachment until its final detach fence. */
   private val releaseFailures = ReleaseLedger()

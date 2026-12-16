@@ -187,7 +187,7 @@ private final class MirrorLiveDialAttempt {
 }
 
 @MainActor
-private final class MirrorLiveSocket: MirrorLink {
+private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
   private final class WriteCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
@@ -231,6 +231,8 @@ private final class MirrorLiveSocket: MirrorLink {
   private var timer: Task<Void, Never>?
   private var probeInFlight = false
   private var probeTask: Task<Void, Never>?
+  /// The slow-link rule's feed: each matched round trip, on the reader.
+  var onRoundTrip: ((_ at: Int, _ rttMillis: Int) -> Void)?
   private var liveness: MirrorRemoteLiveness
   private var reading = false
   private var closed = false
@@ -464,7 +466,10 @@ private final class MirrorLiveSocket: MirrorLink {
         }
         self.read(length) { [weak self] payload, ended in
           guard let self else { return }
-          self.liveness.pong(payload, at: Self.monotonicNow)
+          let now = Self.monotonicNow
+          if let rtt = self.liveness.pong(payload, at: now) {
+            self.onRoundTrip?(Int(now * 1000), Int(rtt * 1000))
+          }
           if ended {
             self.fail()
           } else {

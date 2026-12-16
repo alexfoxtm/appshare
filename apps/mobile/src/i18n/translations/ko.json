@@ -14053,5 +14053,6 @@
   "1caaf270f2a5d176": "Mac에서 AppShare가 화면을 기록할 수 있는지 확인하세요.",
   "05a2171d0b2bd0af": [["count", "plural", {"other": [["count"], "개 창"]}]],
   "5f5b738191a794a5": [["shown"], " / ", ["count", "plural", {"other": [["count"], "개 창"]}]],
-  "59645aa7552c81a8": ["처음 ", ["count", "plural", {"other": [["count"], "개 창"]}]]
+  "59645aa7552c81a8": ["처음 ", ["count", "plural", {"other": [["count"], "개 창"]}]],
+  "06cbda798f6728ad": "연결이 느립니다. 화면이 지연될 수 있습니다."
 }
