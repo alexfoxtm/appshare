@@ -185,6 +185,8 @@ final class MirrorSession {
   private var stopRequested = false
   /// This retry window was started by a transport loss, so the route must still admit it.
   private var retryNeedsRoute = false
+  /// The Mac's own goodbye reason for this retry window, so its final close can still say why.
+  private var retryHostReason: String?
   var reconnect = MirrorReconnectPolicy()
   /// Fences late callbacks from an attempt retired inside the same retry window.
   private var openGeneration = 0
@@ -621,7 +623,10 @@ final class MirrorSession {
           self.closeConnection(expectedEpoch: owner, reason: "windowClosed")
         } else if !goodbye.windowClosed && self.shouldRetry(goodbye) {
           self.closeForRetry(
-            expectedEpoch: owner, macId: macId, macName: macName, routeRequired: goodbye.transportLost)
+            expectedEpoch: owner, macId: macId, macName: macName, routeRequired: goodbye.transportLost,
+            hostReason: goodbye.closeReason)
+        } else if let reason = goodbye.closeReason {
+          self.closeConnection(expectedEpoch: owner, reason: reason, message: goodbye.message)
         } else {
           self.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
         }
@@ -658,7 +663,10 @@ final class MirrorSession {
         offerWait = (deadline, timeout)
       }
       connection = .connected(macId: macId, macName: macName, route: "nearby")
-      if retrying { armStable() }
+      if retrying {
+        armStable()
+        retryHostReason = nil
+      }
       // A selected Home route withholds its pre-open catalog, so admission is
       // the one publication: screen and window eligibility decided together.
       if isSelectedHomeRoute {
@@ -869,21 +877,26 @@ final class MirrorSession {
   }
 
   /// A retryable drop: keep the route token, admission and selection, show
-  /// Reconnecting(n), and dial once the old link closed.
-  private func closeForRetry(expectedEpoch: Int, macId: String, macName: String, routeRequired: Bool) {
+  /// Reconnecting(n), and dial once the old link closed. `hostReason` is the
+  /// Mac's own reason, kept so the final close still says why if the retry
+  /// window ends without a link.
+  private func closeForRetry(
+    expectedEpoch: Int, macId: String, macName: String, routeRequired: Bool, hostReason: String? = nil
+  ) {
     guard !closing, connectEpoch == expectedEpoch else { return }
     guard reconnect.allowsOverlayRetry(reconnect.overlayCost()) else {
       _ = closeConnection(expectedEpoch: expectedEpoch, reason: "refused", message: Self.meteredRetryMessage)
       return
     }
     guard retryBudget < reconnect.maxAttempts else {
-      _ = closeConnection(expectedEpoch: expectedEpoch, reason: "networkLost")
+      _ = closeConnection(expectedEpoch: expectedEpoch, reason: hostReason ?? "networkLost")
       return
     }
     let state = connectionOwner.withLock { $0 }
     let epoch = advanceEpoch(admission: state.admission, routeAttempt: state.routeAttempt)
     connectionOwner.withLock { $0.selection = state.selection }
     retryNeedsRoute = routeRequired
+    retryHostReason = hostReason
     retryBudget += 1
     retryAttempt = retryBudget
     let close = retireConnection(error: .cancelled)
@@ -986,7 +999,9 @@ final class MirrorSession {
         .homePinMismatch, .homeProtocolMismatch:
         reason = "refused"
       default:
-        reason = "networkLost"
+        // A retry that began with the Mac's own reason ends still saying it,
+        // when the failure itself is only a lost path.
+        reason = retryHostReason ?? "networkLost"
       }
       message = failure.message
     } else {
@@ -1003,6 +1018,7 @@ final class MirrorSession {
     stableCancel = nil
     retryClose = nil
     retryNeedsRoute = false
+    retryHostReason = nil
   }
 
   @discardableResult

@@ -762,6 +762,28 @@ struct MirrorGoodbye {
   /// EOF, protocol error). A host goodbye is always false.
   var transportLost: Bool = false
   var windowClosed: Bool = false
+  /// The Mac's reason code from kind 22, kept verbatim (Goodbye, StreamProtocol).
+  /// Nil when the goodbye did not decode; an unknown reason stays unknown.
+  var hostReason: String? = nil
+
+  /// The close reason this host goodbye names, for the reasons the phone has
+  /// copy for. Nil keeps the generic close: an unknown reason is never guessed.
+  var closeReason: String? {
+    switch hostReason {
+    case "quit": return "macQuit"
+    case "sleep": return "macSleeping"
+    case "restarting": return "macRestarting"
+    case "busy": return "busy"
+    case "pairingRequired": return "pairingRequired"
+    case "update": return "updateRequired"
+    case "removed": return "removed"
+    case "windowClosed": return "windowClosed"
+    // Remote Access or internet access was turned off: the Mac closed on
+    // purpose, but the phone has no copy of its own for either.
+    case "remoteOff", "internetOff": return "refused"
+    default: return nil
+    }
+  }
 }
 
 /// The HEVC decoder seam. The native HEVC decoder is not in this repo: the

@@ -110,13 +110,20 @@ class MirrorLiveTransportTest {
     }
 
     for ((json, expected) in listOf(
-      """{"reason":"windowClosed","message":"closed","reconnect":true}""" to MirrorGoodbye("closed", false, windowClosed = true),
-      """{"reason":"future","message":"later","reconnect":true}""" to MirrorGoodbye("later", true),
+      """{"reason":"windowClosed","message":"closed","reconnect":true}""" to
+        MirrorGoodbye("closed", false, windowClosed = true, hostReason = "windowClosed"),
+      """{"reason":"future","message":"later","reconnect":true}""" to
+        MirrorGoodbye("later", true, hostReason = "future"),
+      """{"reason":"pairingRequired"}""" to MirrorGoodbye(null, false, hostReason = "pairingRequired"),
+      """{"reason":"quit","reconnect":true}""" to MirrorGoodbye(null, true, hostReason = "quit"),
+      """{"reason":"sleep","message":"The Mac went to sleep.","reconnect":true}""" to
+        MirrorGoodbye("The Mac went to sleep.", true, hostReason = "sleep"),
       """{"message":"ignore","reconnect":true}""" to MirrorGoodbye(null, false),
       """{"reason":"busy","message":123,"reconnect":true}""" to MirrorGoodbye(null, false),
       """{"reason":"busy","message":"ignore","reconnect":"true"}""" to MirrorGoodbye(null, false),
-      """{"reason":"busy","message":"try later","reconnect":true}""" to MirrorGoodbye("try later", true),
-      """{"reason":"busy","message":null,"reconnect":null}""" to MirrorGoodbye(null, false),
+      """{"reason":"busy","message":"try later","reconnect":true}""" to
+        MirrorGoodbye("try later", true, hostReason = "busy"),
+      """{"reason":"busy","message":null,"reconnect":null}""" to MirrorGoodbye(null, false, hostReason = "busy"),
     )) {
       Peer().use { peer ->
         val closed = CompletableDeferred<MirrorGoodbye>()
