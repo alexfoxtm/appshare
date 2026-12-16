@@ -22,15 +22,25 @@ final class MirrorPictureSurface: UIView {
   /// loss can never act as a second timer for it.
   private var expiryGeneration: UInt64 = 0
 
-  private lazy var pictureLayer: CALayer = {
-    let pictureLayer = CALayer()
-    pictureLayer.contentsGravity = .resize
-    layer.masksToBounds = true
-    layer.addSublayer(pictureLayer)
-    return pictureLayer
-  }()
+  /// The Mac's picture, and the opaque cover the app-switcher snapshot must
+  /// see instead while the app is not active (see `MirrorSnapshotCover`).
+  private let pictureLayer = CALayer()
+  private let snapshotCover = MirrorSnapshotCover(frame: .zero)
 
   override class var layerClass: AnyClass { CALayer.self }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.masksToBounds = true
+    pictureLayer.contentsGravity = .resize
+    // The picture first: the cover is a subview, so its layer draws above it.
+    layer.addSublayer(pictureLayer)
+    addSubview(snapshotCover)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
 
   /// Places the picture. Fill rects (`covering`) are held to this surface's
   /// own bounds: whatever pane the host computed them for, the drawing area
@@ -138,6 +148,7 @@ final class MirrorPictureSurface: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    snapshotCover.frame = bounds
     // Autoresizing just changed this surface's bounds: re-derive the picture
     // rect from the host's pane now, so the layer is never one layout behind.
     intendedHost?.syncLivePictureGeometry()
@@ -172,6 +183,13 @@ final class MirrorPictureSurface: UIView {
     center.addObserver(
       self, selector: #selector(appBecameActive), name: UIApplication.didBecomeActiveNotification,
       object: nil)
+    // App-wide: the app-switcher snapshot is taken between willResignActive
+    // and didEnterBackground, before any React render, so the opaque cover
+    // must be up synchronously here.
+    center.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(appResignedActive),
+      name: UIApplication.willResignActiveNotification, object: nil)
     center.removeObserver(self, name: UIApplication.userDidTakeScreenshotNotification, object: nil)
     center.addObserver(
       self, selector: #selector(screenshotTaken), name: UIApplication.userDidTakeScreenshotNotification,
@@ -186,9 +204,13 @@ final class MirrorPictureSurface: UIView {
             (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
     else { return }
     if note.name == UIWindow.didResignKeyNotification || note.name == UIScene.willDeactivateNotification {
+      // A scene covers with itself: its snapshot can come before the app-wide
+      // resignation finishes.
+      if note.name == UIScene.willDeactivateNotification { snapshotCover.cover() }
       suspendPicture()
     } else {
       resumePicture()
+      if note.name == UIScene.didActivateNotification { uncoverIfActive() }
     }
   }
 
@@ -330,6 +352,18 @@ final class MirrorPictureSurface: UIView {
 
   @objc private func appBecameActive() {
     resumePicture()
+    uncoverIfActive()
+  }
+
+  /// Synchronous, so the app-switcher snapshot is the cover, not the Mac.
+  @objc private func appResignedActive() {
+    snapshotCover.cover()
+  }
+
+  /// Uncover only when this surface's scene is active: another scene's
+  /// activation must not uncover this one.
+  private func uncoverIfActive() {
+    snapshotCover.uncover(sceneState: window?.windowScene?.activationState)
   }
 
   @objc private func screenshotTaken() {

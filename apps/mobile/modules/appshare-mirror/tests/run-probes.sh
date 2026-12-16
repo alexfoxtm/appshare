@@ -135,6 +135,15 @@ is_session_probe() {
   return 1
 }
 
+# UIKit probes need Mac Catalyst; only the session ones also take the two stubs.
+needs_catalyst() {
+  is_session_probe "$1" && return 0
+  case "$1" in
+    MirrorSnapshotCoverProbe) return 0 ;;
+  esac
+  return 1
+}
+
 # The MirrorSession closure shared by the three session probes. MirrorAudioEngine
 # is needed because Catalyst is `os(iOS)`; MirrorHEVCDecoder and
 # MirrorPictureSurface (UIKit) are reached from MirrorLivePictureIngress.
@@ -162,6 +171,7 @@ session_sources() {
     MirrorIngressCore.swift \
     MirrorRenderDriver.swift \
     MirrorHEVCDecoder.swift \
+    MirrorSnapshotCover.swift \
     MirrorPictureSurface.swift \
     MirrorPictureSuspension.swift
 }
@@ -223,6 +233,9 @@ probe_sources() {
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift
       ;;
+    MirrorSnapshotCoverProbe)
+      printf '%s\n' MirrorSnapshotCover.swift
+      ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
       ;;
@@ -242,13 +255,9 @@ probe_sources() {
 }
 
 probe_skip_reason() {
-  case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
-      if [[ -z "$CATALYST_FRAMEWORKS" ]]; then
-        printf '%s\n' "no Mac Catalyst SDK in the macOS SDK"
-      fi
-      ;;
-  esac
+  if needs_catalyst "$1" && [[ -z "$CATALYST_FRAMEWORKS" ]]; then
+    printf '%s\n' "no Mac Catalyst SDK in the macOS SDK"
+  fi
 }
 
 # The two Catalyst stubs stand in for types that need ExpoModulesCore and
@@ -377,6 +386,10 @@ for probe in "${RUN[@]}"; do
   fi
 
   flags=()
+  if needs_catalyst "$probe"; then
+    flags=(-parse-as-library -target "$CATALYST_TARGET" -sdk "$MAC_SDK" \
+      -F "$CATALYST_FRAMEWORKS" -swift-version 5)
+  fi
   if is_session_probe "$probe"; then
     if [[ $DRIFT_CHECKED -eq 0 ]]; then
       if ! check_stub_drift; then
@@ -385,8 +398,6 @@ for probe in "${RUN[@]}"; do
       fi
       DRIFT_CHECKED=1
     fi
-    flags=(-parse-as-library -target "$CATALYST_TARGET" -sdk "$MAC_SDK" \
-      -F "$CATALYST_FRAMEWORKS" -swift-version 5)
     sources=("$STUBS_DIR/AppShareMirrorViewStub.swift" \
       "$STUBS_DIR/HomeRouteGateStub.swift" "${sources[@]}")
   fi
