@@ -135,6 +135,7 @@ session_sources() {
     HomeTerminalWire.swift \
     MirrorRemoteLiveness.swift \
     MirrorLiveTransport.swift \
+    MirrorAudio.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
     MirrorFocusPolicy.swift \
@@ -157,7 +158,7 @@ probe_sources() {
     HomeTerminalViewerFocusProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
-    MirrorControlConsentProbe|MirrorPictureIdentityProbe)
+    MirrorControlConsentProbe|MirrorPictureIdentityProbe|MirrorPointerSendSchedulingProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;

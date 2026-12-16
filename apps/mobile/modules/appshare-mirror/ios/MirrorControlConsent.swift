@@ -283,12 +283,12 @@ extension MirrorViewerModeRequest {
 @MainActor
 final class MirrorControlStroke {
   let lease: MirrorControlLease
-  private let write: (MirrorInput) -> Void
+  private let write: (MirrorInput, Bool) -> Void
   private let finish: () -> Void
   private(set) var isOpen = true
 
   init(
-    lease: MirrorControlLease, write: @escaping (MirrorInput) -> Void,
+    lease: MirrorControlLease, write: @escaping (MirrorInput, Bool) -> Void,
     finish: @escaping () -> Void
   ) {
     self.lease = lease
@@ -296,9 +296,26 @@ final class MirrorControlStroke {
     self.finish = finish
   }
 
-  func send(_ event: MirrorInput) {
+  /// The last pointer position this stroke put on the wire, so a move that
+  /// repeats it reserves no turn in the serialized input queue.
+  private var lastPointerPoint: MirrorGeometry.Point?
+
+  func send(_ event: MirrorInput, tapRelease: Bool = false) {
     guard isOpen else { return }
-    write(event)
+    switch event {
+    case let .pointer(action, x, y):
+      let point = MirrorGeometry.Point(x: x, y: y)
+      // A move to where the pointer already is carries no new position. A
+      // down or up is an edge, and is never dropped.
+      if action == "move", point == lastPointerPoint { return }
+      lastPointerPoint = point
+    case let .scroll(_, _, dx, dy):
+      // No displacement, no scroll.
+      if dx == 0, dy == 0 { return }
+    case .text, .key:
+      break
+    }
+    write(event, tapRelease)
   }
 
   func end() {

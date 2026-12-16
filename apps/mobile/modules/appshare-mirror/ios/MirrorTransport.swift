@@ -22,9 +22,14 @@ enum MirrorWireKind: Int {
   case goodbye = 22 // in: why the host is closing this session
   case hello = 23 // out, first: who this device is
   case macPointer = 26 // in: where the Mac's pointer is
+  case audio = 43
+  case microphone = 48
+  case scopedAudio = 204
+  case mirrorAudio = 223
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
+  case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
 }
@@ -53,6 +58,19 @@ struct MirrorWindowList: Decodable {
   /// The host chose the one window. A list with this and no viewer modes is
   /// not a legacy host: kind 6 needs the recipient's current grant.
   var scopedWindow: Bool?
+  struct Audio: Decodable {
+    enum State: String, Decodable { case off, pending, on, denied, unavailable }
+    let version: Int
+    let scope: String
+    let sound: State
+    let mic: State
+    let soundRequest: String?
+    let micRequest: String?
+  }
+  let mirrorAudio: Audio?
+  let scopedAudio: String?
+  let scopedMic: String?
+  let microphone: Int?
   let isPreOfferWaitingList: Bool
   let isEmptyModeOffer: Bool
   // The Desktop, not a window and not the idle placeholder: the control
@@ -74,6 +92,7 @@ struct MirrorWindowList: Decodable {
   }
 
   private enum CodingKeys: String, CodingKey {
+    case mirrorAudio, scopedAudio, scopedMic, microphone
     case macName, windows, viewerModes, locked, offConsole, scopedWindow, active, launchID, hostVersion
     case protocolVersion = "protocol"
   }
@@ -86,6 +105,10 @@ struct MirrorWindowList: Decodable {
     locked = try fields.decodeIfPresent(Bool.self, forKey: .locked)
     offConsole = try fields.decodeIfPresent(Bool.self, forKey: .offConsole)
     scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
+    mirrorAudio = try? fields.decode(Audio.self, forKey: .mirrorAudio)
+    scopedAudio = try? fields.decode(String.self, forKey: .scopedAudio)
+    scopedMic = try? fields.decode(String.self, forKey: .scopedMic)
+    microphone = try? fields.decode(Int.self, forKey: .microphone)
     isDesktopActive =
       (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["desktop": [:]]
     // Read once for every catalog: present must be a string (explicit null is
@@ -280,11 +303,14 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   /// The capture's identity, stable across offer and input changes.
   var pictureScope: String?
   var automaticControl: Bool?
+  var fieldTap: Int?
+  var onlyDisplay: Bool?
   /// Mac 331: the approval state for input on this display. Absent from an
   /// older Mac, which therefore never offers control.
   var controlConsent: MirrorControlConsent?
 
   static let maxDisplays = 32
+  static let virtualDisplayID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
   static let zeroUUID = "00000000-0000-0000-0000-000000000000"
 
   /// Lowercase 8-4-4-4-12 UUID, 36 ASCII bytes: the host's
@@ -334,6 +360,10 @@ struct MirrorViewerModeRequest: Encodable, Equatable {
   /// Mac 331: present only on one deliberate control ask, always `1`. An
   /// older parser ignores it and stays view-only because `control` is false.
   var mirrorControlConsent: Int?
+  var fps: Int?
+  var maxStreamLongEdge: Int?
+  var w: Int?
+  var h: Int?
 }
 
 /// Composes the kind 216 a screen share sends, or nil when this list does not
@@ -428,7 +458,7 @@ enum MirrorStreamSource: Equatable {
 /// A kind 9 `Viewport` as this module sends it (§6). `scale`,
 /// `fitSharedWindow` and `virtualDesktopCustom` are left out of the JSON:
 /// nothing in this contract resizes a Mac window. The pane goes out when it
-/// changes size, when the wanted frame rate changes, and when the local
+/// changes size, when a stream cap changes, and when the local
 /// pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or
 /// a pan, and never a kind 15 alongside it.
 struct MirrorViewportMessage: Encodable, Equatable {
@@ -436,15 +466,17 @@ struct MirrorViewportMessage: Encodable, Equatable {
   var height: Double
   var localCursor: Bool?
   var fps: Int?
+  var maxStreamLongEdge: Int?
+  var mirrorPictureScope: String?
 
   enum CodingKeys: String, CodingKey {
-    case width, height, localCursor, fps
+    case width, height, localCursor, fps, maxStreamLongEdge, mirrorPictureScope
   }
 }
 
 /// Composes the kind 9 the module sends. Nil while the pane has no size.
 func mirrorViewportMessage(
-  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int
+  pane: MirrorGeometry.Size, localCursor: Bool, fps: Int, maxStreamLongEdge: Int = 0
 ) -> MirrorViewportMessage? {
   guard pane.width.isFinite, pane.height.isFinite, pane.width > 0, pane.height > 0 else {
     return nil
@@ -453,7 +485,8 @@ func mirrorViewportMessage(
     width: min(max(pane.width, 1), 16384),
     height: min(max(pane.height, 1), 16384),
     localCursor: localCursor,
-    fps: min(max(fps, 24), 120)
+    fps: min(max(fps, 24), 120),
+    maxStreamLongEdge: [1280, 1920, 2560, 3840].contains(maxStreamLongEdge) ? maxStreamLongEdge : nil
   )
 }
 
@@ -486,7 +519,7 @@ enum MirrorInput: Encodable {
 
   private enum PointerKey: String, CodingKey {
     case action = "_0"
-    case x, y
+    case x, y, fieldTap, fieldTapScope
   }
 
   private enum ScrollKey: String, CodingKey {
@@ -502,6 +535,10 @@ enum MirrorInput: Encodable {
   }
 
   func encode(to encoder: Encoder) throws {
+    try encode(to: encoder, fieldTap: nil, scope: nil)
+  }
+
+  fileprivate func encode(to encoder: Encoder, fieldTap: String?, scope: String?) throws {
     var outer = encoder.container(keyedBy: CaseKey.self)
     switch self {
     case let .pointer(action, x, y):
@@ -509,6 +546,10 @@ enum MirrorInput: Encodable {
       try inner.encode(action, forKey: .action)
       try inner.encode(x, forKey: .x)
       try inner.encode(y, forKey: .y)
+      if action == "leftUp", let fieldTap, let scope {
+        try inner.encode(fieldTap, forKey: .fieldTap)
+        try inner.encode(scope, forKey: .fieldTapScope)
+      }
     case let .scroll(x, y, dx, dy):
       var inner = outer.nestedContainer(keyedBy: ScrollKey.self, forKey: .scroll)
       try inner.encode(x, forKey: .x)
@@ -528,10 +569,10 @@ enum MirrorInput: Encodable {
 
   /// One scoped InputEvent. The stamp is the input scope C, never a picture,
   /// request or window grant; a missing or malformed scope encodes nothing.
-  func payload(scopedWindowSwitch: String) -> Data? {
+  func payload(scopedWindowSwitch: String, fieldTap: String? = nil) -> Data? {
     guard isBounded, MirrorMirrorGrant.isNonzeroUUID(scopedWindowSwitch) else { return nil }
     return try? JSONEncoder().encode(
-      ScopedInput(event: self, scopedWindowSwitch: scopedWindowSwitch))
+      ScopedInput(event: self, scopedWindowSwitch: scopedWindowSwitch, fieldTap: fieldTap))
   }
 
   /// Defense in depth behind the view: a coordinate is a frame fraction and
@@ -554,11 +595,12 @@ enum MirrorInput: Encodable {
 private struct ScopedInput: Encodable {
   let event: MirrorInput
   let scopedWindowSwitch: String
+  let fieldTap: String?
 
   private enum CodingKeys: String, CodingKey { case scopedWindowSwitch }
 
   func encode(to encoder: Encoder) throws {
-    try event.encode(to: encoder)
+    try event.encode(to: encoder, fieldTap: fieldTap, scope: scopedWindowSwitch)
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(scopedWindowSwitch, forKey: .scopedWindowSwitch)
   }
