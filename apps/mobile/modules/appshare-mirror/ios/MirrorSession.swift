@@ -1951,6 +1951,8 @@ final class MirrorSession {
   /// keyboard is refused. Only the exact owner/grant may lift it; a real
   /// background or a detached view retires control as before.
   private var controlPausedForPictureLoss = false
+  // JS keeps its applied mode across a bounded pause on the same revision.
+  private var pausedTrackpadRevision: String?
   /// Key downs that actually reached the wire and still owe one up. A
   /// balancing up is allowed once, even after the keyboard lifetime retired.
   private struct HeldKey: Equatable {
@@ -2322,6 +2324,7 @@ final class MirrorSession {
     guard case .connected = connection, link != nil else { throw MirrorModuleError.notConnected }
     let requested = MirrorInputMode(wire: mode)
     let singleWindow = controlLease?.singleWindow == true
+    pausedTrackpadRevision = nil
     let previous = inputMode
     inputMode = MirrorInputModeAvailability.effective(
       requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
@@ -2635,6 +2638,7 @@ final class MirrorSession {
     audio?.suspend()
     guard controlLease != nil || controlAsk != nil || controlStop != nil || !owedKeyUps.isEmpty
     else { return }
+    pausedTrackpadRevision = inputMode == .touchpad ? controlRevision : nil
     controlPausedForPictureLoss = true
     retireKeyboardGeneration()
     fenceInput()
@@ -2664,6 +2668,7 @@ final class MirrorSession {
   /// giving input back. The next attach or ask starts a new lifetime.
   func endControlPictureLoss() {
     guard controlPausedForPictureLoss else { return }
+    pausedTrackpadRevision = nil
     controlPausedForPictureLoss = false
     publishControlChange()
   }
@@ -3238,8 +3243,12 @@ final class MirrorSession {
   /// every grant, revoke, pause, replacement or detach publishes here.
   private func refreshInputMode() {
     let singleWindow = controlLease?.singleWindow == true
+    let resumeTrackpad = !controlPausedForPictureLoss
+      && pausedTrackpadRevision != nil && pausedTrackpadRevision == controlRevision
+    if !controlPausedForPictureLoss || controlLease == nil { pausedTrackpadRevision = nil }
     let next = MirrorInputModeAvailability.effective(
-      requested: inputMode, armed: controlInputArmed, singleWindow: singleWindow)
+      requested: resumeTrackpad ? .touchpad : inputMode,
+      armed: controlInputArmed, singleWindow: singleWindow)
     guard next != inputMode else { return }
     inputMode = next
     liveViewHost?.inputModeChanged()

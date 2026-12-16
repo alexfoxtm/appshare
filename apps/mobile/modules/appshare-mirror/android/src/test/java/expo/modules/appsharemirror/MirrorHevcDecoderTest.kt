@@ -171,21 +171,62 @@ class MirrorHevcDecoderTest {
   @Test
   fun feedBoundsByCountAndBytesAndCloses() {
     val queue = FeedQueue(capacity = 2, byteBudget = 10)
-    // A delta is queued like native even while a keyframe is awaited; only the
-    // feeder filters it, so an ordered delta behind an admitted IDR survives.
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), false, 1)))
+    // With no keyframe queued the wait makes a delta untakeable, so it is
+    // refused at the door instead of filling the bound until it overflows.
+    assertEquals(FeedQueue.Offer.DROPPED_WHILE_WAITING, queue.offer(AccessUnit(ByteArray(1), false, 1)))
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), true, 2)))
     queue.take(0)
     assertFalse(queue.needKeyframe)
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), false, 3)))
     assertEquals(FeedQueue.Offer.OVERFLOW, queue.offer(AccessUnit(ByteArray(7), false, 4)))
     assertTrue(queue.needKeyframe)
-    assertEquals(2, queue.dropped)
+    // One refused at the door, then the queued delta and the overflowing one.
+    assertEquals(3, queue.dropped)
     queue.onParameterSets()
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), true, 5)))
     queue.close()
     assertEquals(FeedQueue.Offer.CLOSED, queue.offer(AccessUnit(ByteArray(1), true, 6)))
     assertTrue(queue.take(0) is FeedQueue.Take.Closed)
+  }
+
+  @Test
+  fun waitingBurstIsRefusedInsteadOfOverflowingIntoAnotherLoss() {
+    // A codec waits for a keyframe and the feeder refuses every delta
+    // meanwhile. Queuing them only fills the bound until the next offer is an
+    // OVERFLOW, which the decoder turns into another loseSync: a new readiness
+    // generation, control consent retirement and recovery ask for a chain
+    // that is already recovering. Refusing at the door leaves the wait, the
+    // queue and the loss count untouched.
+    val byCount = FeedQueue(capacity = 3, byteBudget = 1024)
+    assertTrue(byCount.needKeyframe)
+    repeat(4) { index ->
+      assertEquals(
+        FeedQueue.Offer.DROPPED_WHILE_WAITING,
+        byCount.offer(AccessUnit(byteArrayOf(1), false, index + 1L)),
+      )
+      assertEquals("nothing accumulates while the wait is open", 0, byCount.queuedBytes)
+      assertTrue(byCount.needKeyframe)
+    }
+    assertTrue(byCount.take(0) is FeedQueue.Take.Empty)
+
+    // The byte budget is not accumulated either: with spare capacity, five
+    // 4-byte deltas never cross a 16-byte budget.
+    val byBytes = FeedQueue(capacity = 8, byteBudget = 16)
+    repeat(5) { index ->
+      assertEquals(
+        FeedQueue.Offer.DROPPED_WHILE_WAITING,
+        byBytes.offer(AccessUnit(ByteArray(4), false, index + 1L)),
+      )
+    }
+    assertEquals(0, byBytes.queuedBytes)
+
+    // The recovery keyframe is still admitted, clears the wait, and the delta
+    // ordered after it is taken normally.
+    assertEquals(FeedQueue.Offer.QUEUED, byCount.offer(AccessUnit(byteArrayOf(9), true, 99)))
+    assertTrue((byCount.take(0) as FeedQueue.Take.Frame).unit.keyframe)
+    assertFalse(byCount.needKeyframe)
+    assertEquals(FeedQueue.Offer.QUEUED, byCount.offer(AccessUnit(byteArrayOf(2), false, 100)))
+    assertEquals(100L, (byCount.take(0) as FeedQueue.Take.Frame).unit.presentationUs)
   }
 
   @Test
@@ -334,11 +375,12 @@ class MirrorHevcDecoderTest {
   @Test
   fun queuedByteAccountingFollowsResetAndTake() {
     val queue = FeedQueue(capacity = 3, byteBudget = 10)
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), false, 1)))
-    assertEquals(6, queue.queuedBytes)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 1)))
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), false, 2)))
+    assertEquals(10, queue.queuedBytes)
     queue.onParameterSets()
     assertEquals(0, queue.queuedBytes)
-    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 2)))
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 3)))
     assertEquals(4, queue.queuedBytes)
     queue.take(0)
     assertEquals(0, queue.queuedBytes)

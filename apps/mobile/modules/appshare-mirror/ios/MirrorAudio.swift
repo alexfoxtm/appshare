@@ -324,7 +324,8 @@ final class MirrorAudio {
       let start = bytes[7] & 1 != 0
       let reset = start || nextSoundPacket != first
       nextSoundPacket = first &+ UInt32(packets.count)
-      try device.play(packets, reset: reset, drop: start ? f.primingFrames : 0)
+      try device.play(packets, reset: reset,
+        drop: reset ? (start ? f.primingFrames : f.framesPerPacket) : 0)
     } catch { stop(.sound, state: .denied) }
   }
 }

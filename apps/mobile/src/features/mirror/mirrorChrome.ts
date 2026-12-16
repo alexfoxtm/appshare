@@ -200,16 +200,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
     const contentRight = rail.contentRight;
-    const banner: MirrorRect | null =
-      bannerHeight > 0
-        ? {
-            x: safe.left + 12,
-            y: safe.top + 8,
-            width: Math.max(0, contentRight - safe.left - 24),
-            height: bannerHeight,
-          }
-        : null;
-    const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
     // A horizontal crease is the laptop posture on the Duo too: the picture
     // keeps to the upper pane, exactly like the horizontal grammar. The stage
     // passes the hinge only while the split is on (or the crease is bent), so
@@ -230,9 +220,15 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       h - keyboard,
       hingeTop ?? Number.POSITIVE_INFINITY,
     );
+    // Keyboard stays on the rail if the strip would crowd out the compact
+    // notice and the last usable row of the picture.
+    const compactNotice = 24;
+    const minimumPicture = 44;
+    const stripClearance =
+      bannerHeight > 0 ? 2 * BANNER_GAP + compactNotice + minimumPicture + CHROME_GAP : 0;
     if (keyboard > 0) {
       const stripY = keyboardTop - keyStripHeight;
-      if (stripY >= safe.top) {
+      if (stripY >= safe.top + stripClearance) {
         keysStrip = {
           x: safe.left,
           y: stripY,
@@ -251,6 +247,21 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
     }
+    const room = Math.max(0, contentBottom - safe.top - 2 * BANNER_GAP);
+    const bannerBand =
+      keyboard > 0 && bannerHeight + minimumPicture > room
+        ? Math.min(bannerHeight, compactNotice, room)
+        : bannerHeight;
+    const banner: MirrorRect | null =
+      bannerBand > 0
+        ? {
+            x: safe.left + 12,
+            y: safe.top + BANNER_GAP,
+            width: Math.max(0, contentRight - safe.left - 24),
+            height: bannerBand,
+          }
+        : null;
+    const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
     return {
       device,
       vertical: true,

@@ -1148,29 +1148,43 @@ export function MirrorStage(props: {
     session.share.displayId === session.sources.screen.currentDisplayId
       ? session.sources.screen.onlyDisplay
       : undefined;
-  // A Mac takeback does not rearm the preference. A confirmed physical display does.
-  const gatherHandled = useRef(false);
+  // Match gathering is a per-attachment default with a per-route opt-out: a
+  // reconnect applies the saved preference again, while an explicit restore
+  // survives it. A confirmed physical display starts over, because the user
+  // left Match for a real screen. A Mac takeback within one attachment does
+  // not rearm anything.
+  const gather = useRef({ generation: session.generation, handled: false, optedOut: false });
   const physical =
     session.share?.phase === "sharing" &&
     session.share.target === "screen" &&
     session.share.displayId &&
     session.share.displayId !== "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reconnect is a fresh attachment: rearm the Match default unless the user opted out
   useLayoutEffect(() => {
-    if (physical) gatherHandled.current = false;
+    if (gather.current.generation === session.generation) return;
+    gather.current.generation = session.generation;
+    if (!gather.current.optedOut) gather.current.handled = false;
+  }, [session.generation]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rearm the Match default when the Mac confirms a physical display
+  useLayoutEffect(() => {
+    if (!physical) return;
+    gather.current.handled = false;
+    gather.current.optedOut = false;
   }, [physical]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply the saved default when the Mac first confirms Match control
   useEffect(() => {
-    if (gatherHandled.current || onlyDisplay === undefined) return;
+    const state = gather.current;
+    if (state.handled || onlyDisplay === undefined) return;
     if (!onlyDisplay && !preferencesReady) return;
-    gatherHandled.current = true;
-    if (onlyDisplay || !mirrorGatherOnMatch) return;
+    state.handled = true;
+    if (onlyDisplay || !mirrorGatherOnMatch || state.optedOut) return;
     const current = sessionRef.current;
     void current.setOnlyDisplay(true).then((error) => {
       if (error && sessionRef.current.control.presentationKey === current.control.presentationKey) {
         setNotice(error);
       }
     });
-  }, [onlyDisplay, preferencesReady, mirrorGatherOnMatch]);
+  }, [onlyDisplay, preferencesReady, mirrorGatherOnMatch, session.generation]);
 
   // Leaving the route while this route owns a live session goes through the
   // same scoped Disconnect confirmation. The one navigation that follows a
@@ -1706,6 +1720,7 @@ export function MirrorStage(props: {
   const menuOwner = useRef<symbol | null>(null);
   const menuToken = overflowOpen ? session.captureToken() : null;
   const menuRender = useMemo(() => (overflowOpen ? Symbol() : null), [overflowOpen]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the per-open symbol is a lifetime registry: the ref names the render that owns the menu until it unmounts
   useLayoutEffect(() => {
     menuOwner.current = menuRender;
     return () => {
@@ -1718,6 +1733,17 @@ export function MirrorStage(props: {
     menuToken !== null &&
     props.isRouteActive() &&
     sameToken(sessionRef.current.captureToken(), menuToken);
+  const requestControl = () => {
+    void session.requestMirrorControl().then((error) => {
+      if (error && sessionRef.current.sources === session.sources) setNotice(error);
+    });
+  };
+  // Short landscape moves Keyboard to the top bar. A key strip owns the bottom
+  // band, so keep the request above it and leave its dismissal reachable.
+  const corner = railChrome.keyboardInTopBar ? null : railChrome.keyboardButton;
+  const requestRight = corner ? width - corner.x + 8 : insets.right + barInset;
+  const requestBottom = corner ? corner.y + corner.height : pictureRect.y + pictureRect.height;
+  const requestWidth = width - requestRight - insets.left - barInset;
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
     getCurrent: () => openingRef.current,
@@ -1828,6 +1854,31 @@ export function MirrorStage(props: {
             />
           ) : null}
 
+          {railChrome.device === "galaxy" &&
+          showPicture &&
+          session.canRequestMirrorControl &&
+          !dropdownOpen &&
+          requestBottom - pictureRect.y >= roundChromeSize &&
+          requestWidth >= roundChromeSize ? (
+            <View
+              style={{
+                position: "absolute",
+                right: requestRight,
+                bottom: height - requestBottom,
+                maxWidth: requestWidth,
+              }}
+            >
+              <Button
+                tone="primary"
+                label={gt`Request control`}
+                onPress={() => {
+                  if (!props.isRouteActive() || !mayBeginOpening(openingRef.current)) return;
+                  requestControl();
+                }}
+              />
+            </View>
+          ) : null}
+
           {railChrome.keysStrip !== null ? (
             <MirrorKeyStrip
               rect={railChrome.keysStrip}
@@ -1872,10 +1923,7 @@ export function MirrorStage(props: {
                   ? () => {
                       if (!canDispatchMenu()) return;
                       setOverflowOpen(false);
-                      void session.requestMirrorControl().then((error) => {
-                        if (error && sessionRef.current.sources === session.sources)
-                          setNotice(error);
-                      });
+                      requestControl();
                     }
                   : undefined
               }
@@ -1907,7 +1955,10 @@ export function MirrorStage(props: {
                 fillDisabled: !zoom.fillAvailable,
                 enabled: zoom.available,
                 onSelect: selectZoomMode,
-                onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
+                onReset:
+                  zoom.mode === "fit" && zoom.fitAvailable && zoom.scale > 1
+                    ? () => void zoom.run("fit")
+                    : undefined,
               }}
               quality={{
                 settings: session.quality.settings,
@@ -2019,7 +2070,8 @@ export function MirrorStage(props: {
             <View
               pointerEvents="box-none"
               onLayout={(event) => {
-                if (bannerText === null) return;
+                // Keep the full measurement so the Duo can expand the notice when the IME leaves.
+                if (bannerText === null || (railChrome.vertical && noticeCompact)) return;
                 const measured = event.nativeEvent.layout.height;
                 if (!(measured > 0)) return;
                 setNoticeBox((current) =>
@@ -2104,7 +2156,10 @@ export function MirrorStage(props: {
                 if (!canDispatch() || !current() || sessionRef.current.sources !== session.sources)
                   return;
                 setNotice(null);
-                gatherHandled.current = true;
+                // The user's own answer outranks the default for the rest of
+                // the route: a restore stays restored across a reconnect.
+                gather.current.handled = true;
+                gather.current.optedOut = !enabled;
                 const error = await session.setOnlyDisplay(enabled);
                 if (!current()) return;
                 if (error) setNotice(error);

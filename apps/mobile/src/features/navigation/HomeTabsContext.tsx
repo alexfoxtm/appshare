@@ -2,6 +2,8 @@ import { createContext, use, useState, type ReactNode } from "react";
 
 import type { ConnectionsTab } from "../connection/DeviceNavigation";
 
+export const LabelledHomeTabContext = createContext<ConnectionsTab | null>(null);
+
 interface HomeTabsValue {
   readonly tab: ConnectionsTab;
   readonly setTab: (tab: ConnectionsTab) => void;

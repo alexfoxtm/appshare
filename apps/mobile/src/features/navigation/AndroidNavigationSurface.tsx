@@ -16,18 +16,22 @@ import {
   floatingNavigationBarWidth,
   floatingNavigationMaxHeight,
   floatingNavigationMetrics,
+  type FloatingNavigationMetrics,
   MATERIAL_NAVIGATION_FAB_MARGIN,
   materialNavigationMetrics,
   type MaterialNavigationMetrics,
   NAVIGATION_RAIL_WIDTH,
   navigationRailFits,
 } from "./floatingNavigationMetrics";
+import { LabelledHomeTabContext } from "./HomeTabsContext";
 import { navigationChromeColors, type NavigationChromeColors } from "./navigationChromeColors";
 import {
+  isHomeTabDestination,
   ROOT_NAVIGATION_DESTINATIONS,
   type RootNavigationDestinationId,
 } from "./navigationDestinations";
 
+const LABEL_MIN_HEIGHT = 56;
 const ADD_MAC = msg({ context: "navigation compose action, pair a new Mac" })`Add Mac`;
 
 export interface AndroidNavigationProps {
@@ -78,7 +82,7 @@ function NavigationItemView(props: {
   const tint = props.active ? props.colors.selectedColor : props.colors.unselectedColor;
   // A destination squeezed to its 48dp floor keeps its icon only; the item
   // still has an accessibility label, so nothing is lost for TalkBack.
-  const showLabel = props.labelled ?? props.height >= 56;
+  const showLabel = props.labelled ?? props.height >= LABEL_MIN_HEIGHT;
   return (
     <Pressable
       accessibilityRole="tab"
@@ -92,6 +96,7 @@ function NavigationItemView(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: 3,
+        paddingHorizontal: rail ? 6 : 0,
         paddingVertical: 4,
       }}
     >
@@ -129,25 +134,18 @@ function NavigationItemView(props: {
  * above it when the row cannot hold four touch targets. The row is absolutely
  * positioned so content scrolls beneath it.
  */
-function OneUiFloatingNavigation(props: AndroidNavigationProps & { readonly insets: EdgeInsets }) {
+function OneUiFloatingNavigation(
+  props: AndroidNavigationProps & {
+    readonly insets: EdgeInsets;
+    readonly metrics: FloatingNavigationMetrics;
+  },
+) {
   const items = useNavigationItems();
   const m = useMessages();
-  const { scale, fabSize } = useAndroidControlSizing();
+  const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
-  const { width, height } = useWindowDimensions();
   const colors = navigationChromeColors(themeVariables, "floating");
-  const paneWidth = floatingNavigationBarWidth(width, props.insets.left, props.insets.right);
-  const metrics = floatingNavigationMetrics({
-    count: items.length,
-    scale,
-    fabSize,
-    paneWidth,
-    maxHeight: floatingNavigationMaxHeight({
-      height,
-      topInset: props.insets.top,
-      bottomInset: props.insets.bottom,
-    }),
-  });
+  const { metrics } = props;
   const compose = props.canCompose ? (
     <Pressable
       testID="navigation-compose"
@@ -278,8 +276,9 @@ function MaterialNavigationRail(props: MaterialNavigationProps) {
       testID="material-navigation-rail"
       accessibilityRole="tablist"
       style={{
-        width: NAVIGATION_RAIL_WIDTH + props.insets.left,
-        alignItems: "center",
+        minWidth: NAVIGATION_RAIL_WIDTH + props.insets.left,
+        maxWidth: 120 + props.insets.left,
+        alignItems: "stretch",
         gap: 12,
         backgroundColor: colors.containerColor,
         borderRightWidth: 1,
@@ -290,7 +289,7 @@ function MaterialNavigationRail(props: MaterialNavigationProps) {
       }}
     >
       {items.map((item) => (
-        <View key={item.id} style={{ width: NAVIGATION_RAIL_WIDTH }}>
+        <View key={item.id}>
           <NavigationItemView
             item={item}
             active={props.activeId === item.id}
@@ -384,7 +383,20 @@ export function AndroidNavigationSurface(
       : preferredLayout;
   const rail = props.visible && layout === "material-rail";
   const bar = props.visible && layout === "material-bar";
-  const pill = props.visible && layout === "one-ui-floating";
+  const pill =
+    props.visible && layout === "one-ui-floating"
+      ? floatingNavigationMetrics({
+          count: ROOT_NAVIGATION_DESTINATIONS.length,
+          scale,
+          fabSize,
+          paneWidth: floatingNavigationBarWidth(width, insets.left, insets.right),
+          maxHeight: floatingNavigationMaxHeight({
+            height,
+            topInset: insets.top,
+            bottomInset: insets.bottom,
+          }),
+        })
+      : null;
   const fab = props.visible && layout !== "one-ui-floating" && props.canCompose;
   const material = materialNavigationMetrics({
     height,
@@ -393,6 +405,9 @@ export function AndroidNavigationSurface(
     scale,
     fabSize,
   });
+  const labelled = rail || (bar && !material.compact) || (pill && pill.height >= LABEL_MIN_HEIGHT);
+  const labelledTab =
+    labelled && props.activeId && isHomeTabDestination(props.activeId) ? props.activeId : null;
   return (
     <View style={{ flex: 1, flexDirection: rail ? "row" : "column" }}>
       {rail ? (
@@ -403,7 +418,7 @@ export function AndroidNavigationSurface(
         />
       ) : null}
       <View style={{ flex: 1 }}>
-        {props.children}
+        <LabelledHomeTabContext value={labelledTab}>{props.children}</LabelledHomeTabContext>
         {fab ? (
           <MaterialExtendedFab
             size={bar ? material.fabSize : fabSize}
@@ -422,6 +437,7 @@ export function AndroidNavigationSurface(
       ) : null}
       {pill ? (
         <OneUiFloatingNavigation
+          metrics={pill}
           activeId={props.activeId}
           canCompose={props.canCompose}
           onCompose={props.onCompose}

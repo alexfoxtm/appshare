@@ -2010,6 +2010,61 @@ it("keeps Match multi-display when gathering is off and still allows a manual ga
   expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);
 });
 
+it("re-applies the saved Match default after a reconnect", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: "a" }));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, currentDisplayId: "a" } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(1);
+
+  // A reconnect is a new attachment: the saved default applies again.
+  await ui.closeConnection("cancelled");
+  native.getSources.mockResolvedValue(matchedControl);
+  await ui.retryConnection("fresh-owner");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an explicit Match opt-out across a reconnect", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () =>
+    ui.emit({ ...screens, screen: { ...screens.screen, displays: [matchDisplay] } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Match this device");
+  await ui.dismissPicker();
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  await act(async () =>
+    ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
+  );
+  await ui.press("Open display options");
+  await ui.press("Restore Mac windows");
+  expect(native.setOnlyDisplay).toHaveBeenLastCalledWith(
+    "fixture-owner",
+    "fixture-focus",
+    matchedControl.screen.controlRevision,
+    false,
+  );
+
+  // The explicit restore is the user's answer; a reconnect must not undo it.
+  await ui.closeConnection("cancelled");
+  native.getSources.mockResolvedValue(matchedControl);
+  await ui.retryConnection("fresh-owner");
+  await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+  await act(async () => ui.emit(matchedControl));
+  expect(native.setOnlyDisplay).toHaveBeenCalledTimes(2);
+});
+
 it("keeps the bar controls while the Display picker is open and idle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
@@ -3116,19 +3171,32 @@ it("switches Fit and Fill in More on the mounted picture without dismissing it",
   native.fill.mockResolvedValue(viewport);
   await ui.press("More options");
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
+  expect(ui.button("Fit screen")?.getAttribute("aria-disabled")).toBe("false");
   expect(ui.button("Reset zoom")).toBeNull();
   await ui.press("Fit screen");
   expect(native.fit).not.toHaveBeenCalled();
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
   expect(ui.button("Fill screen")?.getAttribute("aria-checked")).toBe("true");
-  expect(ui.button("Reset zoom")).not.toBeNull();
+  expect(ui.button("Fill screen")?.getAttribute("aria-disabled")).toBe("false");
+  expect(ui.button("Fill screen")?.disabled).toBe(false);
+  expect(ui.button("Reset zoom")).toBeNull();
   await ui.press("Fill screen");
   expect(native.fill).toHaveBeenCalledTimes(1);
   await ui.press("Fit screen");
   expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
   expect(ui.button("Reset zoom")).toBeNull();
+
+  await act(async () => ui.emitViewport({ ...fitted, coverZoom: 1, maxZoom: 5 }));
+  expect(ui.button("Fill screen")?.getAttribute("aria-disabled")).toBe("true");
+  await ui.press("Fill screen");
+  expect(native.fill).toHaveBeenCalledTimes(1);
+
+  await act(async () => ui.emitViewport({ ...viewport, isCover: false, zoom: 1.5 }));
+  await ui.press("Reset zoom");
+  expect(native.fit).toHaveBeenCalledTimes(2);
+  expect(ui.menu()).toBeNull();
 });
 
 it("closes an open menu when the connection retires the picture", async () => {
@@ -4399,6 +4467,62 @@ it("routes audio and control requests through More without opening Display", asy
     }),
   );
   native.requestRouteControl.mockClear();
+  expect(ui.container.querySelectorAll('[aria-label="Request control"]')).toHaveLength(1);
   await ui.press("Request control");
   expect(native.requestRouteControl).toHaveBeenCalledWith(owner, "fixture-focus", revision);
+});
+
+async function takeBackControl(ui: Awaited<ReturnType<typeof openPopover>>) {
+  await startSharedControl(ui);
+  const granted = { ...activeControl.screen, currentDisplayId: "a" };
+  await act(async () => ui.emit({ ...activeControl, screen: granted }));
+  expect(ui.button("Show keyboard")?.disabled).toBe(false);
+  expect(ui.button("Request control")).toBeNull();
+  const screen = { ...granted, controlRevision: "22222222-2222-4222-8222-222222222222" };
+  await act(async () =>
+    ui.emit({ ...activeControl, screen: { ...screen, controlState: "available" } }),
+  );
+  return screen;
+}
+
+it.skipIf(!isAndroid)(
+  "offers one explicit request after Mac takeback and waits for a new grant before typing",
+  async () => {
+    await using ui = await openPopover();
+    const screen = await takeBackControl(ui);
+    const requests = () => ui.container.querySelectorAll('[aria-label="Request control"]');
+    expect(requests()).toHaveLength(1);
+    expect(ui.button("Request control")?.textContent).toBe("Request control");
+    expect(ui.button("Show keyboard")?.disabled).toBe(true);
+    await ui.press("Show keyboard");
+    expect(native.requestRouteControl).not.toHaveBeenCalled();
+    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
+
+    native.requestRouteControl.mockResolvedValueOnce(undefined);
+    await ui.press("Request control");
+    expect(native.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      owner,
+      "fixture-focus",
+      screen.controlRevision,
+    );
+    expect(requests()).toHaveLength(0);
+    expect(ui.button("Show keyboard")?.disabled).toBe(true);
+    await act(async () =>
+      ui.emit({ ...activeControl, screen: { ...screen, controlState: "pending" } }),
+    );
+    expect(requests()).toHaveLength(0);
+    expect(ui.button("Show keyboard")?.disabled).toBe(true);
+    await act(async () => ui.emit({ ...activeControl, screen }));
+    expect(ui.button("Show keyboard")?.disabled).toBe(false);
+    expect(native.setRouteKeyboard).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(!isAndroid)("ignores a Galaxy control request delivered after route blur", async () => {
+  await using ui = await openPopover({ window: { width: 844, height: 390 } });
+  await takeBackControl(ui);
+  environment.routeActive = false;
+  await ui.press("Request control");
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+  expect(native.setRouteKeyboard).not.toHaveBeenCalled();
 });

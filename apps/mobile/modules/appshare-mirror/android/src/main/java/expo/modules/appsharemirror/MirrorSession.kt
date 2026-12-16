@@ -225,6 +225,8 @@ class MirrorSession internal constructor(
     val revision: Long,
     /** Advances only on a fresh render after a clean parameter-set change. */
     var readiness: Long,
+    /** A clean resize replaces the lease, but keeps this grant's selection. */
+    var selectedInputMode: String = MirrorInputMode.DIRECT_TOUCH,
   )
 
   /**
@@ -1448,7 +1450,7 @@ class MirrorSession internal constructor(
         mirror?.display == ask.display && mirror.pictureScope == ask.picture.scope
       ) return true
       if (!ask.sent || !beforeDeadline(ask.deadline) || ask.focus?.isCurrent == false ||
-        ask.readiness != currentReadiness() ||
+        (ask.readiness != currentReadiness() && controlGrant?.let(::canResumeDesktopLocked) != true) ||
         mirror == null || mirror.display != ask.display ||
         mirror.pictureScope != ask.picture.scope || mirror.canControl != true ||
         mirror.inputPaused == true || mirror.automaticControl == true ||
@@ -1694,19 +1696,21 @@ class MirrorSession internal constructor(
    * every grant, revoke, pause, replacement or mount change publishes here.
    */
   private fun refreshInputModeLocked() {
-    val singleWindow = publishedLease?.picture?.window != null
-    val next = MirrorInputMode.effective(inputMode, publishedLease != null, singleWindow)
+    val lease = controlLease
+    val next = MirrorInputMode.effective(controlGrant?.selectedInputMode, lease != null, lease?.picture?.window != null)
     if (next == inputMode) return
     inputMode = next
     onControlInputMode?.invoke(next)
   }
 
-  // Only a previously acknowledged approval can survive a clean change of codec parameters.
+  // A clean parameter change can precede the first frame ack. Keep the original ask and deadline.
   // A held input needs its original release or a wire Stop, never a replacement lease.
   private fun canResumeDesktopLocked(grant: ControlGrant): Boolean {
     val binding = pictureBinding ?: return false
     val mirror = controlDesktopLocked() ?: return false
-    return controlAsk == null && controlWithdrawal == null && !controlRetiring &&
+    val ask = controlAsk
+    if (ask != null && (controlAckRevision != grant.revision || !beforeDeadline(ask.deadline))) return false
+    return controlWithdrawal == null && !controlRetiring &&
       publishedLease?.owesRelease != true &&
       grant.readiness >= binding.uninterruptedSince && grant.readiness < binding.readiness &&
       grant.presentation === binding.presentation &&
@@ -2378,10 +2382,12 @@ class MirrorSession internal constructor(
         requireSelectedHomeLocked()
         requireControlRevisionLocked(revision)
         requireControlFocusLocked(focus)
-        val armed = publishedLease != null
-        val singleWindow = publishedLease?.picture?.window != null
+        val lease = controlLease
+        val armed = lease != null
+        val singleWindow = lease?.picture?.window != null
         val requested = MirrorInputMode.parse(mode)
         val next = MirrorInputMode.effective(requested, armed, singleWindow)
+        if (armed && !singleWindow) controlGrant?.selectedInputMode = next
         if (next != inputMode) {
           inputMode = next
           applied = next
@@ -2571,7 +2577,7 @@ class MirrorSession internal constructor(
 
   /**
    * Every displacement retires input. Only a clean format change can keep
-   * a previously acknowledged grant for a new lease. A delayed notification
+   * a host approval for a fresh render. A delayed notification
    * must not retire a newer decision or render.
    */
   internal fun readinessDisplaced(presentation: MirrorPresentation, displaced: Long) {
@@ -3616,8 +3622,8 @@ class MirrorSession internal constructor(
       val ask = controlAsk
       if (ack != Long.MAX_VALUE && armed != null && ask != null && armed.picture == grant &&
         ask.picture == grant && renderedRevision == ack && freshSequence &&
-        ask.readiness == armed.readiness && armed.readiness == renderedReadiness &&
-        renderedReadiness == currentReadiness() &&
+        ask.readiness == armed.readiness && renderedReadiness == currentReadiness() &&
+        (armed.readiness == renderedReadiness || canResumeDesktopLocked(armed)) &&
         beforeDeadline(ask.deadline) && ask.focus?.isCurrent != false &&
         presentation != null && presentation === binding?.presentation &&
         armed.presentation === presentation && controlDesktopLocked() != null
@@ -3625,6 +3631,7 @@ class MirrorSession internal constructor(
         controlAckRevision = Long.MAX_VALUE
         ask.timeout.cancel()
         controlAsk = null
+        armed.readiness = renderedReadiness
         publishDesktopLeaseLocked(armed)
         publishControlSourcesLocked()
       }
@@ -3666,7 +3673,7 @@ class MirrorSession internal constructor(
         val rehost = presentation !== readyPresentation || renderedReadiness != readyReadiness
         if (rehost) markReadyLocked(presentation, renderedReadiness)
         val previousLease = publishedLease
-        if (armed != null && armed.picture == grant && armed.presentation === presentation &&
+        if (ask == null && armed != null && armed.picture == grant && armed.presentation === presentation &&
           armed.readiness < renderedReadiness && renderedReadiness == currentReadiness() &&
           armed.revision == renderedRevision && canResumeDesktopLocked(armed)
         ) {
