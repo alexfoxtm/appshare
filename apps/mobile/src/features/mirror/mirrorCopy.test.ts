@@ -6,7 +6,13 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { describeCloseGuidance, describeCloseReason, mirrorStatusCopy } from "./mirrorCopy.ts";
+import type { MessageResolver } from "../../i18n/messages.ts";
+import {
+  describeCloseGuidance,
+  describeCloseReason,
+  describeShareEndReason,
+  mirrorStatusCopy,
+} from "./mirrorCopy.ts";
 
 describe("describeCloseGuidance", () => {
   test("pairs guided closes with the step the route already offers", () => {
@@ -43,6 +49,16 @@ describe("describeCloseGuidance", () => {
     expect(describeCloseGuidance(null)).toBeNull();
     expect(describeCloseReason("windowClosed")).toBe("The shared window closed.");
     expect(describeCloseReason("futureReason")).toBe("The connection closed.");
+  });
+
+  test("resolves through the resolver it is given, not the module one", () => {
+    // An open Mirror gets a new resolver on a language switch; a memoized
+    // call keyed on its inputs alone would keep the old language.
+    const resolve: MessageResolver = () => "RESOLVED";
+    expect(describeCloseReason("macSleeping", resolve)).toBe("RESOLVED");
+    expect(describeCloseGuidance("macSleeping", resolve)).toBe("RESOLVED");
+    expect(describeShareEndReason("stopped", resolve)).toBe("RESOLVED");
+    expect(mirrorStatusCopy.foreignMac(resolve)).toBe("RESOLVED");
   });
 
   test("splits the foreign route into a title and one action", () => {

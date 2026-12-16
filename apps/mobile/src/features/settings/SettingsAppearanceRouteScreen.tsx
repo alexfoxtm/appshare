@@ -9,6 +9,7 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
+import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -94,6 +95,7 @@ export function SettingsAppearanceRouteScreen() {
         <TextAppearanceSection />
         <TerminalAppearanceSection />
         <MirrorAppearanceSection />
+        <LanguageSettingsSection />
         <SettingsSection>
           <SettingsRow
             icon="point.3.connected.trianglepath.dotted"

@@ -12,6 +12,7 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MessageResolver } from "../../i18n/messages";
 import {
   classifyMirrorProblem,
   type MirrorProblem,
@@ -66,6 +67,21 @@ function problem(patch: Partial<MirrorProblemInput>): MirrorProblem {
   expect(result.steps.length).toBeLessThanOrEqual(3);
   return result;
 }
+
+describe("copy follows the language on screen", () => {
+  test("resolves every line through the resolver it is given", () => {
+    // The stage passes a new resolver after a language switch. The classifier
+    // is a plain function, so a resolver argument is the only way its memoized
+    // call can produce new copy.
+    const resolve: MessageResolver = () => "RESOLVED";
+    const denied = classifyMirrorProblem(
+      { ...base, permissions: { ...base.permissions, localNetwork: "denied" } },
+      resolve,
+    );
+    expect(denied?.title).toBe("RESOLVED");
+    expect(denied?.steps[0]?.label).toBe("RESOLVED");
+  });
+});
 
 describe("a healthy session has nothing to diagnose", () => {
   test("quiet when everything is live and known", () => {

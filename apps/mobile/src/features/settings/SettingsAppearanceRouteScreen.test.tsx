@@ -72,6 +72,10 @@ vi.mock("./components/SettingsRow", () => ({
   SettingsRow: ({ label }: { label: string }) => <span>{label}</span>,
 }));
 
+vi.mock("./SettingsLanguageRouteScreen", () => ({
+  LanguageSettingsSection: () => null,
+}));
+
 vi.mock("./components/SettingsScreen", () => ({
   SettingsScreen: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));

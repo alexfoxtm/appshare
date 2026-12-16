@@ -1,4 +1,4 @@
-import { msg } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import {
   useCallback,
   useEffect,
@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { m } from "../../i18n/messages";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 import {
   getAppShareMirror,
@@ -367,14 +367,14 @@ function toMessage(value: unknown): string {
   return m(msg("Something went wrong."));
 }
 
-function unavailableLine(sources: Sources): string | null {
+function unavailableLine(sources: Sources, resolve: MessageResolver = m): string | null {
   // Lock states read as bare errors in the Display card; each names what to
   // do with facts the publication already holds. No privacy is claimed: the
   // lines describe the Mac, not this app's guarantees.
   if (sources.unavailable === "macLocked")
-    return m(msg("Mac is locked. Unlock it on the Mac, then try again."));
+    return resolve(msg("Mac is locked. Unlock it on the Mac, then try again."));
   if (sources.unavailable === "otherUserOnScreen")
-    return m(msg("Another user is on screen. Try again when the Mac is free."));
+    return resolve(msg("Another user is on screen. Try again when the Mac is free."));
   return null;
 }
 
@@ -509,8 +509,10 @@ function directOfferSupported(intent: ViewIntent, sources: Sources): boolean {
   );
 }
 
-function directUnavailableLine(sources: Sources): string {
-  return unavailableLine(sources) ?? m(msg("The Mac is not offering a mirror right now."));
+function directUnavailableLine(sources: Sources, resolve: MessageResolver = m): string {
+  return (
+    unavailableLine(sources, resolve) ?? resolve(msg("The Mac is not offering a mirror right now."))
+  );
 }
 
 export function useMirrorSession(
@@ -526,6 +528,7 @@ export function useMirrorSession(
   streamPreferences?: MirrorStreamPreferences,
   loadFailure?: { retry: (() => void) | undefined },
 ) {
+  const resolve = useMessages();
   const preferencesRef = useRef({ streamPreferences, loadFailure });
   const preferencesError = useCallback(() => {
     const failure = preferencesRef.current.loadFailure;
@@ -2936,7 +2939,7 @@ export function useMirrorSession(
     error:
       snapshot.error ??
       startLine ??
-      (homeFailure ? describeMirrorError(homeFailure) : null) ??
+      (homeFailure ? describeMirrorError(homeFailure, resolve) : null) ??
       (snapshot.connection?.phase === "connected" && !snapshot.displaced ? directError : null),
     sources,
     acting,

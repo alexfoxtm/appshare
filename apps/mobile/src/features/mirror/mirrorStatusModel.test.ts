@@ -7,6 +7,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type { ConnectionState, Sources } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MessageResolver } from "../../i18n/messages.ts";
 import { describeCloseReason } from "./mirrorCopy.ts";
 import {
   mirrorStatusModel,
@@ -63,6 +64,20 @@ function fixture(kind: MirrorStatusKind): MirrorStatusInput {
 }
 
 describe("mirrorStatusModel", () => {
+  test("resolves its copy through the resolver it is given, not the module one", () => {
+    // A language switch hands the stage a new resolver; the model must use it
+    // even when its inputs did not change (the compiler memoizes on inputs).
+    const resolve: MessageResolver = () => "RESOLVED";
+    expect(mirrorStatusModel(fixture("checking"), resolve).title).toBe("RESOLVED");
+    expect(mirrorStatusModel(fixture("waitingForShare"), resolve).title).toBe("RESOLVED");
+    expect(
+      mirrorStatusModel(
+        { ...base, sources: { ...emptyCatalog, unavailable: "macLocked" } },
+        resolve,
+      ).title,
+    ).toBe("RESOLVED");
+  });
+
   test("every live state has its own kind and the start line stays generic", () => {
     const kinds = fixtures.map(([expected, input]) => {
       const model = mirrorStatusModel(input);
