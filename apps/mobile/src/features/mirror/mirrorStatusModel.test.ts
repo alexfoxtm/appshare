@@ -94,6 +94,14 @@ describe("mirrorStatusModel", () => {
         }).title,
       ).toBe(title);
     }
+    // A Mac that only offers its window picker is offering something: the
+    // empty screen catalog alone must not read as "not offering".
+    expect(
+      mirrorStatusModel({
+        ...base,
+        sources: { ...emptyCatalog, window: { offered: false, devicePicker: true } },
+      }).title,
+    ).toBe("Waiting for the Mac to share…");
     // No publication — pre-offer getters, or a reconnect that cleared it —
     // never names a reason: a held empty catalog says "not offering", but
     // the substituted empty one says nothing.
