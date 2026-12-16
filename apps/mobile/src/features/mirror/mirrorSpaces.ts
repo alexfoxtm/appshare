@@ -241,6 +241,28 @@ export function spacesShortcutFits(input: {
 }
 
 /**
+ * The Display menu's Spaces row eligibility: the offer itself, at every
+ * width. Ownership proves a live whole-display attachment and the receiver a
+ * bound handoff; a running switch keeps the row so its mark stays visible
+ * while `canSelect` is false. The row scrolls inside the popover, so it adds
+ * no width demand to any other row.
+ */
+export function spacesMenuModel(input: {
+  readonly spaces: Spaces | undefined;
+  readonly canSelect: boolean | undefined;
+  readonly ownership: string | undefined;
+  readonly receiver: boolean;
+  readonly switching?: string;
+}): { readonly current: number; readonly count: number } | null {
+  if (!input.receiver || !isSpaceOwnership(input.ownership)) return null;
+  const offer = validSpaces(input.spaces);
+  if (offer === null) return null;
+  const switching = input.switching !== undefined && offer.ids.includes(input.switching);
+  if (!canOfferSpaces(offer, input.canSelect) && !switching) return null;
+  return { current: offer.ids.indexOf(offer.current) + 1, count: offer.ids.length };
+}
+
+/**
  * The capsule shortcut's whole eligibility as the stage decides it:
  * conservative policy (labels on, normal type) AND proven pane fit AND a
  * real capability with ownership, a multi-desktop offer and a receiver.
