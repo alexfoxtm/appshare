@@ -3,15 +3,8 @@ import { useGT } from "gt-react-native";
 import { useIsFocused, useNavigation, type RouteProp } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { Fragment, use, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import {
-  Platform,
-  Pressable,
-  TextInput,
-  type TextInputInstance,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Platform, Pressable, TextInput, type TextInputInstance, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -20,14 +13,9 @@ import type { RootStackParamList } from "../../Stack";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useDuoEdgeRail, useDuoEdgeRailInset } from "../../components/ui/DuoEdgeRail";
-import { Menu } from "../../components/ui/Menu";
 import { home } from "../../connection/homePairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import {
-  LabelledHomeTabContext,
-  useHomeTab,
-  useHomeTabsHosted,
-} from "../navigation/HomeTabsContext";
+import { useHomeTab, useHomeTabsHosted } from "../navigation/HomeTabsContext";
 import { useNavigationContentClearance } from "../navigation/useNavigationContentClearance";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
@@ -46,7 +34,6 @@ import { useDevicePreferences } from "./useDevicePreferences";
 
 const HEADER_HORIZONTAL_PADDING = 16;
 const HEADER_ICON_SIZE = 48;
-const COMPACT_HEADER_WIDTH = 400;
 const AMBER = "#805200";
 
 type PinIntent = { readonly environmentId: EnvironmentId; readonly pinned: boolean };
@@ -108,10 +95,6 @@ export function ConnectionsRouteScreen({
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const duoRail = useDuoEdgeRail();
-  const { width: windowWidth } = useWindowDimensions();
-  const narrow = windowWidth - insets.left - insets.right < COMPACT_HEADER_WIDTH;
-  const compactPad = Platform.OS === "ios" && Platform.isPad && !duoRail && narrow;
-  const labelledTab = use(LabelledHomeTabContext);
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -224,18 +207,11 @@ export function ConnectionsRouteScreen({
   const foregroundColor = dark ? "#ffffff" : "#000000";
   const mutedColor = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.6)";
   const iconButton = {
-    width: compactPad ? 44 : HEADER_ICON_SIZE,
+    width: HEADER_ICON_SIZE,
     height: HEADER_ICON_SIZE,
     alignItems: "center" as const,
     justifyContent: "center" as const,
   };
-  const showHeading = !hostedRootNavigation || labelledTab !== tab;
-  const tightHeader = compactPad || (hostedRootNavigation && showHeading && narrow && !duoRail);
-  const headerPadding = tightHeader ? 12 : HEADER_HORIZONTAL_PADDING;
-  const layoutLabel = layout === "grid" ? gt`Show list view` : gt`Show grid view`;
-  const layoutIcon =
-    layout === "grid" ? (hostedRootNavigation ? "list.bullet" : "list.number") : "square.grid.2x2";
-  const openNetwork = () => navigation.navigate("SettingsAppShareNetwork");
   const canGoBack = focused && navigation.canGoBack();
 
   return (
@@ -243,8 +219,10 @@ export function ConnectionsRouteScreen({
       <View
         style={{
           paddingTop: insets.top + 6,
-          paddingLeft: insets.left + headerPadding,
-          paddingRight: duoRail ? headerPadding : insets.right + headerPadding,
+          paddingLeft: insets.left + HEADER_HORIZONTAL_PADDING,
+          paddingRight: duoRail
+            ? HEADER_HORIZONTAL_PADDING
+            : insets.right + HEADER_HORIZONTAL_PADDING,
           marginRight: railInset,
         }}
       >
@@ -263,20 +241,16 @@ export function ConnectionsRouteScreen({
               minHeight: 48,
               flexDirection: "row",
               alignItems: "center",
-              gap: tightHeader ? 8 : 12,
+              gap: 12,
             }}
           >
             {canGoBack ? (
               <Pressable
                 accessibilityLabel={gt`Back`}
                 accessibilityRole="button"
-                hitSlop={compactPad ? 0 : 8}
+                hitSlop={8}
                 onPress={() => navigation.goBack()}
-                style={{
-                  width: compactPad ? 44 : 36,
-                  height: HEADER_ICON_SIZE,
-                  justifyContent: "center",
-                }}
+                style={{ width: 36, height: HEADER_ICON_SIZE, justifyContent: "center" }}
               >
                 <SymbolView name="chevron.left" size={20} tintColor={foregroundColor} />
               </Pressable>
@@ -299,80 +273,47 @@ export function ConnectionsRouteScreen({
                 <PersonGlyph />
               </Pressable>
             )}
-            {showHeading ? (
-              <Text
-                accessibilityRole="header"
-                className="font-t3-bold"
-                numberOfLines={compactPad ? 1 : undefined}
-                style={
-                  tightHeader
-                    ? { flex: 1, fontSize: 20, color: foregroundColor }
-                    : { flexShrink: 1, fontSize: 24, color: foregroundColor }
-                }
-              >
-                {tabTitle}
-              </Text>
-            ) : null}
-            {tightHeader ? null : <View style={{ flex: 1 }} />}
-            {compactPad ? (
-              <Menu
-                accessibilityLabel={gt`More actions`}
+            <Text
+              accessibilityRole="header"
+              className="font-t3-bold"
+              style={{ flexShrink: 1, fontSize: 24, color: foregroundColor }}
+            >
+              {tabTitle}
+            </Text>
+            <View style={{ flex: 1 }} />
+            {searchOpen ? null : (
+              <Pressable
+                accessibilityLabel={layout === "grid" ? gt`Show list view` : gt`Show grid view`}
                 accessibilityRole="button"
-                accessible
-                actions={[
-                  {
-                    id: "layout",
-                    title: layoutLabel,
-                    image: layoutIcon,
-                  },
-                  {
-                    id: "network",
-                    title: gt`AppShare Network`,
-                    image: "point.3.connected.trianglepath.dotted",
-                  },
-                ]}
-                onPressAction={({ nativeEvent }) => {
-                  if (nativeEvent.event === "layout") toggleLayout();
-                  else if (nativeEvent.event === "network") openNetwork();
-                }}
+                hitSlop={8}
+                onPress={() => toggleLayout()}
+                style={iconButton}
               >
-                <View pointerEvents="none" style={iconButton}>
-                  <SymbolView name="ellipsis" size={22} tintColor={foregroundColor} />
-                </View>
-              </Menu>
-            ) : (
-              <>
-                {searchOpen ? null : (
-                  <Pressable
-                    accessibilityLabel={layoutLabel}
-                    accessibilityRole="button"
-                    hitSlop={8}
-                    onPress={() => toggleLayout()}
-                    style={iconButton}
-                  >
-                    <SymbolView name={layoutIcon} size={20} tintColor={foregroundColor} />
-                  </Pressable>
-                )}
-                <Pressable
-                  accessibilityLabel={gt`AppShare Network`}
-                  accessibilityRole="button"
-                  hitSlop={6}
-                  onPress={openNetwork}
-                  style={iconButton}
-                >
-                  <SymbolView
-                    name="point.3.connected.trianglepath.dotted"
-                    size={22}
-                    tintColor={foregroundColor}
-                  />
-                </Pressable>
-              </>
+                <SymbolView
+                  name={layout === "grid" ? "list.number" : "square.grid.2x2"}
+                  size={20}
+                  tintColor={foregroundColor}
+                />
+              </Pressable>
             )}
+            <Pressable
+              accessibilityLabel={gt`AppShare Network`}
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => navigation.navigate("SettingsAppShareNetwork")}
+              style={iconButton}
+            >
+              <SymbolView
+                name="point.3.connected.trianglepath.dotted"
+                size={22}
+                tintColor={foregroundColor}
+              />
+            </Pressable>
             {showInlinePairing ? (
               <Pressable
                 accessibilityLabel={gt`Add Mac`}
                 accessibilityRole="button"
-                hitSlop={compactPad ? 0 : 8}
+                hitSlop={8}
                 onPress={openPairing}
                 style={iconButton}
               >
@@ -382,7 +323,7 @@ export function ConnectionsRouteScreen({
             <Pressable
               accessibilityLabel={searchOpen ? gt`Clear search` : gt`Search`}
               accessibilityRole="button"
-              hitSlop={compactPad ? 0 : 8}
+              hitSlop={8}
               onPress={toggleSearch}
               style={iconButton}
             >

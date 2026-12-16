@@ -1733,17 +1733,6 @@ export function MirrorStage(props: {
     menuToken !== null &&
     props.isRouteActive() &&
     sameToken(sessionRef.current.captureToken(), menuToken);
-  const requestControl = () => {
-    void session.requestMirrorControl().then((error) => {
-      if (error && sessionRef.current.sources === session.sources) setNotice(error);
-    });
-  };
-  // Short landscape moves Keyboard to the top bar. A key strip owns the bottom
-  // band, so keep the request above it and leave its dismissal reachable.
-  const corner = railChrome.keyboardInTopBar ? null : railChrome.keyboardButton;
-  const requestRight = corner ? width - corner.x + 8 : insets.right + barInset;
-  const requestBottom = corner ? corner.y + corner.height : pictureRect.y + pictureRect.height;
-  const requestWidth = width - requestRight - insets.left - barInset;
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
     getCurrent: () => openingRef.current,
@@ -1854,31 +1843,6 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {railChrome.device === "galaxy" &&
-          showPicture &&
-          session.canRequestMirrorControl &&
-          !dropdownOpen &&
-          requestBottom - pictureRect.y >= roundChromeSize &&
-          requestWidth >= roundChromeSize ? (
-            <View
-              style={{
-                position: "absolute",
-                right: requestRight,
-                bottom: height - requestBottom,
-                maxWidth: requestWidth,
-              }}
-            >
-              <Button
-                tone="primary"
-                label={gt`Request control`}
-                onPress={() => {
-                  if (!props.isRouteActive() || !mayBeginOpening(openingRef.current)) return;
-                  requestControl();
-                }}
-              />
-            </View>
-          ) : null}
-
           {railChrome.keysStrip !== null ? (
             <MirrorKeyStrip
               rect={railChrome.keysStrip}
@@ -1923,7 +1887,10 @@ export function MirrorStage(props: {
                   ? () => {
                       if (!canDispatchMenu()) return;
                       setOverflowOpen(false);
-                      requestControl();
+                      void session.requestMirrorControl().then((error) => {
+                        if (error && sessionRef.current.sources === session.sources)
+                          setNotice(error);
+                      });
                     }
                   : undefined
               }
@@ -2070,8 +2037,7 @@ export function MirrorStage(props: {
             <View
               pointerEvents="box-none"
               onLayout={(event) => {
-                // Keep the full measurement so the Duo can expand the notice when the IME leaves.
-                if (bannerText === null || (railChrome.vertical && noticeCompact)) return;
+                if (bannerText === null) return;
                 const measured = event.nativeEvent.layout.height;
                 if (!(measured > 0)) return;
                 setNoticeBox((current) =>

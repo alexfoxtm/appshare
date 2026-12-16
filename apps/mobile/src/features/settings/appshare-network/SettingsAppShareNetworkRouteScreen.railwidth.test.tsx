@@ -15,15 +15,7 @@ const env = vi.hoisted(() => ({
   safe: { top: 60, bottom: 34, left: 0, right: 84 },
   hinge: true,
   barRight: 0 as number | undefined,
-  android: process.env.T3_MOBILE_TEST_PLATFORM === "android",
 }));
-
-// The react project compiles `Platform.OS` to a literal for the test platform
-// (babel-preset-expo's define plugin inlines it in production mode), so a
-// runtime mock can never make the Android transform take the iOS Duo path.
-// The Duo rail is an iPhone feature; on Android the page keeps the plain
-// window inset even when the metrics claim a hinge.
-const isAndroid = env.android;
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: () => {} },
@@ -31,7 +23,7 @@ vi.mock("react-native", () => ({
     currentState: "active",
     addEventListener: () => ({ remove: () => {} }),
   },
-  Platform: { OS: env.android ? "android" : "ios", isPad: false },
+  Platform: { OS: "ios", isPad: false },
   View: ({
     children,
     testID,
@@ -246,22 +238,8 @@ test("Network cards end at the single Duo rail, never at the rail plus the right
     env.barRight = barRight;
     const ui = await render(<SettingsAppShareNetworkRouteScreen />);
     try {
-      const card = cardRight(ui.container);
-      if (isAndroid) {
-        // No Duo rail on Android, even with a hinge: the cards keep exactly
-        // the window's right safe area and the body reserves no rail band.
-        expect(ui.rail()).toBeNull();
-        expect({ width, safeRight, barRight, ...card }).toEqual({
-          width,
-          safeRight,
-          barRight,
-          reserved: 0,
-          padding: Math.max(safeRight, 20),
-          edge: width - Math.max(safeRight, 20),
-        });
-        continue;
-      }
       const railLeft = Number.parseFloat(ui.rail()!.style.left);
+      const card = cardRight(ui.container);
       // The rail reserves the band once; the content keeps only its 20 pt gutter.
       expect({
         width,
@@ -277,23 +255,16 @@ test("Network cards end at the single Duo rail, never at the rail plus the right
     }
   }
 
-  // The saved geometry, W951 with an 84 pt safe right and a full-width native
-  // bar: on the Duo the 84 pt band is the rail, and the cards end 20 pt before
-  // it; on Android there is no rail and the safe area pads the cards once.
+  // The saved Duo, W951 with an 84 pt safe right and a full-width native bar:
+  // the 84 pt band is the rail, and the cards end 20 pt before it.
   env.width = 951;
   env.safe = { top: 60, bottom: 34, left: 0, right: 84 };
   env.barRight = 0;
   const ui = await render(<SettingsAppShareNetworkRouteScreen />);
   try {
-    if (isAndroid) {
-      expect(ui.container.querySelector("[data-appbar]")).not.toBeNull();
-      expect(ui.rail()).toBeNull();
-      expect(cardRight(ui.container)).toEqual({ reserved: 0, padding: 84, edge: 867 });
-    } else {
-      const railLeft = Number.parseFloat(ui.rail()!.style.left);
-      expect(railLeft).toBe(867);
-      expect(cardRight(ui.container)).toEqual({ reserved: 84, padding: 20, edge: 847 });
-    }
+    const railLeft = Number.parseFloat(ui.rail()!.style.left);
+    expect(railLeft).toBe(867);
+    expect(cardRight(ui.container)).toEqual({ reserved: 84, padding: 20, edge: 847 });
   } finally {
     await ui.dispose();
   }

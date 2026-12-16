@@ -205,6 +205,9 @@ internal class MirrorSurfaceController(
   }
   private val transformDriver = MirrorTransformDriver(transformTarget)
   private var highRefresh = false
+  /** The decoder's presentation size from the last applied transform. */
+  private var presentationSize: MirrorGeometry.Size? = null
+  private val presentationBuffer = MirrorPresentationBuffer()
 
   private val lifecycle = MirrorSurfaceLifecycle(
     sink = sink,
@@ -257,6 +260,11 @@ internal class MirrorSurfaceController(
    * Applies the view's zoom and pan to the picture, reusing the same geometry
    * the touch model uses. No-op without a bound picture, and no second draw
    * or invalidate when the sample repeats the transform already shown.
+   *
+   * The SurfaceTexture's default buffer follows the picture, never the pane:
+   * the transform maps picture pixels onto the view, so the texture must be
+   * exactly the decoder's presentation rect. A resolution change re-asserts
+   * it here; a view resize does in [onSurfaceTextureSizeChanged].
    */
   fun applyTransform(
     pane: MirrorGeometry.Size,
@@ -266,6 +274,25 @@ internal class MirrorSurfaceController(
     density: Float,
   ) {
     transformDriver.apply(pane, picture, zoom, pan.x, pan.y, density)
+    presentationSize = picture
+    texture.surfaceTexture?.let { syncPresentationBuffer(it, viewResized = false) }
+  }
+
+  /**
+   * TextureView has just reset the default buffer to the view's pixel size
+   * (framework `onSizeChanged` calls `SurfaceTexture.setDefaultBufferSize`
+   * before this callback), on a fold or unfold, a rotation or a split-screen
+   * move. Put the decoder's presentation rect back, or the picture shrinks
+   * inside the texture and Fill draws bars with touches off by the ratio.
+   */
+  override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+    if (stopped) return
+    syncPresentationBuffer(surfaceTexture, viewResized = true)
+  }
+
+  private fun syncPresentationBuffer(surfaceTexture: SurfaceTexture, viewResized: Boolean) {
+    val size = presentationBuffer.next(presentationSize, viewResized) ?: return
+    surfaceTexture.setDefaultBufferSize(size.width, size.height)
   }
 
   /**
@@ -304,8 +331,6 @@ internal class MirrorSurfaceController(
     records[surfaceTexture] = Record(surface, surfaceTexture)
     lifecycle.onSurfaceAvailable(surface)
   }
-
-  override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) = Unit
 
   override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
     val record = records[surfaceTexture] ?: return true

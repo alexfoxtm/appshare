@@ -518,11 +518,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { vitestTests, nodeTests } = splitTests(tests);
 
   // React Compiler coverage compiles every client source file, so run only the
-  // changed files' cases, in one extra step: a -t filter in the main test step
-  // would drop every other test. An app is skipped when the main step already
-  // runs its coverage file unfiltered. File filters mirror each coverage test.
-  const compilerApps = [
+  // changed files' cases with -t. Skip an app whose coverage file is absent or
+  // already runs unfiltered in the main step. File filters mirror each test.
+  const compilerCandidates = [
     {
+      app: "apps/web",
       test: "apps/web/src/reactCompilerCoverage.test.ts",
       root: "apps/web/src/",
       // Test names keep the repo-relative path.
@@ -533,6 +533,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       always: [],
     },
     {
+      app: "apps/mobile",
       test: "apps/mobile/src/reactCompilerCoverage.test.ts",
       root: "apps/mobile/src/",
       name: (file: string) => file.slice("apps/mobile/".length),
@@ -540,15 +541,29 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       // The Metro, cache, and stale-allowlist cases check more than one file, deletions included.
       always: ["^(?!.*compiles )"],
     },
-  ].flatMap(({ test, root: appRoot, name, compiled, always }) => {
-    const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
-    if (changed.length === 0 || tests.has(test)) return [];
-    const names = changed
-      .filter((file) => present.includes(file))
-      .map((file) => `compiles ${escapeRegExp(name(file))}$`);
-    const pattern = [...names, ...always];
-    return pattern.length > 0 ? [{ test, names, pattern }] : [];
-  });
+  ];
+  const compilerTests = new Set(
+    (yield* Effect.filter(compilerCandidates, ({ test }) => fs.exists(inRoot(test)))).map(
+      ({ test }) => test,
+    ),
+  );
+  const compilerApps = compilerCandidates
+    .filter(({ test }) => compilerTests.has(test))
+    .flatMap(({ app, test, root: appRoot, name, compiled, always }) => {
+      const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
+      if (changed.length === 0 || tests.has(test)) return [];
+      const names = changed
+        .filter((file) => present.includes(file))
+        .map((file) => `compiles ${escapeRegExp(name(file))}$`);
+      const pattern = [...names, ...always];
+      return pattern.length > 0 ? [{ app, test, names, pattern }] : [];
+    });
+  const compilerSkipped = compilerCandidates
+    .filter(
+      ({ test, root: appRoot }) =>
+        !compilerTests.has(test) && files.some((file) => file.startsWith(appRoot)),
+    )
+    .map(({ app }) => app);
 
   // knip:check cannot be scoped to a package. Any code change can leave a file,
   // export, or dependency unused (removing the last import of a helper does), so
@@ -621,7 +636,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   );
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
-  const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
@@ -678,20 +692,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ]),
         ]
       : []),
-    ...(compilerApps.length > 0
-      ? [
-          {
-            ...command(`react compiler (${compilerFiles} files)`, [
-              "test",
-              "run",
-              ...compilerApps.map((app) => app.test),
-              "-t",
-              compilerApps.flatMap((app) => app.pattern).join("|"),
-            ]),
-            serial: true,
-          },
-        ]
-      : []),
+    ...compilerApps.map(({ app, test, names, pattern }) => ({
+      // From the app's directory: its Vite config owns the test projects, while
+      // the root config also lists apps this checkout does not have.
+      name: `react compiler (${app.slice("apps/".length)} ${names.length} files)`,
+      run: vp(
+        ["test", "run", path.relative(inRoot(app), inRoot(test)), "-t", pattern.join("|")],
+        inRoot(app),
+      ),
+      serial: true,
+    })),
   ];
 
   const results = [
@@ -719,6 +729,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (compilerSkipped.length > 0) {
+    summary.push(
+      `  react compiler skipped: no reactCompilerCoverage.test.ts in ${compilerSkipped.join(", ")}`,
+    );
+  }
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;

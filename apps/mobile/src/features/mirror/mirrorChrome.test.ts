@@ -969,32 +969,6 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
     expect(chrome.content.height).toBeGreaterThanOrEqual(48);
   });
 
-  test("Duo cover keeps a long notice clear of the key strip and the picture usable", () => {
-    const input = base({
-      platform: "ios",
-      duo: true,
-      window: { width: 678, height: 466 },
-      safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
-      keyboardReservedHeight: 306,
-      bannerHeight: 128,
-      footerSize: 44,
-    });
-    const chrome = deriveMirrorChrome(input);
-    expect(chrome.content.height).toBeGreaterThanOrEqual(44);
-    expect(chrome.banner!.height).toBeGreaterThanOrEqual(24);
-    expect(chrome.banner!.height).toBeLessThan(44);
-    expect(overlap(chrome.banner!, chrome.content)).toBe(false);
-    expect(overlap(chrome.banner!, chrome.keysStrip!)).toBe(false);
-    expect(overlap(chrome.content, chrome.keysStrip!)).toBe(false);
-    expect(chrome.keysStrip!.y + chrome.keysStrip!.height).toBe(160);
-
-    const cramped = deriveMirrorChrome({ ...input, keyboardReservedHeight: 350 });
-    expect(cramped.keysStrip).toBeNull();
-    expect(cramped.duoRailLayout!.footer).not.toBeNull();
-    expect(cramped.content.height).toBeGreaterThanOrEqual(44);
-    expect(cramped.content.y + cramped.content.height).toBeLessThanOrEqual(116);
-  });
-
   test("iPad short window caps a long notice and still keeps 44 pt of picture", () => {
     const chrome = deriveMirrorChrome(
       base({

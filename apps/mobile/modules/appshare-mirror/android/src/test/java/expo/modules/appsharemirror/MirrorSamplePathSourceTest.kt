@@ -275,6 +275,23 @@ class MirrorSamplePathSourceTest {
     assertTrue(metrics.contains("else if (redraw)"))
   }
 
+  @Test
+  fun theSurfaceBufferIsThePresentationRectNotThePane() {
+    val surface = source(surfaceOwner)
+    // TextureView resets the SurfaceTexture default to the view's pixel size
+    // on every size change (fold/unfold, rotation, split screen) before it
+    // calls the listener; the callback must put the presentation rect back.
+    assertFollows(surface, "override fun onSurfaceTextureSizeChanged(", "syncPresentationBuffer(")
+    // A resolution change keeps the pane: applyTransform re-asserts it there.
+    assertTrue(body(surface, "fun applyTransform(").contains("syncPresentationBuffer("))
+    val sync = body(surface, "private fun syncPresentationBuffer(")
+    assertTrue(sync.contains("presentationBuffer.next("))
+    assertTrue(sync.contains("setDefaultBufferSize"))
+    // The state machine, not an unconditional platform call per sample.
+    val transform = source("android/src/main/java/expo/modules/appsharemirror/MirrorSurfaceTransform.kt")
+    assertTrue(body(transform, "fun next(").contains("if (changed || viewResized)"))
+  }
+
   /** The braced block starting at the first `{` at or after [from]. */
   private fun blockAt(source: String, from: Int): String {
     val open = source.indexOf('{', from)
