@@ -16,6 +16,11 @@ internal class MirrorTextPacer(
   private val units = ArrayDeque<List<MirrorControlEvent>>()
   private var inFlight = 0
   private var pumping = false
+  // The newest pump's view of the world. A unit that settles late re-enters
+  // through these, never through the closures of the pump that handed it: an
+  // old lease's check must not drop the replacement lease's text.
+  private var liveCheck: () -> Boolean = { true }
+  private var liveHand: (MirrorControlEvent, () -> Unit) -> Unit = { _, settle -> settle() }
 
   val isEmpty: Boolean get() = units.isEmpty()
   val inFlightUnits: Int get() = inFlight
@@ -41,6 +46,23 @@ internal class MirrorTextPacer(
   }
 
   /**
+   * Joins [up] to the unit that still holds its down, so the pair is handed
+   * over together and a drop removes both or neither. False once that unit is
+   * already on the wire; the up then balances it by its own write.
+   */
+  fun pairRelease(up: MirrorControlEvent.Key): Boolean {
+    for (index in units.indices.reversed()) {
+      val unit = units[index]
+      val last = unit.lastOrNull() as? MirrorControlEvent.Key ?: continue
+      if (last.down && last.hidUsage == up.hidUsage) {
+        units[index] = unit + up
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
    * Hands over as many units as [freeWrites] allows. [isCurrent] is read
    * before each hand: when it turns false the rest is dropped. [hand] gets one
    * event and the settle callback for its unit, which the caller must run
@@ -52,10 +74,12 @@ internal class MirrorTextPacer(
     hand: (MirrorControlEvent, () -> Unit) -> Unit,
   ) {
     if (pumping) return
+    liveCheck = isCurrent
+    liveHand = hand
     pumping = true
     try {
       while (true) {
-        if (!isCurrent()) {
+        if (!liveCheck()) {
           drop()
           break
         }
@@ -68,10 +92,10 @@ internal class MirrorTextPacer(
           remaining -= 1
           if (remaining == 0) {
             inFlight -= 1
-            pump(freeWrites, isCurrent, hand)
+            pump(freeWrites, liveCheck, liveHand)
           }
         }
-        for (event in unit) hand(event, settle)
+        for (event in unit) liveHand(event, settle)
       }
     } finally {
       pumping = false

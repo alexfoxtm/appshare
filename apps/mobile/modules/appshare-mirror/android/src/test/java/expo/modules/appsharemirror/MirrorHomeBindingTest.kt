@@ -1372,6 +1372,42 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A key-row tap during a committed string joins its queue: its down and up
+   * can never land between two pieces, where a Backspace would delete from the
+   * middle of the paste and an arrow would move the rest elsewhere.
+   */
+  @Test
+  fun keyRowTapDuringAPasteWaitsBehindIt() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer)
+      val session = control.session
+      val lease = control.lease
+      try {
+        val paste = (0..<20).joinToString("") { "line $it\n" }
+        val events = MirrorCommittedText.events(paste)
+        session.sendCommittedText(events, lease)
+        session.sendControlKeyTap(MirrorHid.ESCAPE, lease)
+        val packets = withContext(Dispatchers.IO) {
+          List(events.size + 2) { peer.readUntil(8) }
+        }
+        val tap = packets.takeLast(2).map { it.getJSONObject("key") }
+        assertEquals(MirrorHid.ESCAPE, tap[0].getInt("hidUsage"))
+        assertTrue(tap[0].getBoolean("down"))
+        assertEquals(MirrorHid.ESCAPE, tap[1].getInt("hidUsage"))
+        assertFalse(tap[1].getBoolean("down"))
+        assertTrue(
+          "the tap waits behind the paste",
+          packets.dropLast(2).none { it.optJSONObject("key")?.optInt("hidUsage") == MirrorHid.ESCAPE },
+        )
+        val texts = packets.dropLast(2).mapNotNull { it.optJSONObject("text")?.optString("_0") }
+        assertEquals(paste.replace("\n", ""), texts.joinToString(""))
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * The suspension never outlives the foreground: a pause during the loss
    * retires the lease through the ordinary hide path instead of keeping an
    * armed grant alive.
