@@ -1,3 +1,4 @@
+import { useRoute } from "@react-navigation/native";
 import { Platform, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -12,13 +13,14 @@ import {
   navigationRailFits,
   resolveNavigationContentClearance,
 } from "./floatingNavigationMetrics";
-import { ROOT_NAVIGATION_DESTINATIONS } from "./navigationDestinations";
+import { canComposeOnRoute, ROOT_NAVIGATION_DESTINATIONS } from "./navigationDestinations";
 
 /**
  * Bottom padding a scrolling root screen adds so its last row clears the
  * floating chrome. Zero on iOS, where the stack keeps its system surfaces.
  */
 export function useNavigationContentClearance(): number {
+  const routeName = useRoute().name;
   const floatingTabs = useAndroidFloatingTabs();
   const { width, height: windowHeight, fontScale, scale: density } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -68,6 +70,8 @@ export function useNavigationContentClearance(): number {
   return resolveNavigationContentClearance({
     layout,
     bottomInset: insets.bottom,
+    // No compose button on this route: the reserve must not keep its space.
+    compose: canComposeOnRoute(routeName),
     fabSize: layout === "material-bar" ? material.fabSize : metrics.composeSize,
     pillHeight: metrics.height,
     stacked: metrics.stacked,

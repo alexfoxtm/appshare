@@ -47,6 +47,14 @@ export function shouldShowRootNavigation(routeName: string | undefined): boolean
   return routeName !== undefined && !FULL_SCREEN_ROUTES.has(routeName);
 }
 
+/**
+ * Adding a Mac starts from the Connections home, which owns the pairing sheet.
+ * Settings pages keep the navigation chrome but have nothing to pair from.
+ */
+export function canComposeOnRoute(routeName: string | undefined): boolean {
+  return routeName === "Connections";
+}
+
 export function activeRootDestinationId(
   routeName: string | undefined,
   homeTab: ConnectionsTab,

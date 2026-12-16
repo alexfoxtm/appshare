@@ -1,3 +1,4 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist.
 // @vitest-environment jsdom
 
 /**
@@ -186,6 +187,7 @@ vi.mock("../../state/use-atom-command", async () => {
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => navigation,
+  useRoute: () => ({ name: navigation.state.routeName }),
 }));
 
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -235,6 +237,7 @@ interface ProbeState {
   clearance: number;
 }
 
+/* oxlint-disable react/immutability -- The probe counts its own mounts for the test. */
 function Probe(props: { readonly probe: ProbeState }) {
   useEffect(() => {
     props.probe.mounts.current += 1;
@@ -245,6 +248,7 @@ function Probe(props: { readonly probe: ProbeState }) {
   props.probe.clearance = useNavigationContentClearance();
   return <div data-testid="probe" />;
 }
+/* oxlint-enable react/immutability */
 
 let registry: ReturnType<typeof AtomRegistry.make>;
 
@@ -323,6 +327,26 @@ it("propagates the Navigation preference into the rendered surface and its clear
 
   expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
   expect(query(screen.container, "one-ui-pill")).toBeNull();
+  expect(probe.clearance).toBe(56 + 32);
+  await screen.unmount();
+});
+
+it("hides the compose action and its reserve on Settings pages", async () => {
+  const probe = newProbe();
+  const screen = await mountApp(probe);
+  expect(query(screen.container, "material-extended-fab")).not.toBeNull();
+  expect(probe.clearance).toBe(56 + 32);
+
+  navigation.setRoute("SettingsAppearance");
+  await screen.renderAgain();
+  // The navigation chrome stays; only the Add Mac action and its space go.
+  expect(query(screen.container, "material-navigation-bar")).not.toBeNull();
+  expect(query(screen.container, "material-extended-fab")).toBeNull();
+  expect(probe.clearance).toBe(0);
+
+  navigation.setRoute("Connections");
+  await screen.renderAgain();
+  expect(query(screen.container, "material-extended-fab")).not.toBeNull();
   expect(probe.clearance).toBe(56 + 32);
   await screen.unmount();
 });

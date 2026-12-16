@@ -1,3 +1,4 @@
+// oxlint-disable-next-line t3code/no-dom-test-environment -- Mobile's React project uses a shared file allowlist.
 // @vitest-environment jsdom
 
 /**
@@ -177,6 +178,7 @@ function host(probe?: {
   );
 }
 
+/* oxlint-disable react/immutability -- The probe counts its own mounts for the test. */
 function Probe(props: {
   readonly probe: { readonly mounts: { current: number }; readonly unmounts: { current: number } };
 }) {
@@ -188,6 +190,7 @@ function Probe(props: {
   }, [props.probe]);
   return <div data-testid="route-content" />;
 }
+/* oxlint-enable react/immutability */
 
 function query(container: HTMLElement, testID: string) {
   return container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
@@ -274,13 +277,12 @@ it("switches the home tab in place while Connections is open", async () => {
   await screen.unmount();
 });
 
-it("asks Connections to compose from another root destination", async () => {
+it("hides the compose action on Settings, which has no Mac to add", async () => {
   navigation.setRoute("SettingsAppearance");
   const screen = await mount(host());
-  await act(async () => query(screen.container, "navigation-compose")?.click());
-  expect(navigation.actions).toEqual([
-    { type: "POP_TO", payload: { name: "Connections", params: { compose: expect.any(Number) } } },
-  ]);
+  // The switcher stays; only the pairing action goes.
+  expect(query(screen.container, "one-ui-pill")).not.toBeNull();
+  expect(query(screen.container, "navigation-compose")).toBeNull();
   await screen.unmount();
 });
 

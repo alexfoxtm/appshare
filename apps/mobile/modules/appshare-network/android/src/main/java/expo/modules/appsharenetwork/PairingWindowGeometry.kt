@@ -39,9 +39,9 @@ data class PairingLayout(
  * occludes the display, even when it lies flat, keeping one viewport per pane:
  * - tabletop (horizontal hinge): the preview above the crease, the
  *   instructions and Cancel below it;
- * - book (vertical hinge): the preview on the first page and the
- *   instructions plus Cancel on the facing page, following the reading
- *   direction;
+ * - book (vertical hinge): the instructions plus Cancel on the first page,
+ *   the same side the Add Mac form sheet takes, and the preview on the
+ *   facing page, following the reading direction;
  * - a cleared fold or a continuous crease: the existing 2:1 column;
  * - panes too small to split: the 2:1 column stays inside the largest usable
  *   pane, so Cancel never lands under the hinge.
@@ -114,9 +114,9 @@ fun pairingLayout(
   val secondRight = if (startLeft) w else leftEnd
   if (firstRight - firstLeft >= min && secondRight - secondLeft >= min) {
     return PairingLayout(
-      preview = PairingRect(firstLeft, 0, firstRight, h),
-      sheet = PairingRect(secondLeft, 0, secondRight, h - cancel),
-      cancel = PairingRect(secondLeft, h - cancel, secondRight, h),
+      preview = PairingRect(secondLeft, 0, secondRight, h),
+      sheet = PairingRect(firstLeft, 0, firstRight, h - cancel),
+      cancel = PairingRect(firstLeft, h - cancel, firstRight, h),
     )
   }
   val useLeft = when {
