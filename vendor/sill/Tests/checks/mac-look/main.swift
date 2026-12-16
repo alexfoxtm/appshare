@@ -3,8 +3,7 @@ import Foundation
 import SillHostCore
 import StreamProtocol
 import SwiftUI
-import SillHostCore
-import StreamProtocol
+import Vision
 
 // Looks at every Mac window without running the app: each view is hosted in NSHostingView with
 // fixture data and drawn into a PNG, light and dark (and, for the main states, increased
@@ -82,6 +81,7 @@ func draw<V: View>(_ view: V, _ family: String, _ label: String,
         return
     }
     host.cacheDisplay(in: host.bounds, to: rep)
+    readText(rep, name)
     guard let png = rep.representation(using: .png, properties: [:]) else {
         fail("\(name): no PNG")
         return
@@ -228,7 +228,7 @@ MainActor.assumeIsolated {
                     detail: "Paired devices have Terminal sessions on this Mac.", symbol: "terminal"),
               terminals: 2), "terminals")
     show(panel(.init(access: .terminals, title: "Terminal", symbol: "terminal"), terminals: 1, endProblem: true), "terminal-problem")
-    show(panel(.init(access: .signedInRemotely, title: "Remote sign-in connected",
+    show(panel(.init(access: .signedInRemotely, title: "Screen Sharing Connected",
                     detail: "Apple Screen Sharing is connected while your device chooses an app.", symbol: "display")), "signed-in")
     show(panel(.init(access: .starting, title: "Virtual Desktop",
                     detail: "Starting a virtual desktop…", symbol: "display")), "starting")
@@ -286,6 +286,29 @@ MainActor.assumeIsolated {
             .background(Color(nsColor: .windowBackgroundColor))
         draw(view, "pairing", "\(sample.name)-light")
         draw(view, "pairing", "\(sample.name)-dark", appearance: .darkAqua)
+    }
+    if let sample = DebugHooks.pairingSamples().first(where: { $0.name == "waiting" }) {
+        var comparing = sample.status
+        comparing.pairing = .comparing(device: "iPad (iPad14,1)", code: "482913",
+                                       expiresAt: DebugHooks.previewNow.addingTimeInterval(58),
+                                       trusted: false, requestID: UUID())
+        draw(PairDeviceView(offer: sample.offer, status: comparing, remoteAccess: true,
+                            actions: PairDeviceView.Actions(), macName: sample.macName,
+                            now: DebugHooks.previewNow)
+            .environment(\.displayScale, 2).background(Color(nsColor: .windowBackgroundColor)),
+             "pairing", "comparing-light")
+        draw(PairDeviceView(offer: sample.offer, status: comparing, remoteAccess: true,
+                            actions: PairDeviceView.Actions(), macName: sample.macName,
+                            now: DebugHooks.previewNow)
+            .environment(\.displayScale, 2).background(Color(nsColor: .windowBackgroundColor)),
+             "pairing", "comparing-dark", appearance: .darkAqua)
+        var down = sample.status
+        down.listener = .portInUse(7455)
+        draw(PairDeviceView(offer: sample.offer, status: down, remoteAccess: true,
+                            actions: PairDeviceView.Actions(), macName: sample.macName,
+                            now: DebugHooks.previewNow)
+            .environment(\.displayScale, 2).background(Color(nsColor: .windowBackgroundColor)),
+             "pairing", "door-down-light")
     }
     if let sample = DebugHooks.pairingSamples().first(where: { $0.name == "waiting" }) {
         draw(PairDeviceView(offer: sample.offer, status: sample.status, remoteAccess: sample.remoteAccess,
@@ -409,6 +432,7 @@ MainActor.assumeIsolated {
     }
 }
 
+try? ocrLog.joined(separator: "\n").write(to: out.appendingPathComponent("ocr.txt"), atomically: true, encoding: .utf8)
 for failure in failures { print("FAIL \(failure)") }
 print("mac-look: \(drawn) pictures, \(failures.count) failures, in \(out.path)")
 exit(failures.isEmpty ? 0 : 1)
