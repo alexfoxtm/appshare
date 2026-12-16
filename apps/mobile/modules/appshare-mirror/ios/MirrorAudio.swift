@@ -306,7 +306,12 @@ final class MirrorAudio {
           f.grant == picture.scope, f.subscription == request.id, f.codec == "aac-eld",
           f.sampleRate == 48000, f.channels == 2, [480, 512].contains(f.framesPerPacket),
           (0...2048).contains(f.primingFrames), (1...256).contains(f.cookie.count)
-        else { return }
+        else {
+          // Nothing after an unusable format can play: without this the row would
+          // say on while the sound stays silent for the rest of the subscription.
+          stop(.sound, state: .denied)
+          return
+        }
         try device.prepareSound(frames: f.framesPerPacket, cookie: f.cookie)
         format = f
         return
