@@ -10428,7 +10428,10 @@ extension StreamCoordinator {
                 // however trusted this Mac is. A paired local device's marked ask is granted by
                 // the coordinator's own rechecks, with no question at the Mac.
                 let trusted = AXIsProcessTrusted()
-                let otherwiseEligible = session.mirrorControlConsent && !session.automaticMirrorControl
+                // A Stop at the Mac withholds every offer and hint on this connection until
+                // Allow Control or a reconnect; the picture itself is untouched.
+                let stopped = session.mirrorControlIsStopped
+                let otherwiseEligible = !stopped && session.mirrorControlConsent && !session.automaticMirrorControl
                     && !localPromptShowing
                     && !shuttingDown && viewerModeOwner == id && !revoked.contains(id)
                     && connection.state == .ready && sessionPaired(id)
@@ -13604,29 +13607,59 @@ extension StreamCoordinator {
     // validated, its pending offer is published, and the existing rechecked grant path then mints
     // the input scope the viewer stamps on kind 8: no second question at the Mac. Every stop,
     // pause, loss, background, display or selection change retires the scope and the consent before
-    // any list, and a fresh ask is required afterwards.
+    // any list, and a fresh ask is required afterwards. A Stop by the person at the Mac also holds
+    // control off that connection, with no offer or hint, until Allow Control or a reconnect.
 
     package struct MirrorStopTarget: Equatable {
+        package enum State: Equatable {
+            /// Input control is live under this scope: the row offers Stop Control.
+            case controlling(scope: String)
+            /// The person at the Mac stopped it: the row offers Allow Control.
+            case stopped
+        }
         fileprivate let picture: UUID
-        fileprivate let scope: String
+        /// The viewer session's own identity: a target never acts on another connection.
+        fileprivate let connection: UUID
+        package let state: State
+
+        package var offersAllow: Bool { state == .stopped }
     }
 
     package var mirrorStopTarget: MirrorStopTarget? {
-        guard let mirror = mirrorCapture,
-              let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation)
+        guard let mirror = mirrorCapture, let session = viewerModes[mirror.recipient] else { return nil }
+        if session.mirrorControlIsStopped {
+            return MirrorStopTarget(picture: mirror.generation, connection: session.identity, state: .stopped)
+        }
+        guard let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation)
         else { return nil }
-        return MirrorStopTarget(picture: mirror.generation, scope: scope)
+        return MirrorStopTarget(picture: mirror.generation, connection: session.identity,
+                                state: .controlling(scope: scope))
     }
 
-    package var mirrorControlActive: Bool { mirrorStopTarget != nil }
+    package var mirrorControlActive: Bool {
+        guard let target = mirrorStopTarget else { return false }
+        return !target.offersAllow
+    }
 
     // A menu can stay open across a device or permission change. Its Stop
     // belongs only to the grant that was visible when the item was built.
     package func stopMirrorControl(_ target: MirrorStopTarget) {
-        guard let mirror = mirrorCapture, mirrorStopTarget == target else { return }
+        guard let mirror = mirrorCapture, mirrorStopTarget == target, !target.offersAllow else { return }
         retireMirrorControl(capture: mirror)
+        // The person at the Mac said no for this connection: hold it until Allow or a reconnect,
+        // so the phone's own ask cannot take control straight back.
+        viewerModes[mirror.recipient]?.markMirrorControlStopped()
         publishPicker(mirror.recipient)
         if let encoder { capture.recoverKeyframe(using: encoder) }
+    }
+
+    /// Allow Control: the person at the Mac gives this exact connection control again. The next
+    /// list offers it, and the phone asks by itself.
+    package func allowMirrorControl(_ target: MirrorStopTarget) {
+        guard let mirror = mirrorCapture, mirrorStopTarget == target, target.offersAllow,
+              let session = viewerModes[mirror.recipient],
+              session.allowMirrorControl(target.connection) else { return }
+        publishPicker(mirror.recipient)
     }
 
     /// A local authorization surface (pairing or the desktop-mode confirmation) is up. While one
@@ -13735,6 +13768,7 @@ extension StreamCoordinator {
             ask.accessibility = AXIsProcessTrusted()
             ask.captureAllowed = captureAllowed()
             ask.paused = mirrorInputPaused
+            ask.controlStopped = session.mirrorControlIsStopped
             ask.activeMirror = session.activeMode == .mirror
             ask.offeredMirror = offeredViewerModes(to: connection).contains(.mirror)
             ask.automaticControl = session.automaticMirrorControl
@@ -13808,6 +13842,7 @@ extension StreamCoordinator {
 
     private func mirrorControlTupleCurrent(_ pending: MirrorControlPending) -> Bool {
         guard let mirror = mirrorCapture, mirror.recipient == pending.recipient,
+              !pending.session.mirrorControlIsStopped,
               mirror.generation == pending.generation, mirror.epoch == pending.epoch,
               mirror.displayUUID == pending.display,
               pending.session.selected == pending.selection,

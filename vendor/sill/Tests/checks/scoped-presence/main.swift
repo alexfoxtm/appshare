@@ -294,7 +294,7 @@ check(lookup?.contains("offeredViewerModes(to: recipient.connection).contains(.m
       && lookup?.contains("session.publishChoices([], captureDenied: true)") == true
       && lookup?.contains("viewerModeOwner = nil") == true,
       "recheck the viewer after lookup and release the denied window slot immediately")
-let permissionOffer = body(coordinator, from: "let otherwiseEligible = session.mirrorControlConsent", to: "var state = ViewerMirrorState(")
+let permissionOffer = body(coordinator, from: "let otherwiseEligible = !stopped && session.mirrorControlConsent", to: "var state = ViewerMirrorState(")
 check(permissionOffer?.contains("if consent == nil, otherwiseEligible, controlScope == nil, !mirrorInputPaused,") == true
       && permissionOffer?.contains("else if liveScope == nil, mirrorControlPending == nil, !session.hasPendingControls,") == true
       && permissionOffer?.contains("&& !shuttingDown && viewerModeOwner == id && !revoked.contains(id)") == true

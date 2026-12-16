@@ -9,6 +9,6 @@ extension LiveIndependentSessions {
     @MainActor init(coordinator: StreamCoordinator) {
         self.init(terminals: coordinator.terminalSessions.map {
             .init(target: $0.target, recipient: $0.recipientName, pending: $0.pending)
-        }, mirror: coordinator.mirrorStopTarget.map { .init(target: $0) })
+        }, mirror: coordinator.mirrorStopTarget.map { .init(target: $0, stopped: $0.offersAllow) })
     }
 }

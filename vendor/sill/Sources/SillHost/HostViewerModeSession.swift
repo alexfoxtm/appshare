@@ -79,6 +79,11 @@ final class HostViewerModeSession: @unchecked Sendable {
             && hello.macTerminalPersistence == nil && hello.approval == nil
     }
 
+    /// This connection's own identity, fixed for the session. A Stop or Allow target carries it,
+    /// so a row drawn for one connection never acts on another; a reconnect makes a new session
+    /// and a new identity.
+    let identity = UUID()
+
     private let lock = NSLock()
     private var generation = UUID()
     private var offered: [ViewerMode] = []
@@ -121,6 +126,11 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// The Mac's one-time Mirror control decision, pending or granted (`MirrorControlConsent`).
     /// `offered` is the coordinator's to add: it alone knows the display, pause and Accessibility.
     private var mirrorControl: MirrorControlConsent?
+    /// The person at the Mac pressed Stop Control for this connection: no control is offered,
+    /// granted or hinted at until Allow Control or a reconnect, while the picture, audio and
+    /// Terminal go on. Only Stop Control sets it; a pause, Space, prompt, lock, permission or
+    /// display loss is not a person's no. It survives every other change and dies with the session.
+    private var mirrorControlStopped = false
     /// The pending Mirror list reached this socket: the Mac never asks before the viewer can see it.
     private var mirrorControlSent = false
     /// The pending generation minted when the ask was consumed (`N`).
@@ -553,7 +563,7 @@ final class HostViewerModeSession: @unchecked Sendable {
         lock.withLock {
             if note == Self.accessibilityDenied { note = nil }
             if !modes.contains(.mirror), !dedicated, note == Self.recordingDenied { note = nil }
-            if accessibilityMissing, note == nil, modes.contains(.mirror), active == .mirror,
+            if accessibilityMissing, !mirrorControlStopped, note == nil, modes.contains(.mirror), active == .mirror,
                let mirror, let scope = mirror.pictureScope, scope == sentPicture,
                !mirror.canControl, mirror.inputPaused != true, mirror.controlScope == nil,
                mirror.controlConsent == nil, mirrorControlConsent, !automaticMirrorControl {
@@ -699,6 +709,32 @@ final class HostViewerModeSession: @unchecked Sendable {
     var mirrorControlGranted: Bool { lock.withLock { mirrorControl?.phase == .granted } }
     var hasPendingControls: Bool { lock.withLock { mirrorControl != nil || window?.phase == .pending } }
 
+    /// Whether the person at the Mac stopped control for this connection.
+    var mirrorControlIsStopped: Bool { lock.withLock { mirrorControlStopped } }
+
+    /// Stop Control at the Mac: end the question or grant and keep control off this connection
+    /// until Allow Control or a reconnect. The offer generation rotates, so every cached list
+    /// built on the old consent is invalid now.
+    func markMirrorControlStopped() {
+        lock.withLock {
+            mirrorControlStopped = true
+            generation = UUID()
+            clearMirrorControlLocked()
+        }
+    }
+
+    /// Allow Control at the Mac: the exact connection the row was drawn for may be offered
+    /// control again. False for another connection's identity, or when nothing was stopped.
+    @discardableResult
+    func allowMirrorControl(_ connection: UUID) -> Bool {
+        lock.withLock {
+            guard connection == identity, mirrorControlStopped else { return false }
+            mirrorControlStopped = false
+            generation = UUID()
+            return true
+        }
+    }
+
     /// Drops the Mirror control decision and every send correlation attached to it. The caller
     /// rotates the offer generation when the old decision must stop being approvable.
     /// Call with the lock held.
@@ -739,7 +775,8 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// the pending generation and keeps the request generation for correlation.
     func beginMirrorControl(_ request: ViewerModeRequest, at revision: UInt64) -> String? {
         lock.withLock {
-            guard mirrorControlConsent, !dedicated, self.revision == revision, offered.contains(.mirror),
+            guard mirrorControlConsent, !dedicated, !mirrorControlStopped, self.revision == revision,
+                  offered.contains(.mirror),
                   active == .mirror, selection?.mode == .mirror, request.mode == .mirror,
                   request.control == false, request.mirrorControlConsent == MirrorControl.generation,
                   let display = request.display, mirror?.display == display, mirror?.controlScope == nil,
