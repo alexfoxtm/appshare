@@ -1077,12 +1077,13 @@ class MirrorSession internal constructor(
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
     if (home && (inbound.kind == MirrorWireKind.AUDIO || inbound.kind == MirrorWireKind.HOST_SETTINGS)) {
       shareMutex.withLock {
-        val audio = audioSession ?: return
-        if (inbound.owner != connectEpoch || !audioCurrentLocked(audio)) return
+        val audio = audioSession?.takeIf { inbound.owner == connectEpoch && audioCurrentLocked(it) }
+          ?: return@withLock
         if (inbound.kind == MirrorWireKind.AUDIO) audio.sound(inbound.payload) else audio.settings(inbound.payload)
         if (audio.status != sources.mirrorAudio) publishSourcesLocked()
       }
-      return
+      // Settings go on to the Quality state below: one message carries both.
+      if (inbound.kind == MirrorWireKind.AUDIO) return
     }
     if (inbound.kind == MirrorWireKind.SCOPED_FIELD_FOCUS) {
       if (!home) return

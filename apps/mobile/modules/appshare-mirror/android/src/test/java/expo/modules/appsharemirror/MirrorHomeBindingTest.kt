@@ -544,6 +544,34 @@ class MirrorHomeBindingTest {
     }
   }
 
+  /** The Mac's settings reach Quality on a Home route too, with or without audio running. */
+  @Test
+  fun qualityChangesAndConfirmsOverAHomeRoute() = onMain {
+    val viewer = WindowViewer()
+    Peer().use { peer ->
+      try {
+        viewer.open(peer, windowPackets[0])
+        fun settings(bitrate: Int, answering: Int? = null) = peer.send(
+          MirrorWireKind.HOST_SETTINGS.value,
+          ("{\"settings\":{\"maxFPS\":60,\"bitrate\":$bitrate,\"captureScale\":2.0}" +
+            (answering?.let { ",\"answering\":$it" } ?: "") + "}").toByteArray(),
+        )
+        val shown = Channel<Int>(Channel.UNLIMITED)
+        viewer.session.onHostSettings = { shown.trySend(it.bitrate) }
+        settings(15_000_000)
+        assertEquals(15_000_000, withTimeout(2_000) { shown.receive() })
+        val change = async { viewer.session.changeQualityField(MirrorQualityField.BITRATE, 8_000_000.0) }
+        val sent = withContext(Dispatchers.IO) { peer.read(MirrorWireKind.CHANGE_SETTINGS.value) }
+        assertEquals(8_000_000, sent.getInt("bitrate"))
+        settings(8_000_000, sent.getInt("token"))
+        assertTrue(change.await().applied)
+        assertEquals(8_000_000, viewer.session.qualityPinnedBitrate)
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
   @Test
   fun devicePickerPublishesOnlyTheRecipientsAcknowledgedWindow() = onMain {
     for (packets in windowPackets) {
