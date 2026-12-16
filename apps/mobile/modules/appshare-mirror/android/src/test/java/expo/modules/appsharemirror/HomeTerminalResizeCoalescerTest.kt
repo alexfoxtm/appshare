@@ -146,6 +146,42 @@ class HomeTerminalResizeCoalescerTest {
   }
 
   @Test
+  fun aRollbackDuringAnInFlightWriteIsNotDropped() {
+    val coalescer = HomeTerminalResizeCoalescer()
+    coalescer.settle(size(80, 24))
+    val sent = mutableListOf<HomeTerminalProtocol.Size>()
+    val enqueue: (HomeTerminalProtocol.Size) -> Boolean = { sent.add(it); true }
+    assertTrue(coalescer.offer(size(100, 30), enqueue))
+    // The writer dequeued it: the write is in flight, not committed yet.
+    assertEquals(size(100, 30), coalescer.consume(size(100, 30)))
+    assertEquals(size(100, 30), coalescer.inFlightForTest)
+    // The grid goes back to what the host still has, but the in-flight write
+    // may commit 100x30: the rollback must go out after it.
+    assertTrue(coalescer.offer(size(80, 24), enqueue))
+    assertEquals(listOf(size(100, 30), size(80, 24)), sent)
+    // The queued rollback folds into the committed grid and is skipped.
+    assertEquals(null, coalescer.consume(size(80, 24)))
+  }
+
+  @Test
+  fun aFailedInFlightWriteReleasesTheRollbackGuard() {
+    val coalescer = HomeTerminalResizeCoalescer()
+    coalescer.settle(size(80, 24))
+    assertTrue(coalescer.offer(size(100, 30)) { true })
+    coalescer.consume(size(100, 30))
+    coalescer.abandon()
+    // With nothing in flight a return to the committed grid is superseded.
+    var attempted = 0
+    assertFalse(
+      coalescer.offer(size(80, 24)) {
+        attempted += 1
+        true
+      },
+    )
+    assertEquals(0, attempted)
+  }
+
+  @Test
   fun preReadyStagesReplaceAndFlushSendsLatestOnce() {
     val coalescer = HomeTerminalResizeCoalescer()
     coalescer.stage(size(80, 24))

@@ -11,7 +11,9 @@ package expo.modules.appsharemirror
  *
  * The last size the host really received is kept too: returning to it
  * supersedes an unsent change instead of sending a duplicate, as the iOS
- * session does with its committed grid.
+ * session does with its committed grid. A resize that has left the channel but
+ * not committed yet is tracked as in flight, so a rollback during that window
+ * still goes out: the in-flight write may move the host to another grid.
  *
  * Pure Kotlin with no Android dependency so the JVM suite can prove the
  * bound under a blocked channel. `tryEnqueue` is the channel's non-suspending
@@ -23,6 +25,7 @@ internal class HomeTerminalResizeCoalescer {
   private var pending: HomeTerminalProtocol.Size? = null
   private var queued = false
   private var committed: HomeTerminalProtocol.Size? = null
+  private var inFlight: HomeTerminalProtocol.Size? = null
 
   /** Pre-ready staging: remember the latest size without touching the channel. */
   fun stage(next: HomeTerminalProtocol.Size) = synchronized(lock) {
@@ -38,9 +41,10 @@ internal class HomeTerminalResizeCoalescer {
     next: HomeTerminalProtocol.Size,
     tryEnqueue: (HomeTerminalProtocol.Size) -> Boolean
   ): Boolean = synchronized(lock) {
-    // The host already has this grid and nothing is in flight that could
-    // change it: an unsent intermediate size is superseded, not sent late.
-    if (next == committed && !queued) {
+    // The host already has this grid and nothing is queued or in flight that
+    // could change it: an unsent intermediate size is superseded, not sent
+    // late. With a write in flight the rollback must go out.
+    if (next == committed && !queued && inFlight == null) {
       pending = null
       return@synchronized false
     }
@@ -73,19 +77,31 @@ internal class HomeTerminalResizeCoalescer {
    * write so the wire carries the latest grid in a single frame.
    *
    * Returns null when the latest size is the one the host already has: the
-   * write would be a duplicate, so the writer skips it.
+   * write would be a duplicate, so the writer skips it. A returned size is in
+   * flight until [settle] or [abandon].
    */
   fun consume(item: HomeTerminalProtocol.Size): HomeTerminalProtocol.Size? =
     synchronized(lock) {
       queued = false
       val latest = pending ?: item
       pending = null
-      if (latest == committed) null else latest
+      if (latest == committed) {
+        null
+      } else {
+        inFlight = latest
+        latest
+      }
     }
 
   /** Records the grid the host received, after a resize or the open write. */
   fun settle(item: HomeTerminalProtocol.Size) = synchronized(lock) {
     committed = item
+    inFlight = null
+  }
+
+  /** The in-flight write did not commit, so the committed grid is unchanged. */
+  fun abandon() = synchronized(lock) {
+    inFlight = null
   }
 
   /** Discards all staged state, e.g. when the owner retires. */
@@ -93,6 +109,7 @@ internal class HomeTerminalResizeCoalescer {
     pending = null
     queued = false
     committed = null
+    inFlight = null
   }
 
   internal val pendingForTest: HomeTerminalProtocol.Size?
@@ -100,4 +117,7 @@ internal class HomeTerminalResizeCoalescer {
 
   internal val queuedForTest: Boolean
     get() = synchronized(lock) { queued }
+
+  internal val inFlightForTest: HomeTerminalProtocol.Size?
+    get() = synchronized(lock) { inFlight }
 }
