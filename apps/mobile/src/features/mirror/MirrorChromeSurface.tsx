@@ -12,15 +12,12 @@ import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-n
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { DuoRailSurface } from "../../components/ui/DuoRailSurface";
 import {
   DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_CLASS_NAME,
   DUO_RAIL_DIVIDER_HEIGHT,
   DUO_RAIL_DIVIDER_WIDTH,
   DUO_RAIL_GAP,
-  DUO_RAIL_HIT_SLOP,
-  duoRailLanePadding,
-  duoRailPanelStyle,
   type DuoRailLayout,
 } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
@@ -597,14 +594,6 @@ export function MirrorDuoRail(
       </FloatingDuoToolbar>
     );
   }
-  // No confirmed interval: mount no interactive controls rather than a column
-  // the resolver refused to place. The panel itself still draws.
-  const hasLane = layout.first.height > 0;
-  // The system bar can push the confirmed hit lane off the panel's axis. The
-  // shared padding moves the centered column onto that confirmed axis in
-  // either direction, and the scrolling content and pinned foot both use it,
-  // so every control shares one rendered lane.
-  const lanePadding = duoRailLanePadding(layout);
   const divider = (
     <View
       accessibilityElementsHidden
@@ -619,66 +608,21 @@ export function MirrorDuoRail(
       }}
     />
   );
+  // The same shell every other Duo screen draws: the panel, the confirmed lane
+  // and the pinned foot come from the shared resolution, not from Mirror.
   return (
-    <GlassSurface
+    <DuoRailSurface
+      layout={props.layout}
       testID="mirror-chrome"
-      glassEffectStyle="regular"
-      chrome="none"
-      className={DUO_RAIL_CLASS_NAME}
-      fallbackClassName="bg-glass-surface"
-      style={duoRailPanelStyle(props.layout)}
+      accessibilityLabel={gt`Mirror controls`}
+      bottom={keyboardButton}
+      bottomTestID="mirror-rail-bottom"
+      {...(onScrollOffset ? { onScrollOffset } : {})}
     >
-      <View accessibilityRole="toolbar" accessibilityLabel={gt`Mirror controls`} className="flex-1">
-        <ScrollView
-          automaticallyAdjustContentInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          bounces={false}
-          showsVerticalScrollIndicator={false}
-          style={{ flex: 1 }}
-          contentContainerStyle={{
-            alignItems: "center",
-            gap: DUO_RAIL_GAP,
-            paddingTop: DUO_RAIL_HIT_SLOP,
-            paddingBottom: DUO_RAIL_HIT_SLOP,
-            ...lanePadding,
-          }}
-          scrollEventThrottle={16}
-          onScroll={
-            onScrollOffset
-              ? (event) => onScrollOffset(event.nativeEvent.contentOffset.y)
-              : undefined
-          }
-        >
-          {hasLane ? (
-            <>
-              {disconnectButton}
-              {divider}
-              {middleButtons}
-              {props.layout.footerInScroll && keyboardButton !== null ? (
-                <>
-                  {divider}
-                  {keyboardButton}
-                </>
-              ) : null}
-            </>
-          ) : null}
-        </ScrollView>
-        {hasLane && !props.layout.footerInScroll && keyboardButton !== null ? (
-          <View
-            testID="mirror-rail-bottom"
-            style={{
-              alignItems: "center",
-              gap: DUO_RAIL_GAP,
-              paddingBottom: DUO_RAIL_HIT_SLOP,
-              ...lanePadding,
-            }}
-          >
-            {divider}
-            {keyboardButton}
-          </View>
-        ) : null}
-      </View>
-    </GlassSurface>
+      {disconnectButton}
+      {divider}
+      {middleButtons}
+    </DuoRailSurface>
   );
 }
 

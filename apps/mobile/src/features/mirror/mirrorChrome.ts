@@ -13,7 +13,7 @@ import {
   DUO_RAIL_BUTTON_SIZE,
   DUO_RAIL_GAP,
   DUO_RAIL_HIT_SLOP,
-  resolveDuoRail,
+  resolveDuoRailForOwner,
   type DuoRailLayout,
   type DuoRailRegion,
 } from "../../lib/duoRail.ts";
@@ -179,18 +179,12 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       Math.abs(input.metrics.height - h) <= 0.5
         ? input.metrics
         : null;
-    const rail = resolveDuoRail({
-      metrics: {
-        width: w,
-        height: h,
-        safeArea: stageMetrics?.safeArea ?? safe,
-        ...(stageMetrics?.rightBarInsets !== undefined
-          ? { rightBarInsets: stageMetrics.rightBarInsets }
-          : {}),
-        ...(stageMetrics?.reservedRegions !== undefined
-          ? { reservedRegions: stageMetrics.reservedRegions }
-          : {}),
-      },
+    // The same owner resolution as every other Duo screen: this presentation's
+    // bounds and safe area, with the native limits observed inside it.
+    const rail = resolveDuoRailForOwner({
+      metrics: stageMetrics,
+      insets: stageMetrics?.safeArea ?? safe,
+      owner: { width: w, height: h },
       ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
       targetSize: DUO_RAIL_BUTTON_SIZE,
       ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),

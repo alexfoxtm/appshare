@@ -102,6 +102,35 @@ export interface DuoRailInput {
   readonly hitSlop?: number;
 }
 
+/**
+ * The one owner resolution every Duo surface shares: the presentation's own
+ * bounds and safe area with the native metrics observed inside them. The
+ * observer's bounds never reach the rail - a stage, a sheet or a column may be
+ * smaller than the window, but the rail is placed against the owner it fills.
+ */
+export function resolveDuoRailForOwner(input: {
+  readonly metrics: Omit<DuoRailMetricsInput, "width" | "height" | "safeArea"> | null;
+  readonly insets: DuoRailInsets;
+  readonly owner: { readonly width: number; readonly height: number };
+  readonly keyboardTop?: number;
+  readonly targetSize?: number;
+  readonly footerSize?: number;
+  readonly gap?: number;
+}): DuoRailLayout {
+  return resolveDuoRail({
+    metrics: {
+      ...input.metrics,
+      width: input.owner.width,
+      height: input.owner.height,
+      safeArea: input.insets,
+    },
+    ...(input.keyboardTop !== undefined ? { keyboardTop: input.keyboardTop } : {}),
+    ...(input.targetSize !== undefined ? { targetSize: input.targetSize } : {}),
+    ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
+    ...(input.gap !== undefined ? { gap: input.gap } : {}),
+  });
+}
+
 export interface DuoRailLayout {
   /** The band width R: `max(56, safeArea.right)`, bounded to the owner. */
   readonly width: number;

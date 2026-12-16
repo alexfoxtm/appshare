@@ -475,10 +475,12 @@ export function MirrorStage(props: {
     keyboardReservedHeight: keyboardReservedHeight,
     bannerHeight,
     keysOpen,
-    // The stage observer's local metrics: its bounds are this stage's, so its
-    // safe area, native right-bar limits and active reserved frames are the
-    // ones the rail draws in. deriveMirrorChrome ignores a stale frame size.
-    metrics: localMetrics,
+    // The same metrics every Duo screen resolves its rail with: the stage
+    // observer's when it has reported (its safe area, native right-bar limits
+    // and active reserved frames are the ones the rail draws in), else the
+    // app-level window metrics. deriveMirrorChrome ignores a stale frame size,
+    // so a stage that does not fill the window never moves the rail off it.
+    metrics,
     // The pinned Keyboard footer exists whenever the rail draws its controls.
     footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
   });
