@@ -36,6 +36,8 @@ internal interface HomeFileSource : AutoCloseable {
   fun identity(): HomeFileIdentity?
   fun readAt(offset: Long, buffer: ByteArray, length: Int): Int
   fun openStream(): InputStream
+  /** After a stream is copied: the provider reports any deferred read error here. */
+  fun checkComplete() {}
 }
 
 internal data class HomeFileEntry(val id: String, val name: String, val declaredSize: Long?)
@@ -66,9 +68,18 @@ internal class HomeFilePicks(
   private val chunkSize: Int = HomeFileWire.CHUNK_SIZE,
 ) {
   private class Entry(val id: String, val name: String, val declaredSize: Long?, val source: HomeFileSource) {
+    /** The real object at pick time: size, time and the provider's own key. */
+    val pickedIdentity: HomeFileIdentity? = try {
+      source.identity()
+    } catch (_: Exception) {
+      null
+    }
     var copy: File? = null
     var readable: Readable? = null
     var hashedSize: Long? = null
+    var hashedIdentity: HomeFileIdentity? = null
+    /** One stream, one use: a second open would continue where the first stopped. */
+    var streamConsumed = false
     var closed = false
   }
 
@@ -109,6 +120,7 @@ internal class HomeFilePicks(
 
   private val lock = Any()
   private val entries = LinkedHashMap<String, Entry>()
+  private var copiedBytes = 0L
   private val runDir = File(copyRoot, "run-${UUID.randomUUID()}")
   private val runLock: FileLock?
 
@@ -172,7 +184,11 @@ internal class HomeFilePicks(
       return HomeFilePickResult.Failed(HomeFileReason.UNREADABLE)
     }
     synchronized(lock) { entry.readable = readable }
+    val picked = entry.pickedIdentity
     val before = readable.identity()
+    if (picked != null && before != null && before != picked) {
+      return HomeFilePickResult.Failed(HomeFileReason.CHANGED)
+    }
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(chunkSize)
     var offset = 0L
@@ -192,7 +208,7 @@ internal class HomeFilePicks(
       offset += read
     }
     if (offset > maxFileSize) return HomeFilePickResult.Failed(HomeFileReason.TOO_LARGE)
-    // A file that grew while hashing is rejected, not read past its size.
+    // A source that kept going past what it promised is a change, not more file.
     val grew = try {
       readable.readAt(offset, buffer, 1) > 0
     } catch (_: Exception) {
@@ -203,21 +219,39 @@ internal class HomeFilePicks(
     if (before != null && after != null && before != after) {
       return HomeFilePickResult.Failed(HomeFileReason.CHANGED)
     }
-    if (before != null && before.size != offset) {
+    if (picked != null && after != null && after != picked) {
       return HomeFilePickResult.Failed(HomeFileReason.CHANGED)
     }
+    // The bytes read must be exactly what was promised: a short provider, a
+    // truncated pipe or a grown file never becomes a whole offer.
+    val promised = picked?.size ?: entry.declaredSize
+    if (promised != null && promised != offset) {
+      return HomeFilePickResult.Failed(HomeFileReason.CHANGED)
+    }
+    val complete = try {
+      entry.source.checkComplete()
+      true
+    } catch (_: Exception) {
+      false
+    }
+    if (!complete) return HomeFilePickResult.Failed(HomeFileReason.CHANGED)
     val mime = HomeFileWire.cleanMimeType(entry.source.mimeType)
     entry.hashedSize = offset
+    entry.hashedIdentity = after
     return HomeFilePickResult.Ready(
       id, entry.name, offset,
       digest.digest().joinToString("") { "%02x".format(it) }, mime,
     )
   }
 
-  /** Reads one piece; a short read past the hashed size is a change, not an end. */
+  /** Reads one piece; a read whose object changed under it is a failure, not bytes. */
   fun read(id: String, offset: Long, buffer: ByteArray, length: Int): Int {
-    val readable = synchronized(lock) { entries[id]?.readable } ?: return -1
+    val entry = synchronized(lock) { entries[id] } ?: return -1
+    val readable = entry.readable ?: return -1
+    val expected = entry.hashedIdentity ?: entry.pickedIdentity
     return try {
+      val identity = readable.identity()
+      if (expected != null && identity != null && identity != expected) return -1
       readable.readAt(offset, buffer, length)
     } catch (_: Exception) {
       -1
@@ -234,7 +268,10 @@ internal class HomeFilePicks(
     } catch (_: Exception) {
       null
     } ?: return true
-    return identity.size == expected
+    if (identity.size != expected) return false
+    val picked = entry.pickedIdentity ?: return true
+    val hashed = entry.hashedIdentity ?: return true
+    return identity == picked && identity == hashed
   }
 
   fun close() {
@@ -256,16 +293,25 @@ internal class HomeFilePicks(
     runCatching { entry.source.close() }
     // Only a copy this class created is ever deleted, and only under its run dir.
     entry.copy?.let { copy ->
-      if (copy.parentFile?.canonicalFile == runDir.canonicalFile) copy.delete()
+      if (copy.parentFile?.canonicalFile == runDir.canonicalFile) {
+        synchronized(lock) { copiedBytes = (copiedBytes - copy.length()).coerceAtLeast(0) }
+        copy.delete()
+      }
     }
     entry.copy = null
   }
 
   private fun readableFor(entry: Entry, isCancelled: () -> Boolean): Readable? {
+    // A finished copy is the pick from now on: the source stream is never
+    // opened a second time, so Send Again sends the same bytes.
+    entry.copy?.let { return FileReadable(it) }
+    if (entry.streamConsumed) throw Unreadable()
     val source = entry.source
-    if (source.seekable && source.declaredSize != null) return SourceReadable(source)
-    if (source.seekable && source.identity() != null) return SourceReadable(source)
+    if (source.seekable && (source.declaredSize != null || source.identity() != null)) {
+      return SourceReadable(source)
+    }
     // One owned copy for a pipe, an unknown size or a source that cannot seek.
+    entry.streamConsumed = true
     val copy = File(runDir, "copy-${UUID.randomUUID()}.part")
     runDir.mkdirs()
     try {
@@ -281,6 +327,9 @@ internal class HomeFilePicks(
             if (read < 0) break
             total += read
             if (total > maxFileSize) throw TooLarge()
+            synchronized(lock) {
+              if (copiedBytes + total > HomeFileWire.MAX_BATCH_SIZE) throw TooLarge()
+            }
             output.write(buffer, 0, read)
           }
           (output as? FileOutputStream)?.fd?.sync()
@@ -291,6 +340,7 @@ internal class HomeFilePicks(
       throw failure
     }
     entry.copy = copy
+    synchronized(lock) { copiedBytes += copy.length() }
     return FileReadable(copy)
   }
 
@@ -317,6 +367,7 @@ internal class HomeFilePicks(
 
   private class TooLarge : Exception()
   private class Cancelled : Exception()
+  private class Unreadable : Exception()
 
   private companion object {
     fun channelIdentity(channel: FileChannel, file: File): HomeFileIdentity = try {
@@ -347,16 +398,32 @@ internal class AndroidHomeFileSource private constructor(
 
   override fun identity(): HomeFileIdentity? {
     if (!seekable) return null
-    return try {
-      val stat = Os.fstat(descriptor.fileDescriptor)
-      HomeFileIdentity(
-        size = declaredSize ?: (stat.st_size - offset).coerceAtLeast(0),
-        modified = stat.st_mtime * 1_000,
-        key = "${stat.st_dev}:${stat.st_ino}",
-      )
+    val stat = try {
+      Os.fstat(descriptor.fileDescriptor)
     } catch (_: Exception) {
       null
     }
+    // Robolectric (and some providers) report no stat fields; the descriptor's
+    // own size is still the real one and is checked on every platform.
+    val descriptorSize = try {
+      descriptor.statSize
+    } catch (_: Exception) {
+      -1L
+    }
+    val rawSize = when {
+      descriptorSize >= 0 -> descriptorSize
+      stat != null -> stat.st_size
+      else -> declaredSize ?: return null
+    }
+    return HomeFileIdentity(
+      size = (rawSize - offset).coerceAtLeast(0).let { length?.let { l -> minOf(l, it) } ?: it },
+      modified = stat?.st_mtime?.times(1_000) ?: 0,
+      key = stat?.let { "${it.st_dev}:${it.st_ino}" } ?: "",
+    )
+  }
+
+  override fun checkComplete() {
+    descriptor.checkError()
   }
 
   override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
