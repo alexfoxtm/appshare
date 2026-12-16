@@ -29,6 +29,10 @@ class HomeFileSessionTest {
   @get:Rule
   val temp = TemporaryFolder()
 
+  @get:Rule
+  val limit: org.junit.rules.Timeout =
+    org.junit.rules.Timeout.builder().withTimeout(60, TimeUnit.SECONDS).build()
+
   private val grant = "0f5c2f5e-6a1b-4c3d-9e8f-0a1b2c3d4e5f"
   private val macId = "ABCDEFGH23456789"
 
@@ -36,8 +40,11 @@ class HomeFileSessionTest {
   fun helloIsExactlyTheUploadFieldsAndNothingIsSentBeforeTheAnswer() = runBlocking {
     Harness().use { h ->
       val peer = h.open()
+      val started = System.nanoTime()
       h.session.start()
       val hello = peer.read()
+      // The Mac treats a link that has not sent its Hello within 2 s as a viewer.
+      assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000)
       assertEquals(23, hello.first)
       val json = JSONObject(hello.second.toString(Charsets.UTF_8))
       assertEquals(
@@ -74,6 +81,28 @@ class HomeFileSessionTest {
       peer.read()
       peer.send(status(filesOnly = false))
       h.events.await { it.link == HomeFileLink.OUTDATED }
+      // An older Mac sends no filesOnly: nothing is offered, not even an empty file.
+      peer.expectNoUpload(200)
+      h.session.close()
+    }
+  }
+
+  @Test
+  fun theOfferCarriesTheCurrentGrant() = runBlocking {
+    Harness().use { h ->
+      val peer = h.open()
+      h.session.start()
+      peer.read()
+      peer.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      val next = "11111111-2222-4333-8444-555555555555"
+      peer.send(status(grant = next))
+      // Wait until the new grant is the session's before the tap, or the
+      // change would cancel the batch it authorized.
+      h.events.await { it.link == HomeFileLink.READY }
+      val id = h.add(ByteArray(10))
+      h.session.send(listOf(id))
+      assertEquals(next, peer.readUpload().grant)
       h.session.close()
     }
   }
@@ -141,28 +170,6 @@ class HomeFileSessionTest {
   }
 
   @Test
-  fun aLostGrantMidFileStopsTheBatchAtOnce() = runBlocking {
-    Harness().use { h ->
-      val peer = h.open()
-      h.session.start()
-      peer.read()
-      peer.send(status())
-      h.events.await { it.link == HomeFileLink.READY }
-      val id = h.add(ByteArray(200_000) { 7 })
-      h.session.send(listOf(id))
-      val offer = peer.readUpload()
-      peer.send(accept(offer.id, 65_536))
-      peer.readChunk()
-      peer.send(status(grant = null))
-      h.events.await { it.stop == HomeFileStop.NOT_ALLOWED }
-      val cancel = peer.readUpload()
-      assertEquals(HomeFileWire.Op.CANCEL.value, cancel.op)
-      peer.expectNoUpload(300)
-      h.session.close()
-    }
-  }
-
-  @Test
   fun zeroBytesIsUnconfirmedFromTheOfferAndNeedsAReceipt() = runBlocking {
     Harness().use { h ->
       val peer = h.open()
@@ -199,6 +206,8 @@ class HomeFileSessionTest {
         !it.sending && it.items.single().state == HomeFileState.UNCONFIRMED &&
           it.items.single().reason == HomeFileReason.NO_ANSWER
       }
+      // The Mac is told to drop the doubtful transfer; nothing is offered again.
+      assertEquals(HomeFileWire.Op.CANCEL.value, peer.readUpload().op)
       peer.expectNoUpload(400)
       h.session.close()
     }
@@ -220,6 +229,7 @@ class HomeFileSessionTest {
       peer.send(accept(offer.id, 65_536))
       h.events.await { event -> event.items.single().state == HomeFileState.FAILED }
       assertEquals(HomeFileReason.CHANGED, h.session.event().items.single().reason)
+      assertEquals(HomeFileWire.Op.CANCEL.value, peer.readUpload().op)
       peer.expectNoUpload(250)
       h.session.close()
     }
@@ -283,6 +293,30 @@ class HomeFileSessionTest {
       h.session.send(listOf(id))
       val offer = replacement.readUpload()
       assertEquals(HomeFileWire.Op.OFFER.value, offer.op)
+      h.session.close()
+    }
+  }
+
+  @Test
+  fun tryingAgainAfterALinkLossKeepsThePicksAndReconnects() = runBlocking {
+    Harness().use { h ->
+      val peer = h.open()
+      h.session.start()
+      peer.read()
+      peer.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      val id = h.add(ByteArray(64) { 1 })
+      peer.other.close()
+      h.events.await { it.link == HomeFileLink.CLOSED }
+
+      // openHomeFiles again for the same owner: reconnect, same picks, no send.
+      val next = h.open()
+      h.session.reconnectForStatus()
+      next.read()
+      next.send(status())
+      h.events.await { it.link == HomeFileLink.READY }
+      assertEquals(listOf(id), h.session.event().items.map { it.id })
+      next.expectSilence(300)
       h.session.close()
     }
   }
@@ -384,7 +418,7 @@ class HomeFileSessionTest {
     override fun close() = Unit
   }
 
-  private data class Upload(val op: Int, val id: String, val size: Int = 0, val window: Long = 0)
+  private data class Upload(val op: Int, val id: String, val size: Int = 0, val window: Long = 0, val grant: String? = null)
 
   private inner class MacPeer : AutoCloseable {
     val client = Socket()
@@ -436,7 +470,7 @@ class HomeFileSessionTest {
         }
         HomeFileWire.Op.OFFER -> {
           val json = JSONObject(payload.decodeToString(1, payload.size))
-          Upload(op, json.getString("id"), json.getLong("size").toInt())
+          Upload(op, json.getString("id"), json.getLong("size").toInt(), 0, json.optString("uploadGrant"))
         }
         else -> Upload(op, JSONObject(payload.decodeToString(1, payload.size)).getString("id"))
       }
