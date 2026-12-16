@@ -1911,7 +1911,10 @@ class MirrorSession internal constructor(
     if (scope in consumedControl || generation in consumedControl) return false
     consumedControl += scope
     consumedControl += generation
-    endControlSwitchLocked()
+    // The switch wait is over, but its row mark lasts until the new frame.
+    switchTimeout?.cancel()
+    switchTimeout = null
+    controlSuspendedForSwitch = false
     controlRevision += 1
     controlGrant = ControlGrant(
       scope, grant.request, generation, grant.display, grant.picture, grant.presentation,
@@ -4288,9 +4291,11 @@ class MirrorSession internal constructor(
         publishControlSourcesLocked()
       }
       // A renewed switch lease becomes current only on the fresh frame that
-      // shows the new desktop; the Mac already holds the new scope.
+      // shows the new desktop; the Mac already holds the new scope. The frame
+      // must carry the renewed revision too, not one admitted before it.
       val renewed = publishedLease
       if (renewed != null && renewed.awaitingFrame && freshSequence && renewed.picture == grant &&
+        renderedRevision == renewed.revision &&
         presentation != null && presentation === binding?.presentation &&
         renewed.presentation === presentation && renewed.focus?.isCurrent != false
       ) {
