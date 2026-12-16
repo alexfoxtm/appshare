@@ -367,6 +367,8 @@ package final class StreamCoordinator {
     /// (`StreamServer.playsScopedAudio`), by identity, so a reused identifier never inherits one.
     private var scopedAudioHellos: [ObjectIdentifier: NWConnection] = [:]
     private var fileSendHellos: [ObjectIdentifier: (connection: NWConnection, bindsGrant: Bool)] = [:]
+    private var fileLinks: [ObjectIdentifier: (connection: NWConnection, route: ClientRoute, pairedAt: Double)] = [:]
+    private var inputHellos = Set<ObjectIdentifier>()
     private lazy var fileReceiver = HostFileReceiver(server: server, gate: lockGate)
     private var fileReceiveHellos: [ObjectIdentifier: NWConnection] = [:]
     /// Host-approved Virtual Desktop. Off until Settings names one paired device. Not part of
@@ -1488,6 +1490,21 @@ package final class StreamCoordinator {
             }
         }
 
+        server.onFilesConnected = { [weak self] connection, route, pairedAt in
+            DispatchQueue.main.async {
+                guard let self, !self.shuttingDown, self.remote?.stillServes(route) == true,
+                      connection.state == .ready else { connection.cancel(); return }
+                let id = ObjectIdentifier(connection)
+                self.fileLinks[id] = (connection, route, pairedAt)
+                self.fileSendHellos[id] = (connection, true)
+                self.privacy.joined(away: route.isAway)
+                SessionLock.shared.devices(self.catalog.clientCount + self.fileLinks.count)
+                self.sendFilesList(connection)
+            }
+        }
+        server.onFilesEnded = { [weak self] connection in
+            DispatchQueue.main.async { self?.endFileLink(connection) }
+        }
         server.onClientConnected = { [weak self] connection, route, link, pairedAt in
             Task { @MainActor in
                 guard let self else { return }
@@ -1606,6 +1623,7 @@ package final class StreamCoordinator {
                 self.settingsIgnoredLineAt[ObjectIdentifier(connection)] = nil
                 let id = ObjectIdentifier(connection)
                 self.gestureArrivals[id] = nil
+                self.inputHellos.remove(id)
                 let usedViewerModes = self.viewerModes[id] != nil
                 // A waiting paired Mirror takes the slot before the old session is torn down.
                 self.handOverOnDeparture(id)
@@ -1750,7 +1768,7 @@ package final class StreamCoordinator {
                 // pairing connection, one the device gate refuses and one an update's hold sends away never are).
                 self.privacy.sessions(count)
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
-                SessionLock.shared.devices(count)
+                SessionLock.shared.devices(count + self.fileLinks.count)
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
                 if count == 0 { self.viewport = nil; self.clientFPS = [:]; self.fitScales = [:] }   // the next device starts from scratch
@@ -2008,7 +2026,11 @@ package final class StreamCoordinator {
         server.onClientHello = { [weak self] connection, hello, modes in
             let id = ObjectIdentifier(connection)
             Task { @MainActor in
-                guard let self, self.scopedWindowMode, self.connections[id] === connection, !self.revoked.contains(id) else { return }
+                guard let self, self.connections[id] === connection, !self.revoked.contains(id) else { return }
+                if modes?.supportsSingleWindow != true && modes?.supportsTerminalConsent != true {
+                    self.inputHellos.insert(id)
+                }
+                guard self.scopedWindowMode else { return }
                 if let modes {
                     self.viewerModes[id] = modes
                     if modes.supportsTerminalConsent {
@@ -3454,6 +3476,14 @@ package final class StreamCoordinator {
         darken.readingChanged()
         let now = lockReading
         guard lockGate.established else { return }
+        for link in fileLinks.values {
+            if now.locked || change?.to.locked == true {
+                let id = ObjectIdentifier(link.connection)
+                server.revokeUploadGrant(for: id)
+                fileReceiver.interrupt(id)
+            }
+            sendFilesList(link.connection)
+        }
         // A device's microphone is refused at any lock (LockPolicy); the receiver hears every reading.
         microphone?.setUnlocked(now == .unlocked)
         if scopedWindowMode {
@@ -5253,6 +5283,7 @@ package final class StreamCoordinator {
     /// admitted while the Mac was saving the change) is marked as it registers, before any message of it
     /// (RemoteAccess.stillServes, `onClientConnected`).
     private func cutOff(_ matching: (ClientRoute) -> Bool) {
+        for link in fileLinks.values where matching(link.route) { endFileLink(link.connection) }
         // A handoff, a pick in flight or an offer of a key whose route is cut off ends, also when no session
         // of it is connected now (the handoff's own route is judged as well).
         var keys = Set(routes.values.filter(matching).compactMap(\.fingerprint))
@@ -5324,7 +5355,7 @@ package final class StreamCoordinator {
         // A locked replay may drop the successor's queued up, so release instead of transferring.
         guard lockReading == .unlocked else { return nil }
         let successors = routes.compactMap { id, route -> NWConnection? in
-            guard id != device, route.fingerprint == key, route.encrypted, !revoked.contains(id),
+            guard id != device, inputHellos.contains(id), route.fingerprint == key, route.encrypted, !revoked.contains(id),
                   sessionPaired(id), let connection = connections[id], connection.state == .ready else { return nil }
             return connection
         }
@@ -7126,7 +7157,7 @@ package final class StreamCoordinator {
 
     private func broadcastList() {
         if scopedWindowMode { sendScopedCatalog(); return }
-        if fileSendHellos.isEmpty {
+        if fileSendHellos.count == fileLinks.count {
             let lists = listMessages()
             if let view = lists.view { server.broadcastList(view: view, plain: lists.plain) } else { server.broadcast(lists.plain) }
         } else {
@@ -7134,9 +7165,19 @@ package final class StreamCoordinator {
         }
     }
 
+    private func endFileLink(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard fileLinks.removeValue(forKey: id) != nil else { return }
+        server.revokeUploadGrant(for: id)
+        fileSendHellos[id] = nil
+        fileReceiver.interrupt(id)
+        if fileLinks.isEmpty { privacy.filesLeft() }
+        SessionLock.shared.devices(catalog.clientCount + fileLinks.count)
+    }
+
     private func refreshFilesConsent(for fingerprint: Data?, invalidateLegacyGrant: Bool = true) {
-        for (id, hello) in fileSendHellos where connections[id] === hello.connection
-            && (fingerprint == nil || routes[id]?.fingerprint == fingerprint) {
+        for (id, hello) in fileSendHellos where (fileLinks[id]?.connection ?? connections[id]) === hello.connection
+            && (fingerprint == nil || (fileLinks[id]?.route ?? routes[id])?.fingerprint == fingerprint) {
             if invalidateLegacyGrant || hello.bindsGrant {
                 server.revokeUploadGrant(for: id)
                 fileReceiver.interrupt(id, reason: "unconsented")
@@ -7148,6 +7189,12 @@ package final class StreamCoordinator {
     }
 
     private func sendFilesList(_ connection: NWConnection) {
+        if fileLinks[ObjectIdentifier(connection)] != nil {
+            let lock = lockGate.snapshot
+            let grant = refreshUploadGrant(connection, at: lock)
+            server.sendFilesStatus(to: connection, at: lock, grant: grant?.id)
+            return
+        }
         if scopedWindowMode { publishPicker(ObjectIdentifier(connection)); return }
         let lists = listMessages(for: connection)
         if let grant = lists.grant { server.sendUploadList(lists.plain, to: connection, grant: grant, at: lists.lock) }
@@ -7157,11 +7204,13 @@ package final class StreamCoordinator {
 
     private func uploadFolder(_ connection: NWConnection) -> String? {
         let id = ObjectIdentifier(connection)
+        let link = fileLinks[id]
+        let route = link?.route ?? routes[id]
         guard !synthetic, !shuttingDown, server.uploadAdmissionOpen,
-              !revoked.contains(id), connections[id] === connection, connection.state == .ready,
-              fileSendHellos[id]?.connection === connection, routes[id]?.encrypted == true,
-              let pairing = macTerminalPairings[id], routes[id]?.fingerprint == pairing.fingerprint,
-              let device = remote?.pairedDevice(for: pairing.fingerprint), device.pairedAt == pairing.pairedAt,
+              !revoked.contains(id), (link?.connection ?? connections[id]) === connection, connection.state == .ready,
+              fileSendHellos[id]?.connection === connection, route?.encrypted == true,
+              let key = route?.fingerprint, link != nil || macTerminalPairings[id]?.fingerprint == key,
+              let device = remote?.pairedDevice(for: key), device.pairedAt == (link?.pairedAt ?? macTerminalPairings[id]?.pairedAt),
               device.allowFileReceive == true, let folder = remote?.fileFolder else { return nil }
         return folder
     }

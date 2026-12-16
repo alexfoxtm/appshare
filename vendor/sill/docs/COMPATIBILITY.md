@@ -202,6 +202,11 @@ device keeps working with Macs from the first public build on, or each says why
   before 2026-09-25). A later device facing an older Mac tells what it lacks from these and from
   which kinds and fields arrive, and says "Update Sill on ‹Mac›", as the Settings panel already
   does for a Mac without kind 16.
+- A files link (`Hello.filesOnly`) is not a viewer, and the host must know that before it publishes
+  anything: a paired session at the Home or Network door is registered only once its first message is
+  in. A device that sends something else first, or nothing for 2 s, is still served as a viewer, so
+  never make that wait a refusal. A host that does not answer `filesOnly` took the link for a viewer;
+  the device sends nothing to it.
 - `SillProtocol.current` (1) rises only with a change an older peer cannot skip, and the floor
   rises with it.
 - Decided (Noah, 2026-09-25; the plan's open question 14): home pairing ships before 1.0, so the

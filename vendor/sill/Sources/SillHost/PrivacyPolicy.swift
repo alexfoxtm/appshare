@@ -183,6 +183,17 @@ package enum PrivacyPolicy {
                 return [.line(Words.cameBack(grace))]
             }
             guard was > 0 else { return [] }
+            return lastLeft(at: now)
+        }
+
+        /// A files link can trigger the optional lock, but must never cancel or extend a
+        /// viewer's wait. It does not participate in the viewer count above.
+        mutating func filesLeft(at now: Double) -> [Action] {
+            guard !quitting, sessions == 0, !pending else { return [] }
+            return lastLeft(at: now)
+        }
+
+        private mutating func lastLeft(at now: Double) -> [Action] {
             guard on, !onlyAway || awaySeen else {
                 // No wait: the visit is over.
                 awaySeen = false

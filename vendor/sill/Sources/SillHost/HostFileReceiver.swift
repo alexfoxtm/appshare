@@ -55,7 +55,19 @@ final class HostFileReceiver {
     private var statusOwner: ObjectIdentifier?
     private var statusForeground: UUID?
     private(set) var status = IncomingFileStatus.idle
-    private var active: Transfer?
+    private(set) var idleAssertion: NSObjectProtocol?
+    private var active: Transfer? {
+        didSet {
+            if let idleAssertion { ProcessInfo.processInfo.endActivity(idleAssertion) }
+            idleAssertion = active.map { _ in
+                ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Receiving a file")
+            }
+        }
+    }
+
+    deinit {
+        if let idleAssertion { ProcessInfo.processInfo.endActivity(idleAssertion) }
+    }
 
     var canChangeFolder: Bool {
         guard active == nil else { return false }

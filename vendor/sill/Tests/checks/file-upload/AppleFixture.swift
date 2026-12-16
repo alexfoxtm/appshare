@@ -336,11 +336,24 @@ func checkPictureDrop(_ root: URL, socket: NWConnection, gate: LockGate, foregro
 
 @MainActor
 final class ConsentFixture {
-    struct Route { let fingerprint: Data }
+    struct Route { let fingerprint: Data; let encrypted = true }
+    enum KeyStrokes { typealias Device = ObjectIdentifier }
+    typealias DepartedInput = (connection: NWConnection, handoff: (connection: NWConnection, key: Data, lock: LockGate.Snapshot)?)
+    final class Injector {
+        var owner: ObjectIdentifier?
+        func transferButtons(from: ObjectIdentifier, to: ObjectIdentifier) { if owner == from { owner = to } }
+        func releaseKeys(of device: ObjectIdentifier, revoked: Bool) { if revoked && owner == device { owner = nil } }
+    }
+    let injector = Injector()
+    var revoked = Set<ObjectIdentifier>()
+    var inputHellos = Set<ObjectIdentifier>()
+    var lockReading: LockPolicy.Reading { lockGate.reading }
+    func sessionPaired(_ id: ObjectIdentifier) -> Bool { true }
     let server: StreamServer
     let fileReceiver: HostFileReceiver
     var connections: [ObjectIdentifier: NWConnection] = [:]
     var fileSendHellos: [ObjectIdentifier: (connection: NWConnection, bindsGrant: Bool)] = [:]
+    var fileLinks: [ObjectIdentifier: (connection: NWConnection, route: Route, pairedAt: Double)] = [:]
     var routes: [ObjectIdentifier: Route] = [:]
     var scopedWindowMode = true
     var pickers: [ObjectIdentifier] = []

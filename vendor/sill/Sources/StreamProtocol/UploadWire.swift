@@ -6,6 +6,33 @@ public enum UploadWire {
     public static let grantBindingGeneration = 1
     public static let maxFileSize = UploadNames.maxFileSize
 
+    /// Kind 2 on the dedicated link. Never construct this by redacting a viewer catalog.
+    public struct Status: Codable, Equatable, Sendable {
+        public let filesOnly: Int
+        public let locked: Bool
+        public let hostFileReceive: Int?
+        public let uploadGrant: UUID?
+
+        public init(locked: Bool, grant: UUID?) {
+            filesOnly = 1
+            self.locked = locked
+            uploadGrant = locked ? nil : grant
+            hostFileReceive = uploadGrant == nil ? nil : generation
+        }
+    }
+
+    public static func admitsFilesOnly(_ kind: StreamMessageKind, payload: Data) -> Bool {
+        switch kind {
+        case .ping, .goodbye: return true
+        case .fileTransfer:
+            switch payload.first.flatMap(Op.init(rawValue:)) {
+            case .offer, .chunk, .cancel: return true
+            default: return false
+            }
+        default: return false
+        }
+    }
+
     public static func validName(_ name: String) -> Bool {
         FileTransfer.isValidFileName(name) && !name.hasPrefix(".") && !name.contains(":")
             && name.unicodeScalars.allSatisfy { $0.properties.generalCategory != .format }

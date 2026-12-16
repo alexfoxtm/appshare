@@ -12,6 +12,7 @@ final class FileUploadTransportTests: XCTestCase {
     func withPeer(reverseFiles: Bool, bindsGrant: Bool = false, server existing: StreamServer? = nil,
                   viewerModeVersion: Int? = nil, mirrorControlConsent: Bool = false, singleWindow: Int = 1,
                   credit: Bool = true,
+                  wireHello: Data? = nil, classify: Bool = false, route: ClientRoute? = nil,
                   run: (StreamServer, NWConnection, NWConnection) throws -> Void) throws {
         let server = try existing ?? StreamServer(advertise: false)
         // The ordinary identity every real Home Hello carries, marked or not.
@@ -39,8 +40,12 @@ final class FileUploadTransportTests: XCTestCase {
             accepted = connection
             connection.stateUpdateHandler = { state in
                 guard case .ready = state else { return }
-                server.serve(connection, route: .home(.loopback, peer: .init(fingerprint: Data(repeating: 7, count: 32),
-                             name: "Fixture", cableDevice: nil)), hello: gateHello, pairedAt: 1)
+                let serve = { (hello: Hello?, first: StreamServer.FirstHeader?) in
+                    server.serve(connection, route: route ?? .home(.loopback, peer: .init(fingerprint: Data(repeating: 7, count: 32),
+                                 name: "Fixture", cableDevice: nil)), hello: hello, first: first, pairedAt: 1)
+                }
+                if classify || wireHello != nil { server.gate(connection, classify: true, admit: serve) }
+                else { serve(gateHello, nil) }
                 admitted.fulfill()
             }
             connection.start(queue: server.queue)
@@ -50,12 +55,13 @@ final class FileUploadTransportTests: XCTestCase {
         let viewer = NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(listener.port), using: .tcp)
         viewer.start(queue: DispatchQueue(label: "fixture.viewer"))
         defer { viewer.cancel(); accepted?.cancel() }
+        if let wireHello { send(.hello, wireHello, on: viewer) }
         wait(for: [admitted], timeout: 4)
         if viewerModeVersion != nil { send(.hello, Wire.encode(hello), on: viewer) }
         try run(server, XCTUnwrap(accepted), viewer)
     }
 
-    private func fixtureFolder() throws -> URL {
+    func fixtureFolder() throws -> URL {
         // Resolve the physical path after creation, just as the destination chooser must.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)

@@ -82,6 +82,7 @@ with out.open("w") as target:
         emit(next(line for line in coordinator.splitlines() if prop in line))
     emit(declaration(coordinator, "server.onUpload ="))
     emit("}")
-    for name in ["refreshFilesConsent", "sendFilesList", "refreshUploadGrant", "advertiseUpload"]:
+    for name in ["refreshFilesConsent", "sendFilesList", "refreshUploadGrant", "advertiseUpload",
+                 "finishDepartedInput", "buttonHandoffSuccessor"]:
         emit(declaration(coordinator, "func " + name + "(").replace("private func", "func", 1))
     emit("}")

@@ -390,8 +390,9 @@ final class Door {
     /// fewer than 8 sessions), or the home door's session with its key (paired, or any key while
     /// Require pairing is off). A paired key makes its address known and clears what it owed. Then
     /// the device gate, here for both doors (StreamServer's `gate`): with the floor at "0" (every
-    /// build so far) nothing waits; above it the session's first message inside TLS must be a hello
-    /// the floor admits, and any other device gets the update goodbye and is never registered. While
+    /// build so far) only a paired session at the Home or Network door waits, to tell a files link
+    /// from a viewer before anything is published; above it the session's first message inside TLS
+    /// must be a hello the floor admits, and any other device gets the update goodbye and is never registered. While
     /// the gate reads (up to 2 s) the session is neither pending nor a client, so a change that
     /// closes sessions cannot see it: as the gate admits it, it is judged again from the snapshot as
     /// it is then (`afterGate`). Registered with its route (`serve`), then its line.
@@ -402,10 +403,11 @@ final class Door {
         let origin = p.origin ?? .loopback
         // Home: the iPhone or iPad behind the cable, read once, as the session is admitted.
         let cable = kind == .home ? cableDevice(of: c).flatMap { $0.serial }.map(CableLink.deviceID) : nil
-        server.gate(c) { [weak self] hello in
+        let classify = name != nil && (kind == .home || tailscaleIngress != nil)
+        server.gate(c, classify: classify) { [weak self] hello, first in
             guard let self, let server = self.server else { c.cancel(); return }
             var snapshot = t
-            if hello != nil || self.tailscaleIngress != nil {
+            if hello != nil || classify || self.tailscaleIngress != nil {
                 // Held by the gate: judged again as it is now.
                 snapshot = self.trust.snapshot
                 if let reason = DoorPolicy.afterGate(self.kind, wasPaired: name != nil, origin: origin, self.trustFor(fp, snapshot),
@@ -413,25 +415,25 @@ final class Door {
                     self.closeAfterGate(c, reason, name: name ?? SafeText.label(hello?.device ?? ""))
                     return
                 }
-                if let hello, self.kind == .home, server.droppedForDirectWireless(c, acceptedPeerToPeer: p.peerToPeer, hello: hello) { return }
+                if self.kind == .home, server.droppedForDirectWireless(c, acceptedPeerToPeer: p.peerToPeer, hello: hello) { return }
             }
             let endpoint = "\(c.endpoint)"
             switch self.kind {
             case .remote:
                 guard let paired = snapshot.paired[fp] else { c.cancel(); return }
                 if let tailscaleIngress = self.tailscaleIngress {
-                    server.serve(c, route: .tailscale(ingress: tailscaleIngress, fingerprint: fp, name: paired), hello: hello,
+                    server.serve(c, route: .tailscale(ingress: tailscaleIngress, fingerprint: fp, name: paired), hello: hello, first: first,
                                  pairedAt: t.pairedAt[fp],
                                  admitted: { print("AppShare Tailscale device connected: \(paired)") })
                     return
                 }
                 let label = OriginPolicy.label(origin, interface: p.interface, serviceName: p.interface.flatMap { snapshot.serviceNames[$0] }) ?? "by address"
-                server.serve(c, route: .remote(origin: origin, label: label, fingerprint: fp, name: paired), hello: hello,
+                server.serve(c, route: .remote(origin: origin, label: label, fingerprint: fp, name: paired), hello: hello, first: first,
                              pairedAt: t.pairedAt[fp],
                              admitted: { print("Remote client connected: \(paired) \(label) (\(endpoint))") })
             case .home:
                 let peer = ClientRoute.Peer(fingerprint: fp, name: snapshot.paired[fp], cableDevice: cable)
-                server.serve(c, route: .home(origin, peer: peer), hello: hello, pairedAt: t.pairedAt[fp], admitted: { print("Client connected: \(endpoint)") })
+                server.serve(c, route: .home(origin, peer: peer), hello: hello, first: first, pairedAt: t.pairedAt[fp], admitted: { print("Client connected: \(endpoint)") })
             }
         }
     }

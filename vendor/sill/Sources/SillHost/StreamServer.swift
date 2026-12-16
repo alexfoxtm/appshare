@@ -334,6 +334,9 @@ final class StreamServer {
         /// AppShare: its hello's `fileReceive` (1 when this paired session can receive explicit Mac → device files).
         var fileReceive = 0
         var fileSend = false
+        var filesOnly = false
+        /// What the gate had begun to read of it; the receive loop's first read takes it.
+        var firstHeader: FirstHeader?
         var lastRateReply = -Double.infinity
         var uploadOffers = [TimeInterval]()
         // One accept/ack authorizes framing one more chunk. Only the live grant permits delivery.
@@ -382,6 +385,12 @@ final class StreamServer {
     /// The network queue: both doors, their connections, the verify blocks and the timers.
     let queue: DispatchQueue
     private var clients: [ObjectIdentifier: Client] = [:]
+    // Only transport lifetime, revocation and uploads span both registries. In particular,
+    // pointer/tick/media fast paths write directly to the sockets in `clients`.
+    private var fileLinks: [ObjectIdentifier: Client] = [:]
+    private var sessions: some Sequence<Client> { [clients.values, fileLinks.values].joined() }
+    var onFilesConnected: ((NWConnection, ClientRoute, Double) -> Void)?
+    var onFilesEnded: ((NWConnection) -> Void)?
     /// Connections that sent an explicit client `Goodbye("disconnect")` before closing, recorded
     /// synchronously on the network queue so disconnect handling never races `onMessage`.
     private let explicitDisconnects = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
@@ -473,7 +482,7 @@ final class StreamServer {
                                   isKeyframe: false, payload: payload).serialized()
         queue.async { [self] in
             let id = ObjectIdentifier(connection)
-            guard let client = clients[id], client.connection === connection, client.fileSend,
+            guard let client = fileLinks[id] ?? clients[id], client.connection === connection, client.fileSend,
                   !client.revoked, !client.evicted, !client.backgroundPaused, !client.viewerDisconnected,
                   client.viewerForeground.withLock({ $0 == foreground.stamp }) else { return }
             // Foreground changes on this same queue. Do not hold its lock across send:
@@ -1197,7 +1206,7 @@ final class StreamServer {
     private func disconnectPeerToPeerClients() {
         // An ask or a proof in flight over peer-to-peer Wi-Fi goes too (a TLS home door).
         homeDoor?.cancelPending { runsPeerToPeer($0) }
-        for client in clients.values where !client.route.isRemote && runsPeerToPeer(client.connection) {
+        for client in sessions where !client.route.isRemote && runsPeerToPeer(client.connection) {
             disconnectOverPeerToPeer(client.connection, device: client.device)
         }
     }
@@ -1216,9 +1225,9 @@ final class StreamServer {
     /// it, so it goes now, as it would have gone then (its line, the close), and true. False when it
     /// may be admitted. `acceptedPeerToPeer`: the listener that accepted it included peer-to-peer
     /// Wi-Fi. At either kind of home door (the plain one's `accept`, a TLS one's Door). On `queue`.
-    func droppedForDirectWireless(_ c: NWConnection, acceptedPeerToPeer: Bool, hello: Hello) -> Bool {
+    func droppedForDirectWireless(_ c: NWConnection, acceptedPeerToPeer: Bool, hello: Hello?) -> Bool {
         guard acceptedPeerToPeer, swap == .idle, !peerToPeer, runsPeerToPeer(c) else { return false }
-        let name = SafeText.label(hello.device ?? "")
+        let name = SafeText.label(hello?.device ?? "")
         disconnectOverPeerToPeer(c, device: name.isEmpty ? nil : name)
         return true
     }
@@ -1382,6 +1391,7 @@ final class StreamServer {
                 }
                 client.route = .home(origin, peer: nil)
                 let admit = { (hello: Hello?) in
+                    guard hello?.filesOnly == nil else { connection.cancel(); return }
                     client.link = self.link(connection, path: connection.currentPath)
                     guard self.register(client) else { return }
                     print("Client connected: \(connection.endpoint)")
@@ -1391,7 +1401,7 @@ final class StreamServer {
                 }
                 // The floor at "0": registered at once, as always. Above it: by the first message.
                 client.judging = true
-                self.gate(connection) { hello in
+                self.gate(connection) { hello, _ in
                     if let hello, self.droppedForDirectWireless(connection, acceptedPeerToPeer: client.acceptedPeerToPeer, hello: hello) { return }
                     admit(hello)
                 }
@@ -1435,7 +1445,7 @@ final class StreamServer {
                                      reconnect: true) : nil
         return queue.sync {
             heldGoodbye = goodbye
-            return clients.count
+            return clients.count + fileLinks.count
         }
     }
 
@@ -1450,6 +1460,11 @@ final class StreamServer {
         }
         client.connectedAt = Date().timeIntervalSince1970
         client.lastHeardAt = client.connectedAt
+        if client.filesOnly {
+            fileLinks[ObjectIdentifier(client.connection)] = client
+            updateSweep()
+            return true
+        }
         heard(ObjectIdentifier(client.connection))
         clients[ObjectIdentifier(client.connection)] = client
         onClientCountChanged?(clients.count)
@@ -1464,9 +1479,11 @@ final class StreamServer {
     /// client connected" line), then its hello, when the gate read one (`took`). A remote session has
     /// no link (its card names the route, "through Tailscale"); a home one's link is read at
     /// registration and then follows the path, as the plain door's does. On `queue`.
-    func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?, pairedAt: Double?, admitted: () -> Void = {}) {
+    func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?, first: FirstHeader? = nil, pairedAt: Double?,
+               admitted: () -> Void = {}) {
         let client = Client(connection)
         client.route = route
+        client.firstHeader = first
         // As its route says: every session a Door admits is TLS (a remote one, or a home one with its
         // peer's key); a home route without a peer is a plain connection and keeps the plain door's
         // tick rule (the pacing harness's home client, Scripts/pacing).
@@ -1483,6 +1500,19 @@ final class StreamServer {
                 self.unregister(id)
             default: break
             }
+        }
+        if hello?.filesOnly != nil {
+            guard hello?.isExactFilesOnly == true, route.admitsNewViewerProfile, route.encrypted,
+                  route.pairedName != nil, route.fingerprint != nil, let pairedAt else {
+                connection.cancel()
+                return
+            }
+            client.filesOnly = true
+            client.fileSend = true
+            guard register(client) else { return }
+            onFilesConnected?(connection, route, pairedAt)
+            receiveLoop(client)
+            return
         }
         if !route.isRemote {
             client.link = link(connection, path: connection.currentPath)
@@ -1566,7 +1596,7 @@ final class StreamServer {
     }
 
     /// Admitted remote sessions: how many. On `queue`.
-    var remoteSessionCount: Int { clients.values.filter { $0.route.isRemote }.count }
+    var remoteSessionCount: Int { sessions.filter { $0.route.isRemote }.count }
 
     /// Every admitted session, of either door, whose route matches gets goodbye `reason` and is
     /// closed; `line` names one (its paired name, else the device's own, and its endpoint) for the
@@ -1577,12 +1607,17 @@ final class StreamServer {
     func closeSessions(_ reason: String, matching: @escaping @Sendable (ClientRoute) -> Bool,
                        line: (@Sendable (String, String) -> String)? = nil, done: (@Sendable (Int) -> Void)? = nil) {
         queue.async { [self] in
-            let list = clients.values.filter { matching($0.route) }
+            let list = sessions.filter { matching($0.route) }
             for client in list {
                 client.revoked = true
                 client.viewerForeground.withLock { $0 = nil }
                 failPendingFileTransfers(for: client, result: .revoked)
-                onClientRevoked?(client.connection)
+                if client.filesOnly {
+                    revokeUploadGrant(for: ObjectIdentifier(client.connection))
+                    onFilesEnded?(client.connection)
+                } else {
+                    onClientRevoked?(client.connection)
+                }
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
                 goodbye(Goodbye(reason: reason), to: client.connection)
             }
@@ -1646,7 +1681,7 @@ final class StreamServer {
         queue.async { [self] in
             let data = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                      payload: Wire.encode(goodbye)).serialized()
-            for client in clients.values where client.connection.state == .ready && !client.evicted {
+            for client in sessions where client.connection.state == .ready && !client.evicted {
                 group.enter()
                 client.connection.send(content: data, completion: .contentProcessed { _ in group.leave() })
             }
@@ -1671,13 +1706,35 @@ final class StreamServer {
     private var gateRefusals: [String: [CFAbsoluteTime]] = [:]
     private var gateLog: [String: Int] = [:]
 
+    /// The header the gate was reading when it stopped waiting for a hello: the session's receive
+    /// loop starts with it, so a device that says nothing first, or something else, loses no byte.
+    /// On the network queue.
+    final class FirstHeader {
+        typealias Read = (data: Data?, isComplete: Bool, error: NWError?)
+        private var read: Read?
+        private var waiter: ((Read) -> Void)?
+
+        func arrived(_ read: Read) {
+            if let waiter { self.waiter = nil; waiter(read) } else { self.read = read }
+        }
+
+        func take(_ body: @escaping (Read) -> Void) {
+            if let read { self.read = nil; body(read) } else { waiter = body }
+        }
+    }
+
     /// The floor at "0" (every build that ships so far): `admit(nil)` at once, as always, and nothing
-    /// is read ahead. Above it: reads `c`'s first message, within `DeviceGate.firstMessageDeadline`
+    /// is read ahead, unless `classify` (a paired session at the Home or Network door, where a files
+    /// link must be known before anything is published to it: `classifyFirst`). Above it: reads `c`'s
+    /// first message, within `DeviceGate.firstMessageDeadline`
     /// of now (`.ready`, or a TLS door's admission): a hello the floor admits calls `admit` with it;
     /// a lower version, a hello that does not decode, any other kind first, the end of the
     /// connection or nothing in time is refused (`refuse`), and `admit` is never called. On `queue`.
-    func gate(_ c: NWConnection, admit: @escaping (Hello?) -> Void) {
-        guard deviceFloor != .zero else { admit(nil); return }
+    func gate(_ c: NWConnection, classify: Bool = false, admit: @escaping (Hello?, FirstHeader?) -> Void) {
+        guard deviceFloor != .zero else {
+            if classify { classifyFirst(c, admit: admit) } else { admit(nil, nil) }
+            return
+        }
         var decided = false          // on `queue`, like every closure here
         let refuse = { [weak self] (hello: Hello?) in
             guard let self, !decided else { return }
@@ -1709,7 +1766,7 @@ final class StreamServer {
                 }
                 if let hello, DeviceGate.admits(hello, floor: self.deviceFloor) {
                     decided = true
-                    admit(hello)
+                    admit(hello, nil)
                 } else {
                     refuse(hello)
                 }
@@ -1721,6 +1778,52 @@ final class StreamServer {
                     refuse(nil)
                     return
                 }
+                judge(data)
+            }
+        }
+    }
+
+    /// The gate with no floor: it refuses no device for its age or its silence, only for a hello that
+    /// contradicts itself. A device that sends something else first, or nothing within
+    /// `firstMessageDeadline`, is served as it always was, its first header handed on; a files hello
+    /// after that is too late (`took`). Once a hello's header is in, its payload is waited for as long
+    /// as a silent session would be. On `queue`.
+    private func classifyFirst(_ c: NWConnection, admit: @escaping (Hello?, FirstHeader?) -> Void) {
+        var decided = false
+        let first = FirstHeader()
+        let unnamed = DispatchWorkItem {
+            guard !decided else { return }
+            decided = true
+            admit(nil, first)
+        }
+        queue.asyncAfter(deadline: .now() + DeviceGate.firstMessageDeadline, execute: unnamed)
+        c.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { [weak self] data, _, isComplete, error in
+            guard !decided else { first.arrived((data, isComplete, error)); return }
+            unnamed.cancel()
+            guard let self, let data else { decided = true; c.cancel(); return }
+            guard let header = StreamMessage.parseHeader(data), header.kind == .hello,
+                  header.payloadLength <= StreamMessage.maxClientPayload else {
+                decided = true
+                first.arrived((data, isComplete, error))
+                admit(nil, first)
+                return
+            }
+            let stalled = DispatchWorkItem {
+                guard !decided else { return }
+                decided = true
+                c.cancel()
+            }
+            let judge = { (payload: Data) in
+                guard !decided else { return }
+                decided = true
+                stalled.cancel()
+                let hello = Wire.decode(Hello.self, from: payload)
+                if TerminalHello.judge(payload) == .invalid { self.refuse(c, hello: hello) } else { admit(hello, nil) }
+            }
+            if header.payloadLength == 0 { judge(Data()); return }
+            self.queue.asyncAfter(deadline: .now() + Self.remoteSilence, execute: stalled)
+            c.receive(minimumIncompleteLength: header.payloadLength, maximumLength: header.payloadLength) { data, _, _, _ in
+                guard let data, data.count == header.payloadLength else { stalled.cancel(); decided = true; c.cancel(); return }
                 judge(data)
             }
         }
@@ -1807,6 +1910,7 @@ final class StreamServer {
     /// with the floor at "0" every other device is served, and above it the gate has judged it
     /// already. On `queue`.
     private func took(_ hello: Hello, from client: Client) {
+        guard hello.filesOnly == nil else { client.revoked = true; client.connection.cancel(); return }
         let exactPairedMirror = hello.isExactMirrorControlHome || hello.isExactMirrorControlHomeV2
         if hello.mirrorControlConsent != nil || hello.singleWindow == 2 {
             // A marked control Hello is exactly the Home shape or it is refused here, before any
@@ -1976,7 +2080,7 @@ final class StreamServer {
 
     /// On `queue`: a 1 s sweep while any client exists.
     private func updateSweep() {
-        let wanted = !clients.isEmpty
+        let wanted = !clients.isEmpty || !fileLinks.isEmpty
         if wanted, sweepTimer == nil {
             lastSweepAt = Date().timeIntervalSince1970
             let t = DispatchSource.makeTimerSource(queue: queue)
@@ -1994,6 +2098,13 @@ final class StreamServer {
         let since = lastSweepAt
         lastSweepAt = now
         var request = false
+        for client in fileLinks.values where !client.revoked && !client.evicted {
+            if client.route.isRemote, now - client.lastHeardAt > Self.remoteSilence {
+                evict(client, reason: "Files client silent")
+            } else {
+                _ = exceedsPacingLimits(client, now: now)
+            }
+        }
         for client in clients.values {
             guard !client.evicted else { continue }
             if !client.revoked, let credit = client.credit, !credit.confirmed,
@@ -2112,6 +2223,13 @@ final class StreamServer {
     /// On `queue`: forgets a registered client, once ("Client left" and the callbacks). A
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
+        if let client = fileLinks.removeValue(forKey: id) {
+            revokeUploadGrant(for: id)
+            client.viewerForeground.withLock { $0 = nil }
+            if !client.revoked { onFilesEnded?(client.connection) }
+            updateSweep()
+            return
+        }
         guard let client = clients.removeValue(forKey: id) else { return }
         revokeUploadGrant(for: id)
         client.viewerForeground.withLock { $0 = nil }
@@ -2758,6 +2876,21 @@ final class StreamServer {
         }
     }
 
+    func sendFilesStatus(to connection: NWConnection, at lock: LockGate.Snapshot, grant: UUID?) {
+        queue.async { [self] in
+            let id = ObjectIdentifier(connection)
+            guard let client = fileLinks[id], !client.revoked, !client.evicted, lockGate.snapshot == lock else { return }
+            let status = UploadWire.Status(locked: lock.reading.locked, grant: grant)
+            let bytes = StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970,
+                                      isKeyframe: false, payload: Wire.encode(status)).serialized()
+            if let grant {
+                _ = whileUploadAuthorized(grant, for: id, at: lock) { send(bytes, to: client) }
+            } else {
+                send(bytes, to: client)
+            }
+        }
+    }
+
     /// A message the gate withheld (LockPolicy): counted, and an icon's or the apps' reported
     /// (`onCatalogWithheld`). On the network queue.
     private func withheld(_ kind: StreamMessageKind, for id: ObjectIdentifier?) {
@@ -2768,7 +2901,7 @@ final class StreamServer {
     /// Client → host messages share the same framing. Small and rare, so read them one at a time.
     private func receiveLoop(_ client: Client) {
         let c = client.connection
-        c.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { [weak self] data, _, isComplete, error in
+        let received = { [weak self] (data: Data?, isComplete: Bool, error: NWError?) in
             guard let self else { return }
             guard let data, let header = StreamMessage.parseHeader(data) else {
                 // EOF or a read error: the client closed (or was killed). Nothing else would notice
@@ -2801,11 +2934,26 @@ final class StreamServer {
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes
                 : StreamMessage.maxClientPayload(for: header.kind, clipboardImages: client.clipboardImages)
             if header.payloadLength > limit {
+                if client.filesOnly { Stats.shared.bump("in.filesOnly") }
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
                 c.cancel()
                 return
             }
             let deliver = { (payload: Data) in
+                if client.filesOnly {
+                    guard !client.revoked, !client.evicted, self.fileLinks[id] === client else { return }
+                    guard UploadWire.admitsFilesOnly(header.kind, payload: payload) else {
+                        Stats.shared.bump("in.filesOnly")
+                        self.receiveLoop(client)
+                        return
+                    }
+                    if header.kind == .ping {
+                        self.send(StreamMessage(kind: .pong, timestamp: header.timestamp, isKeyframe: false,
+                                                payload: payload).serialized(), to: client)
+                        self.receiveLoop(client)
+                        return
+                    }
+                }
                 // The lock's reading as this message arrived (LockPolicy): the coordinator judges it by the
                 // more restrictive of this and the reading when it handles it.
                 let lockAtArrival = self.lockGate.snapshot
@@ -2896,7 +3044,7 @@ final class StreamServer {
                     switch goodbye.reason {
                     case "disconnect", "background":
                         if goodbye.reason == "disconnect" {
-                            if self.scopedPublication != nil, client.route.encrypted, client.route.fingerprint != nil,
+                            if !client.filesOnly, self.scopedPublication != nil, client.route.encrypted, client.route.fingerprint != nil,
                                !client.evicted, self.clients[ObjectIdentifier(c)] === client {
                                 self.explicitDisconnects.withLock { _ = $0.insert(ObjectIdentifier(c)) }
                             }
@@ -2919,10 +3067,11 @@ final class StreamServer {
                         break
                     }
                 }
+                if client.filesOnly && header.kind == .goodbye { self.receiveLoop(client); return }
                 if header.kind == .fileTransfer, let op = payload.first, op >= UploadWire.Op.offer.rawValue {
                     defer { self.receiveLoop(client) }
                     guard client.fileSend, let grant = headerGrant, self.uploadGrant(for: id, at: lockAtArrival) == grant,
-                          !client.evicted, self.clients[id] === client,
+                          !client.evicted, (self.fileLinks[id] ?? self.clients[id]) === client,
                           arrived == .unlocked, !client.backgroundPaused, !client.viewerDisconnected,
                           let foreground = UploadForeground(client.viewerForeground), let callback = self.onUpload,
                           let frame = UploadWire.Frame.parse(payload, fromDevice: true) else { return }
@@ -3347,6 +3496,14 @@ final class StreamServer {
             }
             if header.payloadLength == 0 { deliver(Data()); return }
             self.readPayload(client, length: header.payloadLength, into: nil, deliver: deliver)
+        }
+        if let first = client.firstHeader {
+            client.firstHeader = nil
+            first.take { received($0.data, $0.isComplete, $0.error) }
+            return
+        }
+        c.receive(minimumIncompleteLength: StreamMessage.headerLength, maximumLength: StreamMessage.headerLength) { data, _, isComplete, error in
+            received(data, isComplete, error)
         }
     }
 
