@@ -62,7 +62,25 @@ private final class Probe {
     shiftAndOptionStayWithUIKit()
     capsLockIsTypingNotAChord()
     duplicateChordDownIsNotASecondEdge()
+    onlyANewPressTakesControl()
     print("MIRROR KEYBOARD PRESSES PROBE: \(checks) assertions passed")
+  }
+
+  /// A key held through a handover keeps repeating; only a fresh press counts.
+  private func onlyANewPressTakesControl() {
+    var edges = MirrorKeyEdges()
+    check(edges.began(0x04, at: 10), "a fresh press counts")
+    check(!edges.began(0x04, at: 10.5), "its first repeat does not")
+    var time = 10.5
+    for _ in 0..<200 {
+      time += 0.05
+      check(!edges.began(0x04, at: time), "a held key never counts again")
+    }
+    check(edges.began(0x05, at: time), "another key does")
+    edges.ended(0x04)
+    check(edges.began(0x04, at: time + 0.05), "released and pressed again counts")
+    check(edges.began(0x04, at: time + 3), "a lost release does not mute the key for good")
+    check(!edges.began(0xE3, at: 0) && !edges.began(0, at: 0), "a modifier or no key never counts")
   }
 
   /// The reported bug: one special key set `handled` for the whole set, so a
