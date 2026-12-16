@@ -1,7 +1,9 @@
 """Mutants of the Mirror slot handover: each changes one compiled file and must make the check fail.
 usage: mutants.py WORKTREE"""
 import os
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import module
@@ -41,4 +43,55 @@ MUTANTS = [
      "$0.paired"),
 ]
 
-sys.exit(0 if module.mutate(CHECK, MUTANTS, sys.argv[1]) else 1)
+SESSION = "Sources/SillHost/HostViewerModeSession.swift"
+WIRE = "Sources/StreamProtocol/Switcher.swift"
+MUTANTS += [
+    ("a stopped connection takes control", POLICY, "&& !claim.controlStopped\n", "\n"),
+    ("no limit on takeovers", POLICY, "claim.now - $0 >= takeoverSpacing", "claim.now - $0 >= 0"),
+    ("an old list takes control", POLICY, "return claim.answersList && mayControl", "return mayControl"),
+    ("a device in the background takes control", POLICY, "&& claim.foreground && claim.unlocked", "&& claim.unlocked"),
+    ("an unpaired viewer takes control", POLICY, "viewer.paired && viewer.fingerprint != nil && viewer.encrypted",
+     "viewer.fingerprint != nil && viewer.encrypted"),
+    ("a stopped device is told it may take control", POLICY, "if controlStopped { return .stopped }", "if controlStopped { return .taken }"),
+    ("the owner is told another device has control", POLICY, "guard let owner, owner != viewer.connection, accessibility",
+     "guard owner != nil, accessibility"),
+    ("a refused claim leaves its list answerable", SESSION, "lock.withLock { generation = UUID() }\n    }\n\n    /// Drops",
+     "lock.withLock { }\n    }\n\n    /// Drops"),
+    ("a hold rides beside an offer", WIRE, "(controlHold == nil || (controlConsent == nil && controlScope == nil))", "true"),
+]
+
+COORDINATOR = "Sources/SillHost/StreamCoordinator.swift"
+TEXT = [
+    ("held keys stay down", "        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n",
+     "        mirrorFocusedKeyboard = nil\n"),
+    ("a repeating key keeps repeating", "        injector.stopRepeating()\n        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n",
+     "        injector.releaseKeys(of: mirror.recipient, revoked: true)\n        mirrorFocusedKeyboard = nil\n"),
+    ("the old control outlives the move", "            retireMirrorControl(capture: mirror)\n        } else {\n            // No picture",
+     "        } else {\n            // No picture"),
+    ("the claimer is promoted before the old control ends",
+     "        moveMirrorOwnership(from: owner, to: id)\n        autoStreams[owner] = lane\n        matchingDisplays[owner] = matching\n        promoteMirror(id)\n",
+     "        promoteMirror(id)\n        moveMirrorOwnership(from: owner, to: id)\n        autoStreams[owner] = lane\n        matchingDisplays[owner] = matching\n"),
+    ("the device that lost control loses its picture", "        keepWatching(mirror, running: running)\n", ""),
+]
+
+root = sys.argv[1]
+pure = module.mutate(CHECK, MUTANTS, root)
+caught = 0
+source = open(os.path.join(root, COORDINATOR)).read()
+with tempfile.TemporaryDirectory() as work:
+    exe, copy = os.path.join(work, "check"), os.path.join(work, "coordinator.swift")
+    ok, log = module.build(CHECK, root, exe)
+    if not ok:
+        print(log)
+        sys.exit(2)
+    for name, old, new in TEXT:
+        if source.count(old) != 1:
+            print(f"NOT APPLIED {name}: pattern found {source.count(old)} times")
+            continue
+        open(copy, "w").write(source.replace(old, new))
+        hit = subprocess.run([exe, "--coordinator-mutant", copy], cwd=root, capture_output=True, timeout=120).returncode != 0
+        caught += hit
+        print(f"{'caught' if hit else 'MISSED'} {name}")
+total = len(MUTANTS) + len(TEXT)
+print(f"{(len(MUTANTS) if pure else 0) + caught} of {total} mutants caught")
+sys.exit(0 if pure and caught == len(TEXT) else 1)

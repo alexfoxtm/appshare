@@ -312,14 +312,18 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     /// Nil from an older host, which a viewer keeps its conservative untagged policy for.
     public var onlyDisplay: Bool?
     public let fieldTap: Int?
+    /// Why this live picture carries no control offer (`MirrorControlHold`). Only without a consent or
+    /// a scope; a viewer reads an unknown code as none, and nil comes from older hosts.
+    public var controlHold: String?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
                 spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil,
                 automaticControl: Bool? = nil, workspaces: Workspaces? = nil, controlConsent: MirrorControlConsent? = nil,
-                fieldTap: Int? = nil) {
+                fieldTap: Int? = nil, controlHold: MirrorControlHold? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
+        self.controlHold = controlHold?.rawValue
         self.controlScope = controlScope
         self.spaces = spaces
         self.inputPaused = inputPaused
@@ -342,6 +346,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         }
         return ids.count <= Self.maxDisplays && Set(ids).count == ids.count && ids.contains(display)
             && ids.allSatisfy(Self.isDisplayID)
+            && (controlHold == nil || (controlConsent == nil && controlScope == nil))
             && (controlScope.map { canControl && WindowPickerMessage.isLowercaseUUID($0) } ?? true)
             && (pictureScope.map { Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0) } ?? true)
             && (workspaces.map { $0.valid && $0.displays.allSatisfy { ids.contains($0.display) } } ?? true)
@@ -349,6 +354,14 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
                 consent.valid && (consent.phase == .granted ? controlScope != nil : controlScope == nil)
             } ?? true)
     }
+}
+
+/// `ViewerMirrorState.controlHold`. Never an offer: a viewer that asks on every offer stays quiet under one.
+public enum MirrorControlHold: String, Sendable {
+    /// Another paired device has control. A touch on this one may claim it with the marked ask.
+    case taken
+    /// The person at the Mac stopped control for this connection; only Allow Control there ends it.
+    case stopped
 }
 
 /// What the Mirror's Display choices offer for one session (shared spec, Unfolded): the Current Screen and

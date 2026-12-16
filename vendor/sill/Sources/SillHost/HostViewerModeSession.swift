@@ -605,6 +605,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             let displayOfferChanged = self.mirror?.displays != mirror?.displays || self.mirror?.display != mirror?.display
                 || self.mirror?.canControl != mirror?.canControl || self.mirror?.controlScope != mirror?.controlScope
                 || self.mirror?.inputPaused != mirror?.inputPaused || consentAvailabilityChanged || spaceChanged
+                || self.mirror?.controlHold != mirror?.controlHold
             if mirror == nil {
                 // No picture, no question: a consent never outlives what it was asked about.
                 clearMirrorControlLocked()
@@ -745,6 +746,12 @@ final class HostViewerModeSession: @unchecked Sendable {
             generation = UUID()
             return true
         }
+    }
+
+    /// A claim that did not move control: the list it answered is spent, so the next one carries a
+    /// new generation. No note: the picture and its offers did not change.
+    func refusedMirrorClaim() {
+        lock.withLock { generation = UUID() }
     }
 
     /// Drops the Mirror control decision and every send correlation attached to it. The caller
