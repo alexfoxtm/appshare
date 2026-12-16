@@ -16016,5 +16016,13 @@
   "18c69e17e869c36b": "System",
   "c3a7689be8737082": "Kolory",
   "4c298ad7b1afb256": "Paleta AppShare.",
-  "3e93cdc4729bb379": "Kolory z tapety."
+  "3e93cdc4729bb379": "Kolory z tapety.",
+  "0dd727d9b0135d70": "Szukaj okien",
+  "cc61c0e08d01bcfe": "Wszystkie",
+  "4c1e169a22bbc42c": ["Brak okien pasujących do „", ["query"], "”"],
+  "96180d48845d879e": "Brak dostępnych okien. Otwórz aplikację na Macu i zezwól AppShare w „Nagrywanie ekranu i dźwięku systemowego” w Ustawieniach systemowych Maca.",
+  "1caaf270f2a5d176": "Sprawdź, czy AppShare może nagrywać ekran na Twoim Macu.",
+  "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]],
+  "5f5b738191a794a5": [["shown"], " / ", ["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]],
+  "59645aa7552c81a8": ["Pierwsze ", ["count", "plural", {"one": [["count"], " okno"], "few": [["count"], " okna"], "many": [["count"], " okien"], "other": [["count"], " okien"]}]]
 }

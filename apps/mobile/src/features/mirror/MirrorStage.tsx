@@ -67,6 +67,7 @@ import {
   MIRROR_DOCKED_TOP_PAD,
 } from "./mirrorCapsuleMetrics";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
+import { MirrorWindowChooser } from "./MirrorWindowChooser";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { useMirrorKeyboard } from "./useMirrorKeyboard";
@@ -1210,7 +1211,6 @@ export function MirrorStage(props: {
       : chooserState === "choices"
         ? windowListCopy.choices()
         : windowListCopy[chooserState]();
-  const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
     props.macId,
     props.revision,
@@ -2471,81 +2471,24 @@ export function MirrorStage(props: {
           />
         )}
         {showPicture && waitingForWindow ? (
-          <ScrollView
-            className="absolute inset-0 bg-black"
-            contentContainerStyle={{
-              flexGrow: 1,
-              justifyContent: "center",
-              alignItems: "center",
-              paddingHorizontal: 24,
-              paddingTop: insets.top + 12,
-              paddingBottom:
+          <MirrorWindowChooser
+            state={chooserState}
+            label={waitingLabel}
+            choosing={session.choosing}
+            choices={choices}
+            disconnecting={session.disconnecting}
+            padding={{
+              top: insets.top + 12,
+              bottom:
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
             }}
-          >
-            <AppText
-              accessibilityRole="header"
-              accessibilityLiveRegion="polite"
-              className="text-center text-lg font-t3-medium text-white"
-            >
-              {waitingLabel}
-            </AppText>
-            {!session.choosing && choices && choices.length > 0 ? (
-              <View className="mt-4 w-full max-w-[560px] gap-2">
-                {choices.map((choice) => (
-                  <Pressable
-                    key={choice.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      choice.title && choice.title !== choice.app
-                        ? `${choice.app}, ${choice.title}`
-                        : choice.app
-                    }
-                    disabled={session.disconnecting}
-                    onPress={() => void session.chooseWindow(choice.id)}
-                    className="min-h-[48px] flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3 active:opacity-70"
-                  >
-                    <View className="flex-1 gap-0.5">
-                      <AppText
-                        numberOfLines={2}
-                        className="text-base font-t3-medium text-secondary-foreground"
-                      >
-                        {choice.title || choice.app}
-                      </AppText>
-                      {choice.title && choice.title !== choice.app ? (
-                        <AppText numberOfLines={1} className="text-sm text-foreground-muted">
-                          {choice.app}
-                        </AppText>
-                      ) : null}
-                    </View>
-                    <SymbolView
-                      name="chevron.right"
-                      size={16}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  </Pressable>
-                ))}
-              </View>
-            ) : session.choosing || chooserState === "pending" ? (
-              // Only a wait spins: a refusal, an empty list, a failure and a
-              // closed list are terminal and keep the line above instead.
-              <ActivityIndicator color="white" style={{ marginTop: 16 }} />
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={cancelLabel}
-              accessibilityHint={waitingLabel}
-              disabled={session.disconnecting}
-              onPress={session.cancelWindow}
-              className="mt-4 min-h-[48px] min-w-[48px] items-center justify-center rounded-full bg-secondary px-5 py-2"
-            >
-              <AppText className="text-base font-t3-medium text-secondary-foreground">
-                {cancelLabel}
-              </AppText>
-            </Pressable>
-          </ScrollView>
+            width={width}
+            fontScale={fontScale}
+            onChoose={(choiceId) => void session.chooseWindow(choiceId)}
+            onCancel={session.cancelWindow}
+          />
         ) : showPicture && MirrorView !== null && pendingStatus !== null ? (
           <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
             <GlassSurface

@@ -14763,5 +14763,13 @@
   "18c69e17e869c36b": "System",
   "c3a7689be8737082": "Färger",
   "4c298ad7b1afb256": "AppShares färgpalett.",
-  "3e93cdc4729bb379": "Färger från din bakgrundsbild."
+  "3e93cdc4729bb379": "Färger från din bakgrundsbild.",
+  "0dd727d9b0135d70": "Sök fönster",
+  "cc61c0e08d01bcfe": "Alla",
+  "4c1e169a22bbc42c": ["Inga fönster matchar ”", ["query"], "”"],
+  "96180d48845d879e": "Inga fönster tillgängliga. Öppna en app på din Mac och tillåt AppShare under ”Skärminspelning och systemljud” i Macens Systeminställningar.",
+  "1caaf270f2a5d176": "Kontrollera att AppShare får spela in skärmen på din Mac.",
+  "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " fönster"], "other": [["count"], " fönster"]}]],
+  "5f5b738191a794a5": [["shown"], " av ", ["count", "plural", {"one": [["count"], " fönster"], "other": [["count"], " fönster"]}]],
+  "59645aa7552c81a8": ["Första ", ["count", "plural", {"one": [["count"], " fönster"], "other": [["count"], " fönster"]}]]
 }

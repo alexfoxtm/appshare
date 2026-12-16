@@ -564,6 +564,24 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppTextInput: ({
+    accessibilityLabel,
+    onChangeText,
+    placeholder,
+    value,
+  }: {
+    accessibilityLabel?: string;
+    onChangeText?: (text: string) => void;
+    placeholder?: string;
+    value?: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      placeholder={placeholder}
+      value={value}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (

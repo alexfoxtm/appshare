@@ -14908,5 +14908,13 @@
   "18c69e17e869c36b": "Sistema",
   "c3a7689be8737082": "Cores",
   "4c298ad7b1afb256": "A paleta do AppShare.",
-  "3e93cdc4729bb379": "Cores do seu papel de parede."
+  "3e93cdc4729bb379": "Cores do seu papel de parede.",
+  "0dd727d9b0135d70": "Buscar janelas",
+  "cc61c0e08d01bcfe": "Todas",
+  "4c1e169a22bbc42c": ["Nenhuma janela corresponde a “", ["query"], "”"],
+  "96180d48845d879e": "Nenhuma janela disponível. Abra um app no seu Mac e permita o AppShare em “Gravação de tela e áudio do sistema” nos Ajustes do Sistema do Mac.",
+  "1caaf270f2a5d176": "Verifique se o AppShare pode gravar a tela no seu Mac.",
+  "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " janela"], "other": [["count"], " janelas"]}]],
+  "5f5b738191a794a5": [["shown"], " de ", ["count", "plural", {"one": [["count"], " janela"], "other": [["count"], " janelas"]}]],
+  "59645aa7552c81a8": ["Primeiras ", ["count", "plural", {"one": [["count"], " janela"], "other": [["count"], " janelas"]}]]
 }

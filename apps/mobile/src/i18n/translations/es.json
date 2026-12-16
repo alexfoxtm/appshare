@@ -14928,5 +14928,13 @@
   "18c69e17e869c36b": "Sistema",
   "c3a7689be8737082": "Colores",
   "4c298ad7b1afb256": "La paleta de AppShare.",
-  "3e93cdc4729bb379": "Colores de tu fondo de pantalla."
+  "3e93cdc4729bb379": "Colores de tu fondo de pantalla.",
+  "0dd727d9b0135d70": "Buscar ventanas",
+  "cc61c0e08d01bcfe": "Todas",
+  "4c1e169a22bbc42c": ["Ninguna ventana coincide con «", ["query"], "»"],
+  "96180d48845d879e": "No hay ventanas disponibles. Abre una app en tu Mac y permite AppShare en «Grabación de pantalla y audio del sistema» en Ajustes del Sistema de tu Mac.",
+  "1caaf270f2a5d176": "Comprueba que AppShare pueda grabar la pantalla en tu Mac.",
+  "05a2171d0b2bd0af": [["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]],
+  "5f5b738191a794a5": [["shown"], " de ", ["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]],
+  "59645aa7552c81a8": ["Primeras ", ["count", "plural", {"one": [["count"], " ventana"], "other": [["count"], " ventanas"]}]]
 }
