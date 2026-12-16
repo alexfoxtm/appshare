@@ -269,6 +269,39 @@ class MirrorSamplePathSourceTest {
     assertTrue(metrics.contains("else if (redraw)"))
   }
 
+  /**
+   * The app switcher never keeps a Mac picture: both native Mac surfaces hold
+   * one shared Recents protection, and Android 13+ hides only the Recents
+   * picture so the person's own screenshots keep working.
+   */
+  @Test
+  fun bothMacSurfacesHoldTheRecentsProtectionTogether() {
+    val view = source(androidView)
+    assertTrue(body(view, "override fun onAttachedToWindow()").contains("protectRecents()"))
+    assertTrue(body(view, "override fun onDetachedFromWindow()").contains("unprotectRecents()"))
+    assertTrue(body(view, "private fun protectRecents()").contains("RecentsProtection.acquire("))
+
+    val terminal = source("android/src/main/java/expo/modules/appsharemirror/HomeTerminalView.kt")
+    assertTrue(body(terminal, "private fun protect()").contains("RecentsProtection.acquire("))
+    assertTrue(body(terminal, "private fun unprotect()").contains("recentsHold?.release()"))
+
+    val protection = source("android/src/main/java/expo/modules/appsharemirror/RecentsProtection.kt")
+    val protect = body(protection, "private fun protect(")
+    assertTrue(
+      "13+ hides only the Recents picture; FLAG_SECURE is the fallback",
+      protect.indexOf("setRecentsScreenshotEnabled(false)") in
+        0 until protect.indexOf("FLAG_SECURE"),
+    )
+    // One Activity-wide count: the last share restores, never the first.
+    val release = body(protection, "fun release()")
+    assertTrue(release.contains("entry.count -= 1"))
+    assertTrue(
+      "a remaining share keeps the protection",
+      release.indexOf("if (entry.count > 0) return") in
+        0 until release.indexOf("setRecentsScreenshotEnabled(true)"),
+    )
+  }
+
   /** The braced block starting at the first `{` at or after [from]. */
   private fun blockAt(source: String, from: Int): String {
     val open = source.indexOf('{', from)
