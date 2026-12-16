@@ -53,6 +53,9 @@ final class HomeFilePickStore: @unchecked Sendable {
   private let hashQueue = DispatchQueue(label: "dev.appshare.send.hash", qos: .utility)
   /// Copies in flight; `close` waits for them off the main thread.
   private let copying = DispatchGroup()
+  /// Probe hook: a pause after each hash chunk, so a test can make one file
+  /// slow to prepare. Zero in the app.
+  private let hashPause = OSAllocatedUnfairLock<TimeInterval>(initialState: 0)
   /// Folders this process owns right now; a sweep never touches them.
   private static let liveFolders = OSAllocatedUnfairLock<Set<String>>(initialState: [])
   private static let sweepQueue = DispatchQueue(
@@ -178,12 +181,23 @@ final class HomeFilePickStore: @unchecked Sendable {
         guard got > 0 else { return .failure(.unreadable) }
         hasher.update(data: Data(buffer[0..<got]))
         offset += UInt64(got)
+        pauseHash()
       }
       var probe: UInt8 = 0
       guard pread(descriptor, &probe, 1, off_t(size)) == 0 else { return .failure(.changed) }
       guard identityHolds(id, descriptor: descriptor) else { return .failure(.changed) }
       return .success(hasher.finalize().map { String(format: "%02x", $0) }.joined())
     }
+  }
+
+  /// Probe hook: makes a hash slow, as a large file on a phone is.
+  func setHashPause(_ value: TimeInterval) {
+    hashPause.withLock { $0 = value }
+  }
+
+  private func pauseHash() {
+    let value = hashPause.withLock { $0 }
+    if value > 0 { Thread.sleep(forTimeInterval: value) }
   }
 
   /// SHA-256 for a file that is not being sent, read ahead on its own queue
@@ -213,6 +227,7 @@ final class HomeFilePickStore: @unchecked Sendable {
         guard got > 0 else { return .failure(.unreadable) }
         hasher.update(data: Data(buffer[0..<got]))
         offset += UInt64(got)
+        pauseHash()
       }
       var probe: UInt8 = 0
       guard pread(descriptor, &probe, 1, off_t(expected.size)) == 0 else { return .failure(.changed) }

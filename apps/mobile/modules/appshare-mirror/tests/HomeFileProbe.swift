@@ -305,6 +305,7 @@ private struct HomeFileProbe {
     await keep("f20-lock-in-offer-gap-stops", lockInOfferGapStops)
     await keep("f21-stop-after-receipt-keeps-sent", stopAfterReceiptKeepsSent)
     await keep("f22-slow-next-file-has-no-gap", nextFileReadAhead)
+    await keep("f23-timeout-does-not-carry", timedOutDoesNotCarry)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1584,7 +1585,10 @@ private struct HomeFileProbe {
     defer { try? FileManager.default.removeItem(at: root) }
     let store = HomeFilePickStore(owner: "1", root: root)
     let first = try adopt(store, try makeFile(root, "small.bin", bytes: 1000))
-    let second = try adopt(store, try makeSparse(root, "slow.bin", bytes: 1 << 30))
+    let second = try adopt(store, try makeSparse(root, "slow.bin", bytes: 256 << 20))
+    // A phone reads a big file slowly; the pause makes the second file slow
+    // to prepare here too, without touching the first file's one chunk.
+    store.setHashPause(0.001)
     let recorder = Recorder()
     let mac = try ScriptedMac()
     let session = makeSession(
@@ -1613,6 +1617,60 @@ private struct HomeFileProbe {
     else { throw ProbeError.unexpected }
     let gap = Date().timeIntervalSince(at)
     try expect(gap < 2, "the next offer came \(String(format: "%.2f", gap)) s after the first file ended")
+    session.close()
+  }
+
+  /// A timeout that lands in the wait before an offer is not carried to the
+  /// next file: the lock ends that batch, and the next offer starts clean.
+  static func timedOutDoesNotCarry() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "one.bin", bytes: 100))
+    let second = try adopt(store, try makeFile(root, "two.bin", bytes: 100))
+    let third = try adopt(store, try makeFile(root, "three.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 1.5,
+        acceptDeadline: 0.5, idleTimeout: 5, tick: 0.02, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id, second.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 3), let offer = UploadFrame(upload),
+      offer.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": offer.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(17, receipt(offer.json?["id"] as? String ?? "", "one.bin"))
+    // The second file waits before its offer; its accept deadline passes
+    // and then the Mac locks, so the grant branch wins with the timeout
+    // flag still set.
+    guard await waitFor(2, {
+      recorder.last?.items.contains { $0.id == second.id && $0.state == .sending } == true
+    }) else { throw ProbeError.unexpected }
+    try? await Task.sleep(for: .milliseconds(800))
+    try mac.sendJSON(2, ["filesOnly": 1, "locked": true])
+    guard await waitFor(3, { recorder.last?.sending == false && recorder.last?.stop == .locked })
+    else { throw ProbeError.unexpected }
+    // The Mac is back: the next file must send, not fail on the old timeout.
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(2, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([third.id])
+    guard let next = try await mac.readUploadAsync(timeout: 5), let nextOffer = UploadFrame(next),
+      nextOffer.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": nextOffer.json?["id"] as? String ?? "", "window": 65536])
+    guard let sent = try await mac.readUploadAsync(timeout: 2), UploadFrame(sent)?.op == .chunk
+    else {
+      throw ProbeFault(description: "the next file was failed by the previous file's timeout")
+    }
     session.close()
   }
 
