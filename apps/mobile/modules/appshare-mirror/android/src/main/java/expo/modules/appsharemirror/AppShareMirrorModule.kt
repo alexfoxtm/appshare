@@ -1,12 +1,18 @@
 package expo.modules.appsharemirror
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.view.Display
 import android.os.Handler
+import expo.modules.kotlin.Promise
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import android.os.Looper
@@ -120,6 +126,7 @@ class AppShareMirrorModule : Module() {
       val stale = HomeTerminalRegistry.bindModule(owner, resumed)
       if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
       startPathWatch()
+      HomeFileRegistry.bindModule(owner, resumed)
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
@@ -129,6 +136,7 @@ class AppShareMirrorModule : Module() {
         HomeTerminalRegistry.onForeground()
         // A retry that survived a brief inactive period dials at once on return.
         MirrorSessionStore.existing()?.onAppReturnedToForeground()
+        HomeFileRegistry.onForeground()
       }
     }
     OnActivityEntersBackground {
@@ -137,6 +145,7 @@ class AppShareMirrorModule : Module() {
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
         HomeTerminalRegistry.onBackground()
+        HomeFileRegistry.onBackground()
       }
     }
     OnDestroy {
@@ -146,6 +155,7 @@ class AppShareMirrorModule : Module() {
       Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }
       if (lifetime.isModule(owner)) {
         HomeTerminalAdmission.releaseModule(owner)
+        HomeFileRegistry.destroy(owner)
         lifetime.destroy(owner)
         // Captured now, on this exact module, and cleaned on main: a late
         // destroy from a replaced module never touches the current one.
@@ -166,6 +176,7 @@ class AppShareMirrorModule : Module() {
       "onHostSettingsChanged",
       "onSlowLinkChanged",
       "onWindowArtwork",
+      "onHomeFiles",
     )
 
     // MARK: - Connect (§4.2)
@@ -513,6 +524,116 @@ class AppShareMirrorModule : Module() {
       }
     }
 
+    // MARK: - Send files (§ files)
+    //
+    // One dedicated files-only link per owner. The picks are opened while the
+    // picker's grant is live and never cross to JavaScript as URIs.
+
+    AsyncFunction("openHomeFiles").Coroutine { ownerToken: Int, macId: String, revision: String ->
+      val context = appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled.")
+      MirrorSessionStore.awaitHomeSettled()
+      if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
+      require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+      val source = MirrorSessionStore.homeSource()
+        ?: throw MirrorModuleError("homeRouteUnavailable", "This saved Mac isn’t available on your local network.")
+      val info = context.packageManager.getPackageInfo(context.packageName, 0)
+      val hello = MirrorNegotiatedHello(
+        info.versionName ?: "0", info.longVersionCode.toString(), 1, Build.MODEL ?: "Android",
+        filesOnly = true,
+      )
+      val picks = HomeFilePicks(java.io.File(context.cacheDir, "appshare-send"))
+      val session = HomeFileRegistry.open(
+        owner, ownerToken, macId, revision, source, hello, picks,
+      ) { event ->
+        if (lifetime.isModule(owner)) sendEvent("onHomeFiles", homeFilesPayload(event))
+      } ?: throw MirrorModuleError("cancelled", "Cancelled.")
+      session.start()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendHomeFiles") { ownerToken: Int, ids: List<String> ->
+      HomeFileRegistry.session(ownerToken)?.send(ids)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopHomeFiles") { ownerToken: Int ->
+      HomeFileRegistry.session(ownerToken)?.stop()
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    Function("removeHomeFile") { ownerToken: Int, id: String ->
+      HomeFileRegistry.session(ownerToken)?.remove(id)
+      Unit
+    }
+
+    AsyncFunction("closeHomeFiles") { ownerToken: Int ->
+      HomeFileRegistry.remove(ownerToken)?.close()
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("pickHomeFiles") { ownerToken: Int, kind: String, promise: Promise ->
+      if (HomeFileRegistry.session(ownerToken) == null) {
+        throw MirrorModuleError("cancelled", "Open the file screen first.")
+      }
+      val activity = appContext.currentActivity
+        ?: throw MirrorModuleError("cancelled", "Cancelled.")
+      val intent = when (kind) {
+        "photos" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+            type = "image/*"
+            putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, HomeFileWire.MAX_FILES)
+          }
+        } else {
+          Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+          }
+        }
+        "files" -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+          type = "*/*"
+          addCategory(Intent.CATEGORY_OPENABLE)
+          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        else -> throw MirrorModuleError("notOffered", "That picker is not available.")
+      }
+      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      val request = nextPickRequest()
+      pendingPicks[request] = PendingPick(ownerToken, promise)
+      try {
+        activity.startActivityForResult(intent, request)
+      } catch (error: Exception) {
+        pendingPicks.remove(request)
+        throw error
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { activity, (requestCode, resultCode, data) ->
+      val pending = pendingPicks.remove(requestCode) ?: return@OnActivityResult
+      val session = HomeFileRegistry.session(pending.owner)
+      val context = activity ?: appContext.reactContext
+      var added = 0
+      var refused = 0
+      if (resultCode == Activity.RESULT_OK && data != null && session != null && context != null) {
+        val uris = ArrayList<Uri>()
+        data.clipData?.let { clip ->
+          for (index in 0 until clip.itemCount) uris.add(clip.getItemAt(index).uri)
+        }
+        data.data?.let { uris.add(it) }
+        for (uri in uris) {
+          val source = try {
+            AndroidHomeFileSource.open(context, uri)
+          } catch (_: Exception) {
+            null
+          }
+          if (source != null && session.add(source)) added++ else refused++
+        }
+        // The picker backgrounded the app; the list stays and the link is
+        // reacquired for status only. Nothing sends without a new tap.
+        session.reconnectForStatus()
+      }
+      pending.promise.resolve(mapOf("added" to added, "refused" to refused))
+    }
+
     // MARK: - Dedicated Terminal admission (§ terminal)
     //
     // Native admission for the named Terminal view: one exact reserved owner,
@@ -607,6 +728,17 @@ class AppShareMirrorModule : Module() {
   }
 
   private var observed: MirrorSession? = null
+  private class PendingPick(val owner: Int, val promise: Promise)
+  private val pendingPicks = HashMap<Int, PendingPick>()
+  private var pickSequence = 6300
+
+  private fun nextPickRequest(): Int {
+    while (pendingPicks.containsKey(pickSequence)) {
+      pickSequence = if (pickSequence >= 65_000) 6300 else pickSequence + 1
+    }
+    return pickSequence
+  }
+
   private val connectionObserver: (MirrorSession.Connection) -> Unit = {
     if (lifetime.isModule(owner)) sendEvent("onConnectionStateChanged", connectionPayload())
   }
@@ -683,6 +815,25 @@ class AppShareMirrorModule : Module() {
   }
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
+
+  private fun homeFilesPayload(event: HomeFilesEvent): Map<String, Any?> = buildMap {
+    put("owner", event.owner)
+    put("link", event.link.wire)
+    put("sending", event.sending)
+    event.stop?.let { put("stop", it.wire) }
+    event.folder?.let { put("folder", it) }
+    put("items", event.items.map { item ->
+      buildMap<String, Any?> {
+        put("id", item.id)
+        put("name", item.name)
+        item.bytes?.let { put("bytes", it) }
+        put("state", item.state.wire)
+        put("sentBytes", item.sentBytes)
+        item.savedName?.let { put("savedName", it) }
+        item.reason?.let { put("reason", it.wire) }
+      }
+    })
+  }
 
   private fun connectionPayload(): Map<String, Any?> {
     val currentSession = session
