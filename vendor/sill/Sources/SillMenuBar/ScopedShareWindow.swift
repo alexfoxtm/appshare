@@ -440,6 +440,11 @@ private struct ScopedShareLayout<Source: View, Recipient: View>: View {
         .tint(AppShareAppearance.control)
         .background(AppShareAppearance.canvas)
         .environment(\.colorScheme, .dark)
+        .onChange(of: failure) { _, failure in
+            // Share's work ends after the click: the warning appears while focus stays on the
+            // button, so VoiceOver would not meet it.
+            if let failure { AccessibilityNotification.Announcement(failure).post() }
+        }
     }
 
     private var route: some View {
