@@ -5,9 +5,7 @@
 # pressed; a cancel lets the button up and clicks nothing. Off: a right click at once, as before. Then 20,000
 # random holds, the switch on or off, against a model.
 #   Tests/checks/touch-hold/run.sh             compile and run the check
-#   Tests/checks/touch-hold/run.sh --mutants   one-line mutants of TouchHold.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O iOSClient/TouchHold.swift "$here/main.swift" -o "$out/check"
 "$out/check"

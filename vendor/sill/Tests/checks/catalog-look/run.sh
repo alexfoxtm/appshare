@@ -5,10 +5,8 @@
 # screen black), at the rule's edges and in 20,000 random looks; the Desktop's line and its one more
 # try's; the age's words.
 #   Tests/checks/catalog-look/run.sh             compile and run the check
-#   Tests/checks/catalog-look/run.sh --mutants   one-line mutants of CatalogLook.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 rm -f "$out/check"
 swiftc -O Sources/SillHost/CatalogLook.swift "$here/main.swift" -o "$out/check"
 "$out/check"

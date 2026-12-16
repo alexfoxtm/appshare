@@ -5,10 +5,8 @@
 # verbatim (AppKit only, no window) with this check's main.swift; `extract.py` leaves the
 # surrounding SwiftUI adapter out.
 #   Tests/checks/popup-truncation/run.sh             compile and run the check
-#   Tests/checks/popup-truncation/run.sh --mutants   one-line mutants of the truncation; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 rm -f "$out/check"
 python3 "$here/extract.py" "$root/Sources/SillMenuBar/AppSharePopUp.swift" "$out/Class.swift"
 cp "$here/main.swift" "$out/main.swift"

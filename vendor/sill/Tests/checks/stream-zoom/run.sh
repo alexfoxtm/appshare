@@ -6,9 +6,7 @@
 # one finger, two at 1×, two on a zoomed picture, three, and odd orders; then 20,000 random strokes.
 # A shared window over a docked keyboard: a lift a roundoff from 1× is 1×; the centred cover a stroke leaves stays under the fingers and after the lift, until a pinch ends where the field would put it.
 #   Tests/checks/stream-zoom/run.sh             compile and run the check
-#   Tests/checks/stream-zoom/run.sh --mutants   one-line mutants of StreamZoom.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O iOSClient/StreamZoom.swift iOSClient/StreamFit.swift "$here/main.swift" -o "$out/check"
 "$out/check"

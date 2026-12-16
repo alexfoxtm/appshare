@@ -4,11 +4,9 @@
 # issue raises, then seeded random screens, chromes and frames. Compiled on its own with swiftc
 # (CoreGraphics only).
 #   Tests/checks/settings-window/run.sh             compile and run the check
-#   Tests/checks/settings-window/run.sh --mutants   one-line mutants of SettingsWindowFit.swift; each must fail it
 #   Tests/checks/settings-window/run.sh --toolbar   native toolbar with synthetic panes; no window shown
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 if [ "${1:-}" = "--toolbar" ]; then bash "$here/toolbar.sh"; exit; fi
 rm -f "$out/check"
 "$here/build.sh" "$root" "$out/check"

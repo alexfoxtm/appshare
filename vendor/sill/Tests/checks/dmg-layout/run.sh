@@ -5,11 +5,9 @@
 # volume icon's flag, and that make-dmg.sh and design/DMGBackground.svg still give that window. No
 # disk image is made (make-dmg.sh checks the real one as it makes it).
 #   Tests/checks/dmg-layout/run.sh             compile and run the check
-#   Tests/checks/dmg-layout/run.sh --mutants   one-place mutants of the three files, make-dmg.sh's
 #                                              layout and the SVG; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 # make-dmg.sh's layout arguments, one per line: sourced, the script only defines them.
 /bin/bash -c 'source Scripts/make-dmg.sh && printf "%s\n" "${layout[@]}"' > "$out/layout.txt"
 swiftc -O Scripts/dmg-layout/DSStore.swift Scripts/dmg-layout/FinderAlias.swift Scripts/dmg-layout/DMGLayout.swift \

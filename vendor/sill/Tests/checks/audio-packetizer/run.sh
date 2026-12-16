@@ -6,9 +6,7 @@
 # with nothing flushed or filled, a format change; AudioSourceRule's table; PCMLayout's conversions to
 # interleaved stereo; the first minute's tally of the capture's time stamps.
 #   Tests/checks/audio-packetizer/run.sh             compile and run the check
-#   Tests/checks/audio-packetizer/run.sh --mutants   one-line mutants of those two files; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 swiftc -O Sources/SillAudio/AudioPacketizer.swift Sources/SillHost/AudioSourceRule.swift "$here/main.swift" -o "$out/check"
 "$out/check"

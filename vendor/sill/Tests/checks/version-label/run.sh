@@ -5,9 +5,7 @@
 # Info.plist keys, a missing one, white space, control and format characters, numbers, Booleans and other
 # types, and 20,000 seeded random values against the invariants.
 #   Tests/checks/version-label/run.sh             compile and run the check
-#   Tests/checks/version-label/run.sh --mutants   one-line mutants of VersionLabel.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O iOSClient/VersionLabel.swift "$here/main.swift" -o "$out/check"
 "$out/check"

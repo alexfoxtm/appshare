@@ -5,7 +5,6 @@
 # the pins against scripts/mac-signing.sh. Every command is faked: nothing provisions, signs,
 # installs or moves a real profile. The certificates are throwaway self-signed ones made here.
 #   Tests/checks/ipad-refresh/run.sh             compile and run the check
-#   Tests/checks/ipad-refresh/run.sh --mutants   one-rule mutants of the sources; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 mode="${1:-}"
@@ -27,5 +26,4 @@ signing="$root/../../scripts/mac-signing.sh"
 value() { sed -n "s/^$1=\\([A-Za-z0-9]*\\).*/\\1/p" "$signing" | head -n 1; }
 MAC_TEAM="$(value mac_team)"; MAC_CERT_ID="$(value mac_cert_id)"; MAC_FINGERPRINT="$(value mac_default_fingerprint)"
 export IPAD_CHECK_CERT_DIR="$certs" MAC_TEAM MAC_CERT_ID MAC_FINGERPRINT
-if [ "$mode" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 "$out/check"

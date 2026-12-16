@@ -6,9 +6,7 @@
 # 20,000 seeded random windows; native tab switches (#366) and the switches still to follow, and a
 # stand-in Mac with tab groups, the catalog's looks and the coordinator's follow (4,000 sessions).
 #   Tests/checks/catalog-windows/run.sh             compile and run
-#   Tests/checks/catalog-windows/run.sh --mutants   one-line mutants of CatalogWindows.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 swiftc -O Sources/SillHost/CatalogWindows.swift "$here/main.swift" -o "$out/check"
 "$out/check"

@@ -9,10 +9,8 @@
 # Review, retries, pages, redirects and usage. From the nightly's harness of 2026-10-29 (PR #246).
 #   Tests/checks/asc/run.sh                  compile and run the check
 #   Tests/checks/asc/run.sh --binary PATH    run it against an asc already compiled (mutants.py's)
-#   Tests/checks/asc/run.sh --mutants        one-place mutants of asc.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 if [ "${1:-}" = "--binary" ]; then
     asc="$2"
 else

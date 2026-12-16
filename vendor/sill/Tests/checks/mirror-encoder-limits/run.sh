@@ -3,7 +3,6 @@
 # in HEVCEncoder.swift) on a 5K display: what one viewer's Auto, pressure and manual choices
 # actually ask the HEVC encoder for.
 #   Tests/checks/mirror-encoder-limits/run.sh             compile and run the check
-#   Tests/checks/mirror-encoder-limits/run.sh --mutants   one-line mutants of the policy and rate; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 rm -f "$out/check"
@@ -26,7 +25,6 @@ if ! grep -q 'StreamRate.capped' "$out/HEVCSizing.swift"; then
     exit 1
 fi
 
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 
 swiftc -O Sources/SillHost/FramePacing.swift Sources/SillHost/MirrorPressure.swift \
     Sources/SillHost/AutoStreamPolicy.swift Sources/SillHost/StreamRate.swift \

@@ -6,9 +6,7 @@
 # in a child run), every word, the title's three lines (the narrowest it may be beside the stepper, by
 # CoreText's widths), and a grid of hundredths from -4 to 10 s.
 #   Tests/checks/thumbnail-hold/run.sh             compile and run the check
-#   Tests/checks/thumbnail-hold/run.sh --mutants   one-line mutants of ThumbnailHold.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O iOSClient/ThumbnailHold.swift "$here/main.swift" -o "$out/check"
 "$out/check"

@@ -7,8 +7,6 @@
 # held stop, nothing). Scripted sessions, then 20,000 random ones against the invariants.
 # Compiled with the files in module.txt as one module.
 #   Tests/checks/recording-notice/run.sh             compile and run the check
-#   Tests/checks/recording-notice/run.sh --mutants   one-line mutants of RecordingNotice.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 python3 "$here/../module.py" "$name" "$root" "$out/check"

@@ -6,10 +6,8 @@
 # join; the bitrate. A binary that links anything but AudioToolbox of the media frameworks (VideoToolbox,
 # CoreMedia, AVFoundation, ScreenCaptureKit) is refused.
 #   Tests/checks/audio-codec/run.sh             compile and run the check
-#   Tests/checks/audio-codec/run.sh --mutants   one-line mutants of the encoder, decoder and tone; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 swiftc -O Sources/SillAudio/AudioEncoder.swift Sources/SillAudio/AudioPacketizer.swift Sources/SillHost/TestTone.swift \
     Sources/SillAudio/AudioDecoder.swift "$here/main.swift" -o "$out/check"
 if otool -L "$out/check" | grep -Eq 'VideoToolbox|CoreMedia|AVFoundation|ScreenCaptureKit'; then

@@ -5,10 +5,8 @@
 # display removed at once: the window dumped on the main display) and the new one (removed once the window has left, or
 # at the deadline and put back after); the way out's wiring in VirtualStage.swift and StreamCoordinator.swift.
 #   Tests/checks/stage-release/run.sh             compile and run the check
-#   Tests/checks/stage-release/run.sh --mutants   one-line mutants of StageRelease.swift and the wiring; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 rm -f "$out/check"
 swiftc -O Sources/SillHost/StageRelease.swift "$here/main.swift" -o "$out/check"
 "$out/check"

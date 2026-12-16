@@ -9,10 +9,8 @@
 # session's connection against what the stand-in read there, and count checks that count step by step
 # (docs/pointer-visibility-plan.md §3.3).
 #   Tests/checks/fence/run.sh [MODE...]   compile, then run every mode (or the ones named)
-#   Tests/checks/fence/run.sh --mutants   one-line mutants of SessionLink.swift; each must fail a mode
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O -package-name sill iOSClient/SessionLink.swift iOSClient/MessageReader.swift iOSClient/DiscoveryPolicy.swift Sources/StreamProtocol/*.swift "$here/main.swift" -o "$out/check"
 modes=(microphone ok nofence timeout oldcloses hold holdclosed unhold adoptfence twofences twomoves holdfence holdadopt newsession newsessionhold count remotehome remotedead)
 if [ $# -gt 0 ]; then modes=("$@"); fi

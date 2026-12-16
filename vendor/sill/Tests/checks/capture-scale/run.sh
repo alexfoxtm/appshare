@@ -7,10 +7,8 @@
 # (VirtualDisplaySize: no side under 800 points; an iPhone's 754×784 display came up at 1x); then random
 # knobs, displays, rectangles, fractions and panels against the rules' properties.
 #   Tests/checks/capture-scale/run.sh             compile and run the check
-#   Tests/checks/capture-scale/run.sh --mutants   one-line mutants of CaptureScale.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 rm -f "$out/check"
 swiftc -O Sources/SillHost/CaptureScale.swift "$here/main.swift" -o "$out/check"
 "$out/check"

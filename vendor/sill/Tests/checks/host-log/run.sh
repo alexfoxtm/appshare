@@ -7,9 +7,7 @@
 # the folder is back, bounded rather than an open on every line. The writers are the check's own binary run
 # twice, each with its own HostLog.
 #   Tests/checks/host-log/run.sh             compile and run the check
-#   Tests/checks/host-log/run.sh --mutants   one-line mutants of HostLog.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit; fi
 swiftc -O -package-name sill Sources/SillHost/HostLog.swift "$here/main.swift" -o "$out/check"
 "$out/check"
