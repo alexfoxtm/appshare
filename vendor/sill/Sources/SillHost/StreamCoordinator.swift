@@ -13942,8 +13942,11 @@ extension StreamCoordinator {
         let scale = Self.displayScale(of: filter)
         let pixels = CaptureScale.effective(knob: captureScale, displayScale: scale)
         let generation = selection.id, epoch = UUID(), displayID = display.displayID
+        // The viewer's Hello never arms Mirror sound: only the Mac's own answer (kind 223's
+        // prompt, then setMirrorAudio) does. A legacy viewer that negotiated scopedAudio for a
+        // window share gets no whole-Mac sound and no subscription: its Mirror audio is unavailable.
         let grant = ScopedPublication.Grant(generation: generation, recipient: id, clipboard: false, microphone: false,
-                                            appAudio: scopedAudioHellos[id] === connection,
+                                            appAudio: false,
                                             mirrorDisplay: displayID)
         let hardwareUUID = target.uuid.lowercased()
         let displayUUID = created == nil ? hardwareUUID : ViewerModeRequest.matchingDisplay

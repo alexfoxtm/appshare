@@ -276,7 +276,10 @@ final class ScopedPublication: @unchecked Sendable {
     func setListening(_ on: Bool, generation: UUID, subscription: UUID) -> Bool {
         lock.withLock {
             guard let grant = value, grant.appAudio, grant.generation == generation else { return false }
+            // A Mirror subscribes only to the arm the Mac approved (setMirrorAudio): a capability in
+            // the Hello, or a fresh token, is never an approval.
             if let request = grant.mirrorSound, request != subscription.uuidString.lowercased() { return false }
+            if grant.mirrorDisplay != nil, grant.mirrorSound == nil { return false }
             if on {
                 guard live, listening?.subscription != subscription else { return false }
                 listening = (generation, subscription)
