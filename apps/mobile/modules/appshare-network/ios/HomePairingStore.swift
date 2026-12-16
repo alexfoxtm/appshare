@@ -208,6 +208,27 @@ final class HomePairingStore: @unchecked Sendable {
         return (snapshot, identity)
     }
 
+    /// Preflight for the Network pairing scanner, before it contacts the Mac:
+    /// the Mac behind `pin` is already saved on this device. Mirrors
+    /// `prepare`'s codes: `duplicate` while the saved trust is current,
+    /// `continuity` when it is old and must be forgotten first. Nil when
+    /// nothing is saved for that Mac. Read-only: never repairs the store and
+    /// never mints a key.
+    func saved(pin: Data) -> Fault? {
+        dispatchPrecondition(condition: .onQueue(PairedMacs.store.boundary))
+        guard HomePolicy.eligible, let snapshot = try? snapshot() else { return nil }
+        let id = MacID.make(fingerprint: pin)
+        let text = Base64URL.encode(pin)
+        let row = snapshot.file.rows.first { $0.macID == id || $0.pin == pin }
+        let overlay = (snapshot.network + snapshot.legacy).first { $0.macID == id || $0.fingerprint == text }
+        guard row != nil || overlay != nil else { return nil }
+        let digest = DeviceIdentity.existing()?.fingerprint
+        let old = digest == nil || snapshot.file.blocked.contains(id) || quarantined.contains(id) ||
+            row.map { $0.digest != digest || $0.pin != pin } == true ||
+            overlay.map { $0.fingerprint != text } == true
+        return old ? .continuity : .duplicate
+    }
+
     private func replace(_ file: HomeFile, from before: Snapshot, current: () -> Bool) throws {
         do {
             try file.replace { try self.snapshot() == before && current() }
