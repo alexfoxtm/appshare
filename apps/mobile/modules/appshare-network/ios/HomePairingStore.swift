@@ -208,22 +208,27 @@ final class HomePairingStore: @unchecked Sendable {
         return (snapshot, identity)
     }
 
-    /// Preflight for the Network pairing scanner, before it contacts the Mac:
-    /// the Mac behind `pin` is already saved on this device. Mirrors
-    /// `prepare`'s codes: `duplicate` while the saved trust is current,
-    /// `continuity` when it is old and must be forgotten first. Nil when
-    /// nothing is saved for that Mac. Read-only: never repairs the store and
-    /// never mints a key.
-    func saved(pin: Data) -> Fault? {
+    /// Preflight for Network pairing, before the Mac is contacted: the refusal
+    /// that `networkWrite` would give only after the Mac trusted this device.
+    /// Read-only: never repairs the store and never mints a key.
+    func saved(pin: Data, peer: String) -> Fault? {
         dispatchPrecondition(condition: .onQueue(PairedMacs.store.boundary))
         guard HomePolicy.eligible, let snapshot = try? snapshot() else { return nil }
+        return Self.saved(pin: pin, peer: peer, file: snapshot.file, network: snapshot.network,
+                          legacy: snapshot.legacy, digest: DeviceIdentity.existing()?.fingerprint,
+                          quarantined: quarantined)
+    }
+
+    /// A Network record for the same `peer` is no refusal: pairing again
+    /// replaces it, and is how a blocked Mac gets trusted again.
+    static func saved(pin: Data, peer: String, file: HomeFile, network: [PairedMac], legacy: [PairedMac],
+                      digest: Data?, quarantined: Set<String> = []) -> Fault? {
         let id = MacID.make(fingerprint: pin)
         let text = Base64URL.encode(pin)
-        let row = snapshot.file.rows.first { $0.macID == id || $0.pin == pin }
-        let overlay = (snapshot.network + snapshot.legacy).first { $0.macID == id || $0.fingerprint == text }
+        let row = file.rows.first { $0.macID == id }
+        let overlay = (network.filter { $0.peer != peer } + legacy).first { $0.macID == id }
         guard row != nil || overlay != nil else { return nil }
-        let digest = DeviceIdentity.existing()?.fingerprint
-        let old = digest == nil || snapshot.file.blocked.contains(id) || quarantined.contains(id) ||
+        let old = digest == nil || file.blocked.contains(id) || quarantined.contains(id) ||
             row.map { $0.digest != digest || $0.pin != pin } == true ||
             overlay.map { $0.fingerprint != text } == true
         return old ? .continuity : .duplicate
