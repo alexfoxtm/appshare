@@ -143,6 +143,15 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     guard nativeMode != nil else { return nil }
     return terminalViewport.cellSizeInPoints?.height
   }
+
+  /// The visible lines for VoiceOver, or nil outside native mode, before a
+  /// surface exists or while it is wiped. The host owns the element and its
+  /// rate; this only reads the renderer's current screen on demand.
+  public func nativeAccessibilityText() -> String? {
+    guard nativeMode != nil, !nativeSuspended, hasSurface else { return nil }
+    return terminalViewport.viewportText()
+  }
+
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"

@@ -71,6 +71,10 @@ final class HomeTerminalView: ExpoView {
   // An owned confirmation (leave/end Alert) is an app window, not a leave.
   private let confirmation = HomeTerminalConfirmation()
   private var heldFocusLoss = false
+  // The grid's one VoiceOver stop, its announcement rate and the pending read.
+  private let accessibleGrid = HomeTerminalAccessibleGrid()
+  private var announcementGate = HomeTerminalAnnouncementGate()
+  private var accessibilityRefresh: DispatchWorkItem?
 
   deinit {
     suspendExpiry?.cancel()
@@ -161,6 +165,24 @@ final class HomeTerminalView: ExpoView {
       inputResponder.bottomAnchor.constraint(equalTo: bottomAnchor),
       inputResponder.widthAnchor.constraint(equalToConstant: 1),
       inputResponder.heightAnchor.constraint(equalToConstant: 1),
+    ])
+
+    // The one VoiceOver stop for the grid: it reads the visible lines on
+    // demand and its activation reaches the keyboard the hidden responder owns.
+    accessibleGrid.translatesAutoresizingMaskIntoConstraints = false
+    accessibleGrid.isUserInteractionEnabled = false
+    accessibleGrid.accessibilityLabel = "Terminal"
+    accessibleGrid.accessibilityHint = "Double-tap to show or hide the keyboard."
+    accessibleGrid.accessibilityTraits = .updatesFrequently
+    accessibleGrid.isAccessibilityElement = false
+    accessibleGrid.text = { [weak self] in self?.terminal.nativeAccessibilityText() }
+    accessibleGrid.activate = { [weak self] in self?.activateAccessibility() ?? false }
+    addSubview(accessibleGrid)
+    NSLayoutConstraint.activate([
+      accessibleGrid.leadingAnchor.constraint(equalTo: leadingAnchor),
+      accessibleGrid.trailingAnchor.constraint(equalTo: trailingAnchor),
+      accessibleGrid.topAnchor.constraint(equalTo: topAnchor),
+      accessibleGrid.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
     let mode = T3TerminalView.NativeMode(
@@ -322,6 +344,7 @@ final class HomeTerminalView: ExpoView {
     cover.isHidden = true
     terminal.isHidden = false
     started = true
+    updateAccessibility()
     let session = HomeTerminalSession(
       owner: admitted.owner,
       admission: admitted,
@@ -337,6 +360,7 @@ final class HomeTerminalView: ExpoView {
               self.focusInput()
               // The toolbar's generation starts with this ready presentation.
               self.publishModifier()
+              self.updateAccessibility()
             }
           case "ended", "unavailable", "closed", "failed":
             self.end()
@@ -345,7 +369,11 @@ final class HomeTerminalView: ExpoView {
         }
         self.onStatus(payload)
       },
-      onOutput: { [weak self] data in self?.terminal.writeNativeOutput(data) },
+      onOutput: { [weak self] data in
+        guard let self else { return }
+        self.terminal.writeNativeOutput(data)
+        self.noteAccessibilityOutput()
+      },
       isAttached: { [weak self] in self?.isAttachedNow ?? false },
       grid: { [weak self] in self?.measuredGrid ?? (cols: grid.cols, rows: grid.rows) })
     self.session = session
@@ -435,6 +463,7 @@ final class HomeTerminalView: ExpoView {
   private func failUnclaimed() {
     cover.isHidden = false
     terminal.isHidden = true
+    updateAccessibility()
   }
 
   /// A short foreground loss of an opened owner: the same claim, attachment
@@ -492,6 +521,7 @@ final class HomeTerminalView: ExpoView {
     // Opaque cover, never hidden or transparent: the app-switcher snapshot and
     // the whole bound show no terminal cells and accept no touches.
     cover.isHidden = false
+    updateAccessibility()
     armSuspendExpiry(remaining: suspension.remaining(now: now))
   }
 
@@ -549,6 +579,7 @@ final class HomeTerminalView: ExpoView {
         session?.suspendInput()
       }
       cover.isHidden = true
+      updateAccessibility()
       inputResponder.acceptsInput = viewerActive
       if viewerActive, wasInputFocused { focusInput() }
       wasInputFocused = false
@@ -634,6 +665,7 @@ final class HomeTerminalView: ExpoView {
     terminal.wipeNativeOutput()
     _ = inputResponder.resignFirstResponder()
     inputResponder.reset()
+    updateAccessibility()
   }
 
   private func focusInput() {
@@ -671,6 +703,7 @@ final class HomeTerminalView: ExpoView {
       inputResponder.acceptsInput = false
       _ = inputResponder.resignFirstResponder()
     }
+    updateAccessibility()
   }
 
   private func toggleKeyboard() {
@@ -679,6 +712,61 @@ final class HomeTerminalView: ExpoView {
       _ = inputResponder.resignFirstResponder()
     } else {
       focusInput()
+    }
+  }
+
+  /// The grid is a VoiceOver stop only while the viewer shows it and nothing
+  /// opaque covers it: a covered or wiped grid is never read.
+  private var accessibilityExposed: Bool {
+    viewerActive && started && ready && !ended && !suspension.isSuspended
+      && cover.isHidden && !terminal.isHidden
+  }
+
+  private func activateAccessibility() -> Bool {
+    guard accessibilityExposed else { return false }
+    toggleKeyboard()
+    return true
+  }
+
+  private func updateAccessibility() {
+    let exposed = accessibilityExposed
+    accessibleGrid.isAccessibilityElement = exposed
+    accessibleGrid.accessibilityElementsHidden = !exposed
+    if !exposed {
+      accessibilityRefresh?.cancel()
+      accessibilityRefresh = nil
+    }
+    // Output that arrived while covered, or before this screen opened, is never
+    // read later: the next announcement starts from the screen as it is now.
+    announcementGate.rebase(to: terminal.nativeAccessibilityText() ?? "")
+  }
+
+  /// VoiceOver hears new output at a bounded rate; with it off nothing is read.
+  private func noteAccessibilityOutput() {
+    guard UIAccessibility.isVoiceOverRunning, accessibilityExposed else { return }
+    scheduleAccessibilityRefresh(after: 0)
+  }
+
+  private func scheduleAccessibilityRefresh(after delay: TimeInterval) {
+    guard accessibilityRefresh == nil else { return }
+    let refresh = DispatchWorkItem { [weak self] in
+      self?.accessibilityRefresh = nil
+      self?.refreshAccessibility()
+    }
+    accessibilityRefresh = refresh
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: refresh)
+  }
+
+  private func refreshAccessibility() {
+    guard accessibilityExposed, UIAccessibility.isVoiceOverRunning,
+      let text = terminal.nativeAccessibilityText()
+    else { return }
+    let offer = announcementGate.offer(text, at: ProcessInfo.processInfo.systemUptime)
+    if let announcement = offer.announcement {
+      UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+    if let retry = offer.retryAfter {
+      scheduleAccessibilityRefresh(after: retry)
     }
   }
 
@@ -1210,42 +1298,72 @@ final class HomeTerminalInputResponder: UIView, UITextInput {
       command.wantsPriorityOverSystemBehavior = true
       return command
     }
-    return [
-      command(UIKeyCommand.inputEscape),
-      command(UIKeyCommand.inputUpArrow),
-      command(UIKeyCommand.inputDownArrow),
-      command(UIKeyCommand.inputLeftArrow),
-      command(UIKeyCommand.inputRightArrow),
-      command("\t"),
-      command("c", .control),
-      // Hardware Forward Delete is U+007F (inputDelete is Backspace); the
-      // terminal expects ESC[3~ for it.
-      command("\u{7F}"),
-      // Cmd+V is paste: capture it so it never inserts a literal v or reaches
-      // the host, and let hardwareKey drop it.
-      command("v", .command),
-    ]
+    func input(_ key: HomeTerminalHardwareKeys.Key) -> String {
+      switch key {
+      case .up: return UIKeyCommand.inputUpArrow
+      case .down: return UIKeyCommand.inputDownArrow
+      case .right: return UIKeyCommand.inputRightArrow
+      case .left: return UIKeyCommand.inputLeftArrow
+      case .tab: return "\t"
+      case .escape: return UIKeyCommand.inputEscape
+      case .forwardDelete: return "\u{7F}"
+      case .character(let character): return String(character)
+      }
+    }
+    func flags(_ modifiers: HomeTerminalHardwareKeys.Modifiers) -> UIKeyModifierFlags {
+      var flags: UIKeyModifierFlags = []
+      if modifiers.contains(.shift) { flags.insert(.shift) }
+      if modifiers.contains(.alternate) { flags.insert(.alternate) }
+      if modifiers.contains(.control) { flags.insert(.control) }
+      return flags
+    }
+    var commands = HomeTerminalHardwareKeys.combos.map {
+      command(input($0.key), flags($0.modifiers))
+    }
+    // Cmd+V is paste: capture it so it never inserts a literal v or reaches
+    // the host, and let hardwareKey drop it.
+    commands.append(command("v", .command))
+    return commands
   }()
 
   override var keyCommands: [UIKeyCommand]? {
     composed.isEmpty ? Self.hardwareCommands : nil
   }
 
+  /// The key for one delivered command, or nil for an input this table did not
+  /// register (a stray edit action, the Cmd+V swallow).
+  private static func key(for input: String) -> HomeTerminalHardwareKeys.Key? {
+    switch input {
+    case UIKeyCommand.inputUpArrow: return .up
+    case UIKeyCommand.inputDownArrow: return .down
+    case UIKeyCommand.inputRightArrow: return .right
+    case UIKeyCommand.inputLeftArrow: return .left
+    case UIKeyCommand.inputEscape: return .escape
+    case "\t": return .tab
+    case "\u{7F}": return .forwardDelete
+    default:
+      guard input.count == 1, let character = input.first else { return nil }
+      return .character(character)
+    }
+  }
+
+  private static func modifiers(from flags: UIKeyModifierFlags) -> HomeTerminalHardwareKeys.Modifiers {
+    var modifiers: HomeTerminalHardwareKeys.Modifiers = []
+    if flags.contains(.shift) { modifiers.insert(.shift) }
+    if flags.contains(.alternate) { modifiers.insert(.alternate) }
+    if flags.contains(.control) { modifiers.insert(.control) }
+    return modifiers
+  }
+
   @objc private func hardwareKey(_ command: UIKeyCommand) {
     guard acceptsInput, markedTextRange == nil, let input = command.input else { return }
-    switch input {
-    case UIKeyCommand.inputEscape: onText?("\u{1B}")
-    case UIKeyCommand.inputUpArrow: onText?("\u{1B}[A")
-    case UIKeyCommand.inputDownArrow: onText?("\u{1B}[B")
-    case UIKeyCommand.inputRightArrow: onText?("\u{1B}[C")
-    case UIKeyCommand.inputLeftArrow: onText?("\u{1B}[D")
-    case "\t": onText?("\t")
-    case "\u{7F}": onText?("\u{1B}[3~")
-    case "c" where command.modifierFlags.contains(.control): onText?("\u{03}")
     // Paste is never forwarded, with or without an armed modifier.
-    case "v" where command.modifierFlags.contains(.command): return
-    default: break
-    }
+    if input == "v", command.modifierFlags.contains(.command) { return }
+    guard let key = Self.key(for: input) else { return }
+    let combo = HomeTerminalHardwareKeys.Combo(
+      key: key, modifiers: Self.modifiers(from: command.modifierFlags))
+    guard let sequence = HomeTerminalHardwareKeys.sequence(for: combo) else { return }
+    onText?(sequence)
   }
 
   private static func normalized(_ text: String) -> String {
@@ -1284,4 +1402,19 @@ final class HomeTerminalTextRange: UITextRange {
   override var start: UITextPosition { HomeTerminalTextPosition(startOffset) }
   override var end: UITextPosition { HomeTerminalTextPosition(endOffset) }
   override var isEmpty: Bool { startOffset == endOffset }
+}
+
+/// The grid's one VoiceOver stop. Its value is read from the renderer on demand
+/// (VoiceOver asks when it focuses), and an activation reaches the keyboard the
+/// hidden input responder owns.
+private final class HomeTerminalAccessibleGrid: UIView {
+  var text: (() -> String?)?
+  var activate: (() -> Bool)?
+
+  override var accessibilityValue: String? {
+    get { text?().map(HomeTerminalAccessibility.value(from:)) }
+    set {}
+  }
+
+  override func accessibilityActivate() -> Bool { activate?() ?? false }
 }
