@@ -83,10 +83,12 @@ internal object MirrorHardwareKey {
   /**
    * The text one key event types, or null. A printable code point only: a
    * control character is a shortcut's or the IME's own business, and the line
-   * and paragraph separators are not text this wire carries.
+   * and paragraph separators are not text this wire carries. A dead key sets
+   * [android.view.KeyCharacterMap.COMBINING_ACCENT], which is no code point.
    */
   fun text(unicodeChar: Int): String? {
-    if (unicodeChar == 0 || Character.isISOControl(unicodeChar)) return null
+    if (unicodeChar == 0 || !Character.isValidCodePoint(unicodeChar)) return null
+    if (Character.isISOControl(unicodeChar)) return null
     val type = Character.getType(unicodeChar)
     if (type == Character.LINE_SEPARATOR.toInt() || type == Character.PARAGRAPH_SEPARATOR.toInt()) {
       return null

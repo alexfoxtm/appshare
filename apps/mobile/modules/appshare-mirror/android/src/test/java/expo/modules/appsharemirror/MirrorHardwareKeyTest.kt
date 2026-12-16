@@ -119,6 +119,7 @@ class MirrorHardwareKeyTest {
     assertEquals("é", MirrorHardwareKey.text('é'.code))
     assertEquals("🙂", MirrorHardwareKey.text(0x1F642))
     assertNull(MirrorHardwareKey.text(0))
+    assertNull(MirrorHardwareKey.text(0x80000000.toInt() or 0xB4)) // a dead accent key
     assertNull(MirrorHardwareKey.text(0x01)) // control-A: a shortcut
     assertNull(MirrorHardwareKey.text(0x08)) // backspace
     assertNull(MirrorHardwareKey.text(0x09)) // tab
