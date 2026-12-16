@@ -302,6 +302,13 @@ class AppShareMirrorModule : Module() {
       session.setInputModeRoute(token, focus, mode, revision)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("selectSpace").Coroutine {
+        token: String, focusId: String, ownership: String, revision: String, space: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      mapOf("outcome" to session.selectSpace(token, focus, ownership, revision, space).outcome)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("connect").Coroutine { macId: String ->
       val foreground = lifetime.foreground(owner)
       ensureObservers()
@@ -775,6 +782,11 @@ class AppShareMirrorModule : Module() {
       sources.onlyDisplay?.let { put("onlyDisplay", it) }
       sources.mirrorAudio?.let { audio ->
         put("mirrorAudio", mapOf("revision" to audio.revision, "sound" to audio.sound, "mic" to audio.mic))
+      }
+      sources.spaces?.let { spaces ->
+        put("spaces", mapOf("revision" to spaces.revision, "current" to spaces.current, "ids" to spaces.ids))
+        put("canSelectSpaces", sources.canSelectSpaces)
+        sources.spacesOwnership?.let { put("spacesOwnership", it) }
       }
       sources.displayId?.let { put("currentDisplayId", it) }
     }
