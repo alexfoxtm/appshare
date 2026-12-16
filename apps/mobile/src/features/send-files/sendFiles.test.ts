@@ -367,6 +367,21 @@ describe("what the screen shows", () => {
     expect(shown.detail).toBe("Saved in Downloads/AppShare.");
   });
 
+  test("a lock after the last receipt still shows Done", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          link: "locked",
+          stop: "locked",
+          items: [item({ id: "a", state: "sent" })],
+        }),
+      ),
+    );
+    expect(shown.state).toBe("done");
+    expect(shown.buttons).toEqual(["done", "send-more"]);
+  });
+
   test("a renamed file says its new name", () => {
     const shown = view(
       receive(

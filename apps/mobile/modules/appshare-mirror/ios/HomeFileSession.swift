@@ -54,6 +54,9 @@ struct HomeFilesTiming {
 struct HomeFilesAuthority {
   let isCurrent: () -> Bool
   let whileActive: (() -> Bool) -> Bool
+  /// Takes the module's current admission for this exact run again: leaving
+  /// the app ends it, and only a fresh one lets the next tap dial.
+  var renew: () -> Bool = { true }
 
   static let open = HomeFilesAuthority(isCurrent: { true }, whileActive: { $0() })
 }
@@ -171,6 +174,12 @@ final class HomeFileSession {
   private var hashCancelled: OSAllocatedUnfairLock<Bool>?
   private var lastList: HomeFilesList?
   private var listRecheck: Task<Void, Never>?
+  /// The next queued file, read ahead while the current one is still going.
+  private var prepareTask: Task<Void, Never>?
+  private var prepareToken: UUID?
+  private var prepareTarget: String?
+  private var prepareCancelled: OSAllocatedUnfairLock<Bool>?
+  private var prepared: (id: String, result: Result<String, HomeFilesItemReason>?)?
 
   init(
     owner: Int, picks: HomeFilePickStore, authority: HomeFilesAuthority,
@@ -255,6 +264,7 @@ final class HomeFileSession {
     setIdle(false)
     stopRequested = (batch, .cancelled)
     hashCancelled?.withLock { $0 = true }
+    cancelPrepare()
     writeTask?.cancel()
     signal()
   }
@@ -265,6 +275,7 @@ final class HomeFileSession {
     setIdle(false)
     stopRequested = (batch, .background)
     hashCancelled?.withLock { $0 = true }
+    cancelPrepare()
     writeTask?.cancel()
     signal()
   }
@@ -288,6 +299,8 @@ final class HomeFileSession {
     publishTask?.cancel()
     publishTask = nil
     hashCancelled?.withLock { $0 = true }
+    cancelPrepare()
+    prepared = nil
     signal()
     setSending(false)
     snapshot.link = .closed
@@ -315,14 +328,25 @@ final class HomeFileSession {
     // once by itself, and the queued picks go out when a grant arrives. A
     // dial that fails is not retried until the person taps again.
     if !isLive, let target {
+      // Leaving the app ended the admission; this tap is the person asking
+      // again, so take the current one before dialing. Without it the run
+      // starts against a dead admission and can never connect.
+      guard authority.renew() else {
+        snapshot.link = .closed
+        publish(force: true)
+        return
+      }
       reopen(macId: target.macId, revision: target.revision)
     } else {
       signal()
+      prepareNext()
     }
   }
 
   func remove(_ id: String) {
     guard activeItem != id else { return }
+    if prepareTarget == id { cancelPrepare() }
+    if prepared?.id == id { prepared = nil }
     picks.remove(id)
     snapshot.items.removeAll { $0.id == id }
     publish(force: true)
@@ -423,6 +447,10 @@ final class HomeFileSession {
     watchdog?.cancel()
     watchdog = nil
     setSending(false)
+    cancelPrepare()
+    // A failed dial must not leave its ids queued: the next Send would treat
+    // them as already in flight and return without an event or a dial.
+    queued.removeAll()
     switch failure {
     case .unavailable: snapshot.link = .unreachable
     case .closed, .failed: snapshot.link = .closed
@@ -622,6 +650,7 @@ final class HomeFileSession {
         continue
       case .stop(let reason):
         queued.removeAll()
+        cancelPrepare()
         setSending(false)
         snapshot.stop = reason
         publish(force: true)
@@ -646,6 +675,7 @@ final class HomeFileSession {
     sender = nil
     activeItem = nil
     queued.removeAll()
+    cancelPrepare()
     setSending(false)
     snapshot.stop = reason
     publish(force: true)
@@ -666,13 +696,18 @@ final class HomeFileSession {
     // The item in hand even before an offer exists: a lost link while it is
     // hashed or waiting to retry must return it to ready, not strand the row.
     activeItem = id
-    let picks = self.picks
-    let cancelled = OSAllocatedUnfairLock(initialState: false)
-    hashCancelled = cancelled
-    let hashed = await Task.detached(priority: .utility) {
-      picks.hash(id, cancel: { cancelled.withLock { $0 } })
-    }.value
-    hashCancelled = nil
+    let hashed: Result<String, HomeFilesItemReason>?
+    if let ready = await preparedDigest(id) {
+      hashed = ready
+    } else {
+      let picks = self.picks
+      let cancelled = OSAllocatedUnfairLock(initialState: false)
+      hashCancelled = cancelled
+      hashed = await Task.detached(priority: .utility) {
+        picks.hash(id, cancel: { cancelled.withLock { $0 } })
+      }.value
+      hashCancelled = nil
+    }
     guard !finished, stopRequested == nil else {
       update(id) { $0.state = .ready }
       publish(force: true)
@@ -685,6 +720,9 @@ final class HomeFileSession {
       activeItem = nil
       return .next
     }
+    // The next file is read while this one goes, so its offer can leave the
+    // moment the Mac is free: the Mac waits only 2.5 s between files.
+    prepareNext()
     switch hashed {
     case .failure(let reason):
       update(id) { $0.state = .failed; $0.reason = reason }
@@ -696,6 +734,9 @@ final class HomeFileSession {
       offerLoop: while true {
         attempt += 1
         activeItem = id
+        // A timeout belongs to one offer: a leftover flag would fail the
+        // next file the moment it starts.
+        timedOut = false
         if finished || linkLost {
           finishBatch(.lost)
           return .stop(.lost)
@@ -725,7 +766,16 @@ final class HomeFileSession {
         publish(force: true)
         let wait = max(0, timing.offerSpacing - (now() - lastOfferAt))
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-        guard !finished, stopRequested == nil, !linkLost, !grantEnded, self.grant == grant,
+        if grantEnded {
+          // The lock or the permission went during the wait: this is a stop
+          // with a reason, never a silent "next" that leaves the batch
+          // sending for ever.
+          sender = nil
+          activeItem = nil
+          update(id) { $0.state = .ready; $0.sentBytes = 0 }
+          return .stop(snapshot.link == .locked ? .locked : .notAllowed)
+        }
+        guard !finished, stopRequested == nil, !linkLost, self.grant == grant,
           let link, let payload = HomeFilesOutbound.offer(offer).encoded()
         else {
           sender = nil
@@ -762,6 +812,13 @@ final class HomeFileSession {
         }
 
         while true {
+          // A receipt already saved and removed the pick: a Stop, a lock or a
+          // lost link landing right after it must never hide that sent row.
+          if sender?.phase == .completed {
+            sender = nil
+            activeItem = nil
+            return .next
+          }
           if finished || linkLost {
             finishBatch(.lost)
             return .stop(.lost)
@@ -938,6 +995,60 @@ final class HomeFileSession {
         }
       }
     }
+  }
+
+  // MARK: - Reading ahead
+
+  /// Starts reading the next queued file while the current one is still
+  /// going. Its digest is then taken instead of recomputed when its turn
+  /// comes, so the next offer does not wait on a full read.
+  private func prepareNext() {
+    guard prepareTask == nil, prepared == nil,
+      let next = queued.first(where: { $0 != activeItem })
+    else { return }
+    guard picks.contains(next) else { return }
+    let cancelled = OSAllocatedUnfairLock(initialState: false)
+    let token = UUID()
+    prepareToken = token
+    prepareTarget = next
+    prepareCancelled = cancelled
+    let picks = self.picks
+    prepareTask = Task { @MainActor [weak self] in
+      let result = await Task.detached(priority: .utility) {
+        picks.prepareHash(next, cancel: { cancelled.withLock { $0 } || picks.isClosed })
+      }.value
+      guard let self, self.prepareToken == token else { return }
+      self.prepareTask = nil
+      self.prepareToken = nil
+      self.prepareTarget = nil
+      self.prepareCancelled = nil
+      if !Task.isCancelled, !cancelled.withLock({ $0 }) {
+        self.prepared = (next, result)
+      }
+    }
+  }
+
+  private func cancelPrepare() {
+    prepareCancelled?.withLock { $0 = true }
+    prepareTask?.cancel()
+    prepareTask = nil
+    prepareToken = nil
+    prepareTarget = nil
+    prepareCancelled = nil
+  }
+
+  /// The digest read ahead for this id; a read still running is waited for,
+  /// never thrown away and started over.
+  private func preparedDigest(_ id: String) async -> Result<String, HomeFilesItemReason>? {
+    if let ready = prepared, ready.id == id {
+      prepared = nil
+      return ready.result
+    }
+    guard prepareTarget == id, let task = prepareTask else { return nil }
+    await task.value
+    guard let ready = prepared, ready.id == id else { return nil }
+    prepared = nil
+    return ready.result
   }
 
   private func cancelActive(reason: String, epoch: Int) async {

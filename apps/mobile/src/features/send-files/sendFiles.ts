@@ -295,6 +295,11 @@ function remainingIds(event: HomeFilesEvent): string[] {
 
 function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
   if (!event) return "connecting";
+  // Every row saved is done, whatever the link says now: the Mac may lock
+  // right after the last receipt, and that must not replace Done.
+  if (event.items.length > 0 && event.items.every((item) => item.state === "sent")) {
+    return "done";
+  }
   switch (event.link) {
     case "connecting":
       return "connecting";

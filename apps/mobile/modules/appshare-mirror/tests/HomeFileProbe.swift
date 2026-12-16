@@ -300,6 +300,11 @@ private struct HomeFileProbe {
     await keep("f15-adopt-after-close", adoptAfterClose)
     await keep("f16-old-copies-swept-at-start", oldCopiesSweptAtStart)
     await keep("f17-remove-after-failed-connect", removeAfterFailedConnect)
+    await keep("f18-send-after-admission-ends", sendAfterAdmissionEnds)
+    await keep("f19-failed-dial-clears-queue", failedDialClearsQueue)
+    await keep("f20-lock-in-offer-gap-stops", lockInOfferGapStops)
+    await keep("f21-stop-after-receipt-keeps-sent", stopAfterReceiptKeepsSent)
+    await keep("f22-slow-next-file-has-no-gap", nextFileReadAhead)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -418,7 +423,8 @@ private struct HomeFileProbe {
     idle: @escaping (Bool) -> Void = { _ in },
     timing: HomeFilesTiming = .init(
       notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
-      acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0)
+      acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0),
+    observe: ((HomeFilesSnapshot) -> Void)? = nil
   ) -> HomeFileSession {
     HomeFileSession(
       owner: 1, picks: store, authority: authority,
@@ -435,7 +441,10 @@ private struct HomeFileProbe {
       available: available, isAppActive: active,
       setIdleTimerDisabled: idle,
       timing: timing,
-      onSnapshot: { recorder.snapshots.append($0) })
+      onSnapshot: { snapshot in
+        recorder.snapshots.append(snapshot)
+        observe?(snapshot)
+      })
   }
 
   /// The exact-owner gate, counting each handoff and running `hook` after the
@@ -1408,6 +1417,202 @@ private struct HomeFileProbe {
     session.remove(record.id)
     try expect(
       recorder.last?.items.isEmpty == true, "Remove must work after a failed connect")
+    session.close()
+  }
+
+  // MARK: - The second send review
+
+  /// Finding 1: leaving the app really ends the admission. A later tap must
+  /// take the current one again and reconnect, not run against the dead one.
+  static func sendAfterAdmissionEnds() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "return.bin", bytes: 1000))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let module = UUID()
+    let lifecycle = MirrorModuleLifecycle()
+    lifecycle.activate(module)
+    let latest = Box(try lifecycle.admission(for: module).get())
+    let authority = HomeFilesAuthority(
+      isCurrent: { latest.v.failure == nil },
+      whileActive: { latest.v.whileActive($0) },
+      renew: {
+        guard let next = try? lifecycle.admission(for: module).get() else { return false }
+        latest.v = next
+        return true
+      })
+    let session = makeSession(recorder, store: store, mac: mac, authority: authority)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    // The app leaves: the admission really ends.
+    lifecycle.enterBackground(module)
+    guard await waitFor(3, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    try? await Task.sleep(for: .milliseconds(300))
+    // It comes back with a new admission, and the person taps Send Remaining.
+    lifecycle.enterForeground(module)
+    session.send([record.id])
+    guard await waitFor(3, { mac.connectionCount == 2 }) else {
+      throw ProbeFault(description: "Send Remaining after an ended admission did not reconnect")
+    }
+    guard let hello = try await mac.readFrameAsync(timeout: 3), hello.kind == 23 else {
+      throw ProbeError.unexpected
+    }
+    try mac.sendJSON(2, grantedList())
+    guard let upload = try await mac.readUploadAsync(timeout: 3), UploadFrame(upload)?.op == .offer
+    else { throw ProbeFault(description: "the queued pick did not go out after the renewed admission") }
+    session.close()
+  }
+
+  /// Finding 2: a failed dial clears its queue, so the next tap is a new
+  /// attempt with an event, never a silent no-op.
+  static func failedDialClearsQueue() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "retry.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let available = Box(false)
+    let session = makeSession(recorder, store: store, mac: mac, available: { available.v })
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { recorder.last?.link == .unreachable }) else { throw ProbeError.unexpected }
+    // The pick is queued, then the dial fails.
+    session.send([record.id])
+    try? await Task.sleep(for: .milliseconds(300))
+    available.v = true
+    session.send([record.id])
+    guard await waitFor(3, { mac.isConnected }) else {
+      throw ProbeFault(description: "the tap after a failed dial did not dial again")
+    }
+    guard let hello = try await mac.readFrameAsync(timeout: 3), hello.kind == 23 else {
+      throw ProbeError.unexpected
+    }
+    try mac.sendJSON(2, grantedList())
+    guard let upload = try await mac.readUploadAsync(timeout: 3), UploadFrame(upload)?.op == .offer
+    else { throw ProbeFault(description: "the queued pick was never offered") }
+    session.close()
+  }
+
+  /// Finding 3: a lock between two files is a stop with a reason, never a
+  /// batch left "sending" for ever.
+  static func lockInOfferGapStops() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "one.bin", bytes: 100))
+    let second = try adopt(store, try makeFile(root, "two.bin", bytes: 100))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 1,
+        acceptDeadline: 5, idleTimeout: 5, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id, second.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 3), let offer = UploadFrame(upload),
+      offer.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": offer.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(17, receipt(offer.json?["id"] as? String ?? "", "one.bin"))
+    // The second file is in the offer gap when the Mac locks.
+    guard await waitFor(2, {
+      recorder.last?.items.contains { $0.id == second.id && $0.state == .sending } == true
+    }) else { throw ProbeError.unexpected }
+    try mac.sendJSON(2, ["filesOnly": 1, "locked": true])
+    guard await waitFor(3, { recorder.last?.sending == false && recorder.last?.stop == .locked })
+    else {
+      throw ProbeFault(description: "a lock in the offer gap must end the batch as locked")
+    }
+    session.close()
+  }
+
+  /// Finding 8: a Stop that lands right after a receipt must not hide the
+  /// saved file. The row stays sent, never "not confirmed".
+  static func stopAfterReceiptKeepsSent() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let record = try adopt(store, try makeFile(root, "saved.bin", bytes: 1000))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let fired = Box(false)
+    var session: HomeFileSession?
+    session = makeSession(
+      recorder, store: store, mac: mac,
+      observe: { snapshot in
+        guard !fired.v, snapshot.items.first?.state == .sent else { return }
+        fired.v = true
+        session?.stop()
+      })
+    guard let session else { throw ProbeFault(description: "f21 guard 1") }
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeFault(description: "f21 guard 2") }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeFault(description: "f21 guard 3") }
+    session.send([record.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 3), let offer = UploadFrame(upload),
+      offer.op == .offer
+    else { throw ProbeFault(description: "f21 guard 4") }
+    try mac.sendUpload(14, ["id": offer.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeFault(description: "f21 guard 5") }
+    try mac.sendUpload(17, receipt(offer.json?["id"] as? String ?? "", "saved.bin"))
+    guard await waitFor(3, { recorder.last?.stop == .cancelled }) else { throw ProbeFault(description: "f21 guard 6") }
+    let state = recorder.last?.items.first?.state
+    try expect(
+      state == .sent, "a Stop after the receipt must keep the row sent, got \(state?.rawValue ?? "none")")
+    session.close()
+  }
+
+  /// The added point: the next file is read while the current one sends, so
+  /// the Mac's 2.5 s wait between files never covers a full read.
+  static func nextFileReadAhead() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let first = try adopt(store, try makeFile(root, "small.bin", bytes: 1000))
+    let second = try adopt(store, try makeSparse(root, "slow.bin", bytes: 1 << 30))
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(
+      recorder, store: store, mac: mac,
+      timing: .init(
+        notAllowedHint: 0.15, supportDeadline: 0.25, offerSpacing: 0.01,
+        acceptDeadline: 5, idleTimeout: 30, tick: 0.05, progressInterval: 0))
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    session.send([first.id, second.id])
+    guard let upload = try await mac.readUploadAsync(timeout: 3), let offer = UploadFrame(upload),
+      offer.op == .offer
+    else { throw ProbeError.unexpected }
+    try mac.sendUpload(14, ["id": offer.json?["id"] as? String ?? "", "window": 65536])
+    guard let piece = try await mac.readUploadAsync(timeout: 3), UploadFrame(piece)?.op == .chunk
+    else { throw ProbeError.unexpected }
+    // Give the read-ahead of the second file time to finish.
+    try? await Task.sleep(for: .seconds(8))
+    let at = Date()
+    try mac.sendUpload(17, receipt(offer.json?["id"] as? String ?? "", "small.bin"))
+    guard let next = try await mac.readUploadAsync(timeout: 10), let frame = UploadFrame(next),
+      frame.op == .offer, frame.json?["name"] as? String == "slow.bin"
+    else { throw ProbeError.unexpected }
+    let gap = Date().timeIntervalSince(at)
+    try expect(gap < 2, "the next offer came \(String(format: "%.2f", gap)) s after the first file ended")
     session.close()
   }
 

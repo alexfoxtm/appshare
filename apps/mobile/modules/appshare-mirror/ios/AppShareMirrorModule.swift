@@ -761,10 +761,16 @@ public final class AppShareMirrorModule: Module {
     // before any dial, so Mirror or Terminal cannot start in between; the
     // session itself starts on the main actor.
     Function("openHomeFiles") { (owner: Double, macId: String, revision: String) in
-      guard let number = Self.ownerNumber(owner), Self.lifecycle.isOwner(self.ownerID),
+      guard let number = Self.ownerNumber(owner) else { return }
+      guard Self.lifecycle.isOwner(self.ownerID),
         case .success(let admission) = Self.lifecycle.admission(for: self.ownerID),
         admission.failure == nil
-      else { return }
+      else {
+        // No admission: the screen must hear an answer, not stay on
+        // "Connecting…" for ever.
+        Task { @MainActor in HomeFileCenter.shared.unavailable(owner: number) }
+        return
+      }
       let reservation = HomeFilesAdmission.shared.reserve(
         owner: String(number), macId: macId, revision: revision, admission: admission)
       Task { @MainActor in
@@ -872,7 +878,7 @@ public final class AppShareMirrorModule: Module {
       let retired = Self.retireTerminal()
       Task { @MainActor in
         HomeTerminalView.cancel(owners: retired)
-        HomeFileCenter.shared.shutdown()
+        HomeFileCenter.shared.moduleEnded()
         let store = MirrorSessionStore.shared
         if store.home != nil { store.session.retireEndedAdmission() }
         guard store.moduleOwner == owner else { return }
@@ -898,8 +904,16 @@ public final class AppShareMirrorModule: Module {
 
     OnAppEntersForeground {
       Self.lifecycle.enterForeground(self.ownerID)
-      // A retry that survived a brief inactive period dials at once on return.
-      Task { @MainActor in MirrorSessionStore.shared.session.appReturnedToForeground() }
+      let owner = self.ownerID
+      Task { @MainActor in
+        // A retry that survived a brief inactive period dials at once on return.
+        MirrorSessionStore.shared.session.appReturnedToForeground()
+        // The same for the files screen: renew its admission and reconnect,
+        // so its state is real again and Send Remaining can dial.
+        if case .success(let admission) = Self.lifecycle.admission(for: owner) {
+          HomeFileCenter.shared.appReturnedToForeground(admission: admission)
+        }
+      }
     }
   }
 

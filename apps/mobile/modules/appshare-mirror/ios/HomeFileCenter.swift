@@ -22,6 +22,9 @@ final class HomeFileCenter {
   /// in the gap); the next open for that owner reuses them, close deletes them.
   private var parked: [String: HomeFilePickStore] = [:]
   private let picker = HomeFilesPicker()
+  /// The module admission that was current at the last open, tap or return:
+  /// the one a renew takes for this exact run.
+  private var currentAdmission: MirrorModuleLifecycle.Admission?
   /// Set by the live module; nil while it is replaced.
   var emit: ((Int, HomeFilesSnapshot) -> Void)?
 
@@ -31,6 +34,7 @@ final class HomeFileCenter {
     owner: Int, macId: String, revision: String, reservation: HomeFilesAdmission.Reservation,
     lifecycle: MirrorModuleLifecycle.Admission
   ) {
+    currentAdmission = lifecycle
     let token = String(owner)
     if let entry = entries[token] {
       if entry.macId == macId, entry.revision == revision {
@@ -72,6 +76,9 @@ final class HomeFileCenter {
           whileActive: {
             HomeFilesAdmission.shared.whileActive(
               owner: admitted.owner, generation: admitted.generation, $0)
+          },
+          renew: { [weak self] in
+            self?.renew(owner: admitted.owner, generation: admitted.generation) ?? false
           }),
         select: { macId, revision in
           try await MirrorHomeBinding.select(macId: macId, revision: revision)
@@ -159,17 +166,54 @@ final class HomeFileCenter {
     }
   }
 
-  func shutdown() {
-    let all = entries
-    entries.removeAll()
-    for (token, entry) in all {
+  /// A return to the foreground: the module admission that ended on the way
+  /// out is replaced for every run, and each link reconnects so the screen
+  /// shows the real state and Send Remaining can dial again.
+  func appReturnedToForeground(admission: MirrorModuleLifecycle.Admission) {
+    currentAdmission = admission
+    for (token, entry) in entries {
+      guard case .reserved = HomeFilesAdmission.shared.reserve(
+        owner: token, macId: entry.macId, revision: entry.revision, admission: admission)
+      else { continue }
+      entry.session.reopen(macId: entry.macId, revision: entry.revision)
+    }
+  }
+
+  /// Takes the module's current admission again for this exact run. False
+  /// when there is nothing current to take.
+  private func renew(owner: String, generation: UInt64) -> Bool {
+    guard let entry = entries[owner], entry.admission.generation == generation,
+      let admission = currentAdmission, admission.failure == nil
+    else { return false }
+    guard case .reserved = HomeFilesAdmission.shared.reserve(
+      owner: owner, macId: entry.macId, revision: entry.revision, admission: admission)
+    else { return false }
+    return true
+  }
+
+  /// No admission: answer the screen instead of leaving it on "Connecting…",
+  /// with the picks it already has so no row disappears.
+  func unavailable(owner: Int) {
+    let token = String(owner)
+    if let entry = entries[token] {
+      emit?(owner, Self.snapshot(.closed, picks: entry.picks))
+    } else if let store = parked[token] {
+      emit?(owner, Self.snapshot(.closed, picks: store))
+    } else {
+      emit?(owner, HomeFilesSnapshot(link: .closed))
+    }
+  }
+
+  /// A module ended: close only runs whose admission already ended. A
+  /// replacement module admitted meanwhile keeps its session, picks and link.
+  func moduleEnded() {
+    let ended = HomeFilesAdmission.shared.retireEnded()
+    for token in ended {
+      picker.cancel(owner: token)
+      guard let entry = entries.removeValue(forKey: token) else { continue }
       entry.session.close()
       entry.picks.close()
-      HomeFilesAdmission.shared.retire(owner: token)
     }
-    for store in parked.values { store.close() }
-    parked.removeAll()
-    picker.cancel()
   }
 
   static func helloValues() throws -> (version: String, build: String, device: String) {

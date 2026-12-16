@@ -48,6 +48,9 @@ final class HomeFilePickStore: @unchecked Sendable {
   private let state = OSAllocatedUnfairLock(initialState: State())
   private let io = DispatchQueue(label: "dev.appshare.send.read", qos: .utility)
   private let copyQueue = DispatchQueue(label: "dev.appshare.send.copy", qos: .utility)
+  /// Read-ahead hashing runs here, apart from `io`, so a send in flight never
+  /// waits behind it.
+  private let hashQueue = DispatchQueue(label: "dev.appshare.send.hash", qos: .utility)
   /// Copies in flight; `close` waits for them off the main thread.
   private let copying = DispatchGroup()
   /// Folders this process owns right now; a sweep never touches them.
@@ -183,6 +186,45 @@ final class HomeFilePickStore: @unchecked Sendable {
     }
   }
 
+  /// SHA-256 for a file that is not being sent, read ahead on its own queue
+  /// through its own descriptor: a send in flight never waits for it, and a
+  /// remove or close can never close the file under it. Nil when `cancel`
+  /// asked to stop.
+  func prepareHash(
+    _ id: String, cancel: () -> Bool = { false }
+  ) -> Result<String, HomeFilesItemReason>? {
+    hashQueue.sync {
+      guard
+        let expected = state.withLock({ state in
+          state.records.first { $0.value.id == id }?.identity
+        }), let descriptor = privateDescriptor(id)
+      else { return .failure(.unreadable) }
+      defer { Darwin.close(descriptor) }
+      guard identity(of: descriptor) == expected else { return .failure(.changed) }
+      var hasher = SHA256()
+      var offset: UInt64 = 0
+      var buffer = [UInt8](repeating: 0, count: HomeFilesLimits.chunkSize)
+      while offset < expected.size {
+        if cancel() || isClosed { return nil }
+        let want = Int(min(UInt64(buffer.count), expected.size - offset))
+        let got = buffer.withUnsafeMutableBytes {
+          pread(descriptor, $0.baseAddress, want, off_t(offset))
+        }
+        guard got > 0 else { return .failure(.unreadable) }
+        hasher.update(data: Data(buffer[0..<got]))
+        offset += UInt64(got)
+      }
+      var probe: UInt8 = 0
+      guard pread(descriptor, &probe, 1, off_t(expected.size)) == 0 else { return .failure(.changed) }
+      guard identity(of: descriptor) == expected,
+        state.withLock({ state in
+          state.records.contains { $0.value.id == id && $0.identity == expected }
+        })
+      else { return .failure(.changed) }
+      return .success(hasher.finalize().map { String(format: "%02x", $0) }.joined())
+    }
+  }
+
   /// One chunk of the recorded copy, at an exact offset.
   func read(_ id: String, offset: UInt64, length: Int) -> Data? {
     io.sync {
@@ -267,6 +309,25 @@ final class HomeFilePickStore: @unchecked Sendable {
 
   // MARK: - Queue-only helpers
 
+  /// A descriptor this call owns, so a concurrent remove or close can never
+  /// close it mid-read.
+  private func privateDescriptor(_ id: String) -> Int32? {
+    state.withLock { state -> Int32? in
+      guard !state.closed, state.folderDescriptor >= 0,
+        let storage = state.records.first(where: { $0.value.id == id })?.value.storageName
+      else { return nil }
+      return openat(state.folderDescriptor, storage, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+  }
+
+  private func identity(of descriptor: Int32) -> Identity? {
+    var value = stat()
+    guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG else { return nil }
+    return Identity(
+      device: UInt64(value.st_dev), inode: UInt64(value.st_ino), size: UInt64(value.st_size),
+      seconds: Int64(value.st_mtimespec.tv_sec), nanoseconds: Int64(value.st_mtimespec.tv_nsec))
+  }
+
   /// A private descriptor of the run folder (or nil once closed). The caller
   /// owns it, so a concurrent close can never invalidate it.
   private func openFolder() -> Int32? {
@@ -303,12 +364,7 @@ final class HomeFilePickStore: @unchecked Sendable {
   private func identityHolds(_ id: String, descriptor: Int32) -> Bool {
     guard let expected = state.withLock({ $0.records.first { $0.value.id == id }?.identity })
     else { return false }
-    var value = stat()
-    guard fstat(descriptor, &value) == 0, (value.st_mode & S_IFMT) == S_IFREG else { return false }
-    return Identity(
-      device: UInt64(value.st_dev), inode: UInt64(value.st_ino), size: UInt64(value.st_size),
-      seconds: Int64(value.st_mtimespec.tv_sec),
-      nanoseconds: Int64(value.st_mtimespec.tv_nsec)) == expected
+    return identity(of: descriptor) == expected
   }
 
   /// Opens (or reuses) a read-only handle, keeping at most four open.
