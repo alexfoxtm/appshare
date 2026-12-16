@@ -321,6 +321,19 @@ export type HostSettings =
       readonly captureScaleChoices: readonly number[];
     };
 
+/**
+ * One app icon for a window choice, as `onWindowArtwork` delivers it: a
+ * bounded PNG data URI an Image can draw. In memory only, for the one live
+ * choices list; never a file and never logged.
+ */
+export type WindowArtwork = {
+  offerId: string;
+  /** The first window with this app name in list order. */
+  choiceId: string;
+  kind: "icon";
+  uri: string;
+};
+
 /** One stream field a quality row changes (kind 17's keys). */
 export type QualityField = "maxFPS" | "bitrate" | "captureScale";
 

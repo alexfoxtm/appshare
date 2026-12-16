@@ -206,6 +206,9 @@ enum HomeTerminalDelivery {
   static func admits(wireKind: Int, terminalMode: Bool, pictureGranted: Bool) -> Bool {
     if wireKind == 2 { return true } // window list / catalog
     if wireKind == 22 { return true } // goodbye
+    // Window artwork: the session decides from the live choices list whether
+    // it is usable, so an ordinary link reads it and drops it, never errors.
+    if wireKind == 215 { return !terminalMode }
     if terminalMode { return wireKind == 210 }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
     return pictureGranted && (wireKind == 0 || wireKind == 1)

@@ -29,6 +29,7 @@ enum MirrorWireKind: Int {
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
+  case windowArtwork = 215 // in: one app icon for a published window choice
   case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
@@ -550,6 +551,143 @@ struct MirrorWindowPickerChoice: Encodable, Equatable {
   var action = "choose"
   var offer: String
   var id: String
+}
+
+/// Kind 202 `artwork`: the one ask for the app icons of a published choices
+/// list. Exactly four string keys, at most 512 bytes. No reply, no error and
+/// no end marker; an older Mac drops it and choose still works.
+struct MirrorWindowArtworkRequest: Encodable, Equatable {
+  var action = "artwork"
+  var kind = "icon"
+  var offer: String
+  var generation: String
+
+  enum CodingKeys: String, CodingKey { case action, kind, offer, generation }
+
+  /// Composes one only from two canonical nonzero UUIDs that differ: the
+  /// pending request and the generation of the list that carried choices.
+  static func make(offer: String, generation: String) -> MirrorWindowArtworkRequest? {
+    guard MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(generation),
+      offer != generation
+    else { return nil }
+    return MirrorWindowArtworkRequest(offer: offer, generation: generation)
+  }
+}
+
+/// One icon crossing to JavaScript: the choice it belongs to and a bounded PNG
+/// data URI an Image can draw. Never a file, and never logged.
+struct MirrorWindowArtwork: Equatable {
+  let offerId: String
+  let choiceId: String
+  let kind: String
+  let uri: String
+}
+
+/// One kind 215 icon the phone kept: its choice and the exact PNG bytes.
+struct MirrorWindowArtworkIcon: Equatable {
+  let choiceId: String
+  let payloadBytes: Int
+  let png: Data
+}
+
+/// The phone's side of window artwork on the exact-window link, kept pure so
+/// the offline probe can prove every refusal and clear rule. One instance is
+/// one live choices list: a new list clears it, and nothing here touches disk.
+struct MirrorWindowArtworkStore {
+  /// The transport refuses anything above this before allocating.
+  static let maxPayload = 65_536
+  static let maxImage = 16_384
+  static let maxTotal = 262_144
+  static let idBytes = 36
+  static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+  private(set) var offer: String?
+  private(set) var generation: String?
+  private(set) var choices: [String] = []
+  /// Choice ids reserved or accepted: at most one icon per choice.
+  private(set) var received: Set<String> = []
+  /// Payload bytes reserved or accepted, never above `maxTotal`.
+  private(set) var totalBytes = 0
+  /// Accepted icons in arrival order, as the facade serves them.
+  private(set) var accepted: [MirrorWindowArtwork] = []
+  private var asked: (offer: String, generation: String)?
+
+  /// Starts a list, or repeats it. True only for a new list, which resets the
+  /// icons; a repeat keeps them. A rotated generation may ask again.
+  @discardableResult
+  mutating func begin(offer: String, generation: String, choices: [String]) -> Bool {
+    if self.offer == offer, self.choices == choices {
+      self.generation = generation
+      return false
+    }
+    reset()
+    self.offer = offer
+    self.generation = generation
+    self.choices = choices
+    return true
+  }
+
+  /// The one ask for this list, or nil when this generation was already asked.
+  mutating func ask() -> MirrorWindowArtworkRequest? {
+    guard let offer, let generation, !choices.isEmpty,
+      asked?.offer != offer || asked?.generation != generation,
+      let request = MirrorWindowArtworkRequest.make(offer: offer, generation: generation)
+    else { return nil }
+    asked = (offer, generation)
+    return request
+  }
+
+  /// Validates one kind 215 body and reserves its choice and bytes before the
+  /// asynchronous decode; `release` gives both back when the image is bad.
+  mutating func reserve(_ payload: Data) -> MirrorWindowArtworkIcon? {
+    guard payload.count >= Self.idBytes * 2 + Self.pngSignature.count,
+      payload.count <= Self.maxPayload, totalBytes + payload.count <= Self.maxTotal
+    else { return nil }
+    let bytes = [UInt8](payload)
+    guard let offer = String(bytes: bytes[0..<Self.idBytes], encoding: .ascii),
+      let choice = String(bytes: bytes[Self.idBytes..<Self.idBytes * 2], encoding: .ascii),
+      MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(choice),
+      offer == self.offer, choices.contains(choice), !received.contains(choice)
+    else { return nil }
+    let png = payload.subdata(in: Self.idBytes * 2..<payload.count)
+    guard png.count <= Self.maxImage, png.starts(with: Self.pngSignature) else { return nil }
+    received.insert(choice)
+    totalBytes += payload.count
+    return MirrorWindowArtworkIcon(choiceId: choice, payloadBytes: payload.count, png: png)
+  }
+
+  /// Keeps a decoded icon under the reservation `reserve` made. Returns what
+  /// to publish, or nil when the list moved and the icon is dropped.
+  @discardableResult
+  mutating func commit(_ icon: MirrorWindowArtworkIcon) -> MirrorWindowArtwork? {
+    guard let offer, received.contains(icon.choiceId),
+      !accepted.contains(where: { $0.choiceId == icon.choiceId })
+    else { return nil }
+    let artwork = MirrorWindowArtwork(
+      offerId: offer, choiceId: icon.choiceId, kind: "icon",
+      uri: "data:image/png;base64," + icon.png.base64EncodedString())
+    accepted.append(artwork)
+    return artwork
+  }
+
+  /// A failed decode drops the icon; the choice and its bytes are free again.
+  mutating func release(_ icon: MirrorWindowArtworkIcon) {
+    guard received.remove(icon.choiceId) != nil else { return }
+    totalBytes -= icon.payloadBytes
+  }
+
+  /// Gone on choose, close, lock, background, a new list or leaving.
+  mutating func clear() { reset() }
+
+  private mutating func reset() {
+    offer = nil
+    generation = nil
+    choices = []
+    received = []
+    totalBytes = 0
+    accepted = []
+    asked = nil
+  }
 }
 
 /// A touch, key or text aimed at the Mac, encoded as the host's `InputEvent`

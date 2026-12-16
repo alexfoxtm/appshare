@@ -29,6 +29,7 @@ import type {
   Sources,
   StartAt,
   Viewport,
+  WindowArtwork,
   WindowOffer,
 } from "./types.ts";
 
@@ -52,9 +53,11 @@ export type {
   Spaces,
   StartAt,
   Viewport,
+  WindowArtwork,
   WindowChoice,
   WindowOffer,
 } from "./types.ts";
+export { windowArtworkUri } from "./windowArtwork.ts";
 
 export type ShareTarget = "screen" | "window";
 export type MirrorAudioFeature = "sound" | "mic";
@@ -98,6 +101,11 @@ export type MirrorNativeEvents = {
    * it, so its listener stays silent and nothing is shown.
    */
   onSlowLinkChanged: (event: NativeSyntheticEvent<{ slow: boolean }>) => void;
+  /**
+   * One app icon arrived for a window choice. An older Mac or native build
+   * never emits it: nothing waits and no row changes.
+   */
+  onWindowArtwork: (event: NativeSyntheticEvent<WindowArtwork>) => void;
 };
 
 export type MirrorStartOutcome =
@@ -203,6 +211,11 @@ export type AppShareMirrorModule = {
   ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
+  /**
+   * The icons kept for the live choices list, so a screen that mounts late
+   * never waits for the event. Absent on a native build before it.
+   */
+  getWindowArtwork?: () => Promise<WindowArtwork[]>;
   /**
    * The native slow-link verdict for the live share. Absent on a native build
    * before it; the facade resolves false then.
@@ -391,6 +404,11 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
+    getWindowArtwork: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.getWindowArtwork !== "function") return Promise.resolve([]);
+      return call(() => native.getWindowArtwork!());
+    },
     getSlowLink: () => {
       const native = optionalNativeModule();
       if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);

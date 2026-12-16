@@ -45,7 +45,8 @@ public final class AppShareMirrorModule: Module {
       "onSourcesChanged",
       "onShareStateChanged",
       "onSlowLinkChanged",
-      "onHostSettingsChanged"
+      "onHostSettingsChanged",
+      "onWindowArtwork"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -181,6 +182,14 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("getSources") { (promise: Promise) in
       Task { @MainActor in
         promise.resolve(self.sourcesPayload(self.session.sources))
+      }
+    }
+
+    // The icons kept for the live choices list, so a screen that mounts late
+    // never waits for the event. Empty on a Mac that sends none.
+    AsyncFunction("getWindowArtwork") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.session.windowArtwork.map(self.windowArtworkPayload))
       }
     }
 
@@ -727,6 +736,9 @@ public final class AppShareMirrorModule: Module {
           self?.sendEvent("onSlowLinkChanged", ["slow": slow])
         }
         store.session.onHostSettings = { [weak self] _ in self?.sendHostSettings() }
+        store.session.onWindowArtwork = { [weak self] artwork in
+          self?.sendWindowArtwork(artwork)
+        }
       }
     }
 
@@ -960,5 +972,17 @@ public final class AppShareMirrorModule: Module {
   @MainActor
   private func sendHostSettings() {
     sendEvent("onHostSettingsChanged", hostSettingsPayload())
+  }
+
+  @MainActor
+  private func sendWindowArtwork(_ artwork: MirrorWindowArtwork) {
+    sendEvent("onWindowArtwork", windowArtworkPayload(artwork))
+  }
+
+  private func windowArtworkPayload(_ artwork: MirrorWindowArtwork) -> [String: Any] {
+    [
+      "offerId": artwork.offerId, "choiceId": artwork.choiceId,
+      "kind": artwork.kind, "uri": artwork.uri,
+    ]
   }
 }

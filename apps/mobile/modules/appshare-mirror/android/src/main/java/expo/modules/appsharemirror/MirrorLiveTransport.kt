@@ -541,6 +541,7 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> 32 shl 20
         32 -> 12 shl 20 // clipboard
         209 -> 45 + (64 shl 10) // file transfer
+        MirrorWireKind.WINDOW_ARTWORK.value -> 65_536 // one window icon: checked before any use
         MirrorWireKind.TERMINAL.value -> if (channel == MirrorLiveChannel.TERMINAL) {
           HomeTerminalProtocol.MAX_PAYLOAD_BYTES
         } else {
@@ -548,7 +549,19 @@ private class MirrorLiveSocket(
         }
         else -> 4 shl 20
       }
-      if (length > cap) throw IOException("Oversized Mirror packet")
+      if (length > cap) {
+        // Artwork is optional: drain an oversized body instead of ending the link.
+        if (first == MirrorWireKind.WINDOW_ARTWORK.value && channel == MirrorLiveChannel.MIRROR) {
+          var remaining = length.toInt()
+          while (remaining > 0) {
+            val count = minOf(remaining, scratch.size)
+            readFully(input, scratch, 0, count)
+            remaining -= count
+          }
+          continue
+        }
+        throw IOException("Oversized Mirror packet")
+      }
       if (stopped) break
 
       val kind = when (first) {
@@ -568,6 +581,8 @@ private class MirrorLiveSocket(
         MirrorWireKind.PARAMETER_SETS.value ->
           MirrorWireKind.PARAMETER_SETS.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
+        MirrorWireKind.WINDOW_ARTWORK.value ->
+          MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.TERMINAL.value ->
           MirrorWireKind.TERMINAL.takeIf { channel == MirrorLiveChannel.TERMINAL }
         else -> null
