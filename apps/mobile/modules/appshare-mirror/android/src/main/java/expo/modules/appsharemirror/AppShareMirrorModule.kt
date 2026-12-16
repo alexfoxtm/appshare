@@ -372,13 +372,16 @@ class AppShareMirrorModule : Module() {
         view.pinchEnabled = pinchEnabled ?: true
       }
       Prop("maxFrameRate") { view: AppShareMirrorView, maxFrameRate: Int? ->
-        view.maxFrameRate = maxFrameRate ?: 0
+        view.maxFrameRate = maxFrameRate
       }
       Prop("maxStreamLongEdge") { view: AppShareMirrorView, value: Int? ->
         view.maxStreamLongEdge = value ?: 0
       }
       OnViewDidUpdateProps { view: AppShareMirrorView ->
         view.sendStreamPreferences()
+      }
+      OnViewDestroys { view: AppShareMirrorView ->
+        view.resetForRecycle()
       }
 
       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }

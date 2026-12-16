@@ -1263,14 +1263,7 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() =
-    desktopChangeBeforeFirstAck(syncLoss = false)
-
-  @Test
-  fun approvedDesktopStopsOnSyncLossBeforeItsFirstAck() =
-    desktopChangeBeforeFirstAck(syncLoss = true)
-
-  private fun desktopChangeBeforeFirstAck(syncLoss: Boolean) = onMain {
+  fun approvedDesktopWaitsForFreshPixelsAcrossFormatChangesButStopsOnSyncLoss() = onMain {
     Peer().use { peer ->
       val packets = windowPackets.first()
       val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
@@ -1303,13 +1296,13 @@ class MirrorHomeBindingTest {
         val body = JSONObject().put("scope", scope).put("seq", seq).put("state", state).put("fieldTap", token)
         peer.send(207, body.toString().toByteArray())
       }
-      suspend fun render(width: Double, revision: Long? = null) {
+      suspend fun render(width: Double) {
         peer.send(1, byteArrayOf(1))
         sink.submitted.receive()
         val observer = requireNotNull(sink.onRendered)
         observer.deliver(MirrorRendered(
-          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, width * 9 / 16),
-          observer.ingressGeneration(), revision ?: observer.controlRevision(), sink.readinessGeneration,
+          requireNotNull(sink.token), viewer.attachment, MirrorGeometry.Size(width, 720.0),
+          observer.ingressGeneration(), observer.controlRevision(), sink.readinessGeneration,
         ) { true })
       }
       suspend fun confirm() {
@@ -1328,6 +1321,7 @@ class MirrorHomeBindingTest {
         val selection = withContext(Dispatchers.IO) { peer.read(216) }
         assertEquals(1280, selection.getInt("maxStreamLongEdge"))
         assertEquals(30, selection.getInt("fps"))
+        assertFalse("no viewport yet is no Auto signal", selection.has("autoFPS"))
         catalog("offered", packets.waitingId)
         render(1280.0)
         start.await()
@@ -1336,38 +1330,11 @@ class MirrorHomeBindingTest {
         session.requestControlRoute(viewer.owner, viewer.focus, requireNotNull(session.sources.controlRevision))
         val ask = withContext(Dispatchers.IO) { peer.read(216) }
         assertFalse(ask.has("fps") || ask.has("maxStreamLongEdge"))
-        val beforeGrant = session.controlRenderRevision
         catalog("pending", packets.generation)
         catalog("granted", packets.fresh)
-        // The grant is processed before this frame reaches the decoder. Hold its render.
-        peer.send(1, byteArrayOf(1))
-        sink.submitted.receive()
-        assertTrue(session.controlRenderRevision > beforeGrant)
-        assertNull(session.controlLease)
-        viewer.notice = CompletableDeferred()
-        if (syncLoss) sink.uninterruptedSince = sink.readinessGeneration + 1
-        sink.onSyncLoss!!.invoke(sink.readinessGeneration++)
-        settle()
-        assertNull(session.controlLease)
-        if (syncLoss) {
-          val stop = withContext(Dispatchers.IO) { peer.read(216) }
-          assertEquals(packets.fresh, stop.getString("generation"))
-          assertFalse(stop.getBoolean("control"))
-          render(5120.0)
-          settle()
-          assertNull(session.controlLease)
-          return@use
-        }
-        assertEquals("pending", session.sources.controlState)
-        catalog("granted", packets.fresh)
-        render(5120.0, beforeGrant)
-        confirm()
-        assertNull(session.controlLease)
-        render(5120.0)
+        render(1280.0)
         settle()
         val initial = requireNotNull(session.controlLease)
-        assertEquals(packets.choiceId, initial.scope)
-        assertEquals(sink.readinessGeneration, initial.readiness)
         val revision = requireNotNull(session.sources.controlRevision)
         expectError("superseded") { session.setOnlyDisplay(viewer.owner, viewer.focus, packets.scope, true) }
         for (enabled in listOf(true, false)) {

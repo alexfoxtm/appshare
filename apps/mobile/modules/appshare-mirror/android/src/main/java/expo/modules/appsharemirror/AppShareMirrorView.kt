@@ -55,31 +55,50 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   var pinchEnabled: Boolean = true
 
-  var maxFrameRate = 0
-  var maxStreamLongEdge = 0
+  private val preferences = MirrorStreamPreferences()
+
+  var maxFrameRate: Int?
+    get() = preferences.maxFrameRate
+    set(value) = preferences.frameRate(value)
+  var maxStreamLongEdge: Int
+    get() = preferences.maxStreamLongEdge
+    set(value) = preferences.longEdge(value)
 
   private val displayListener = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(displayId: Int) = Unit
     override fun onDisplayRemoved(displayId: Int) = Unit
     override fun onDisplayChanged(displayId: Int) {
-      if (maxFrameRate <= 0 && displayId == display?.displayId) sendStreamPreferences()
+      if (preferences.followsDisplay && displayId == display?.displayId) sendStreamPreferences()
     }
   }
 
   private val powerListener = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (maxFrameRate <= 0) sendStreamPreferences()
+      if (preferences.followsDisplay) sendStreamPreferences()
     }
   }
 
   internal fun sendStreamPreferences() {
     if (!isAttachedToWindow || pane.width <= 0 || pane.height <= 0) return
-    val frameRate = if (maxFrameRate > 0) maxFrameRate else {
-      val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
-      if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) minOf(refresh, 60)
-      else refresh
-    }
-    session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)
+    val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
+    val powerSave = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+    val auto = preferences.autoFPS
+    val frameRate = preferences.rate(refresh, powerSave)
+    // Auto still sends the display's number: the host shows it and a manual
+    // choice uses it as the ceiling. The flag says which one it is.
+    session.paneDidChange(
+      pane, fps = frameRate, localCursor = true,
+      maxStreamLongEdge = maxStreamLongEdge, autoFPS = auto,
+    )
+  }
+
+  /**
+   * `onDropViewInstance`: the next component may reuse this view and only
+   * applies the props it has. Clear the previous choice so an omitted prop is
+   * unknown again instead of the old Auto or cap.
+   */
+  internal fun resetForRecycle() {
+    preferences.reset()
   }
 
   private val session: MirrorSession get() = MirrorSessionStore.get(context)

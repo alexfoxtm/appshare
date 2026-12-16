@@ -489,9 +489,10 @@ export type AppShareMirrorViewProps = ViewProps & {
   startAt?: StartAt;
   pinchEnabled?: boolean;
   /**
-   * The frame rate to ask the Mac for, 24–120. Zero or absent means Auto:
-   * follow the display. Only a screen share sends a viewport; a window
-   * share ignores it.
+   * The frame rate to ask the Mac for, 24–120. Zero means Auto: follow the
+   * display. Absent leaves the Auto signal unset (the rate still follows the
+   * display) until the preference is known. Only a screen share sends a
+   * viewport; a window share ignores it.
    */
   maxFrameRate?: number;
   /** Pixel limit for the encoded picture’s longer edge. Zero leaves the source size unchanged. */

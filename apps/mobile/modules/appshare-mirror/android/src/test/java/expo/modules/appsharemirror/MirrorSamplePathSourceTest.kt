@@ -159,8 +159,15 @@ class MirrorSamplePathSourceTest {
 
     // The frame-rate-preference lane moved the view from `fps = 60` to
     // `fps = frameRate`: the Mac's stream rate is the preference, so every
-    // send must pass it and no literal or refresh category may appear.
-    assertTrue(view.contains("session.paneDidChange(pane, fps = frameRate, localCursor = true, maxStreamLongEdge = maxStreamLongEdge)"))
+    // send must pass it and no literal or refresh category may appear. Auto
+    // is the extra flag, never a different number.
+    val normalized = view.replace(Regex("\\s+"), " ")
+    assertTrue(
+      normalized.contains(
+        "session.paneDidChange( pane, fps = frameRate, localCursor = true, " +
+          "maxStreamLongEdge = maxStreamLongEdge, autoFPS = auto, )",
+      ),
+    )
     val sentRates = Regex("""fps\s*=\s*([A-Za-z0-9_.]+)""")
       .findAll(view)
       .map { it.groupValues[1] }

@@ -1,7 +1,9 @@
 package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -27,6 +29,26 @@ class MirrorViewportTest {
   fun theLocalCursorFlagTravelsAsGiven() {
     assertEquals(true, mirrorViewportMessage(pane, true, 60)!!.localCursor)
     assertEquals(false, mirrorViewportMessage(pane, false, 60)!!.localCursor)
+  }
+
+  @Test
+  fun autoTravelsAsAFlagAndKeepsItsNumber() {
+    // Auto is not "no rate": the display's number still travels for display
+    // and stays clamped like a manual ceiling.
+    val auto = mirrorViewportMessage(pane, true, 60, autoFPS = true)!!
+    assertTrue(auto.autoFPS)
+    assertEquals(60, auto.fps!!)
+    assertEquals(120, mirrorViewportMessage(pane, true, 500, autoFPS = true)!!.fps!!)
+    assertTrue(mirrorViewportMessage(pane, true, 0, autoFPS = true)!!.autoFPS)
+    assertEquals(24, mirrorViewportMessage(pane, true, 0, autoFPS = true)!!.fps!!)
+
+    // Manual is the omission, including at the same number.
+    assertFalse(mirrorViewportMessage(pane, true, 60)!!.autoFPS)
+    assertTrue(
+      "the same rate in Auto and manual is still two messages",
+      mirrorViewportMessage(pane, true, 60, autoFPS = true) !=
+        mirrorViewportMessage(pane, true, 60),
+    )
   }
 
   @Test

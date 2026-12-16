@@ -172,6 +172,14 @@ probe_sources() {
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
       ;;
+    MirrorAutoFPSProbe)
+      printf '%s\n' MirrorTransport.swift MirrorControlConsent.swift \
+        MirrorPicturePolicy.swift MirrorGeometry.swift
+      ;;
+    MirrorAudioCatalogProbe)
+      printf '%s\n' MirrorAudio.swift MirrorTransport.swift MirrorPicturePolicy.swift \
+        MirrorModuleLifecycle.swift MirrorControlConsent.swift MirrorGeometry.swift
+      ;;
     MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe|MirrorPinchTraceProbe)
       printf '%s\n' MirrorGeometry.swift MirrorPinch.swift
       ;;

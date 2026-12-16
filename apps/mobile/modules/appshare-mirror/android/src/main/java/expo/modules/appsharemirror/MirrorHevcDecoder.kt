@@ -350,9 +350,6 @@ internal class MirrorHevcDecoder(
       lastPresentationUs = presentationUs
       when (active.feed.offer(AccessUnit(annexB, isKeyframe, presentationUs, admission))) {
         FeedQueue.Offer.QUEUED -> return true
-        // The wait is already open: this delta was never takeable, so a burst
-        // must not cost another loss (and another control retirement).
-        FeedQueue.Offer.DROPPED_WHILE_WAITING -> return false
         FeedQueue.Offer.OVERFLOW -> {
           loseSyncLocked(active)
           return false
@@ -1098,7 +1095,7 @@ internal class FeedQueue(
     data object Closed : Take
   }
 
-  enum class Offer { QUEUED, DROPPED_WHILE_WAITING, OVERFLOW, CLOSED }
+  enum class Offer { QUEUED, OVERFLOW, CLOSED }
 
   private class Queued(val unit: AccessUnit, val chain: Int)
 
@@ -1140,10 +1137,9 @@ internal class FeedQueue(
   }
 
   /**
-   * Queues like native `onFrame`: a delta behind a queued keyframe is kept,
-   * because only the feeder filters while it waits. With no keyframe queued
-   * the wait makes every delta untakeable (a later keyframe clears it), so a
-   * burst is refused here instead of overflowing into a redundant loss.
+   * Queues like native `onFrame`: a delta is not refused here because a
+   * keyframe is still queued ahead of it. Only the feeder filters while it
+   * waits for a keyframe, so an ordered delta behind an admitted IDR is kept.
    */
   fun offer(unit: AccessUnit): Offer = synchronized(monitor) {
     if (closed) return Offer.CLOSED
@@ -1159,15 +1155,6 @@ internal class FeedQueue(
       queuedBytes = bytes
       monitor.notifyAll()
       return Offer.QUEUED
-    }
-    // A delta offered while the wait is open and no keyframe is queued can
-    // never be taken: the feeder refuses it, and any later keyframe clears it.
-    // Refusing it here keeps the bounded queue empty instead of letting a
-    // burst overflow into a second loss (a new readiness generation, control
-    // retirement and recovery ask) for a chain that is already recovering.
-    if (needKeyframe && queue.firstOrNull()?.unit?.keyframe != true) {
-      dropped += 1
-      return Offer.DROPPED_WHILE_WAITING
     }
     // The keyframe at the head has its own slot: only the deltas behind it
     // count against [capacity], exactly like [byteBudget]. Evicting the

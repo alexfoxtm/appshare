@@ -52,6 +52,7 @@ internal class MirrorAudioSession(
   private var micUnavailable = false
   private var permissionTicket: Any? = null
   private val denied = mutableSetOf<String>()
+  private val retiredMic = ArrayDeque<String>()
   private var lastOffer: MirrorAudioOffer? = null
 
   val status: MirrorAudioStatus
@@ -123,6 +124,14 @@ internal class MirrorAudioSession(
       if (state == "unavailable" || mic && !device.permitted()) {
         stop(request, tellMac = true)
       } else if (id != request.id || !request.sent) {
+        // A catalog that still names a retired mic ask predates the re-enable:
+        // the Mac has not applied our stop yet. It can neither approve nor stop
+        // the ask that replaced it, so only a still-unacknowledged ask with no
+        // active recording ignores it. A revoke names the live ask or no ask.
+        if (mic && id != null && id != request.id && id in retiredMic &&
+          !request.pendingSeen && !request.confirmed && request.worker == null &&
+          state != "denied"
+        ) continue
         // Other settings may publish the old off catalog while this ask is still in flight.
         if (request.pendingSeen || request.confirmed || state != "off" || id != null) stop(request, tellMac = true)
       } else when (state) {
@@ -243,6 +252,7 @@ internal class MirrorAudioSession(
     request.worker?.cancel()
     request.worker = null
     request.packets?.cancel()
+    if (request.feature == "mic") retireMic(request.id)
     if (tellMac && request.sent) {
       if (request.subscribed) {
         val mic = request.feature == "mic"
@@ -267,5 +277,12 @@ internal class MirrorAudioSession(
   fun close(tellMac: Boolean) {
     permissionTicket = null
     for (request in requests.values.toList()) stop(request, tellMac)
+  }
+
+  /** Bounded: only the most recent retired asks can still echo in a catalog. */
+  private fun retireMic(id: String) {
+    retiredMic.remove(id)
+    retiredMic.addLast(id)
+    while (retiredMic.size > 8) retiredMic.removeFirst()
   }
 }

@@ -30,8 +30,9 @@ final class AppShareMirrorView: ExpoView {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
   }
   var pinchEnabled = true
-  /// The wanted frame-rate cap; zero follows the display.
-  var maxFrameRate = 0
+  /// The wanted frame-rate cap; zero follows the display, nil means the
+  /// preference is not known yet (no Auto signal goes out).
+  var maxFrameRate: Int?
   /// Encoded pixels on the longer side. Zero leaves the stream size to the host.
   var maxStreamLongEdge = 0
 
@@ -610,7 +611,8 @@ final class AppShareMirrorView: ExpoView {
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged || publishForHost {
       session.paneDidChange(
-        next, fps: preferredFPS, localCursor: true, maxStreamLongEdge: maxStreamLongEdge)
+        next, fps: preferredFPS, localCursor: true, maxStreamLongEdge: maxStreamLongEdge,
+        autoFPS: autoFPS)
     }
   }
 
@@ -731,7 +733,16 @@ final class AppShareMirrorView: ExpoView {
     } else {
       displayMaximum = 60
     }
-    return maxFrameRate > 0 ? min(displayMaximum, maxFrameRate) : displayMaximum
+    guard let maxFrameRate, maxFrameRate > 0 else { return displayMaximum }
+    return min(displayMaximum, maxFrameRate)
+  }
+
+  /// The Auto signal on the wire: true only when the person chose Auto.
+  /// Unknown (nil) and a manual cap send nothing, so an unread preference
+  /// never claims Auto.
+  private var autoFPS: Bool? {
+    guard let maxFrameRate else { return nil }
+    return maxFrameRate <= 0 ? true : nil
   }
 
   // MARK: - Touches

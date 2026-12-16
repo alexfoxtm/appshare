@@ -463,7 +463,7 @@ public final class AppShareMirrorModule: Module {
         view.pinchEnabled = value ?? true
       }
       Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
-        view.maxFrameRate = value ?? 0
+        view.maxFrameRate = value
       }
       Prop("maxStreamLongEdge") { (view: AppShareMirrorView, value: Int?) in
         view.maxStreamLongEdge = value ?? 0

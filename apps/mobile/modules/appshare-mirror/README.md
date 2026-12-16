@@ -16,10 +16,11 @@ both. Spec: `t3-mirror-spec/interface.md` (§n below refer to it).
   holds that rule. A full-screen share may start at cover. Fit returns both
   to zoom 1.
 - **Nothing here resizes a Mac window.** Kind 9 carries `width`, `height`,
-  `localCursor`, `fps` only — never `scale`, `fitSharedWindow` or
-  `virtualDesktopCustom` — and goes out only when the pane, the wanted rate
-  or the pointer flag changes. Never from zoom, pinch, pan or Fit. Kind 15
-  is never sent. `WindowList.scopedViewport` is ignored.
+  `localCursor`, `fps` and `autoFPS: true` only when the phone follows the
+  display — never `scale`, `fitSharedWindow` or `virtualDesktopCustom` — and
+  goes out only when the pane, the wanted rate or the pointer flag changes.
+  Never from zoom, pinch, pan or Fit. Kind 15 is never sent.
+  `WindowList.scopedViewport` is ignored.
 - **The native side owns the pinch.** JavaScript hears the result.
 
 ## Layout

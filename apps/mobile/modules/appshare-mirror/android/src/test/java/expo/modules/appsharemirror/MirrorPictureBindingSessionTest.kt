@@ -33,7 +33,7 @@ class MirrorPictureBindingSessionTest {
       val rig = Rig(MirrorSession(UnavailableFrameDecoder(), { now }))
       val link = rig.connect()
       val old = rig.mount("A")
-      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1920)
+      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1920, autoFPS = true)
       link.list(offer(1, granted = false))
       val starting = async { rig.session.shareScreen(null) }
       runCurrent()
@@ -75,12 +75,22 @@ class MirrorPictureBindingSessionTest {
       val selection = link.selections.single()
       assertEquals(1920, selection.getInt("maxStreamLongEdge"))
       assertEquals(60, selection.getInt("fps"))
+      assertTrue("the initial display request carries Auto", selection.getBoolean("autoFPS"))
       val initial = link.viewports.single()
       assertEquals(ingress.grant.scope, initial.getString("mirrorPictureScope"))
       assertEquals(1920, initial.getInt("maxStreamLongEdge"))
       assertEquals(60, initial.getInt("fps"))
+      assertTrue(initial.getBoolean("autoFPS"))
       assertEquals(size.width, initial.getDouble("width"), 0.0)
       assertEquals(size.height, initial.getDouble("height"), 0.0)
+
+      // Auto to the same-number manual: the number is unchanged, so only the
+      // dropped flag can make this an update.
+      rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1920)
+      runCurrent()
+      assertEquals(2, link.viewports.size)
+      assertEquals(60, link.viewports.last().getInt("fps"))
+      assertFalse(link.viewports.last().has("autoFPS"))
 
       rig.session.paneDidChange(size, fps = 60, localCursor = true, maxStreamLongEdge = 1280)
       runCurrent()
@@ -90,8 +100,13 @@ class MirrorPictureBindingSessionTest {
       assertEquals(30, link.viewports.last().getInt("fps"))
       rig.session.paneDidChange(size, fps = 30, localCursor = true)
       runCurrent()
-      assertEquals(4, link.viewports.size)
+      assertEquals(5, link.viewports.size)
       assertFalse(link.viewports.last().has("maxStreamLongEdge"))
+      // And back to Auto at that same number: the flag is the whole change.
+      rig.session.paneDidChange(size, fps = 30, localCursor = true, autoFPS = true)
+      runCurrent()
+      assertEquals(6, link.viewports.size)
+      assertTrue(link.viewports.last().getBoolean("autoFPS"))
       assertEquals(1, link.writes.count { it == MirrorWireKind.VIEWER_MODE_REQUEST })
       rig.sink.render(resized)
       runCurrent()

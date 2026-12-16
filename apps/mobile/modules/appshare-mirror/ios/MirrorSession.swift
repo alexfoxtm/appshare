@@ -1344,6 +1344,7 @@ final class MirrorSession {
       } else {
         if request.control != true {
           request.fps = desiredViewport?.fps ?? 30
+          request.autoFPS = desiredViewport?.autoFPS
           request.maxStreamLongEdge = desiredViewport == nil ? 1280 : desiredViewport?.maxStreamLongEdge
           if request.display == MirrorMirrorGrant.virtualDisplayID, let desiredViewport {
             request.w = Int(desiredViewport.width.rounded())
@@ -1770,10 +1771,12 @@ final class MirrorSession {
   }
 
   func paneDidChange(
-    _ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool, maxStreamLongEdge: Int = 0
+    _ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool, maxStreamLongEdge: Int = 0,
+    autoFPS: Bool? = nil
   ) {
     guard let message = mirrorViewportMessage(
-      pane: pane, localCursor: localCursor, fps: fps, maxStreamLongEdge: maxStreamLongEdge),
+      pane: pane, localCursor: localCursor, fps: fps, maxStreamLongEdge: maxStreamLongEdge,
+      autoFPS: autoFPS),
       desiredViewport != message
     else { return }
     desiredViewport = message

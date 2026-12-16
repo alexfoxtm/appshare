@@ -1,0 +1,5 @@
+suites=45 tests=399 skipped=0 failures=0 errors=0
+FOCUSED expo.modules.appsharemirror.MirrorStreamPreferencesTest 5 0 0 0
+FOCUSED expo.modules.appsharemirror.MirrorViewportTest 5 0 0 0
+FOCUSED expo.modules.appsharemirror.MirrorPictureBindingSessionTest 8 0 0 0
+FOCUSED expo.modules.appsharemirror.MirrorSamplePathSourceTest 8 0 0 0

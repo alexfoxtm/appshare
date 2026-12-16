@@ -1,0 +1,303 @@
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
+index 01904ed2..75614c31 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
+@@ -372,7 +372,7 @@ class AppShareMirrorModule : Module() {
+         view.pinchEnabled = pinchEnabled ?: true
+       }
+       Prop("maxFrameRate") { view: AppShareMirrorView, maxFrameRate: Int? ->
+-        view.maxFrameRate = maxFrameRate ?: 0
++        view.maxFrameRate = maxFrameRate
+       }
+       Prop("maxStreamLongEdge") { view: AppShareMirrorView, value: Int? ->
+         view.maxStreamLongEdge = value ?: 0
+@@ -380,6 +380,9 @@ class AppShareMirrorModule : Module() {
+       OnViewDidUpdateProps { view: AppShareMirrorView ->
+         view.sendStreamPreferences()
+       }
++      OnViewDestroys { view: AppShareMirrorView ->
++        view.resetForRecycle()
++      }
+ 
+       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
+       AsyncFunction("fit") { view: AppShareMirrorView -> view.fit() }
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt
+index ec828c67..919a9219 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt
+@@ -55,31 +55,35 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
+     }
+   var pinchEnabled: Boolean = true
+ 
+-  var maxFrameRate = 0
+-  var maxStreamLongEdge = 0
++  private val preferences = MirrorStreamPreferences()
++
++  var maxFrameRate: Int?
++    get() = preferences.maxFrameRate
++    set(value) = preferences.frameRate(value)
++  var maxStreamLongEdge: Int
++    get() = preferences.maxStreamLongEdge
++    set(value) = preferences.longEdge(value)
+ 
+   private val displayListener = object : DisplayManager.DisplayListener {
+     override fun onDisplayAdded(displayId: Int) = Unit
+     override fun onDisplayRemoved(displayId: Int) = Unit
+     override fun onDisplayChanged(displayId: Int) {
+-      if (maxFrameRate <= 0 && displayId == display?.displayId) sendStreamPreferences()
++      if (preferences.followsDisplay && displayId == display?.displayId) sendStreamPreferences()
+     }
+   }
+ 
+   private val powerListener = object : BroadcastReceiver() {
+     override fun onReceive(context: Context, intent: Intent) {
+-      if (maxFrameRate <= 0) sendStreamPreferences()
++      if (preferences.followsDisplay) sendStreamPreferences()
+     }
+   }
+ 
+   internal fun sendStreamPreferences() {
+     if (!isAttachedToWindow || pane.width <= 0 || pane.height <= 0) return
+-    val auto = maxFrameRate <= 0
+-    val frameRate = if (!auto) maxFrameRate else {
+-      val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
+-      if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) minOf(refresh, 60)
+-      else refresh
+-    }
++    val refresh = display?.refreshRate?.takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 60
++    val powerSave = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
++    val auto = preferences.autoFPS
++    val frameRate = preferences.rate(refresh, powerSave)
+     // Auto still sends the display's number: the host shows it and a manual
+     // choice uses it as the ceiling. The flag says which one it is.
+     session.paneDidChange(
+@@ -88,6 +92,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
+     )
+   }
+ 
++  /**
++   * `onDropViewInstance`: the next component may reuse this view and only
++   * applies the props it has. Clear the previous choice so an omitted prop is
++   * unknown again instead of the old Auto or cap.
++   */
++  internal fun resetForRecycle() {
++    preferences.reset()
++  }
++
+   private val session: MirrorSession get() = MirrorSessionStore.get(context)
+   private val mainHandler = Handler(Looper.getMainLooper())
+ 
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorStreamPreferences.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorStreamPreferences.kt
+new file mode 100644
+index 00000000..8dc7455a
+--- /dev/null
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorStreamPreferences.kt
+@@ -0,0 +1,48 @@
++package expo.modules.appsharemirror
++
++/**
++ * The Mirror view's stream props, kept apart from the View so their recycling
++ * rules run on a plain JVM.
++ *
++ * [maxFrameRate] is nullable on purpose: null is "the preference is not known"
++ * (the prop was omitted), 0 is Auto, and a positive number is a manual cap.
++ * Only Auto claims the host should follow the display, so an unread
++ * preference never sends the Auto flag.
++ */
++internal class MirrorStreamPreferences {
++  var maxFrameRate: Int? = null
++    private set
++  var maxStreamLongEdge: Int = 0
++    private set
++
++  /** True only for an explicit Auto; unknown and a manual cap send no flag. */
++  val autoFPS: Boolean get() = maxFrameRate?.let { it <= 0 } == true
++
++  /** No cap was chosen (unknown or Auto): the rate is the display's. */
++  val followsDisplay: Boolean get() = maxFrameRate?.let { it <= 0 } ?: true
++
++  fun frameRate(value: Int?) {
++    maxFrameRate = value
++  }
++
++  fun longEdge(value: Int?) {
++    maxStreamLongEdge = value ?: 0
++  }
++
++  /** The fps to put on the wire: a manual cap, else the display's (60 in power save). */
++  fun rate(displayRefresh: Int, powerSave: Boolean): Int {
++    maxFrameRate?.takeIf { it > 0 }?.let { return it }
++    return if (powerSave) minOf(displayRefresh, 60) else displayRefresh
++  }
++
++  /**
++   * `onDropViewInstance`: React Native may reuse this exact view for another
++   * component and applies only the props that component has. Nothing from the
++   * previous component may survive, or an omitted prop would replay the old
++   * Auto claim or the old cap.
++   */
++  fun reset() {
++    maxFrameRate = null
++    maxStreamLongEdge = 0
++  }
++}
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
+index a9a5465d..acef43dc 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
+@@ -57,9 +57,10 @@ data class MirrorViewportMessage(
+   val fps: Int?,
+   val maxStreamLongEdge: Int?,
+   /**
+-   * True when [fps] is the display's rate, not a ceiling this device chose:
+-   * the host follows the display. The wire omits it when false, so a manual
+-   * rate equal to the display's number is still a different message.
++   * True only when the person chose Auto: [fps] is the display's rate and the
++   * host follows the display. An unknown preference and a manual cap both
++   * send no flag, so a manual rate equal to the display's is still a different
++   * message from Auto.
+    */
+   val autoFPS: Boolean = false,
+ )
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorStreamPreferencesTest.kt b/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorStreamPreferencesTest.kt
+new file mode 100644
+index 00000000..5e59ac63
+--- /dev/null
++++ b/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorStreamPreferencesTest.kt
+@@ -0,0 +1,136 @@
++package expo.modules.appsharemirror
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import java.io.File
++
++/**
++ * Omitted, Auto and a manual cap are three states, and React Native recycles
++ * the Android view between components: `onDropViewInstance` returns the view
++ * to a pool, and the next component applies only the props it has. The holder
++ * is what the view and the module wiring use, so this proves both the numbers
++ * on the wire and that a recycled view keeps nothing from its last use.
++ */
++class MirrorStreamPreferencesTest {
++  private val pane = MirrorGeometry.Size(390.0, 844.0)
++
++  private fun MirrorStreamPreferences.viewport(
++    displayRefresh: Int = 60,
++    powerSave: Boolean = false,
++  ): MirrorViewportMessage = checkNotNull(
++    mirrorViewportMessage(
++      pane, localCursor = true,
++      fps = rate(displayRefresh, powerSave),
++      maxStreamLongEdge = maxStreamLongEdge,
++      autoFPS = autoFPS,
++    ),
++  )
++
++  @Test
++  fun anOmittedPreferenceIsNotAuto() {
++    val preferences = MirrorStreamPreferences()
++    assertNull("a fresh view has no choice", preferences.maxFrameRate)
++    assertTrue(preferences.followsDisplay)
++    assertFalse("an unread preference must not claim Auto", preferences.autoFPS)
++    val omitted = preferences.viewport(displayRefresh = 60)
++    assertEquals(60, omitted.fps)
++    assertFalse(omitted.autoFPS)
++    assertNull(omitted.maxStreamLongEdge)
++  }
++
++  @Test
++  fun autoFollowsTheDisplayAndClaimsIt() {
++    val preferences = MirrorStreamPreferences()
++    preferences.frameRate(0)
++    assertTrue(preferences.followsDisplay)
++    assertTrue(preferences.autoFPS)
++    assertEquals(60, preferences.viewport(displayRefresh = 60).fps)
++    assertTrue(preferences.viewport(displayRefresh = 60).autoFPS)
++    assertEquals(120, preferences.viewport(displayRefresh = 120).fps)
++    // Power save caps the followed display at 60.
++    assertEquals(60, preferences.viewport(displayRefresh = 120, powerSave = true).fps)
++  }
++
++  @Test
++  fun aManualCapIsItsOwnRateAndNeverClaimsAuto() {
++    val preferences = MirrorStreamPreferences()
++    preferences.frameRate(30)
++    assertFalse(preferences.followsDisplay)
++    assertFalse(preferences.autoFPS)
++    val manual = preferences.viewport(displayRefresh = 120)
++    assertEquals(30, manual.fps)
++    assertFalse(manual.autoFPS)
++    // Power save does not rewrite a chosen cap; the wire clamp still applies.
++    assertEquals(30, preferences.viewport(displayRefresh = 120, powerSave = true).fps)
++    preferences.frameRate(500)
++    assertEquals(120, preferences.viewport().fps)
++  }
++
++  @Test
++  fun aRecycledViewKeepsNothingFromThePreviousComponent() {
++    val preferences = MirrorStreamPreferences()
++    // The previous component chose a manual cap and a resolution.
++    preferences.frameRate(30)
++    preferences.longEdge(3840)
++    // onDropViewInstance: React Native can reuse this exact view.
++    preferences.reset()
++    assertNull(preferences.maxFrameRate)
++    assertEquals(0, preferences.maxStreamLongEdge)
++    // The next component omits both props.
++    val next = preferences.viewport(displayRefresh = 60)
++    assertEquals("a recycled view follows the display, not the old cap", 60, next.fps)
++    assertFalse("a recycled view must not replay the old Auto", next.autoFPS)
++    assertNull("a recycled view must not keep the old resolution", next.maxStreamLongEdge)
++
++    // The next component's explicit Auto and manual cap still win over the reset.
++    preferences.frameRate(0)
++    assertTrue(preferences.viewport().autoFPS)
++    preferences.reset()
++    preferences.frameRate(45)
++    assertEquals(45, preferences.viewport(displayRefresh = 60).fps)
++  }
++
++  private fun moduleRoot(): File {
++    val androidView =
++      "android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt"
++    System.getProperty("mirror.module.root")?.let { return File(it).absoluteFile }
++    System.getenv("MIRROR_MODULE_ROOT")?.let { return File(it).absoluteFile }
++    var dir: File? = File(System.getProperty("user.dir")).absoluteFile
++    while (dir != null) {
++      if (File(dir, androidView).isFile) return dir
++      if (File(dir, "apps/mobile/modules/appshare-mirror/$androidView").isFile) {
++        return File(dir, "apps/mobile/modules/appshare-mirror")
++      }
++      dir = dir.parentFile
++    }
++    throw AssertionError("appshare-mirror module not found from ${System.getProperty("user.dir")}")
++  }
++
++  private fun source(relative: String): String = File(moduleRoot(), relative).readText()
++
++  @Test
++  fun theModuleKeepsOmittedUnknownAndResetsARecycledView() {
++    val module =
++      source("android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt")
++    val view = source("android/src/main/java/expo/modules/appsharemirror/AppShareMirrorView.kt")
++    val prop = module
++      .substringAfter("Prop(\"maxFrameRate\")")
++      .substringBefore("Prop(\"maxStreamLongEdge\")")
++    assertTrue(prop.contains("view.maxFrameRate = maxFrameRate"))
++    assertFalse("an omitted prop must stay unknown, not become Auto", prop.contains("?: 0"))
++
++    val recycling = module
++      .substringAfter("OnViewDestroys { view: AppShareMirrorView ->")
++      .substringBefore("}")
++    assertTrue("the module resets the view React Native recycles", recycling.contains("resetForRecycle()"))
++    val reset = view.substringAfter("internal fun resetForRecycle()").substringBefore("}")
++    assertTrue(reset.contains("preferences.reset()"))
++    assertTrue(
++      "the view sends Auto only from the preferences",
++      view.contains("val auto = preferences.autoFPS"),
++    )
++  }
++}

@@ -59,6 +59,9 @@ final class MirrorAudio {
   private var sequence: UInt32 = 0
   private var queued = 0
   private var permissionRequest: UUID?
+  /// The last few mic asks this session retired. A catalog that still names
+  /// one of them predates the ask that replaced it.
+  private var retiredMic: [String] = []
   private(set) var snapshot = Snapshot(revision: UUID().uuidString.lowercased())
 
   init(session: MirrorSession, picture: MirrorPictureGrantTag, presentation: UUID,
@@ -122,6 +125,20 @@ final class MirrorAudio {
         else if feature == .mic, snapshot.mic == .unavailable { update(.mic, .off) }
         continue
       }
+      // A lost permission ends the ask before any catalog can excuse it.
+      if feature == .mic, !device.permitted {
+        stop(.mic, state: state == .denied || state == .unavailable ? state : .off)
+        continue
+      }
+      // A catalog that still names a retired mic ask predates the re-enable:
+      // the Mac has not applied our stop yet. It can neither approve nor stop
+      // the ask that replaced it, so only a still-unacknowledged ask with no
+      // active recording ignores it. A revoke names the live ask or no ask.
+      if feature == .mic, !request.acknowledged, !request.approved, recording == nil,
+        let echo, echo != request.id, retiredMic.contains(echo),
+        state != .unavailable, state != .denied {
+        continue
+      }
       // A catalog for the other direction can cross the outstanding ask.
       if !request.acknowledged, echo != request.id, state == .off || state == .denied { continue }
       guard request.sent, echo == request.id, state == .on || (state == .pending && !request.approved) else {
@@ -179,6 +196,7 @@ final class MirrorAudio {
     guard let request = requests.removeValue(forKey: feature) else { return }
     request.timeout?.cancel()
     if feature == .mic {
+      retireMic(request.id)
       stopCapture()
       if request.subscribed {
         session?.endAudio(self, kind: .microphone, payload: Data(request.id.utf8) + Data([3]))
@@ -197,6 +215,13 @@ final class MirrorAudio {
       session?.endAudio(self, kind: .mirrorAudio, payload: data)
     }
     update(feature, state)
+  }
+
+  /// Bounded: only the most recent retired asks can still echo in a catalog.
+  private func retireMic(_ id: String) {
+    retiredMic.removeAll { $0 == id }
+    retiredMic.append(id)
+    if retiredMic.count > 8 { retiredMic.removeFirst(retiredMic.count - 8) }
   }
 
   private struct Settings: Decodable {

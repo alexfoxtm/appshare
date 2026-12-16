@@ -1450,7 +1450,7 @@ class MirrorSession internal constructor(
         mirror?.display == ask.display && mirror.pictureScope == ask.picture.scope
       ) return true
       if (!ask.sent || !beforeDeadline(ask.deadline) || ask.focus?.isCurrent == false ||
-        (ask.readiness != currentReadiness() && controlGrant?.let(::canResumeDesktopLocked) != true) ||
+        ask.readiness != currentReadiness() ||
         mirror == null || mirror.display != ask.display ||
         mirror.pictureScope != ask.picture.scope || mirror.canControl != true ||
         mirror.inputPaused == true || mirror.automaticControl == true ||
@@ -1703,14 +1703,12 @@ class MirrorSession internal constructor(
     onControlInputMode?.invoke(next)
   }
 
-  // A clean parameter change can precede the first frame ack. Keep the original ask and deadline.
+  // Only a previously acknowledged approval can survive a clean change of codec parameters.
   // A held input needs its original release or a wire Stop, never a replacement lease.
   private fun canResumeDesktopLocked(grant: ControlGrant): Boolean {
     val binding = pictureBinding ?: return false
     val mirror = controlDesktopLocked() ?: return false
-    val ask = controlAsk
-    if (ask != null && (controlAckRevision != grant.revision || !beforeDeadline(ask.deadline))) return false
-    return controlWithdrawal == null && !controlRetiring &&
+    return controlAsk == null && controlWithdrawal == null && !controlRetiring &&
       publishedLease?.owesRelease != true &&
       grant.readiness >= binding.uninterruptedSince && grant.readiness < binding.readiness &&
       grant.presentation === binding.presentation &&
@@ -2577,7 +2575,7 @@ class MirrorSession internal constructor(
 
   /**
    * Every displacement retires input. Only a clean format change can keep
-   * a host approval for a fresh render. A delayed notification
+   * a previously acknowledged grant for a new lease. A delayed notification
    * must not retire a newer decision or render.
    */
   internal fun readinessDisplaced(presentation: MirrorPresentation, displaced: Long) {
@@ -3622,8 +3620,8 @@ class MirrorSession internal constructor(
       val ask = controlAsk
       if (ack != Long.MAX_VALUE && armed != null && ask != null && armed.picture == grant &&
         ask.picture == grant && renderedRevision == ack && freshSequence &&
-        ask.readiness == armed.readiness && renderedReadiness == currentReadiness() &&
-        (armed.readiness == renderedReadiness || canResumeDesktopLocked(armed)) &&
+        ask.readiness == armed.readiness && armed.readiness == renderedReadiness &&
+        renderedReadiness == currentReadiness() &&
         beforeDeadline(ask.deadline) && ask.focus?.isCurrent != false &&
         presentation != null && presentation === binding?.presentation &&
         armed.presentation === presentation && controlDesktopLocked() != null
@@ -3631,7 +3629,6 @@ class MirrorSession internal constructor(
         controlAckRevision = Long.MAX_VALUE
         ask.timeout.cancel()
         controlAsk = null
-        armed.readiness = renderedReadiness
         publishDesktopLeaseLocked(armed)
         publishControlSourcesLocked()
       }
@@ -3673,7 +3670,7 @@ class MirrorSession internal constructor(
         val rehost = presentation !== readyPresentation || renderedReadiness != readyReadiness
         if (rehost) markReadyLocked(presentation, renderedReadiness)
         val previousLease = publishedLease
-        if (ask == null && armed != null && armed.picture == grant && armed.presentation === presentation &&
+        if (armed != null && armed.picture == grant && armed.presentation === presentation &&
           armed.readiness < renderedReadiness && renderedReadiness == currentReadiness() &&
           armed.revision == renderedRevision && canResumeDesktopLocked(armed)
         ) {
@@ -3726,9 +3723,10 @@ class MirrorSession internal constructor(
 
   fun paneDidChange(
     pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean, maxStreamLongEdge: Int = 0,
+    autoFPS: Boolean = false,
   ) {
     val owner = connectEpoch
-    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge) ?: return
+    val message = mirrorViewportMessage(pane, localCursor, fps, maxStreamLongEdge, autoFPS) ?: return
     scope.launch {
       shareMutex.withLock {
         if (connectEpoch != owner || desiredViewport == message) return@withLock
@@ -3909,9 +3907,11 @@ class MirrorSession internal constructor(
       .put("fps", message.fps)
       .put("maxStreamLongEdge", message.maxStreamLongEdge)
       .put("mirrorPictureScope", picture.scope)
-      .toString()
-      .toByteArray()
-    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->
+    // Auto is a mode, not the number: a manual rate equal to the display's
+    // is still a different viewport, so the flag alone makes it an update.
+    if (message.autoFPS) payload.put("autoFPS", true)
+    val bytes = payload.toString().toByteArray()
+    enqueueWriteLocked(MirrorWireKind.VIEWPORT, bytes, authorize = { committing ->
       if (pendingShare != null || pictureGrantLocked(picture.owner) != picture ||
         desiredViewport != message || committedViewport == message
       ) return@enqueueWriteLocked false
