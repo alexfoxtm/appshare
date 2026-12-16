@@ -43,6 +43,13 @@ struct MirrorSnapshotCoverProbe {
 
     cover.cover()
     check(!cover.isHidden, "the next resignation covers again")
+    // failure: leaving the app unmounts the view, so the activation finds no
+    // window; hosting it again must not leave the Mirror black.
+    cover.uncover(sceneState: nil)
+    cover.rehosted(sceneState: .foregroundActive)
+    check(cover.isHidden, "a surface hosted again in an active scene is uncovered")
+    cover.rehosted(sceneState: .foregroundInactive)
+    check(!cover.isHidden, "a surface first hosted while inactive is covered")
     print("PASS mirror snapshot cover: raise, repeat, scene-gated uncover (\(assertions) assertions)")
   }
 }

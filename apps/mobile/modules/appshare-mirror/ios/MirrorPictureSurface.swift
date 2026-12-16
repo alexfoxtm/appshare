@@ -165,6 +165,7 @@ final class MirrorPictureSurface: UIView {
     // A surface out of every window has no presentation to resume: its loss
     // and expiry die with the presentation.
     if window == nil { clearSuspension() }
+    if let window { snapshotCover.rehosted(sceneState: window.windowScene?.activationState) }
     let center = NotificationCenter.default
     for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
                  UIScene.willDeactivateNotification, UIScene.didActivateNotification] {
