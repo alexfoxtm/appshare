@@ -82,9 +82,9 @@ struct HomeFile: Codable, Equatable {
         return file
     }
 
-    private static var url: URL {
-        URL.applicationSupportDirectory.appending(path: "appshare-home/paired-macs-v1.json")
-    }
+    /// The protected file. The app uses the default; the offline proof points
+    /// it at a disposable directory so the atomic write can be exercised.
+    static var url = URL.applicationSupportDirectory.appending(path: "appshare-home/paired-macs-v1.json")
 
     static func read() throws -> Self {
         do {
@@ -206,6 +206,27 @@ final class HomePairingStore: @unchecked Sendable {
         guard current(), DeviceIdentity.existing()?.fingerprint == identity.fingerprint,
               snapshot.file.rows.allSatisfy({ $0.digest == identity.fingerprint }) else { throw Fault.continuity }
         return (snapshot, identity)
+    }
+
+    /// Preflight for the Network pairing scanner, before it contacts the Mac:
+    /// the Mac behind `pin` is already saved on this device. Mirrors
+    /// `prepare`'s codes: `duplicate` while the saved trust is current,
+    /// `continuity` when it is old and must be forgotten first. Nil when
+    /// nothing is saved for that Mac. Read-only: never repairs the store and
+    /// never mints a key.
+    func saved(pin: Data) -> Fault? {
+        dispatchPrecondition(condition: .onQueue(PairedMacs.store.boundary))
+        guard HomePolicy.eligible, let snapshot = try? snapshot() else { return nil }
+        let id = MacID.make(fingerprint: pin)
+        let text = Base64URL.encode(pin)
+        let row = snapshot.file.rows.first { $0.macID == id || $0.pin == pin }
+        let overlay = (snapshot.network + snapshot.legacy).first { $0.macID == id || $0.fingerprint == text }
+        guard row != nil || overlay != nil else { return nil }
+        let digest = DeviceIdentity.existing()?.fingerprint
+        let old = digest == nil || snapshot.file.blocked.contains(id) || quarantined.contains(id) ||
+            row.map { $0.digest != digest || $0.pin != pin } == true ||
+            overlay.map { $0.fingerprint != text } == true
+        return old ? .continuity : .duplicate
     }
 
     private func replace(_ file: HomeFile, from before: Snapshot, current: () -> Bool) throws {

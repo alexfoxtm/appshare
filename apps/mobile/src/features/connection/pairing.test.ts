@@ -21,6 +21,17 @@ describe("appSharePairingErrorText", () => {
     return Effect.void;
   });
 
+  it.effect("names the saved Mac, the old pairing, and the Mac after a lost answer", () => {
+    expect(appSharePairingErrorText("duplicate")).toBe("Check Saved Macs for this Mac.");
+    expect(appSharePairingErrorText("re-pair-required")).toBe(
+      "Forget the old pairing on this device before pairing again.",
+    );
+    expect(appSharePairingErrorText("unconfirmed")).toBe(
+      "Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.",
+    );
+    return Effect.void;
+  });
+
   it.effect("never echoes an unknown native code", () => {
     expect(appSharePairingErrorText("something-native")).toBe(generic);
     expect(appSharePairingErrorText("invalid-reply")).toBe(generic);

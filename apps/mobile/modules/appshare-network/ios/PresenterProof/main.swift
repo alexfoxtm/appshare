@@ -215,6 +215,76 @@ do {
     check("early-deny-fast", fastDeny < 5.0, "\(fastDeny)s")
 }
 
+// 8. Saved preflight and lost answers (real exchange).
+do {
+    final class Opens: @unchecked Sendable { var count = 0 }
+    let opens = Opens()
+    let duplicate = await NetworkPairing.run(link: link, selectedPeer: nil, existing: [], saved: .duplicate,
+                                             environmentID: { "appshare-\($0)" },
+                                             deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                             open: { _ in
+                                                 opens.count += 1
+                                                 return FakePairingChannel(pin: fingerprint, read: failFast)
+                                             },
+                                             decide: { _, _ in true })
+    check("saved-duplicate-refused-before-open", duplicate == .failure(.duplicate) && opens.count == 0,
+          "\(duplicate) opens \(opens.count)")
+    let replace = await NetworkPairing.run(link: link, selectedPeer: nil, existing: [], saved: .rePairRequired,
+                                           environmentID: { "appshare-\($0)" },
+                                           deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                           open: { _ in
+                                               opens.count += 1
+                                               return FakePairingChannel(pin: fingerprint, read: failFast)
+                                           },
+                                           decide: { _, _ in true })
+    check("saved-replace-refused-before-open", replace == .failure(.rePairRequired) && opens.count == 0,
+          "\(replace) opens \(opens.count)")
+    check("saved-codes", NetworkPairing.safeCode(.duplicate) == "duplicate"
+          && NetworkPairing.safeCode(.rePairRequired) == "re-pair-required"
+          && NetworkPairing.safeCode(.unconfirmed) == "unconfirmed")
+
+    // Codes Match, then the Mac's answer is lost: unconfirmed (the Mac may
+    // have trusted this device), not a plain read failure. The gate makes the
+    // event order deterministic.
+    actor Gate {
+        private var accepted = false
+        func mark() { accepted = true }
+        func wait() async { while !accepted { await Task.yield() } }
+    }
+    let gate = Gate()
+    let lost = await NetworkPairing.run(link: link, selectedPeer: nil, existing: [],
+                                        environmentID: { "appshare-\($0)" },
+                                        deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                        open: { _ in FakePairingChannel(pin: fingerprint, read: {
+                                            await gate.wait()
+                                            throw NeverError()
+                                        }) },
+                                        decide: { _, _ in await gate.mark(); return true },
+                                        timeouts: PairingTimeouts(overall: 5, read: 5))
+    check("accepted-lost-read-is-unconfirmed", lost == .failure(.unconfirmed), "\(lost)")
+
+    // Without acceptance the same lost read stays a plain failure.
+    let lostNoVote = await NetworkPairing.run(link: link, selectedPeer: nil, existing: [],
+                                              environmentID: { "appshare-\($0)" },
+                                              deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                              open: { _ in FakePairingChannel(pin: fingerprint, read: failFast) },
+                                              decide: { _, _ in
+                                                  try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                                  return true
+                                              })
+    check("unaccepted-lost-read-is-unverified", lostNoVote == .failure(.unverifiedPeer), "\(lostNoVote)")
+
+    // Codes Match, then the deadline passes with no answer: unconfirmed too.
+    let fresh = Gate()
+    let expired = await NetworkPairing.run(link: link, selectedPeer: nil, existing: [],
+                                           environmentID: { "appshare-\($0)" },
+                                           deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                           open: { _ in FakePairingChannel(pin: fingerprint, read: suspendForever) },
+                                           decide: { _, _ in await fresh.mark(); return true },
+                                           timeouts: PairingTimeouts(overall: 0.3, read: 0.3))
+    check("accepted-deadline-is-unconfirmed", expired == .failure(.unconfirmed), "\(expired)")
+}
+
 // MARK: - The production driver, scanner model and admission slot
 
 final class FakeWindow {}

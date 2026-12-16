@@ -316,6 +316,9 @@ describe("AppShare connection seam", () => {
       "busy",
       "cancelled",
       "camera-unconfigured",
+      "duplicate",
+      "re-pair-required",
+      "unconfirmed",
     ]) {
       expect(AppShare.decodePairingReply(JSON.stringify({ ok: false, error: code }))).toEqual({
         _tag: "failure",
