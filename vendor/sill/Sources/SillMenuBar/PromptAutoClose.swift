@@ -11,8 +11,9 @@ enum PromptAutoClose {
 
     /// Waits out `delay`, then waits until `mayClose` holds, in `step` slices. Returns when it may
     /// close, or when the task is cancelled (the view went away or its state changed).
+    @MainActor
     static func wait(delay: Duration, step: Duration = .milliseconds(100),
-                     mayClose: () -> Bool) async {
+                     mayClose: @MainActor () -> Bool) async {
         let clock = ContinuousClock()
         let start = clock.now
         while clock.now - start < delay {

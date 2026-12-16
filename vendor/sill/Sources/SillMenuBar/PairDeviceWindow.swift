@@ -168,7 +168,7 @@ struct PairDeviceView: View {
     var localDesktopMode = false
     var localDiscovery: PermissionChecklist.Network?
     /// Whether the window may close by itself now (PromptAutoClose); true in the previews.
-    var mayClose: () -> Bool = { true }
+    var mayClose: @MainActor () -> Bool = { true }
     /// The countdown's clock; fixed in the previews, live (once a second) otherwise.
     var now: Date?
 
@@ -708,7 +708,7 @@ struct CableNoticeView: View {
     let name: String
     let actions: Actions
     /// Whether the notice may close by itself now (PromptAutoClose); true in the previews.
-    var mayClose: () -> Bool = { true }
+    var mayClose: @MainActor () -> Bool = { true }
     /// The previews: no closing by itself.
     var still = false
 

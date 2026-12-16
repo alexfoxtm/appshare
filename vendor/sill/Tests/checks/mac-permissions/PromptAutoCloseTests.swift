@@ -12,4 +12,14 @@ final class PromptAutoCloseTests: XCTestCase {
         XCTAssertFalse(PromptAutoClose.mayClose(voiceOver: false, keyWindow: false, pointerInside: true),
                        "the pointer is over it")
     }
+
+    /// The rule reads AppKit windows, so it must be asked on the main thread.
+    func testTheWaitAsksOnTheMainThread() async {
+        await Task.detached {
+            await PromptAutoClose.wait(delay: .zero, step: .milliseconds(1)) {
+                XCTAssertTrue(Thread.isMainThread)
+                return true
+            }
+        }.value
+    }
 }

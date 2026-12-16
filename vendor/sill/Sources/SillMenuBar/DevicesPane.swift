@@ -285,6 +285,7 @@ struct PairedDeviceRow: View {
                 if !editing {
                     Button("Rename") { startEditing() }
                         .appShareSecondaryAction()
+                        .accessibilityLabel("Rename \(device.name)")
                 }
                 Button("Remove", action: remove)
                     .appShareSecondaryAction()
