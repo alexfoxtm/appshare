@@ -102,7 +102,10 @@ export function MirrorQualitySection(props: {
     const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
     const waiting = qualityFieldPending(settings, field);
     const name = field === "maxFPS" ? maxFPSName : captureScaleName;
-    const title = field === "maxFPS" ? "Frame rate" : "Resolution";
+    // The Mac owns this row: a window share can still change it while the
+    // device's own frame rate is dead, so its header names that scope.
+    const title = field === "maxFPS" ? "Frame rate on the Mac" : "Resolution";
+    const subject = field === "maxFPS" ? "frame rate" : "resolution";
     const currentName = current === null ? null : name(current);
     const currentReason = qualityFieldCurrentReason(settings, field);
     return (
@@ -114,13 +117,9 @@ export function MirrorQualitySection(props: {
           {title}
         </AppText>
         <QualityRow
-          label={
-            currentName === null
-              ? `Auto ${title.toLowerCase()}`
-              : `Auto. The Mac's now: ${currentName}`
-          }
+          label={currentName === null ? `Auto ${subject}` : `Auto. The Mac's now: ${currentName}`}
           subtitle={currentName === null ? "Follows the Mac" : `Follows the Mac: ${currentName}`}
-          hint={`Keeps the ${title.toLowerCase()} chosen on the Mac`}
+          hint={`Keeps the ${subject} chosen on the Mac`}
           selected={selected === "auto"}
           disabled={locked}
           onPress={() => onChangeField(field, null)}
@@ -130,7 +129,7 @@ export function MirrorQualitySection(props: {
             key={value}
             label={name(value)}
             subtitle={value === current ? "The Mac's now" : "Sets it for every device"}
-            hint={`Sets the ${title.toLowerCase()} on the Mac for every device`}
+            hint={`Sets the ${subject} on the Mac for every device`}
             selected={selected === value}
             disabled={locked}
             waiting={waiting === value}

@@ -1,0 +1,146 @@
+diff --git a/apps/mobile/src/features/mirror/MirrorOverflowMenu.test.tsx b/apps/mobile/src/features/mirror/MirrorOverflowMenu.test.tsx
+index 72bd0d91..9d860eea 100644
+--- a/apps/mobile/src/features/mirror/MirrorOverflowMenu.test.tsx
++++ b/apps/mobile/src/features/mirror/MirrorOverflowMenu.test.tsx
+@@ -361,6 +361,40 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
+   }
+ });
+ 
++it("draws one Frame rate while a window share cannot use the device's", async () => {
++  const ui = setup();
++  const onRate = vi.fn();
++  const quality = {
++    settings,
++    busy: false,
++    disabled: false,
++    note: null,
++    onChange: vi.fn(),
++    fields: true,
++    changeField: vi.fn(),
++  };
++  try {
++    // A window share disables the device frame rate; the Mac's own row works.
++    await ui.render({ frameRate: { value: 30, disabled: true, onChange: onRate }, quality });
++    expect(ui.choice("Frame rate")).toBeNull();
++    expect(ui.text()).not.toContain("Screen shares only.");
++    await ui.press("Quality");
++    expect(ui.text()).toContain("Frame rate on the Mac");
++    expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
++    await ui.press("Back");
++
++    // A Mac without the field rows leaves the disabled device row and reason.
++    await ui.render({
++      frameRate: { value: 30, disabled: true, onChange: onRate },
++      quality: { ...quality, fields: false },
++    });
++    expect(ui.choice("Frame rate")).not.toBeNull();
++    expect(ui.text()).toContain("Screen shares only.");
++  } finally {
++    await ui.dispose();
++  }
++});
++
+ it("drills into a submenu in place and Back pops exactly one level", async () => {
+   const ui = setup();
+   const onClose = vi.fn();
+diff --git a/apps/mobile/src/features/mirror/MirrorOverflowMenu.tsx b/apps/mobile/src/features/mirror/MirrorOverflowMenu.tsx
+index 70f73d3f..5f832e5b 100644
+--- a/apps/mobile/src/features/mirror/MirrorOverflowMenu.tsx
++++ b/apps/mobile/src/features/mirror/MirrorOverflowMenu.tsx
+@@ -107,6 +107,20 @@ export function MirrorOverflowMenu(props: {
+     ? qualitySummary(props.quality.settings)?.current
+     : undefined;
+   const spacesRow = props.spaces?.row ?? null;
++  /**
++   * The Mac's own frame rate lives on the Quality page. While a window share
++   * disables the device frame rate, drawing both would show two Frame rate
++   * rows with one dead: keep the Mac's working control, drop the dead one.
++   */
++  const hostFrameRateShown =
++    qualitySection &&
++    !props.resolution &&
++    props.quality?.fields === true &&
++    props.quality?.changeField !== undefined;
++  const frameRate =
++    props.frameRate != null && !(props.frameRate.disabled && hostFrameRateShown)
++      ? props.frameRate
++      : null;
+ 
+   return (
+     <MirrorMenuPanel
+@@ -146,15 +160,15 @@ export function MirrorOverflowMenu(props: {
+               onPress={() => setPage("quality")}
+             />
+           ) : null}
+-          {props.frameRate ? (
++          {frameRate ? (
+             <MirrorMenuChoiceRow
+               icon="timer"
+               title={gt`Frame rate`}
+               choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
+-              selected={props.frameRate.value}
+-              disabled={props.frameRate.disabled}
+-              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
+-              onSelect={(value) => props.frameRate?.onChange(value)}
++              selected={frameRate.value}
++              disabled={frameRate.disabled}
++              note={frameRate.disabled ? gt`Screen shares only.` : null}
++              onSelect={(value) => frameRate.onChange(value)}
+             />
+           ) : null}
+           {props.gatherOnMatch ? (
+diff --git a/apps/mobile/src/features/mirror/MirrorQualitySection.test.tsx b/apps/mobile/src/features/mirror/MirrorQualitySection.test.tsx
+index 37e2cbf4..d3c136cf 100644
+--- a/apps/mobile/src/features/mirror/MirrorQualitySection.test.tsx
++++ b/apps/mobile/src/features/mirror/MirrorQualitySection.test.tsx
+@@ -250,6 +250,9 @@ it("offers frame rate and resolution as separate rows, each Auto by default", as
+     expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
+     expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
+     expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
++    // The Mac owns these rows, so the frame rate header names that scope.
++    expect(ui.text("Frame rate on the Mac")).toBeDefined();
++    expect(ui.text("Resolution")).toBeDefined();
+   } finally {
+     await ui.dispose();
+   }
+diff --git a/apps/mobile/src/features/mirror/MirrorQualitySection.tsx b/apps/mobile/src/features/mirror/MirrorQualitySection.tsx
+index 295b6218..c71a6295 100644
+--- a/apps/mobile/src/features/mirror/MirrorQualitySection.tsx
++++ b/apps/mobile/src/features/mirror/MirrorQualitySection.tsx
+@@ -102,7 +102,10 @@ export function MirrorQualitySection(props: {
+     const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
+     const waiting = qualityFieldPending(settings, field);
+     const name = field === "maxFPS" ? maxFPSName : captureScaleName;
+-    const title = field === "maxFPS" ? "Frame rate" : "Resolution";
++    // The Mac owns this row: a window share can still change it while the
++    // device's own frame rate is dead, so its header names that scope.
++    const title = field === "maxFPS" ? "Frame rate on the Mac" : "Resolution";
++    const subject = field === "maxFPS" ? "frame rate" : "resolution";
+     const currentName = current === null ? null : name(current);
+     const currentReason = qualityFieldCurrentReason(settings, field);
+     return (
+@@ -114,13 +117,9 @@ export function MirrorQualitySection(props: {
+           {title}
+         </AppText>
+         <QualityRow
+-          label={
+-            currentName === null
+-              ? `Auto ${title.toLowerCase()}`
+-              : `Auto. The Mac's now: ${currentName}`
+-          }
++          label={currentName === null ? `Auto ${subject}` : `Auto. The Mac's now: ${currentName}`}
+           subtitle={currentName === null ? "Follows the Mac" : `Follows the Mac: ${currentName}`}
+-          hint={`Keeps the ${title.toLowerCase()} chosen on the Mac`}
++          hint={`Keeps the ${subject} chosen on the Mac`}
+           selected={selected === "auto"}
+           disabled={locked}
+           onPress={() => onChangeField(field, null)}
+@@ -130,7 +129,7 @@ export function MirrorQualitySection(props: {
+             key={value}
+             label={name(value)}
+             subtitle={value === current ? "The Mac's now" : "Sets it for every device"}
+-            hint={`Sets the ${title.toLowerCase()} on the Mac for every device`}
++            hint={`Sets the ${subject} on the Mac for every device`}
+             selected={selected === value}
+             disabled={locked}
+             waiting={waiting === value}

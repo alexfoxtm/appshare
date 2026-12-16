@@ -107,6 +107,20 @@ export function MirrorOverflowMenu(props: {
     ? qualitySummary(props.quality.settings)?.current
     : undefined;
   const spacesRow = props.spaces?.row ?? null;
+  /**
+   * The Mac's own frame rate lives on the Quality page. While a window share
+   * disables the device frame rate, drawing both would show two Frame rate
+   * rows with one dead: keep the Mac's working control, drop the dead one.
+   */
+  const hostFrameRateShown =
+    qualitySection &&
+    !props.resolution &&
+    props.quality?.fields === true &&
+    props.quality?.changeField !== undefined;
+  const frameRate =
+    props.frameRate != null && !(props.frameRate.disabled && hostFrameRateShown)
+      ? props.frameRate
+      : null;
 
   return (
     <MirrorMenuPanel
@@ -146,15 +160,15 @@ export function MirrorOverflowMenu(props: {
               onPress={() => setPage("quality")}
             />
           ) : null}
-          {props.frameRate ? (
+          {frameRate ? (
             <MirrorMenuChoiceRow
               icon="timer"
               title={gt`Frame rate`}
               choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
-              selected={props.frameRate.value}
-              disabled={props.frameRate.disabled}
-              note={props.frameRate.disabled ? gt`Screen shares only.` : null}
-              onSelect={(value) => props.frameRate?.onChange(value)}
+              selected={frameRate.value}
+              disabled={frameRate.disabled}
+              note={frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => frameRate.onChange(value)}
             />
           ) : null}
           {props.gatherOnMatch ? (

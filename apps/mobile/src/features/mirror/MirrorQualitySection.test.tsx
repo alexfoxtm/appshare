@@ -250,6 +250,9 @@ it("offers frame rate and resolution as separate rows, each Auto by default", as
     expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
     expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
     expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
+    // The Mac owns these rows, so the frame rate header names that scope.
+    expect(ui.text("Frame rate on the Mac")).toBeDefined();
+    expect(ui.text("Resolution")).toBeDefined();
   } finally {
     await ui.dispose();
   }

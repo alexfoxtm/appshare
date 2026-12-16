@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * The AppShare Network page on the iPhone Duo: the real SettingsScreen and
  * Duo page around the real Network route, proving its cards end at the one

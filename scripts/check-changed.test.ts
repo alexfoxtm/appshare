@@ -17,7 +17,7 @@ import {
   type InputCategoryDigests,
   type Step,
 } from "./check-changed.ts";
-import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
+import { decide } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
   it.effect(
@@ -83,7 +83,19 @@ describe("check:changed", () => {
   );
 
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
-    const packages = readWorkspace();
+    // Unknown paths trigger every job. Model the desktop workspace even in a mobile-only checkout.
+    const packages = [
+      "apps/server",
+      "apps/web",
+      "apps/desktop",
+      "packages/contracts",
+      "scripts",
+    ].map((dir) => ({
+      dir,
+      name: "@t3tools/" + NodePath.posix.basename(dir),
+      hasTest: true,
+      deps: [],
+    }));
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
     for (const file of [
       "apps/server/src/orchestration-v2/ThreadSettlementService.ts",

@@ -361,6 +361,40 @@ it("disables an inline choice that cannot act and says why for frame rate", asyn
   }
 });
 
+it("draws one Frame rate while a window share cannot use the device's", async () => {
+  const ui = setup();
+  const onRate = vi.fn();
+  const quality = {
+    settings,
+    busy: false,
+    disabled: false,
+    note: null,
+    onChange: vi.fn(),
+    fields: true,
+    changeField: vi.fn(),
+  };
+  try {
+    // A window share disables the device frame rate; the Mac's own row works.
+    await ui.render({ frameRate: { value: 30, disabled: true, onChange: onRate }, quality });
+    expect(ui.choice("Frame rate")).toBeNull();
+    expect(ui.text()).not.toContain("Screen shares only.");
+    await ui.press("Quality");
+    expect(ui.text()).toContain("Frame rate on the Mac");
+    expect(ui.row("Auto. The Mac's now: 60 fps")).not.toBeNull();
+    await ui.press("Back");
+
+    // A Mac without the field rows leaves the disabled device row and reason.
+    await ui.render({
+      frameRate: { value: 30, disabled: true, onChange: onRate },
+      quality: { ...quality, fields: false },
+    });
+    expect(ui.choice("Frame rate")).not.toBeNull();
+    expect(ui.text()).toContain("Screen shares only.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("drills into a submenu in place and Back pops exactly one level", async () => {
   const ui = setup();
   const onClose = vi.fn();
