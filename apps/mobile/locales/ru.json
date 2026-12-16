@@ -1,8 +1,0 @@
-{
-  "ios": {
-    "NSLocalNetworkUsageDescription": "Разрешите AppShare находить ваш Mac и подключаться к нему в локальной сети.",
-    "NSPhotoLibraryAddUsageDescription": "Разрешите AppShare сохранять изображения и видео в «Фото».",
-    "NSCameraUsageDescription": "Разрешите AppShare использовать камеру для сканирования QR-кодов при создании пары и съёмки фото для вложений.",
-    "NSMicrophoneUsageDescription": "Разрешите AppShare использовать микрофон для диктовки."
-  }
-}

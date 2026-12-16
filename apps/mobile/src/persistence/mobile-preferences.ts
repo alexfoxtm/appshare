@@ -202,8 +202,6 @@ export interface Preferences {
    * Auto removes the row's entry.
    */
   readonly mirrorQualityByMac?: MirrorQualityMap;
-  /** The client `language` setting: a locale code or "system". Unset means English. */
-  readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
@@ -315,7 +313,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     streamingHapticsEnabled?: boolean;
     mirrorLastDisplayByMac?: MirrorDisplayMap;
     mirrorQualityByMac?: MirrorQualityMap;
-    language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
@@ -484,7 +481,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (sanitizedQualityMap !== undefined) {
     preferences.mirrorQualityByMac = sanitizedQualityMap;
   }
-  if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (Array.isArray(parsed.microphones)) {
     preferences.microphones = parsed.microphones.flatMap((entry): MicrophoneEntry[] => {
       if (typeof entry !== "object" || entry === null || !isMicrophoneKind(entry.kind)) return [];

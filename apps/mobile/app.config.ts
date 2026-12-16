@@ -140,11 +140,6 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
-// The OS draws permission prompts and settings in the phone's language, outside gt. These are
-// the catalog languages; each file localizes the Info.plist keys under `ios`. English needs no
-// file: it is the Info.plist text itself and the fallback for every language not listed.
-const SYSTEM_LOCALES = ["es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv"] as const;
-
 const config: ExpoConfig = {
   name: variant.appName,
   slug: "appshare",
@@ -161,7 +156,6 @@ const config: ExpoConfig = {
   updates: {
     enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED === "1",
   },
-  locales: Object.fromEntries(SYSTEM_LOCALES.map((locale) => [locale, `./locales/${locale}.json`])),
   ios: {
     icon: variant.assets.iosIcon,
     supportsTablet: true,

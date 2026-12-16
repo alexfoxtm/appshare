@@ -1060,9 +1060,10 @@ private struct ReviewDiffFileHeaderCounts {
   let width: CGFloat
 }
 
-// Matches the JS `formatDiffCount` (Intl.NumberFormat in the device locale).
+// Matches the JS `formatDiffCount` (Intl.NumberFormat in the app's English locale, never the phone's).
 private let reviewDiffCountFormatter: NumberFormatter = {
   let formatter = NumberFormatter()
+  formatter.locale = Locale(identifier: "en_US_POSIX")
   formatter.numberStyle = .decimal
   formatter.maximumFractionDigits = 0
   return formatter
