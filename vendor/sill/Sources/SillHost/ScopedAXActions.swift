@@ -771,7 +771,9 @@ final class ScopedAXActions {
                     classified = hit
                     classifiedInside = inside
                 } else {
-                    classified = .none
+                    // The read finished and said this is not a text editor: EditorHit.none, not
+                    // Optional.none, which pressClassifiedFallback reserves for an unfinished read.
+                    classified = ScopedPopupClick.EditorHit.none
                     classifiedInside = true
                 }
             }
