@@ -12,6 +12,10 @@ private final class ScriptedMac: @unchecked Sendable {
   private let listening: Int32
   private var remote: Int32 = -1
   let port: UInt16
+  /// After the Hello, the phone may send only these kinds on a files link.
+  var allowedKinds: Set<UInt8>?
+  /// How many connections were accepted; a redial after a close is the next.
+  private(set) var connectionCount = 0
 
   init(receiveWindow: Int32? = nil) throws {
     let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -61,8 +65,11 @@ private final class ScriptedMac: @unchecked Sendable {
       case .ready:
         connection.stateUpdateHandler = nil
         states.continuation.finish()
+        // A redial after a closed link: the old peer socket is done.
+        if remote >= 0 { Darwin.close(remote) }
         remote = accept(listening, nil, nil)
         guard remote >= 0 else { connection.forceCancel(); throw ProbeError.socket }
+        connectionCount += 1
         return connection
       case .failed(let error):
         connection.forceCancel()
@@ -134,6 +141,9 @@ private final class ScriptedMac: @unchecked Sendable {
     else { throw ProbeError.socket }
     guard let header = try readExact(14, allowEmptyTimeout: true) else { return nil }
     let length = header[10..<14].reduce(0) { ($0 << 8) | Int($1) }
+    if let allowedKinds, !allowedKinds.contains(header[0]) {
+      throw ProbeError.unexpected
+    }
     guard let payload = try readExact(length, allowEmptyTimeout: false) else {
       throw ProbeError.badFrame
     }
@@ -244,6 +254,8 @@ private struct HomeFileProbe {
     print("PASS a doubled id is sent once; Stop then Send keeps the new batch")
     try await reopenAfterFailedConnect()
     print("PASS Try Again after a failed connect dials again")
+    try await lateHelloDialAgain()
+    print("PASS a closed files link redials with a fresh Hello")
     try await closeDeletesOnlyOurCopies()
     print("PASS close deletes exactly our copies")
     try mirrorAndTerminalHellos()
@@ -435,6 +447,8 @@ private struct HomeFileProbe {
     guard let hello = try await mac.readFrameAsync(timeout: 3) else { throw ProbeError.unexpected }
     precondition(hello.kind == 23)
     precondition(String(decoding: hello.payload, as: UTF8.self) == expectedHello)
+    // After the Hello the Mac allows ping, goodbye and upload frames only.
+    mac.allowedKinds = [10, 22, 209]
 
     session.send([record.id])
     try await mac.expectNoUploadAsync(timeout: 0.2)
@@ -758,6 +772,29 @@ private struct HomeFileProbe {
     guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
     guard let hello = try await mac.readFrameAsync(timeout: 3) else { throw ProbeError.unexpected }
     precondition(hello.kind == 23)
+    session.close()
+  }
+
+  static func lateHelloDialAgain() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    guard let first = try await mac.readFrameAsync(timeout: 3) else { throw ProbeError.unexpected }
+    precondition(first.kind == 23)
+    // The Mac closed the link (a late Hello counts as a viewer): dialing
+    // again is the only recovery, and it sends a fresh Hello first.
+    mac.shutdownWrite()
+    guard await waitFor(3, { recorder.last?.link == .closed }) else { throw ProbeError.unexpected }
+    session.reopen(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.connectionCount == 2 }) else { throw ProbeError.unexpected }
+    guard let second = try await mac.readFrameAsync(timeout: 5) else { throw ProbeError.unexpected }
+    precondition(second.kind == 23)
+    precondition(String(decoding: second.payload, as: UTF8.self) == expectedHello)
     session.close()
   }
 
