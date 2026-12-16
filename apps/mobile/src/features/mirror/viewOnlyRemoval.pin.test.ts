@@ -11,9 +11,9 @@
  * This pin scans the source files themselves (not a snapshot), so any
  * reintroduction anywhere under `apps/mobile/src` fails it.
  *
- * The removal is merged into this lane, so the suite runs for real. The
- * skipIf gate stays as the pending marker for a tree where the removal is
- * absent again; it is never deleted. See README.md next to this file.
+ * The removal is merged into this lane, so the suite always runs: a
+ * reintroduced identifier is a failure, never a skip. See README.md next to
+ * this file.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -24,22 +24,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mobileSrc = join(here, "..", "..");
-
-const REMOVAL_BRANCH = "t3/viewonly-remove";
-const REMOVAL_COMMIT = "6d044e52";
-
-/** True once the removal's end state is visible in this worktree. */
-function removalMerged(): boolean {
-  if (existsSync(join(here, "mirrorControlLabel.ts"))) return false;
-  const copy = readFileSync(join(here, "mirrorCopy.ts"), "utf8");
-  if (copy.includes("describeControlLabel") || copy.includes("mirrorControlCopy")) return false;
-  const popover = readFileSync(join(here, "MirrorDisplayPopover.tsx"), "utf8");
-  if (popover.includes("controlLabel")) return false;
-  return true;
-}
-
-const merged = removalMerged();
-const pending = merged ? "" : ` [PENDING ${REMOVAL_BRANCH}@${REMOVAL_COMMIT} until merged]`;
 
 function collectSources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -62,7 +46,7 @@ function lineOf(text: string, offset: number): number {
   return line;
 }
 
-describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
+describe("view-only removal pin", () => {
   it("keeps the removed view-only identifiers out of the mobile mirror source", () => {
     const forbidden = [
       /\bmirrorControlLabel\b/,
@@ -93,10 +77,20 @@ describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
   it("offers no Request control button or menu row in any phase", () => {
     const hits: string[] = [];
     for (const file of collectSources(mobileSrc)) {
+      // Tests name the removed surface to assert its absence; the behavioral
+      // check lives in useMirrorSession.test.tsx.
+      if (file.endsWith(".test.ts") || file.endsWith(".test.tsx")) continue;
       const text = readFileSync(file, "utf8");
-      const match = /Request control/.exec(text);
-      if (match && match.index !== undefined) {
-        hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}`);
+      for (const pattern of [
+        /\bRequest control\b/i,
+        /\brequestMirrorControl\b/,
+        /\bcanRequestMirrorControl\b/,
+        /\bonRequestControl\b/,
+      ]) {
+        const match = pattern.exec(text);
+        if (match && match.index !== undefined) {
+          hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}: ${match[0]}`);
+        }
       }
     }
     expect(hits).toEqual([]);

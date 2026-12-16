@@ -17,10 +17,12 @@ waits for its own person: a touch, a key or a Mirror opened by hand takes it.
   identifiers remain in the mobile mirror source: the removed
   `mirrorControlLabel` module (and its `MirrorControlLabel` types),
   `describeControlLabel`, the `ControlAccessLabel` chip, the `controlLabel`
-  prop, and their `mirrorControlCopy` copy. It also asserts `Request control`
-  appears in no source file. It scans the source files under
-  `apps/mobile/src` (pin files excluded), not a snapshot, and it also asserts
-  the deleted label module and its vectors stay deleted.
+  prop, and their `mirrorControlCopy` copy. It also asserts the removed
+  `Request control` affordance (`requestMirrorControl`,
+  `canRequestMirrorControl`, `onRequestControl`) appears in no source file.
+  It scans the source files under `apps/mobile/src` (pin files excluded), not
+  a snapshot, and it also asserts the deleted label module and its vectors
+  stay deleted.
 - `viewOnlyEnforcement.pin.test.tsx` — asserts the enforcement that the
   removal must keep: the initial share request still sends control:false (the
   route share carries no control flag; iOS and Android default the
@@ -35,8 +37,8 @@ waits for its own person: a touch, a key or a Mirror opened by hand takes it.
 
 ## Status
 
-- The removal (`t3/viewonly-remove @ 6d044e52`) is merged into this lane:
-  `removalMerged()` is true and the removal pin runs for real.
-- The `skipIf` gate stays as the pending marker: do not delete it.
+- The removal (`t3/viewonly-remove @ 6d044e52`) is merged into this lane.
+- The removal pin always runs: a reintroduced identifier fails it, it never
+  skips.
 - The enforcement pin runs always: its end state is identical before and
   after the removal.
