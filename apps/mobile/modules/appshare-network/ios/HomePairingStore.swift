@@ -288,9 +288,18 @@ final class HomePairingStore: @unchecked Sendable {
 
     func list() -> [String: Any] {
         do {
-            let rows = try refresh().map { owner in
-                ["macId": owner.record.macID, "name": owner.record.name, "source": owner.record.source,
-                 "state": owner.isCurrent ? "saved" : "re-pair-required", "revision": owner.revision]
+            let rows = try refresh().map { owner -> [String: Any] in
+                var row: [String: Any] = [
+                    "macId": owner.record.macID, "name": owner.record.name, "source": owner.record.source,
+                    "state": owner.isCurrent ? "saved" : "re-pair-required", "revision": owner.revision,
+                ]
+                // The saved record's own Network peer, so one row can join live
+                // presence by exact ID. A Home-only or legacy record has no peer
+                // and exposes none; a name is never an identity.
+                if owner.record.source == "network", let peer = owner.record.overlay?.peer, !peer.isEmpty {
+                    row["peer"] = peer
+                }
+                return row
             }
             return ["status": "ready", "rows": rows]
         } catch Fault.locked { return ["status": "locked"] }
