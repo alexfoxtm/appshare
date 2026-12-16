@@ -11,6 +11,7 @@ import { describeCloseReason } from "./mirrorCopy.ts";
 import {
   mirrorStatusModel,
   pendingShareStatus,
+  startingWaitFor,
   type MirrorStatusInput,
   type MirrorStatusKind,
 } from "./mirrorStatusModel.ts";
@@ -149,6 +150,50 @@ describe("mirrorStatusModel", () => {
     expect(reconnecting.title).toContain("Reconnecting");
     expect(reconnecting.title).toContain("2");
     expect(reconnecting.title).not.toContain("Waiting");
+  });
+
+  test("a start that gets no first picture states its wait, then stops sounding in progress", () => {
+    expect([0, 4_999, 5_000, 14_999, 15_000, 65_000].map(startingWaitFor)).toEqual([
+      "starting",
+      "starting",
+      "connected",
+      "connected",
+      "noPicture",
+      "noPicture",
+    ]);
+    const start: MirrorStatusInput = {
+      ...base,
+      share: { phase: "starting", target: "screen" },
+    };
+    const titleAt = (startingForMs: number) => mirrorStatusModel({ ...start, startingForMs }).title;
+    expect(titleAt(0)).toBe("Starting the share…");
+    expect(titleAt(4_999)).toBe("Starting the share…");
+    expect(titleAt(5_000)).toBe("The Mac is connected but hasn’t sent a picture yet.");
+    expect(titleAt(14_999)).toBe("The Mac is connected but hasn’t sent a picture yet.");
+    expect(titleAt(15_000)).toBe("The Mac isn’t sending a picture.");
+    expect(titleAt(65_000)).toBe("The Mac isn’t sending a picture.");
+    // Age never invents a Mac-side cause: only the Mac's own publication does.
+    expect(titleAt(65_000)).not.toContain("locked");
+    // A retained start on a connection that is not live keeps the plain line.
+    expect(
+      mirrorStatusModel({ ...start, connection: { phase: "idle" }, startingForMs: 65_000 }).title,
+    ).toBe("Starting the share…");
+    expect(
+      mirrorStatusModel({
+        ...start,
+        startingForMs: 65_000,
+        sources: { ...emptyCatalog, unavailable: "macLocked" },
+      }).title,
+    ).toBe("The Mac isn’t sending a picture.");
+    // A picture that stopped changing is not this wait: the age changes nothing
+    // once the share is up.
+    expect(
+      mirrorStatusModel({
+        ...base,
+        share: { phase: "sharing", target: "screen", picture: { width: 1, height: 1 } },
+        startingForMs: 65_000,
+      }).kind,
+    ).not.toBe("startingShare");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {

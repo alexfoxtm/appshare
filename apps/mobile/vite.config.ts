@@ -20,6 +20,7 @@ const reactTests = [
   "src/features/mirror/MirrorWindowList.test.tsx",
   "src/features/mirror/useMirrorKeyboard.mounted.test.tsx",
   "src/features/mirror/useMirrorKeyboard.test.tsx",
+  "src/features/mirror/useStartingWait.test.tsx",
   "src/features/connection/ConnectionScrollView.test.tsx",
   "src/features/connection/HomeDiscoverySection.test.tsx",
   "src/features/connection/EnvironmentConnectionNotice.test.tsx",

@@ -128,6 +128,11 @@ export const mirrorStatusCopy = {
   waitingOtherUser: () => m(msg("Another user is on screen")),
   waitingNotOffered: () => m(msg("The Mac is not offering a mirror right now.")),
   startingShare: () => m(msg("Starting the share…")),
+  // A start that has waited a while states what the phone knows: the link is
+  // up and no picture has arrived. It never guesses a Mac-side cause.
+  startingConnected: () => m(msg("The Mac is connected but hasn’t sent a picture yet.")),
+  startingNoPicture: () => m(msg("The Mac isn’t sending a picture.")),
+  startingNoPictureGuidance: () => m(msg("Check that the Mac is awake and still sharing.")),
   slowLink: () => m(msg("Slow connection. The picture may lag.")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
   foreignMac: () => m(msg("This route opened a different Mac.")),

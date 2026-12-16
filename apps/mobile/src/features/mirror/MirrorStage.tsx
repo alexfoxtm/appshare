@@ -115,7 +115,8 @@ import {
   macRecoveryReason,
   mirrorStatusCopy,
 } from "./mirrorCopy";
-import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
+import { mirrorStatusModel, pendingShareStatus, startingWaitFor } from "./mirrorStatusModel";
+import { useStartingWait } from "./useStartingWait";
 import { windowListCopy, windowListState } from "./mirrorOffers.ts";
 import { classifyMirrorProblem, type MirrorProblem } from "./mirrorDiagnosis";
 import {
@@ -1193,6 +1194,18 @@ export function MirrorStage(props: {
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
   );
+  // The first-picture wait's age, ticked while a start is pending. It says
+  // nothing about the Mac; the line only stops sounding like a fresh start.
+  const startingForMs = useStartingWait(session.share);
+  const startWait =
+    session.connection?.phase === "connected" ? startingWaitFor(startingForMs) : "starting";
+  const startStalled = session.share?.phase === "starting" && startWait === "noPicture";
+  // The native start deadline outlives the stage only for a window; a screen
+  // start closes at its own deadline first, leaving the ordinary Retry.
+  const startRetry =
+    startStalled && session.share?.phase === "starting" && session.share.target === "window"
+      ? session.restartWindow
+      : null;
   // Not memoized: the copy resolves in the language on screen at call time.
   const status = mirrorStatusModel({
     loading: session.loading,
@@ -1203,6 +1216,7 @@ export function MirrorStage(props: {
     closedReason: closedReasonText,
     shareEndedReason,
     sources: waitingSources,
+    startingForMs,
   });
 
   // Reads only state already on this route: saved Macs and discovery stay null instead of being
@@ -2352,7 +2366,8 @@ export function MirrorStage(props: {
             guidance={
               foreignMac || session.displaced === true
                 ? mirrorStatusCopy.foreignMacGuidance()
-                : closeGuidance
+                : (closeGuidance ??
+                  (startStalled ? mirrorStatusCopy.startingNoPictureGuidance() : null))
             }
             loading={session.loading}
             error={showChrome ? null : session.error}
@@ -2363,10 +2378,11 @@ export function MirrorStage(props: {
             problem={problem}
             retrying={retrying}
             canRetry={!actionable || session.windowDeadEnd}
+            waitRetry={startRetry ?? undefined}
             opening={session.openingTo}
             onOpenDisplay={showChrome && !displayOpeningBlocked ? onOpenDisplay : undefined}
             onRetry={session.windowDeadEnd ? session.restartWindow : session.reload}
-            retryLabel={session.windowDeadEnd ? gt`Try again` : undefined}
+            retryLabel={session.windowDeadEnd || startRetry !== null ? gt`Try again` : undefined}
             onExit={props.onClose}
           />
         )}
@@ -2435,6 +2451,11 @@ export function InactiveMirrorPanel(props: {
   readonly onRetry: () => void;
   /** The retry's own name when it reopens the last request, not just the link. */
   readonly retryLabel?: string | undefined;
+  /**
+   * A retry that is honest only for a specific wait (a stalled window start),
+   * with its own fresh-start action. It offers the same row as a close.
+   */
+  readonly waitRetry?: (() => void) | undefined;
   readonly onExit: () => void;
 }) {
   const gt = useGT();
@@ -2448,12 +2469,13 @@ export function InactiveMirrorPanel(props: {
     !props.foreignMac &&
     !props.loading &&
     !props.retrying &&
-    (problem !== null
-      ? problem.action === "retry" && props.canRetry
-      : props.error !== null || props.closedReason !== null);
+    (props.waitRetry !== undefined ||
+      (problem !== null
+        ? problem.action === "retry" && props.canRetry
+        : props.error !== null || props.closedReason !== null));
   // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry) or a terminal line. The plain connected wait has
-  // the chrome's own controls and stays quiet.
+  // opening, a native retry, a stalled start) or a terminal line. The plain
+  // connected wait has the chrome's own controls and stays quiet.
   const exit =
     props.loading ||
     opening !== null ||
@@ -2461,7 +2483,8 @@ export function InactiveMirrorPanel(props: {
     props.foreignMac ||
     props.error !== null ||
     props.closedReason !== null ||
-    problem !== null;
+    problem !== null ||
+    props.waitRetry !== undefined;
   const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView
@@ -2552,7 +2575,7 @@ export function InactiveMirrorPanel(props: {
             <Button
               label={props.retryLabel ?? gt`Retry`}
               icon="arrow.clockwise"
-              onPress={props.onRetry}
+              onPress={props.waitRetry ?? props.onRetry}
             />
           ) : null}
           {problem?.action === "openDisplay" && props.onOpenDisplay ? (
