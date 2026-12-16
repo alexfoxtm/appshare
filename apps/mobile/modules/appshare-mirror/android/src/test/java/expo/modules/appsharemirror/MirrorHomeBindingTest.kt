@@ -1169,6 +1169,8 @@ class MirrorHomeBindingTest {
     assertEquals(MirrorSpaceAdmission.SENT, admission.await())
     withContext(Dispatchers.IO) { peer.read(28) }
     val pending = "99999999-9999-4999-8999-999999999998"
+    val switched = CompletableDeferred<Unit>()
+    session.onSources = { if (it.switchingSpace != null) switched.complete(Unit) }
     peer.send(2, """
       {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
        "viewerModes":{"generation":"$pending","offered":["mirror"],"active":"mirror",
@@ -1176,7 +1178,7 @@ class MirrorHomeBindingTest {
        "pictureScope":"${lease.picture.scope}","canControl":true,
        "controlConsent":{"version":1,"phase":"pending","request":"${lease.request}"}}}}
     """.toByteArray())
-    withTimeout(5_000) { while (session.sources.switchingSpace == null) yield() }
+    switched.await()
     return pending
   }
 
@@ -1225,6 +1227,8 @@ class MirrorHomeBindingTest {
         session.focusLost(presentation)
         settle()
         // The Mac renews while the shade is down.
+        val renewed = CompletableDeferred<Unit>()
+        session.onSources = { if (session.controlLease?.scope != lease.scope) renewed.complete(Unit) }
         peer.send(2, """
           {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
            "viewerModes":{"generation":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -1234,9 +1238,7 @@ class MirrorHomeBindingTest {
            "controlScope":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
            "controlConsent":{"version":1,"phase":"granted","request":"${lease.request}"}}}}
         """.toByteArray())
-        withTimeout(5_000) {
-          while (session.controlLease?.scope == lease.scope) yield()
-        }
+        renewed.await()
         assertTrue(
           "the picture stays",
           session.connection is MirrorSession.Connection.Connected,
@@ -1275,6 +1277,8 @@ class MirrorHomeBindingTest {
         assertEquals(MirrorSpaceAdmission.SENT, admission.await())
         withContext(Dispatchers.IO) { peer.read(28) }
         // The Mac suspends the grant: same R, no scope, a new generation.
+        val switched = CompletableDeferred<Unit>()
+        session.onSources = { if (it.switchingSpace != null) switched.complete(Unit) }
         peer.send(2, """
           {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
            "viewerModes":{"generation":"99999999-9999-4999-8999-999999999998",
@@ -1283,7 +1287,7 @@ class MirrorHomeBindingTest {
            "pictureScope":"${lease.picture.scope}","canControl":true,
            "controlConsent":{"version":1,"phase":"pending","request":"${lease.request}"}}}}
         """.toByteArray())
-        withTimeout(5_000) { while (session.sources.switchingSpace == null) yield() }
+        switched.await()
         assertFalse(session.controlInputArmed)
         // The old lease's release, arriving after the suspension.
         session.sendControlPointer("leftUp", MirrorGeometry.Point(0.5, 0.5), lease)
