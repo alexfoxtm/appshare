@@ -3,7 +3,7 @@ package expo.modules.appsharemirror
 /** One foreground lifetime per current Expo module instance. */
 internal class MirrorModuleLifetime(
   private val retireFocus: (RouteFocus) -> Unit = {},
-  private val retire: (Foreground) -> Unit,
+  private val retire: (Foreground, String) -> Unit,
 ) {
   class RouteFocus(val id: String, val macId: String, val foreground: Foreground) {
     val isCurrent: Boolean get() = foreground.submitIfCurrent(focus = this) { true }
@@ -48,7 +48,7 @@ internal class MirrorModuleLifetime(
 
   @Synchronized
   fun create(owner: Any, resumed: Boolean) {
-    retireForeground()
+    retireForeground("moduleReplaced")
     module = owner
     if (resumed) foreground = Foreground()
   }
@@ -60,14 +60,14 @@ internal class MirrorModuleLifetime(
 
   @Synchronized
   fun pause(owner: Any) {
-    if (module === owner) retireForeground()
+    if (module === owner) retireForeground("appBackgrounded")
   }
 
   @Synchronized
   fun destroy(owner: Any) {
     if (module !== owner) return
     module = null
-    retireForeground()
+    retireForeground("moduleDestroyed")
   }
 
   @Synchronized
@@ -95,10 +95,10 @@ internal class MirrorModuleLifetime(
   fun routeFocus(owner: Any, id: String): RouteFocus =
     foreground(owner).focus(id) ?: throw MirrorModuleError("cancelled", "Cancelled.")
 
-  private fun retireForeground() {
+  private fun retireForeground(reason: String) {
     val previous = foreground ?: return
     previous.revoke()
     foreground = null
-    retire(previous)
+    retire(previous, reason)
   }
 }
