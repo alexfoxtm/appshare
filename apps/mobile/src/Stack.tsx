@@ -137,8 +137,8 @@ export function RootStack({
       <Stack.Screen
         name="SendFiles"
         component={SendFilesRouteScreen}
-        // Back while sending is confirmed inside the route through
-        // beforeRemove; the native swipe-back goes through the same listener.
+        // The route holds Back, the native swipe and the platform dismissal
+        // through usePreventRemove while a send is running.
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
       <Stack.Screen name="SettingsAppShareNetwork" component={SettingsAppShareNetworkRouteScreen} />
