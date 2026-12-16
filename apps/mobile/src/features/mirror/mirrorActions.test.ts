@@ -6,7 +6,11 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
-import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
+import {
+  isConnectionActionable,
+  isDisplayOpeningBlocked,
+  shouldInvalidatePending,
+} from "./mirrorGuards.ts";
 
 const MAC_A = "mac-a";
 const connectedA: ConnectionState = {
@@ -31,10 +35,7 @@ describe("isConnectionActionable", () => {
     expect(isConnectionActionable({ phase: "idle" }, MAC_A)).toBe(false);
     expect(isConnectionActionable({ phase: "connecting", macId: MAC_A }, MAC_A)).toBe(false);
     expect(
-      isConnectionActionable(
-        { phase: "closed", macId: MAC_A, reason: "timeout" },
-        MAC_A,
-      ),
+      isConnectionActionable({ phase: "closed", macId: MAC_A, reason: "timeout" }, MAC_A),
     ).toBe(false);
     expect(isConnectionActionable(null, MAC_A)).toBe(false);
   });
@@ -79,11 +80,21 @@ describe("shouldInvalidatePending", () => {
     // Only a brand-new *live* connect starts clean; a closed one could already
     // have retired something a pending action was scoped to.
     expect(
-      shouldInvalidatePending(
-        null,
-        { phase: "closed", macId: MAC_A, reason: "timeout" },
-        MAC_A,
-      ),
+      shouldInvalidatePending(null, { phase: "closed", macId: MAC_A, reason: "timeout" }, MAC_A),
     ).toBe(true);
+  });
+});
+
+describe("isDisplayOpeningBlocked", () => {
+  test("refuses while a window share is pending", () => {
+    expect(isDisplayOpeningBlocked(true, true)).toBe(true);
+  });
+
+  test("refuses when the pane has no room for the card", () => {
+    expect(isDisplayOpeningBlocked(false, false)).toBe(true);
+  });
+
+  test("admits a settled share in a pane that can hold the card", () => {
+    expect(isDisplayOpeningBlocked(false, true)).toBe(false);
   });
 });
