@@ -60,6 +60,18 @@ struct PairingTimeouts: Equatable {
                                             read: PairingWire.comparisonReplyDeadline)
 }
 
+/// Whether the person accepted the digits. The race marks it the moment
+/// Codes Match lands, and the attempt deadline in `run` reads it, so a
+/// Mac answer lost after acceptance reports `unconfirmed` (the Mac may have
+/// trusted this device) instead of a plain timeout.
+final class PairingAcceptance: @unchecked Sendable {
+    private let lock = NSLock()
+    private var accepted = false
+
+    func markAccepted() { lock.withLock { accepted = true } }
+    var didAccept: Bool { lock.withLock { accepted } }
+}
+
 // MARK: - Channel
 
 /// What the pinned pairing session must do. Production: dial the peer's
@@ -96,10 +108,21 @@ enum NetworkPairing {
         case invalidLink
         case peerMismatch(expected: String)
         case pinMismatch
+        /// The Mac named by the code is already saved on this device with a
+        /// current trust: nothing is sent and the person is pointed at the
+        /// saved list.
+        case duplicate
+        /// The Mac is saved but its trust is old (blocked, retired or the
+        /// device key changed): the person must forget it before pairing.
+        case rePairRequired
         case unverifiedPeer
         case proofRejected
         case denied
         case timeout
+        /// The person accepted the digits (Codes Match) but the Mac's answer
+        /// was lost. The Mac may have trusted this device anyway, so the
+        /// person is told to check Devices on the Mac.
+        case unconfirmed
         case refused(String)
         case cancelled
         /// No route or bridge (or the engine binary missing). Distinct from
@@ -193,6 +216,9 @@ enum NetworkPairing {
     ///   and returns the person's answer. Started concurrently with the
     ///   kind-20 read; a send or decision that loses the race is dropped.
     /// - `existing`: the current store, for the saved-conflict refusal.
+    /// - `saved`: a refusal decided from the whole saved store (Home rows
+    ///   included) before any contact, or nil. Checked after the peer checks
+    ///   and before the open, so an already-saved Mac is never dialed.
     /// - `timeouts`: the single end-to-end bound (production: 75 s). The
     ///   deadline is armed here, around open, the first send and the race,
     ///   and the owned channel is closed before the join on every terminal
@@ -203,6 +229,7 @@ enum NetworkPairing {
     static func run(link: EmbeddedPairLink,
                     selectedPeer: String?,
                     existing: [PairedMac],
+                    saved: Failure? = nil,
                     environmentID: @escaping (String) -> String,
                     deviceName: String,
                     deviceModel: String?,
@@ -215,10 +242,12 @@ enum NetworkPairing {
         if let selectedPeer, selectedPeer != link.node {
             return .failure(.peerMismatch(expected: selectedPeer))
         }
+        if let saved { return .failure(saved) }
         if PairedMacs.conflicts(peer: link.node, fingerprint: link.fingerprint, in: existing) {
             return .failure(.pinMismatch)
         }
         let box = PairingChannelBox()
+        let acceptance = PairingAcceptance()
         let startedNanos = PairingClock.now()
         return await withTaskCancellationHandler(operation: {
             await withTaskGroup(of: Result<VerifiedPairing, Failure>.self) { group in
@@ -227,7 +256,8 @@ enum NetworkPairing {
                                       environmentID: environmentID, deviceName: deviceName,
                                       deviceModel: deviceModel, macLabel: macLabel, open: open,
                                       decide: decide, note: note, timeouts: timeouts,
-                                      retriesLeft: retriesLeft, box: box, startedNanos: startedNanos)
+                                      retriesLeft: retriesLeft, box: box, acceptance: acceptance,
+                                      startedNanos: startedNanos)
                 }
                 group.addTask {
                     try? await Task.sleep(nanoseconds: UInt64(timeouts.overall * 1_000_000_000))
@@ -239,6 +269,9 @@ enum NetworkPairing {
                 // terminal path closed the channel already (close is idempotent).
                 if case .failure(.timeout) = first { box.close() }
                 group.cancelAll()
+                // An accepted person whose answer was lost may have left the
+                // Mac trusting this device: say so instead of a plain timeout.
+                if case .failure(.timeout) = first, acceptance.didAccept { return .failure(.unconfirmed) }
                 return first
             }
         }, onCancel: {
@@ -263,6 +296,7 @@ enum NetworkPairing {
                                     timeouts: PairingTimeouts,
                                     retriesLeft: Int,
                                     box: PairingChannelBox,
+                                    acceptance: PairingAcceptance,
                                     startedNanos: UInt64) async -> Result<VerifiedPairing, Failure> {
         let channel: (any PairingChannel)?
         do {
@@ -323,7 +357,7 @@ enum NetworkPairing {
         guard remaining > 0 else { box.close(); return .failure(.timeout) }
         let (outcome, busyHint) = await race(link: link, channel: channel, key: key, code: code,
                                              macLabel: macLabel, decide: decide, note: note,
-                                             environmentID: environmentID,
+                                             environmentID: environmentID, acceptance: acceptance,
                                              timeouts: PairingTimeouts(overall: remaining, read: timeouts.read))
         box.close()
         // One bounded `busy` retry, on a freshly opened channel: the host
@@ -364,6 +398,7 @@ enum NetworkPairing {
                              decide: @escaping (String, String) async -> Bool,
                              note: (ViewState) -> Void,
                              environmentID: (String) -> String,
+                             acceptance: PairingAcceptance,
                              timeouts: PairingTimeouts) async -> (Result<VerifiedPairing, Failure>, Double?) {
         enum Event { case result(PairResult); case accepted(Bool); case expired }
         note(ViewState(phase: .comparing, code: nil, mac: macLabel, error: nil))
@@ -386,6 +421,9 @@ enum NetworkPairing {
                                 group.cancelAll()
                                 return (.failure(.denied), nil)
                             }
+                            // The Mac may trust this device from here, even if
+                            // its answer never reaches us.
+                            acceptance.markAccepted()
                             do {
                                 try await channel.sendCompareAnswer(PairCompareAnswer(accepted: true))
                             } catch is CancellationError {
@@ -407,7 +445,7 @@ enum NetworkPairing {
                         case .expired:
                             channel.close()
                             group.cancelAll()
-                            return (.failure(.timeout), nil)
+                            return (.failure(acceptance.didAccept ? .unconfirmed : .timeout), nil)
                         }
                     }
                 } catch is CancellationError {
@@ -417,12 +455,15 @@ enum NetworkPairing {
                 } catch {
                     channel.close()
                     group.cancelAll()
-                    if error is PairingTimeoutError { return (.failure(.timeout), nil) }
                     if Task.isCancelled { return (.failure(.cancelled), nil) }
+                    // Lost after Codes Match: the Mac may have trusted this
+                    // device and kept no confirmation here.
+                    if acceptance.didAccept { return (.failure(.unconfirmed), nil) }
+                    if error is PairingTimeoutError { return (.failure(.timeout), nil) }
                     return (.failure(.unverifiedPeer), nil)
                 }
                 if Task.isCancelled { return (.failure(.cancelled), nil) }
-                return (.failure(.timeout), nil)
+                return (.failure(acceptance.didAccept ? .unconfirmed : .timeout), nil)
             }
         }, onCancel: {
             channel.close()
@@ -492,10 +533,13 @@ enum NetworkPairing {
         case .invalidLink: return "invalid-request"
         case .peerMismatch: return "wrong-mac"
         case .pinMismatch: return "identity-mismatch"
+        case .duplicate: return "duplicate"
+        case .rePairRequired: return "re-pair-required"
         case .unverifiedPeer: return "not-paired"
         case .proofRejected: return "proof-rejected"
         case .denied: return "denied"
         case .timeout: return "timeout"
+        case .unconfirmed: return "unconfirmed"
         case .refused(let reason): return isKnownRefusal(reason) ? "refused-\(reason)" : "refused"
         case .cancelled: return "cancelled"
         case .bridgeUnavailable: return "bridge-unavailable"
@@ -828,6 +872,7 @@ final class PairingCoordinator {
     func start(link: EmbeddedPairLink,
                selectedPeer: String?,
                existing: [PairedMac],
+               saved: NetworkPairing.Failure? = nil,
                environmentID: @escaping (String) -> String,
                deviceName: String,
                deviceModel: String?,
@@ -852,7 +897,7 @@ final class PairingCoordinator {
                 var owned = link
                 defer { EmbeddedPairLink.wipe(&owned.secret) }
                 let outcome = await NetworkPairing.run(
-                    link: owned, selectedPeer: selectedPeer, existing: existing,
+                    link: owned, selectedPeer: selectedPeer, existing: existing, saved: saved,
                     environmentID: environmentID, deviceName: deviceName, deviceModel: deviceModel,
                     macLabel: macLabel,
                     open: { [weak self] callerLink in

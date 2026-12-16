@@ -536,10 +536,19 @@ public final class AppShareNetworkModule: Module {
             let superseded = self.coordinator.latestAttempt
             self.ensureCardSink()
             let existing = self.loadLocked()
+            // Already saved (a Home Wi-Fi pairing included): refuse before the
+            // open, so the Mac is never contacted and never trusts a phone
+            // whose save would then fail.
+            let saved: NetworkPairing.Failure? = switch HomePairingStore.shared.saved(pin: mutableLink.fingerprint) {
+            case .duplicate: .duplicate
+            case .continuity: .rePairRequired
+            default: nil
+            }
             let name = existing.first { $0.peer == mutableLink.node }?.name
             let label = name.flatMap { $0.isEmpty ? nil : $0 } ?? selectedPeer ?? mutableLink.node
             let attempt = self.coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: existing,
-                                                 environmentID: { "appshare-\($0)" },
+                                                saved: saved,
+                                                environmentID: { "appshare-\($0)" },
                                                  deviceName: UIDevice.current.name,
                                                  deviceModel: Self.deviceModel(),
                                                  macLabel: label,
