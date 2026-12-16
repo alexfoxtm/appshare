@@ -28,6 +28,16 @@ struct StatusCard: View {
                         .help(subtitle)
                 }
             }
+            if let note = presentation.captureStartNote {
+                // Plain and short: what failed, and what to do about it, in the host's own words.
+                Text(note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(note)
+            }
             if let session = presentation.session {
                 StatusRow(row: StatusPresentation.Row(id: "session", symbol: session.symbol, title: session.title,
                                                       detail: session.detail))

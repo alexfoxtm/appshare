@@ -136,6 +136,10 @@ package struct HostStatusSnapshot: Equatable {
     /// Why the last pick streamed the real window instead of the virtual display; cleared by the
     /// next successful stage.
     package var lastStageFailure: String?
+    /// Why the last capture start gave no picture (a stall at its bound, or a start that never
+    /// answered), in the same words as the log and the device; cleared by the next start that
+    /// succeeds. Its own line, never the virtual display's: a start can fail with that off too.
+    package var captureStartFailure: String?
     /// --synthetic: the Desktop is a test pattern and the host is not advertised.
     package var synthetic = false
     /// Remote access, on a host with an identity (Sill.app, SillHost --remote); nil otherwise.

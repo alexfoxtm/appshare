@@ -177,6 +177,9 @@ struct StatusPresentation: Equatable {
     var attention: [Attention]
     /// Under the menu's Virtual Display item.
     var virtualDisplayNote: String
+    /// One plain line under the header when the last capture start failed (the host's
+    /// `captureStartFailure`): what happened, and what to do. Gone when a start succeeds.
+    var captureStartNote: String?
     var tooltip: String
     var accessibilityLabel: String
     /// What VoiceOver adds to the label: attention, control, recording, when each applies.
@@ -194,7 +197,7 @@ struct StatusPresentation: Equatable {
 
     /// Nothing to say beyond the header (starting, or an attention state with only its warning):
     /// the menu shows it as one ordinary disabled item instead of the card.
-    var isStatusLine: Bool { subtitle == nil && session == nil && source == nil && devices.isEmpty && moreDevices == 0 }
+    var isStatusLine: Bool { subtitle == nil && session == nil && source == nil && devices.isEmpty && moreDevices == 0 && captureStartNote == nil }
 }
 
 /// Whether AppShare holds its two permissions, as last read.
@@ -304,6 +307,7 @@ enum StatusText {
                                   devices: shown.map(deviceRow), moreDevices: ordered.count - shown.count,
                                   attention: attention,
                                   virtualDisplayNote: virtualDisplayNote(s),
+                                  captureStartNote: s.captureStartFailure,
                                   tooltip: "AppShare — \(header)", accessibilityLabel: "AppShare, \(header)",
                                   accessibilityValue: accessibilityValue(glyph: glyph, session: session,
                                                                           recording: s.devices.contains(where: \.recording)),
