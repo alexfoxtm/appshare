@@ -117,13 +117,15 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
     children,
     accessibilityRole,
+    numberOfLines,
     style,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
+    numberOfLines?: number;
     style?: React.CSSProperties;
   }) => (
-    <span role={accessibilityRole} style={style}>
+    <span role={accessibilityRole} data-number-of-lines={numberOfLines} style={style}>
       {children}
     </span>
   ),
@@ -480,6 +482,21 @@ test("the Duo content and rail resolve the same keyboard viewport in every searc
   } finally {
     await ui.dispose();
   }
+});
+
+test("the header title stays on one line at any text size", async () => {
+  // At the largest accessibility text size a wrapping title eats the whole
+  // screen: one letter per line above a 16pt-tall list. It stays one line.
+  env.duo = false;
+  env.hosted = true;
+  const ui = await render();
+  try {
+    const heading = ui.container.querySelector('[role="header"]') as HTMLElement;
+    expect(heading.getAttribute("data-number-of-lines")).toBe("1");
+  } finally {
+    await ui.dispose();
+  }
+  env.duo = true;
 });
 
 test("one tab title, one target-state layout icon and one Add Mac owner per surface", async () => {

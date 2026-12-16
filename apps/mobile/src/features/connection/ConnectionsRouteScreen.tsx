@@ -306,7 +306,7 @@ export function ConnectionsRouteScreen({
               <Text
                 accessibilityRole="header"
                 className="font-t3-bold"
-                numberOfLines={compactPad ? 1 : undefined}
+                numberOfLines={1}
                 style={
                   tightHeader
                     ? { flex: 1, fontSize: 20, color: foregroundColor }
