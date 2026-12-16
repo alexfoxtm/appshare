@@ -4,7 +4,7 @@
  * keyboard focus and never shares the remembered display on open.
  */
 
-import { useGT, useMessages } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import {
   useCallback,
   useEffect,
@@ -110,7 +110,6 @@ export function MirrorDisplayPopover(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
   const requestWindowLabel = gt`Choose a window`;
   const startScreenMirrorLabel = gt`Start screen mirror`;
   const screensOnly = props.picker === "screens";
@@ -629,7 +628,6 @@ function WindowChooserSheet(props: {
     page?: number;
   }) => Promise<WindowOffer>;
 }) {
-  const resolve = useMessages();
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -762,7 +760,7 @@ function WindowChooserSheet(props: {
             <View className="flex-row items-center gap-2 px-2 py-3">
               <ActivityIndicator accessibilityLabel="Loading windows" />
               <AppText className="text-sm text-foreground-muted">
-                {windowListCopy.pending(resolve)}
+                {windowListCopy.pending()}
               </AppText>
             </View>
           ) : !hasActionable ? (
@@ -772,15 +770,15 @@ function WindowChooserSheet(props: {
           ) : null
         ) : sheetState === "denied" ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            {windowListCopy.denied(resolve)}
+            {windowListCopy.denied()}
           </AppText>
         ) : sheetState === "closed" ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            {windowListCopy.closed(resolve)}
+            {windowListCopy.closed()}
           </AppText>
         ) : sheetState === "empty" && rows.length === 0 ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
-            {windowListCopy.empty(resolve)}
+            {windowListCopy.empty()}
           </AppText>
         ) : null}
         {failedPage === null && !isWindowListTerminal(sheetState) && loadedPages < pageCount ? (

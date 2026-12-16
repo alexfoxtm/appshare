@@ -20,7 +20,6 @@ const routeNames = [
   "Mirror",
   "HomeTerminal",
   "SettingsAppearance",
-  "SettingsLanguage",
   "SettingsAppShareNetwork",
   "SettingsOpenSourceLicenses",
   "SettingsOpenSourceLicense",
@@ -46,12 +45,6 @@ it("reaches the license detail from a fresh Connections launch and backs out to 
   expect(names()).toEqual(["Connections"]);
 
   apply(CommonActions.navigate("SettingsAppearance"));
-  expect(names()).toEqual(["Connections", "SettingsAppearance"]);
-
-  // The Language picker is a Settings page of its own, opened from the Settings list.
-  apply(CommonActions.navigate("SettingsLanguage"));
-  expect(names()).toEqual(["Connections", "SettingsAppearance", "SettingsLanguage"]);
-  apply(CommonActions.goBack());
   expect(names()).toEqual(["Connections", "SettingsAppearance"]);
 
   // The AppShare Network page is a sibling Settings page, reached the same way.

@@ -1,4 +1,3 @@
-import { useMessages } from "gt-react-native";
 import { useEffect, useRef } from "react";
 import { AccessibilityInfo, AppState, View } from "react-native";
 
@@ -14,8 +13,7 @@ export function useMirrorUpdate(input: {
   readonly isRouteActive: () => boolean;
 }) {
   const { action, pending, hidden, isRouteActive } = input;
-  const resolve = useMessages();
-  const slow = input.slow ? mirrorStatusCopy.slowLink(resolve) : null;
+  const slow = input.slow ? mirrorStatusCopy.slowLink() : null;
   const text = action ?? pending ?? slow;
   // Keep an interrupted condition spoken until it actually clears, even if a
   // higher-priority message or a menu temporarily replaces it.

@@ -468,7 +468,7 @@ export function MirrorStage(props: {
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
-    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason, resolve) : null;
+    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
   // A live route that still waits names the reason from the sources
   // publication the session holds — a locked or borrowed Mac, or a held
   // catalog offering nothing to watch. No publication (pre-offer getters,
@@ -1193,14 +1193,14 @@ export function MirrorStage(props: {
     windowRestart?.phase === "failed"
       ? windowRestart.message
       : windowRestart?.phase === "running"
-        ? windowListCopy.pending(resolve)
+        ? windowListCopy.pending()
         : session.choosing
-          ? windowListCopy.choosing(resolve)
+          ? windowListCopy.choosing()
           : chooserState === "failed"
-            ? (session.error ?? windowListCopy.failed(resolve))
+            ? (session.error ?? windowListCopy.failed())
             : chooserState === "choices"
-              ? windowListCopy.choices(resolve)
-              : windowListCopy[chooserState](resolve);
+              ? windowListCopy.choices()
+              : windowListCopy[chooserState]();
   const macName = useMirrorDisconnectName(
     props.macId,
     props.revision,
@@ -1208,25 +1208,21 @@ export function MirrorStage(props: {
     props.isRouteActive,
     session,
   );
-  const closedReasonText = describeCloseReason(closedReason, resolve);
+  const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
-    resolve,
   );
   // Not memoized: the copy resolves in the language on screen at call time.
-  const status = mirrorStatusModel(
-    {
-      loading: session.loading,
-      connection: session.connection,
-      share: session.share,
-      error: showChrome || recovery !== null ? null : session.error,
-      foreignMac,
-      closedReason: closedReasonText,
-      shareEndedReason,
-      sources: waitingSources,
-    },
-    resolve,
-  );
+  const status = mirrorStatusModel({
+    loading: session.loading,
+    connection: session.connection,
+    share: session.share,
+    error: showChrome || recovery !== null ? null : session.error,
+    foreignMac,
+    closedReason: closedReasonText,
+    shareEndedReason,
+    sources: waitingSources,
+  });
 
   // One read of the state already on this route. Saved Macs and discovery are
   // not mounted here, so they stay null instead of being probed; the Local
@@ -1237,20 +1233,17 @@ export function MirrorStage(props: {
   const problem =
     session.loading || retrying || foreignMac || session.displaced === true
       ? null
-      : classifyMirrorProblem(
-          {
-            connection: session.connection,
-            sources: session.sources,
-            share: session.share,
-            control: session.control.phase,
-            savedMac: null,
-            discovery: null,
-            permissions: { localNetwork: localNetworkAccess },
-            macVersion: session.sources.hostVersion ?? null,
-            clientVersion: Constants.expoConfig?.version ?? null,
-          },
-          resolve,
-        );
+      : classifyMirrorProblem({
+          connection: session.connection,
+          sources: session.sources,
+          share: session.share,
+          control: session.control.phase,
+          savedMac: null,
+          discovery: null,
+          permissions: { localNetwork: localNetworkAccess },
+          macVersion: session.sources.hostVersion ?? null,
+          clientVersion: Constants.expoConfig?.version ?? null,
+        });
 
   // Latest session for the removal guard below (the guard must not go stale).
   const sessionRef = useRef(session);
@@ -2445,14 +2438,14 @@ export function MirrorStage(props: {
             notice={dropdownOpen ? null : actionLine}
             title={
               showPicture && MirrorView === null
-                ? mirrorStatusCopy.pictureUnavailable(resolve)
+                ? mirrorStatusCopy.pictureUnavailable()
                 : foreignMac || session.displaced === true
-                  ? mirrorStatusCopy.foreignMac(resolve)
+                  ? mirrorStatusCopy.foreignMac()
                   : status.title
             }
             guidance={
               foreignMac || session.displaced === true
-                ? mirrorStatusCopy.foreignMacGuidance(resolve)
+                ? mirrorStatusCopy.foreignMacGuidance()
                 : closeGuidance
             }
             loading={session.loading}

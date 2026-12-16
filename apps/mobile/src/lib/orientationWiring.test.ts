@@ -41,7 +41,6 @@ const routeNames = [
   "Mirror",
   "HomeTerminal",
   "SettingsAppearance",
-  "SettingsLanguage",
   "SettingsAppShareNetwork",
   "SettingsOpenSourceLicenses",
   "SettingsOpenSourceLicense",

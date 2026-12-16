@@ -9,7 +9,7 @@
 
 import { msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import { m } from "../../i18n/messages";
 import type { WindowChoice, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
 
 export type WindowOfferPhase = WindowOffer["phase"];
@@ -81,16 +81,16 @@ export function isWindowListTerminal(state: WindowListState): boolean {
  * spinner, and a pending one never reads as an empty list.
  */
 export const windowListCopy = {
-  pending: (resolve: MessageResolver = m) => resolve(msg("Loading windows…")),
-  choosing: (resolve: MessageResolver = m) => resolve(msg("Opening window…")),
-  denied: (resolve: MessageResolver = m) => resolve(msg("The Mac did not allow window sharing.")),
-  empty: (resolve: MessageResolver = m) =>
-    resolve(
+  pending: () => m(msg("Loading windows…")),
+  choosing: () => m(msg("Opening window…")),
+  denied: () => m(msg("The Mac did not allow window sharing.")),
+  empty: () =>
+    m(
       msg(
         "No windows are available. Open an app on your Mac, and allow AppShare under Screen & System Audio Recording in the Mac’s System Settings.",
       ),
     ),
-  choices: (resolve: MessageResolver = m) => resolve(msg("Choose a window")),
-  failed: (resolve: MessageResolver = m) => resolve(msg("Couldn’t load the window list.")),
-  closed: (resolve: MessageResolver = m) => resolve(msg("The window list closed.")),
+  choices: () => m(msg("Choose a window")),
+  failed: () => m(msg("Couldn’t load the window list.")),
+  closed: () => m(msg("The window list closed.")),
 } as const;

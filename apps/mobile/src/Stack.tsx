@@ -16,7 +16,6 @@ import { HomeTerminalRouteScreen } from "./features/terminal/HomeTerminalRouteSc
 import { SettingsAppShareNetworkRouteScreen } from "./features/settings/appshare-network/SettingsAppShareNetworkRouteScreen";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
-import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
 import {
   SettingsOpenSourceLicenseRouteScreen,
   SettingsOpenSourceLicensesRouteScreen,
@@ -27,7 +26,6 @@ export type RootStackParamList = {
   Mirror: { selection: HomeSelection };
   HomeTerminal: { selection: TerminalSelection };
   SettingsAppearance: undefined;
-  SettingsLanguage: undefined;
   SettingsAppShareNetwork: undefined;
   SettingsOpenSourceLicenses: undefined;
   SettingsOpenSourceLicense: { entryKey: string };
@@ -134,7 +132,6 @@ export function RootStack({
         }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
-      <Stack.Screen name="SettingsLanguage" component={SettingsLanguageRouteScreen} />
       <Stack.Screen name="SettingsAppShareNetwork" component={SettingsAppShareNetworkRouteScreen} />
       <Stack.Screen
         name="SettingsOpenSourceLicenses"

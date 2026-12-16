@@ -7,7 +7,7 @@ import { View } from "react-native";
 
 import { mobilePreferencesAtom } from "../state/preferences";
 import { FormattingLocaleContext } from "./formattingLocale";
-import { DEFAULT_LOCALE, resolveSavedLanguage, SUPPORTED_LOCALES } from "./locales";
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 
 // Committed catalogs, so forks and offline installs never reach GT's CDN. English is the source.
 // Required on demand: Metro runs every statically imported module at startup, and only one
@@ -34,7 +34,7 @@ initializeGT({
 export function useLanguagePreference(): string {
   const preferences = useAtomValue(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences)
-    ? resolveSavedLanguage(preferences.value.language)
+    ? (preferences.value.language ?? DEFAULT_LOCALE)
     : DEFAULT_LOCALE;
 }
 

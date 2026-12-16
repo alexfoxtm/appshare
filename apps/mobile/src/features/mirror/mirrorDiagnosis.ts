@@ -11,7 +11,7 @@
 
 import { msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import { m } from "../../i18n/messages";
 import type {
   CloseReason,
   ConnectionState,
@@ -117,18 +117,14 @@ function permissionIsLocal(name: PermissionName): boolean {
   return name === "localNetwork";
 }
 
-function permissionStepLabel(name: PermissionName, resolve: MessageResolver): string {
+function permissionStepLabel(name: PermissionName): string {
   switch (name) {
     case "screenRecording":
-      return resolve(
-        msg("Allow Screen Recording on your Mac in System Settings › Privacy & Security"),
-      );
+      return m(msg("Allow Screen Recording on your Mac in System Settings › Privacy & Security"));
     case "accessibility":
-      return resolve(
-        msg("Allow Accessibility on your Mac in System Settings › Privacy & Security"),
-      );
+      return m(msg("Allow Accessibility on your Mac in System Settings › Privacy & Security"));
     case "localNetwork":
-      return resolve(msg("Allow Local Network"));
+      return m(msg("Allow Local Network"));
   }
 }
 
@@ -146,18 +142,14 @@ function deniedPermissions(input: MirrorProblemInput): PermissionName[] {
   );
 }
 
-function permissionProblem(
-  denied: readonly PermissionName[],
-  retry: boolean,
-  resolve: MessageResolver,
-): MirrorProblem {
+function permissionProblem(denied: readonly PermissionName[], retry: boolean): MirrorProblem {
   return {
     kind: "permissionDenied",
-    title: resolve(msg("Allow access to continue")),
-    detail: resolve(msg("Turn on the missing permission for AppShare, then try again.")),
+    title: m(msg("Allow access to continue")),
+    detail: m(msg("Turn on the missing permission for AppShare, then try again.")),
     // One step per denied permission, capped so the card stays compact.
     steps: denied.slice(0, 3).map((name) => ({
-      label: permissionStepLabel(name, resolve),
+      label: permissionStepLabel(name),
       state: "blocked" as const,
     })),
     // Only this phone's permission has a Settings page the app can open; the
@@ -202,16 +194,14 @@ function formatVersion(parts: readonly number[]): string {
   return shown.join(".");
 }
 
-function outdatedProblem(mac: string, client: string, resolve: MessageResolver): MirrorProblem {
+function outdatedProblem(mac: string, client: string): MirrorProblem {
   return {
     kind: "macOutdated",
-    title: resolve(msg("Relaunch AppShare on your Mac")),
-    detail: resolve(
-      msg`Your Mac runs AppShare ${{ mac }}, older than ${{ client }} on this device.`,
-    ),
+    title: m(msg("Relaunch AppShare on your Mac")),
+    detail: m(msg`Your Mac runs AppShare ${{ mac }}, older than ${{ client }} on this device.`),
     steps: [
-      { label: resolve(msg("This device runs the newer AppShare")), state: "done" },
-      { label: resolve(msg("Relaunch AppShare on the Mac")), state: "blocked" },
+      { label: m(msg("This device runs the newer AppShare")), state: "done" },
+      { label: m(msg("Relaunch AppShare on the Mac")), state: "blocked" },
     ],
     action: "retry",
   };
@@ -228,20 +218,17 @@ function outdatedVersions(input: MirrorProblemInput): { mac: string; client: str
   return { mac: formatVersion(mac), client: formatVersion(client) };
 }
 
-function engineProblem(
-  closed: Extract<ConnectionState, { phase: "closed" }>,
-  resolve: MessageResolver,
-): MirrorProblem {
+function engineProblem(closed: Extract<ConnectionState, { phase: "closed" }>): MirrorProblem {
   return {
     kind: "engineStopped",
-    title: resolve(msg("Mirroring stopped")),
-    detail: resolve(msg("Open this Mac again to start a new mirror session.")),
+    title: m(msg("Mirroring stopped")),
+    detail: m(msg("Open this Mac again to start a new mirror session.")),
     steps: [
       {
-        label: resolve(msg("AppShare is in the foreground")),
+        label: m(msg("AppShare is in the foreground")),
         state: closed.reason === "appBackgrounded" ? "blocked" : "done",
       },
-      { label: resolve(msg("The mirror engine is running")), state: "blocked" },
+      { label: m(msg("The mirror engine is running")), state: "blocked" },
     ],
   };
 }
@@ -249,33 +236,32 @@ function engineProblem(
 function unreachableProblem(
   input: MirrorProblemInput,
   closed: Extract<ConnectionState, { phase: "closed" }> | null,
-  resolve: MessageResolver,
 ): MirrorProblem {
   const unavailable = input.sources?.unavailable;
   if (unavailable === "macLocked" || closed?.reason === "macLocked") {
     return {
       kind: "macUnreachable",
-      title: resolve(msg("The Mac is locked")),
-      detail: resolve(msg("Unlock the Mac, then try again.")),
-      steps: [{ label: resolve(msg("The Mac is unlocked")), state: "blocked" }],
+      title: m(msg("The Mac is locked")),
+      detail: m(msg("Unlock the Mac, then try again.")),
+      steps: [{ label: m(msg("The Mac is unlocked")), state: "blocked" }],
       action: "retry",
     };
   }
   if (unavailable === "otherUserOnScreen") {
     return {
       kind: "macUnreachable",
-      title: resolve(msg("Someone else is using the Mac")),
-      detail: resolve(msg("Sign in to your account on the Mac, then try again.")),
-      steps: [{ label: resolve(msg("Your account is active on the Mac")), state: "blocked" }],
+      title: m(msg("Someone else is using the Mac")),
+      detail: m(msg("Sign in to your account on the Mac, then try again.")),
+      steps: [{ label: m(msg("Your account is active on the Mac")), state: "blocked" }],
       action: "retry",
     };
   }
   if (closed?.reason === "macSessionUnavailable") {
     return {
       kind: "macUnreachable",
-      title: resolve(msg("The Mac isn’t signed in")),
-      detail: resolve(msg("Sign in to your account on the Mac, then try again.")),
-      steps: [{ label: resolve(msg("Your account is active on the Mac")), state: "blocked" }],
+      title: m(msg("The Mac isn’t signed in")),
+      detail: m(msg("Sign in to your account on the Mac, then try again.")),
+      steps: [{ label: m(msg("Your account is active on the Mac")), state: "blocked" }],
       action: "retry",
     };
   }
@@ -286,42 +272,42 @@ function unreachableProblem(
   ) {
     return {
       kind: "macUnreachable",
-      title: resolve(msg("Pair with this Mac again")),
-      detail: resolve(msg("Remove the old pairing on this device, then pair again.")),
-      steps: [{ label: resolve(msg("The saved pairing is current")), state: "blocked" }],
+      title: m(msg("Pair with this Mac again")),
+      detail: m(msg("Remove the old pairing on this device, then pair again.")),
+      steps: [{ label: m(msg("The saved pairing is current")), state: "blocked" }],
       action: "retry",
     };
   }
   const detail =
     closed?.reason === "macSleeping"
-      ? resolve(msg("Wake the Mac, then try again."))
+      ? m(msg("Wake the Mac, then try again."))
       : closed?.reason === "macRestarting" || closed?.reason === "macQuit"
-        ? resolve(msg("Open AppShare on the Mac, then try again."))
+        ? m(msg("Open AppShare on the Mac, then try again."))
         : closed?.reason === "busy"
-          ? resolve(msg("Close the other Mirror connection, then try again."))
+          ? m(msg("Close the other Mirror connection, then try again."))
           : input.discovery?.phase === "ready" &&
               input.discovery.names.length + input.discovery.unnamedCount === 0
-            ? resolve(msg("No Mac was found on this network. Check that the Mac is awake."))
+            ? m(msg("No Mac was found on this network. Check that the Mac is awake."))
             : input.savedMac?.source === "network"
-              ? resolve(msg("Check that both devices are online in AppShare Network."))
-              : resolve(msg("Check that both devices are on the same network."));
+              ? m(msg("Check that both devices are online in AppShare Network."))
+              : m(msg("Check that both devices are on the same network."));
   const steps: MirrorProblemStep[] = [];
   if (input.savedMac !== null) {
     steps.push({
-      label: resolve(msg("This Mac is saved on this device")),
+      label: m(msg("This Mac is saved on this device")),
       state: input.savedMac.state === "saved" ? "done" : "blocked",
     });
   }
   if (input.discovery !== null) {
     steps.push({
-      label: resolve(msg("Both devices are on one network")),
+      label: m(msg("Both devices are on one network")),
       state: input.discovery.phase === "ready" ? "done" : "blocked",
     });
   }
-  steps.push({ label: resolve(msg("The Mac is awake and unlocked")), state: "blocked" });
+  steps.push({ label: m(msg("The Mac is awake and unlocked")), state: "blocked" });
   return {
     kind: "macUnreachable",
-    title: resolve(msg("Can’t reach this Mac")),
+    title: m(msg("Can’t reach this Mac")),
     detail,
     steps: steps.slice(0, 3),
     action: "retry",
@@ -345,50 +331,43 @@ function windowListProblemState(input: MirrorProblemInput): WindowListState | nu
   return state === "pending" || state === "choices" ? null : state;
 }
 
-function windowProblem(
-  input: MirrorProblemInput,
-  state: WindowListState,
-  resolve: MessageResolver,
-): MirrorProblem {
+function windowProblem(input: MirrorProblemInput, state: WindowListState): MirrorProblem {
   const pictureStep: MirrorProblemStep = {
-    label: resolve(msg("The Mac shares a picture")),
+    label: m(msg("The Mac shares a picture")),
     state: input.share?.phase === "sharing" ? "done" : "blocked",
   };
   if (state === "denied") {
     return {
       kind: "windowNotOffered",
-      title: resolve(msg("Window sharing isn’t allowed")),
-      detail: resolve(msg("Allow window sharing on the Mac, then try again.")),
-      steps: [
-        pictureStep,
-        { label: resolve(msg("The Mac allows window sharing")), state: "blocked" },
-      ],
+      title: m(msg("Window sharing isn’t allowed")),
+      detail: m(msg("Allow window sharing on the Mac, then try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac allows window sharing")), state: "blocked" }],
       action: "openDisplay",
     };
   }
   if (state === "empty") {
     return {
       kind: "windowNotOffered",
-      title: resolve(msg("No windows to share")),
-      detail: resolve(msg("Open a window on the Mac, then try again.")),
-      steps: [pictureStep, { label: resolve(msg("The Mac offers a window")), state: "blocked" }],
+      title: m(msg("No windows to share")),
+      detail: m(msg("Open a window on the Mac, then try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac offers a window")), state: "blocked" }],
       action: "openDisplay",
     };
   }
   if (state === "failed") {
     return {
       kind: "windowNotOffered",
-      title: resolve(msg("Window sharing ended")),
-      detail: resolve(msg("The Mac stopped sharing. Try again.")),
-      steps: [pictureStep, { label: resolve(msg("The Mac keeps sharing")), state: "blocked" }],
+      title: m(msg("Window sharing ended")),
+      detail: m(msg("The Mac stopped sharing. Try again.")),
+      steps: [pictureStep, { label: m(msg("The Mac keeps sharing")), state: "blocked" }],
       action: "openDisplay",
     };
   }
   return {
     kind: "windowNotOffered",
-    title: resolve(msg("No window to share")),
-    detail: resolve(msg("The Mac isn’t offering a window right now.")),
-    steps: [pictureStep, { label: resolve(msg("The Mac offers a window")), state: "blocked" }],
+    title: m(msg("No window to share")),
+    detail: m(msg("The Mac isn’t offering a window right now.")),
+    steps: [pictureStep, { label: m(msg("The Mac offers a window")), state: "blocked" }],
     action: "openDisplay",
   };
 }
@@ -401,20 +380,20 @@ function isControlBlocked(input: MirrorProblemInput): boolean {
   return input.sources?.screen.offered === true && input.sources.screen.canControl === false;
 }
 
-function controlProblem(input: MirrorProblemInput, resolve: MessageResolver): MirrorProblem {
+function controlProblem(input: MirrorProblemInput): MirrorProblem {
   const pending = input.control === "pending" || input.control === "requesting";
   return {
     kind: "controlNotGranted",
-    title: resolve(msg("Control isn’t allowed")),
+    title: m(msg("Control isn’t allowed")),
     detail: pending
-      ? resolve(msg("Waiting for the Mac to allow control."))
-      : resolve(msg("The Mac isn’t allowing control of this display.")),
+      ? m(msg("Waiting for the Mac to allow control."))
+      : m(msg("The Mac isn’t allowing control of this display.")),
     steps: [
       {
-        label: resolve(msg("The picture is live")),
+        label: m(msg("The picture is live")),
         state: input.share?.phase === "sharing" ? "done" : "blocked",
       },
-      { label: resolve(msg("The Mac allows control")), state: "blocked" },
+      { label: m(msg("The Mac allows control")), state: "blocked" },
     ],
     action: pending ? undefined : "openDisplay",
   };
@@ -425,13 +404,10 @@ function controlProblem(input: MirrorProblemInput, resolve: MessageResolver): Mi
  * The caller supplies only facts it already holds; this function never reads a
  * permission, starts discovery or contacts the Mac.
  */
-export function classifyMirrorProblem(
-  input: MirrorProblemInput,
-  resolve: MessageResolver = m,
-): MirrorProblem | null {
+export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem | null {
   const denied = deniedPermissions(input);
   if (denied.length > 0) {
-    return permissionProblem(denied, input.connection?.phase !== "connected", resolve);
+    return permissionProblem(denied, input.connection?.phase !== "connected");
   }
 
   // A live picture proves the pair works; an old host is a problem only while
@@ -442,26 +418,25 @@ export function classifyMirrorProblem(
     input.share?.phase === "switching";
   if (!livePicture) {
     const outdated = outdatedVersions(input);
-    if (outdated !== null) return outdatedProblem(outdated.mac, outdated.client, resolve);
+    if (outdated !== null) return outdatedProblem(outdated.mac, outdated.client);
   }
 
   const connection = input.connection;
   const closed = connection?.phase === "closed" ? connection : null;
   // A retired window link needs the close title and manual Retry, not a live picker.
   if (closed?.reason === "windowClosed") return null;
-  if (closed !== null && ENGINE_STOP_REASONS.has(closed.reason))
-    return engineProblem(closed, resolve);
+  if (closed !== null && ENGINE_STOP_REASONS.has(closed.reason)) return engineProblem(closed);
 
   if (
     input.sources?.unavailable !== undefined ||
     (closed !== null && UNREACHABLE_REASONS.has(closed.reason)) ||
     (input.share?.phase === "ended" && input.share.reason === "connectionClosed")
   ) {
-    return unreachableProblem(input, closed, resolve);
+    return unreachableProblem(input, closed);
   }
 
   const windowState = windowListProblemState(input);
-  if (windowState !== null) return windowProblem(input, windowState, resolve);
-  if (isControlBlocked(input)) return controlProblem(input, resolve);
+  if (windowState !== null) return windowProblem(input, windowState);
+  if (isControlBlocked(input)) return controlProblem(input);
   return null;
 }

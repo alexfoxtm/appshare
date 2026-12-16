@@ -10,7 +10,6 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { m, type MessageResolver } from "../../i18n/messages";
 import { mirrorStatusCopy } from "./mirrorCopy";
 
 export type MirrorStatusKind =
@@ -78,20 +77,16 @@ function waitingCauseForSources(sources: Sources | null): MirrorWaitingCause | n
  * Names the qualified waiting line. A start already admitted keeps its
  * generic line: the start, not the wait, is in flight.
  */
-function waitingTitle(
-  sources: Sources | null,
-  fallback: (resolve: MessageResolver) => string,
-  resolve: MessageResolver,
-): string {
+function waitingTitle(sources: Sources | null, fallback: () => string): string {
   switch (waitingCauseForSources(sources)) {
     case "macLocked":
-      return mirrorStatusCopy.waitingLocked(resolve);
+      return mirrorStatusCopy.waitingLocked();
     case "otherUser":
-      return mirrorStatusCopy.waitingOtherUser(resolve);
+      return mirrorStatusCopy.waitingOtherUser();
     case "notOffered":
-      return mirrorStatusCopy.waitingNotOffered(resolve);
+      return mirrorStatusCopy.waitingNotOffered();
     default:
-      return fallback(resolve);
+      return fallback();
   }
 }
 
@@ -101,18 +96,15 @@ function waitingTitle(
  * Connecting outranks a retained starting share so a new connection never
  * reads as the old share's start.
  */
-export function mirrorStatusModel(
-  input: MirrorStatusInput,
-  resolve: MessageResolver = m,
-): MirrorStatusModel {
+export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   if (input.loading) {
-    return { kind: "checking", title: mirrorStatusCopy.checking(resolve) };
+    return { kind: "checking", title: mirrorStatusCopy.checking() };
   }
   if (input.error !== null) {
     return { kind: "error", title: input.error };
   }
   if (input.foreignMac) {
-    return { kind: "foreign", title: mirrorStatusCopy.foreignMac(resolve) };
+    return { kind: "foreign", title: mirrorStatusCopy.foreignMac() };
   }
   const connection = input.connection;
   if (
@@ -128,7 +120,7 @@ export function mirrorStatusModel(
       connection.attempt > 0
         ? connection.attempt
         : undefined;
-    return { kind: "reconnecting", title: mirrorStatusCopy.reconnecting(attempt, resolve) };
+    return { kind: "reconnecting", title: mirrorStatusCopy.reconnecting(attempt) };
   }
   if (input.closedReason !== null) {
     return { kind: "closed", title: input.closedReason };
@@ -136,21 +128,18 @@ export function mirrorStatusModel(
   if (input.share?.phase === "ended") {
     return {
       kind: "ended",
-      title: input.shareEndedReason ?? mirrorStatusCopy.sharingEnded(resolve),
+      title: input.shareEndedReason ?? mirrorStatusCopy.sharingEnded(),
     };
   }
   if (input.connection?.phase === "connecting") {
-    return {
-      kind: "connecting",
-      title: waitingTitle(input.sources, mirrorStatusCopy.connecting, resolve),
-    };
+    return { kind: "connecting", title: waitingTitle(input.sources, mirrorStatusCopy.connecting) };
   }
   if (input.share?.phase === "starting") {
-    return { kind: "startingShare", title: mirrorStatusCopy.startingShare(resolve) };
+    return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
   }
   return {
     kind: "waitingForShare",
-    title: waitingTitle(input.sources, mirrorStatusCopy.waitingForShare, resolve),
+    title: waitingTitle(input.sources, mirrorStatusCopy.waitingForShare),
   };
 }
 
