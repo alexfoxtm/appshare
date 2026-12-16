@@ -338,13 +338,21 @@ struct AppShareStatusPanel: View {
             switch row {
             case let .mirror(mirror):
                 HStack {
-                    Label("Control active", systemImage: "cursorarrow.click")
+                    Label(mirror.stopped ? "Control off" : "Control active",
+                          systemImage: mirror.stopped ? "hand.raised" : "cursorarrow.click")
                         .font(.callout)
                     Spacer()
-                    Button("Stop Control") { perform(.stopMirrorControl(mirror.target)) }
-                        .buttonStyle(CompactPanelAction(primary: false))
-                        .help("Stop this device’s mouse and keyboard access. The display keeps sharing.")
-                        .accessibilityIdentifier("appshare-menu-stop-control")
+                    if mirror.stopped {
+                        Button("Allow Control") { perform(.allowMirrorControl(mirror.target)) }
+                            .buttonStyle(CompactPanelAction(primary: false))
+                            .help("Give this device’s mouse and keyboard access again.")
+                            .accessibilityIdentifier("appshare-menu-allow-control")
+                    } else {
+                        Button("Stop Control") { perform(.stopMirrorControl(mirror.target)) }
+                            .buttonStyle(CompactPanelAction(primary: false))
+                            .help("Stop this device’s mouse and keyboard access. The display keeps sharing.")
+                            .accessibilityIdentifier("appshare-menu-stop-control")
+                    }
                 }
             case let .terminal(terminal):
                 HStack {

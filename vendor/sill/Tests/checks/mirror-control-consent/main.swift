@@ -147,6 +147,7 @@ let askRefusals: [(String, (inout MirrorControlPolicy.Ask) -> Void, MirrorContro
     ("no Accessibility", { $0.accessibility = false }, .noAccessibility),
     ("no Screen Recording", { $0.captureAllowed = false }, .noCaptureAccess),
     ("paused", { $0.paused = true }, .paused),
+    ("the Mac stopped control", { $0.controlStopped = true }, .controlStopped),
     ("not active", { $0.activeMirror = false }, .notActive),
     ("not offered", { $0.offeredMirror = false }, .notOffered),
     ("automatic hello", { $0.automaticControl = true }, .automaticControl),
@@ -255,6 +256,37 @@ check(MirrorControlPolicy.remaining(deadline, now: deadline) == nil, "nothing is
 check(MirrorControlPolicy.remaining(deadline, now: deadline + .seconds(5)) == nil, "a later instant never revives it")
 check(MirrorControlPolicy.deadline(consumedAt: now + .seconds(30)) == deadline + .seconds(30),
       "a later ask gets its own deadline, while the original stays where it was")
+
+// MARK: Stop Control at the Mac holds until Allow or a reconnect
+
+// A Stop is the person's decision for one connection: the session keeps it across every
+// republish, another connection's Allow does nothing, and only this connection's Allow clears it.
+let held = HostViewerModeSession(mirrorControlConsent: true)
+let heldConnection = held.identity
+check(!held.mirrorControlIsStopped, "a new connection is not stopped")
+held.markMirrorControlStopped()
+check(held.mirrorControlIsStopped, "Stop Control marks this connection")
+check(!held.allowMirrorControl(UUID()), "another connection's Allow is refused")
+check(held.mirrorControlIsStopped, "another connection's Allow leaves the mark")
+_ = held.offer([.mirror], at: 1, mirror: mirror(.init(phase: .granted, request: R), scope: C))
+check(held.mirrorControlIsStopped, "a display or resolution change does not clear it")
+held.revokeMirrorControl()
+check(held.mirrorControlIsStopped, "a pause's retirement does not clear it")
+check(held.allowMirrorControl(heldConnection), "this connection's Allow clears it")
+check(!held.mirrorControlIsStopped, "Allow leaves control available again")
+check(!held.allowMirrorControl(heldConnection), "a second Allow has nothing to clear")
+
+// A retirement that is not a Stop never marks the connection: pause, Space, loss and prompts
+// all let control come back by itself.
+let retired = HostViewerModeSession(mirrorControlConsent: true)
+_ = retired.offer([.mirror], at: 1, mirror: mirror())
+guard let retiredSelection = retired.begin(ViewerModeRequest(generation: retired.offerGeneration,
+                                                             mode: .mirror, display: D), at: 1) else {
+    fatalError("the plain Mirror offer must begin")
+}
+_ = retired.activate(retiredSelection)
+retired.retireIdleControlOffer()
+check(!retired.mirrorControlIsStopped, "a Space change's retirement is not a Stop")
 
 print("mirror-control-consent: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

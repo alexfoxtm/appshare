@@ -10,7 +10,17 @@ with Accessibility and capture access, no pause, no automatic control, no scope,
 consent or window, a pinned Space, no other local authorization surface, and the exact picture;
 a grant rechecks the same tuple plus a committed pending generation, current owner and offer,
 the same Space and prompt exclusion, and the one monotonic deadline, which nothing extends.
-Each fact denied alone is refused, with its reason.
+Each fact denied alone is refused, with its reason. A Stop Control by the person at the Mac is
+one connection's hold: the marked ask is refused with its own reason, the hold survives a
+display change and every other retirement (pause, Space, loss, prompt), another connection's
+Allow is refused, and only Allow on that same connection clears it, after which control is
+available again. A retirement that is not a Stop never marks the connection.
 
 **Compiles:** the real `Switcher.swift` (the consent wire types live beside the Mirror state they
-extend), `ScopedDivider.swift`, `StreamMessage.swift`, and `SillHost/MirrorControlPolicy.swift`.
+extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDivider.swift`,
+`StreamMessage.swift`, `RemoteIdentity.swift`, `SillHost/HostViewerModeSession.swift` and
+`SillHost/MirrorControlPolicy.swift`.
+
+`run.sh --mutants` changes one decision at a time (the mark not set, not cleared by Allow, set by
+a Space change's retirement, cleared by a display change, Allow acting on another connection, a
+stopped ask admitted) and requires the check to fail for each.

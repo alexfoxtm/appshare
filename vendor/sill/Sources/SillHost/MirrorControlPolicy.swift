@@ -14,6 +14,7 @@ enum MirrorControlPolicy {
         case noDisplay, wrongDisplay, displayGone, displayChanged, notUnlocked, notForeground
         case notPaired, notEncrypted, notLocal, noAccessibility, noCaptureAccess, paused
         case notActive, notOffered, automaticControl, scopePresent, consentPending, windowPending
+        case controlStopped
         case pictureNotCommitted, pictureChanged, requestMismatch, sessionChanged, connectionChanged
         case lockChanged, epochChanged, publicationLost, expired
         case spaceChanged, promptShowing, notOwner, pendingNotCommitted
@@ -44,6 +45,9 @@ enum MirrorControlPolicy {
         var accessibility = false
         var captureAllowed = false
         var paused = false
+        /// The person at the Mac pressed Stop Control for this connection: it holds until
+        /// Allow Control or a reconnect.
+        var controlStopped = false
         var activeMirror = false
         var offeredMirror = false
         var automaticControl = false
@@ -77,6 +81,7 @@ enum MirrorControlPolicy {
         if !ask.accessibility { return .noAccessibility }
         if !ask.captureAllowed { return .noCaptureAccess }
         if ask.paused { return .paused }
+        if ask.controlStopped { return .controlStopped }
         if !ask.activeMirror { return .notActive }
         if !ask.offeredMirror { return .notOffered }
         if ask.automaticControl { return .automaticControl }

@@ -25,6 +25,8 @@ struct IndependentSessions<TerminalTarget: Equatable, MirrorTarget: Equatable>: 
 
     struct Mirror: Equatable {
         var target: MirrorTarget
+        /// The person at the Mac stopped control: the row offers Allow Control instead of Stop.
+        var stopped: Bool = false
     }
 
     var terminals: [Terminal] = []

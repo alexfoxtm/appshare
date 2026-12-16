@@ -30,6 +30,8 @@ struct MenuEntry: Equatable {
         case cancelWindowChoice
         /// Ends the Mac's approved Mirror control (input and consent); the display keeps sharing.
         case stopMirrorControl(StreamCoordinator.MirrorStopTarget)
+        /// Gives that same connection control again after Stop Control at the Mac.
+        case allowMirrorControl(StreamCoordinator.MirrorStopTarget)
         case stopTerminal(StreamCoordinator.TerminalStopTarget)
         case setDesktopMode(Bool)
         case sendFile, stopMacTerminals
@@ -291,9 +293,15 @@ enum MenuBuilder {
                 for row in LiveIndependentSessions(coordinator: coordinator).rows {
                     switch row {
                     case let .mirror(mirror):
-                        menu.insert(MenuEntry(kind: .item, title: "Stop Control",
-                                              subtitle: "The display keeps sharing", attention: true,
-                                              action: .stopMirrorControl(mirror.target)), at: next)
+                        if mirror.stopped {
+                            menu.insert(MenuEntry(kind: .item, title: "Allow Control",
+                                                  subtitle: "Give this device control again",
+                                                  action: .allowMirrorControl(mirror.target)), at: next)
+                        } else {
+                            menu.insert(MenuEntry(kind: .item, title: "Stop Control",
+                                                  subtitle: "The display keeps sharing", attention: true,
+                                                  action: .stopMirrorControl(mirror.target)), at: next)
+                        }
                     case let .terminal(terminal):
                         menu.insert(MenuEntry(kind: .item, title: terminal.menuTitle,
                                               subtitle: terminal.menuSubtitle, attention: terminal.pending,
@@ -863,6 +871,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 refreshCommandsWhileOpen(); return
             }
             coordinator.stopMirrorControl(target)
+            rebuild()
+        case let .allowMirrorControl(target):
+            // The row's own connection: a rebuilt menu after a reconnect carries another target.
+            guard let coordinator = model.coordinator,
+                  LiveIndependentSessions(coordinator: coordinator).stillLiveMirror(target) else {
+                refreshCommandsWhileOpen(); return
+            }
+            coordinator.allowMirrorControl(target)
             rebuild()
         case .stopMacTerminals:
             model.terminalEndProblem = false
