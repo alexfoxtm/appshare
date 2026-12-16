@@ -509,6 +509,12 @@ class MirrorSession internal constructor(
     private set
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
+  /**
+   * A short window-focus loss suspends input without retiring control: the
+   * grant, the lease and its revision stay. Only balancing releases may still
+   * reach the wire. Cleared by focus regain or any real retirement.
+   */
+  private var controlFocusSuspended = false
   /** The mode-change fence over the async input queue; reset per connection. */
   private val inputFence = MirrorInputFence<PointerPress>()
   /** The last pointer fraction that reached the wire, for the fence's balancing up. */
@@ -535,9 +541,11 @@ class MirrorSession internal constructor(
    * focused and the decoder still ready. A cached picture from another mount
    * can never satisfy it.
    */
-  private fun presentationDisplayedLocked(presentation: MirrorPresentation?): Boolean {
+  private fun presentationDisplayedLocked(
+    presentation: MirrorPresentation?, allowUnfocusedRelease: Boolean = false,
+  ): Boolean {
     if (presentation == null || presentation !== readyPresentation) return false
-    if (!presentation.visible || !presentation.focused) return false
+    if (!presentation.visible || (!presentation.focused && !allowUnfocusedRelease)) return false
     if (presentation.displayedFrameId != lastFrame?.first) return false
     // The confirmed display carries the readiness it was shown under, so a
     // recovery render always needs a new confirmation.
@@ -1981,6 +1989,7 @@ class MirrorSession internal constructor(
     controlGrant = null
     controlAckRevision = Long.MAX_VALUE
     controlRevision += 1
+    controlFocusSuspended = false
     pendingControlMove = null
     publishedLease = null
     retireFocusKeyboard()
@@ -2132,14 +2141,17 @@ class MirrorSession internal constructor(
   /**
    * The input lease is exact: same connection, route, scope, grant, mount and
    * picture. A delayed event is checked against it, never against a newer grant.
+   * A short focus loss admits only balancing releases: the host must never keep
+   * a key or a button, but nothing new may start.
    */
-  private fun leaseCurrentLocked(lease: MirrorControlLease): Boolean {
+  private fun leaseCurrentLocked(lease: MirrorControlLease, releasing: Boolean = false): Boolean {
     if (revokedEpoch == lease.owner || connectEpoch != lease.owner || closing) return false
     if (foreground?.isCurrent == false) return false
     if (controlWithdrawal != null) return false
     if (publishedLease !== lease) return false
     if (lease.focus?.isCurrent == false) return false
     if (lease.readiness != currentReadiness()) return false
+    if (controlFocusSuspended && !releasing) return false
     if (lease.picture.window != null) {
       // One version 2 window: its grant is the authority, its picture scope is
       // the input scope, and only the exact shown frame under it may admit input.
@@ -2147,7 +2159,7 @@ class MirrorSession internal constructor(
       if (windowFocus !== lease.focus || window != lease.picture.window ||
         lease.scope != window.pictureScope
       ) return false
-      if (!presentationDisplayedLocked(lease.presentation)) return false
+      if (!presentationDisplayedLocked(lease.presentation, allowUnfocusedRelease = releasing)) return false
       return pictureGrantLocked(lease.picture.owner) == lease.picture
     }
     val grant = controlGrant ?: return false
@@ -2160,7 +2172,7 @@ class MirrorSession internal constructor(
     ) return false
     val consent = mirror.controlConsent
     if (consent !is MirrorControlConsent.Granted || consent.request != lease.request) return false
-    if (!presentationDisplayedLocked(lease.presentation)) return false
+    if (!presentationDisplayedLocked(lease.presentation, allowUnfocusedRelease = releasing)) return false
     return pictureGrantLocked(lease.picture.owner) == lease.picture
   }
 
@@ -2694,7 +2706,7 @@ class MirrorSession internal constructor(
           if (!inputFence.admits(ticket)) {
             fenceRefused = true
             false
-          } else if (!leaseCurrentLocked(lease)) {
+          } else if (!leaseCurrentLocked(lease, releasing = true)) {
             false
           } else {
             if (committing) {
@@ -2795,6 +2807,49 @@ class MirrorSession internal constructor(
           controlPresentationRevision = null
           controlRevisionGeneration = null
           controlRevisionPresentation = null
+        }
+        publishControlSourcesLocked()
+      }
+    }
+  }
+
+  /**
+   * The view lost window focus but still shows its picture: a shade, a system
+   * dialog, split screen or a call banner is not a control loss. New input is
+   * disarmed at once, the queue of the moment is fenced (a delivered press is
+   * balanced exactly once) and the keyboard lifetime is retired, while the
+   * grant, the lease and its revision stay. A real pause, hide or surface loss
+   * still retires control through its own path. Main thread.
+   */
+  internal fun focusLost(presentation: MirrorPresentation) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        if (presentation !== pictureBinding?.presentation) return@withLock
+        if (controlFocusSuspended) return@withLock
+        controlFocusSuspended = true
+        presentation.focused = false
+        hideControlKeyboardLocked()
+        fenceInputLocked()
+        publishControlSourcesLocked()
+      }
+    }
+  }
+
+  /**
+   * Focus came back to the same presentation: the kept grant arms input again.
+   * A picture that lost its confirmed frame meanwhile asks for one fresh report
+   * before it may be used, exactly like any other restored presentation.
+   * Main thread.
+   */
+  internal fun focusRegained(presentation: MirrorPresentation) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        if (presentation !== pictureBinding?.presentation) return@withLock
+        presentation.focused = true
+        controlFocusSuspended = false
+        if (!presentationDisplayedLocked(presentation)) {
+          if (readyPresentation === presentation) clearReadyLocked()
+          pictureBinding?.requestRenderReport()
         }
         publishControlSourcesLocked()
       }
@@ -3066,7 +3121,7 @@ class MirrorSession internal constructor(
             // The up follows only a committed down, under the lease that
             // pressed it: an editor retirement never strands a held key.
             authorize = { committing ->
-              val allowed = leaseCurrentLocked(lease) && committed > pairIndex
+              val allowed = leaseCurrentLocked(lease, releasing = true) && committed > pairIndex
               if (allowed && committing) lease.heldEdges -= 1
               allowed
             },
@@ -3158,7 +3213,7 @@ class MirrorSession internal constructor(
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
-        if (!leaseCurrentLocked(lease) || link == null) {
+        if (!leaseCurrentLocked(lease, releasing = release) || link == null) {
           finishWrite()
           releaseSkipped()
           return@withLock
@@ -3174,7 +3229,7 @@ class MirrorSession internal constructor(
             if (!inputFence.admits(fenceTicket)) {
               fenceRefused = true
               false
-            } else if (!leaseCurrentLocked(lease) || (gated && !current())) {
+            } else if (!leaseCurrentLocked(lease, releasing = release) || (gated && !current())) {
               false
             } else {
               if (committing) {
@@ -3719,6 +3774,7 @@ class MirrorSession internal constructor(
   private fun advanceConnectEpoch() {
     streamPreferences = null
     pendingControlMove = null
+    controlFocusSuspended = false
     inputFence.reset()
     lastPointerPoint = null
     routeOwner = null
@@ -4303,6 +4359,8 @@ internal enum class ControlStopReason(private val label: String) {
   PARAMETER_SWITCH("PARAMETER_SWITCH"),
   OWED_RELEASE("OWED_RELEASE"),
   SURFACE_LOSS("SURFACE_LOSS"),
+  // Kept in the diagnostic vocabulary: a short focus loss no longer retires
+  // control, but an older build's log may still carry this label.
   WINDOW_FOCUS_LOSS("WINDOW_FOCUS_LOSS"),
   VIEW_HIDDEN("VIEW_HIDDEN"),
   PANE_COLLAPSED("PANE_COLLAPSED"),
