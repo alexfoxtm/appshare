@@ -1,0 +1,17 @@
+apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
+apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt
+apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
+apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorMatchRequestTest.kt
+apps/mobile/modules/appshare-mirror/ios/AppShareMirrorModule.swift
+apps/mobile/modules/appshare-mirror/ios/MirrorSession.swift
+apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift
+apps/mobile/modules/appshare-mirror/src/index.ts
+apps/mobile/modules/appshare-mirror/tests/MirrorMatchRequestProbe.swift
+apps/mobile/modules/appshare-mirror/tests/android/build.gradle
+apps/mobile/modules/appshare-mirror/tests/run-probes.sh
+apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
+apps/mobile/src/features/mirror/MirrorStage.tsx
+apps/mobile/src/features/mirror/mirrorChrome.test.ts
+apps/mobile/src/features/mirror/mirrorChrome.ts
+apps/mobile/src/features/mirror/useMirrorSession.ts
+apps/mobile/src/features/mirror/viewOnlyEnforcement.pin.test.tsx

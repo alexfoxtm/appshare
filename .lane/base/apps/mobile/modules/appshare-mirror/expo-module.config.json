@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["AppShareMirrorModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.appsharemirror.AppShareMirrorModule"]
+  }
+}

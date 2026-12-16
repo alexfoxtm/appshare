@@ -1,0 +1,801 @@
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
+index 01904ed2..c563ccee 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/AppShareMirrorModule.kt
+@@ -252,7 +252,9 @@ class AppShareMirrorModule : Module() {
+       if (!focus.isCurrent) throw MirrorModuleError("cancelled", "Cancelled.")
+       ensureObservers()
+       when (selection["target"]) {
+-        "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
++        "screen" -> session.shareScreenRoute(
++          token, focus, selection["displayId"] as? String, parseMatchSize(selection["size"]),
++        )
+         "macWindow" -> {
+           if (selection.size != 1) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+           session.shareMacWindowRoute(token, focus)
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt
+index 21ca6f48..fa0f6a58 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorSession.kt
+@@ -260,6 +260,8 @@ class MirrorSession internal constructor(
+     val route: RouteShare?,
+     val window: Boolean,
+     val epoch: Int,
++    /** The Match request size, kept so a resumed share still sizes the display. */
++    val matchSize: MirrorGeometry.Size? = null,
+   )
+ 
+   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+@@ -1795,7 +1797,7 @@ class MirrorSession internal constructor(
+       ) throw error("notOffered")
+       reservedGeneration = next.generation
+       if (queued.window) {
+-        beginShareLocked(queued.id, next, queued.deferred, queued.admitted, route)
++        beginShareLocked(queued.id, next, queued.deferred, queued.admitted, route, queued.matchSize)
+       } else {
+         beginRegrantLocked(queued.id, next, requireNotNull(queued.picture), queued.deferred, queued.admitted, route)
+       }
+@@ -2936,10 +2938,15 @@ class MirrorSession internal constructor(
+     }
+   }
+ 
+-  suspend fun shareScreen(displayId: String?, control: Boolean? = null) = shareScreen(displayId, control, null)
++  suspend fun shareScreen(displayId: String?, control: Boolean? = null) =
++    shareScreen(displayId, control, null, null)
+ 
+-  internal suspend fun shareScreenRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?) =
+-    shareScreen(displayId, null, RouteShare(owner, focus))
++  internal suspend fun shareScreenRoute(
++    owner: String,
++    focus: MirrorModuleLifetime.RouteFocus,
++    displayId: String?,
++    matchSize: MirrorGeometry.Size? = null,
++  ) = shareScreen(displayId, null, matchSize, RouteShare(owner, focus))
+ 
+   internal suspend fun shareMacWindowRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) =
+     performShareOperation { id, deferred ->
+@@ -3065,7 +3072,12 @@ class MirrorSession internal constructor(
+     ) throw error("superseded")
+   }
+ 
+-  private suspend fun shareScreen(displayId: String?, control: Boolean?, route: RouteShare?) =
++  private suspend fun shareScreen(
++    displayId: String?,
++    control: Boolean?,
++    matchSize: MirrorGeometry.Size?,
++    route: RouteShare?,
++  ) =
+     performShareOperation { id, deferred ->
+       if (windowFocus != null) throw error("notOffered")
+       route?.let {
+@@ -3094,7 +3106,7 @@ class MirrorSession internal constructor(
+         beginRegrantLocked(id, request, picture, deferred, admitted, route)
+       } else {
+         reservedGeneration = request.generation
+-        beginShareLocked(id, request, deferred, admitted, route)
++        beginShareLocked(id, request, deferred, admitted, route, matchSize)
+       }
+     }
+ 
+@@ -3186,6 +3198,7 @@ class MirrorSession internal constructor(
+   private fun beginShareLocked(
+     id: UUID, request: MirrorViewerModeRequest, deferred: CompletableDeferred<Unit>,
+     admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
++    matchSize: MirrorGeometry.Size? = null,
+   ) {
+     if (controlAsk != null || controlGrant != null) {
+       if (!stopControlLocked(route, admitted)) {
+@@ -3198,7 +3211,7 @@ class MirrorSession internal constructor(
+     // fresh view-only catalog resumes it; anything else fails it explicitly.
+     if (controlWithdrawal != null) {
+       if (queuedSelection != null) throw error("notOffered")
+-      queuedSelection = QueuedSelection(id, request, runningPicture, deferred, admitted, route, true, connectEpoch)
++      queuedSelection = QueuedSelection(id, request, runningPicture, deferred, admitted, route, true, connectEpoch, matchSize)
+       if (audioSession != null) publishControlSourcesLocked()
+       return
+     }
+@@ -3224,7 +3237,7 @@ class MirrorSession internal constructor(
+     publishPictureLocked()
+     if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
+     if (window) sources = Sources() else if (sources.devicePicker) sources = sources.copy(devicePicker = false)
+-    val payload = request.payload(initialStream = !window, viewport = desiredViewport)
++    val payload = request.payload(initialStream = !window, viewport = desiredViewport, matchSize = matchSize)
+     enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, payload, admitted, route, authorize = { committing ->
+       val pending = pendingShare
+       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
+index b2f9041f..07a17341 100644
+--- a/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
++++ b/apps/mobile/modules/appshare-mirror/android/src/main/java/expo/modules/appsharemirror/MirrorTransport.kt
+@@ -544,6 +544,28 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
+ 
+ internal const val VIRTUAL_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231"
+ 
++/**
++ * The `w`/`h` one initial screen request carries: only "Match this device"
++ * takes a size, and only a finite positive one. The pane sizes input; it
++ * never sizes the virtual display.
++ */
++internal fun matchRequestSize(size: MirrorGeometry.Size?, display: String?): Pair<Int, Int>? {
++  if (display != VIRTUAL_DISPLAY_ID || size == null) return null
++  if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0) {
++    return null
++  }
++  fun bound(value: Double) = value.coerceIn(1.0, 16384.0).roundToInt()
++  return bound(size.width) to bound(size.height)
++}
++
++/** The Match size object as the bridge sends it. Shape only: [matchRequestSize] bounds it. */
++internal fun parseMatchSize(value: Any?): MirrorGeometry.Size? {
++  val raw = value as? Map<*, *> ?: return null
++  val width = (raw["width"] as? Number)?.toDouble() ?: return null
++  val height = (raw["height"] as? Number)?.toDouble() ?: return null
++  return MirrorGeometry.Size(width, height)
++}
++
+ /** Kind 216 `ViewerModeRequest` as the host parses it. */
+ data class MirrorViewerModeRequest(
+   val generation: String,
+@@ -553,14 +575,18 @@ data class MirrorViewerModeRequest(
+   /** The singleWindow marker: the negotiated version for a windows request. */
+   val singleWindow: Int? = null,
+ ) {
+-  fun payload(initialStream: Boolean = false, viewport: MirrorViewportMessage? = null): ByteArray {
++  fun payload(
++    initialStream: Boolean = false,
++    viewport: MirrorViewportMessage? = null,
++    matchSize: MirrorGeometry.Size? = null,
++  ): ByteArray {
+     val json = JSONObject().put("generation", generation).put("mode", mode)
+     if (initialStream && mode == "mirror" && control != true) {
+       json.put("fps", viewport?.fps ?: 30)
+       json.put("maxStreamLongEdge", if (viewport == null) 1280 else viewport.maxStreamLongEdge)
+-      if (display == VIRTUAL_DISPLAY_ID && viewport != null) {
+-        json.put("w", viewport.width.roundToInt().coerceIn(1, 16384))
+-        json.put("h", viewport.height.roundToInt().coerceIn(1, 16384))
++      matchRequestSize(matchSize, display)?.let { (w, h) ->
++        json.put("w", w)
++        json.put("h", h)
+       }
+     }
+     if (mode == "windows") {
+diff --git a/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorMatchRequestTest.kt b/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorMatchRequestTest.kt
+new file mode 100644
+index 00000000..e4ec0595
+--- /dev/null
++++ b/apps/mobile/modules/appshare-mirror/android/src/test/java/expo/modules/appsharemirror/MirrorMatchRequestTest.kt
+@@ -0,0 +1,89 @@
++package expo.modules.appsharemirror
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/**
++ * The Match request size: only the virtual display takes one, it is bounded
++ * like the viewport, and the live pane is never its source.
++ */
++class MirrorMatchRequestTest {
++  private val studio = "22222222-2222-4222-8222-222222222222"
++
++  private fun request(display: String?) = MirrorViewerModeRequest(
++    generation = "11111111-1111-4111-8111-111111111111",
++    mode = "mirror",
++    display = display,
++    control = false,
++  )
++
++  private fun payload(
++    display: String?,
++    matchSize: MirrorGeometry.Size? = null,
++    viewport: MirrorViewportMessage? = null,
++  ) = JSONObject(
++    request(display).payload(initialStream = true, viewport = viewport, matchSize = matchSize)
++      .decodeToString(),
++  )
++
++  @Test
++  fun onlyTheMatchDisplayTakesASize() {
++    assertEquals(390 to 700, matchRequestSize(MirrorGeometry.Size(390.0, 700.0), VIRTUAL_DISPLAY_ID))
++    assertNull(matchRequestSize(MirrorGeometry.Size(390.0, 700.0), studio))
++    assertNull(matchRequestSize(MirrorGeometry.Size(390.0, 700.0), null))
++    assertNull(matchRequestSize(null, VIRTUAL_DISPLAY_ID))
++  }
++
++  @Test
++  fun unusableSizesComposeNothing() {
++    for (bad in listOf(
++      MirrorGeometry.Size(0.0, 700.0),
++      MirrorGeometry.Size(390.0, 0.0),
++      MirrorGeometry.Size(-1.0, 700.0),
++      MirrorGeometry.Size(Double.POSITIVE_INFINITY, 700.0),
++      MirrorGeometry.Size(390.0, Double.NaN),
++    )) {
++      assertNull(matchRequestSize(bad, VIRTUAL_DISPLAY_ID))
++    }
++  }
++
++  @Test
++  fun roundsAndHoldsToTheWireBounds() {
++    assertEquals(1 to 1, matchRequestSize(MirrorGeometry.Size(0.4, 0.4), VIRTUAL_DISPLAY_ID))
++    assertEquals(
++      16384 to 16384,
++      matchRequestSize(MirrorGeometry.Size(20_000.0, 16_384.4), VIRTUAL_DISPLAY_ID),
++    )
++    assertEquals(391 to 700, matchRequestSize(MirrorGeometry.Size(390.5, 700.25), VIRTUAL_DISPLAY_ID))
++  }
++
++  @Test
++  fun payloadCarriesTheMatchSizeAndNeverThePane() {
++    val viewport = MirrorViewportMessage(333.0, 444.0, true, 60, 1920)
++    val matched = payload(
++      VIRTUAL_DISPLAY_ID,
++      matchSize = MirrorGeometry.Size(390.0, 700.0),
++      viewport = viewport,
++    )
++    assertEquals(390, matched.getInt("w"))
++    assertEquals(700, matched.getInt("h"))
++    // The pane still sizes the viewport message, not the display request.
++    val studioRequest = payload(
++      studio,
++      matchSize = MirrorGeometry.Size(390.0, 700.0),
++      viewport = viewport,
++    )
++    assertFalse(studioRequest.has("w"))
++    assertFalse(studioRequest.has("h"))
++    // No explicit size: no w/h at all, never the IME-shrunk pane.
++    val unsized = payload(VIRTUAL_DISPLAY_ID, viewport = viewport)
++    assertFalse(unsized.has("w"))
++    assertFalse(unsized.has("h"))
++    // A regrant carries no stream fields.
++    val regrant = JSONObject(request(VIRTUAL_DISPLAY_ID).payload().decodeToString())
++    assertFalse(regrant.has("w"))
++  }
++}
+diff --git a/apps/mobile/modules/appshare-mirror/ios/AppShareMirrorModule.swift b/apps/mobile/modules/appshare-mirror/ios/AppShareMirrorModule.swift
+index d2a8fba0..00420f51 100644
+--- a/apps/mobile/modules/appshare-mirror/ios/AppShareMirrorModule.swift
++++ b/apps/mobile/modules/appshare-mirror/ios/AppShareMirrorModule.swift
+@@ -197,7 +197,9 @@ public final class AppShareMirrorModule: Module {
+           switch selection["target"] as? String {
+           case "screen":
+             try await self.session.shareScreen(
+-              displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
++              displayId: selection["displayId"] as? String,
++              matchSize: Self.matchRequestSize(selection["size"]),
++              expectedOwner: owner, focus: focus,
+               isAppActive: { UIApplication.shared.applicationState == .active })
+           case "macWindow":
+             guard selection.count == 1 else { throw MirrorModuleError.notOffered }
+@@ -661,6 +663,16 @@ public final class AppShareMirrorModule: Module {
+     HomeTerminalAdmission.shared.retireEnded()
+   }
+ 
++  /// The Match request size a screen selection carries, if any. Shape only:
++  /// the session's pure composer validates and bounds the numbers.
++  private static func matchRequestSize(_ value: Any?) -> MirrorGeometry.Size? {
++    guard let raw = value as? [String: Any],
++      let width = (raw["width"] as? NSNumber)?.doubleValue,
++      let height = (raw["height"] as? NSNumber)?.doubleValue
++    else { return nil }
++    return MirrorGeometry.Size(width: width, height: height)
++  }
++
+   private func setRouteFocus(_ focus: MirrorRouteFocus?, ending id: String? = nil) {
+     let retired = routeFocus.withLock { current -> MirrorRouteFocus? in
+       guard id == nil || current?.id == id else { return nil }
+diff --git a/apps/mobile/modules/appshare-mirror/ios/MirrorSession.swift b/apps/mobile/modules/appshare-mirror/ios/MirrorSession.swift
+index affc6f03..304c0163 100644
+--- a/apps/mobile/modules/appshare-mirror/ios/MirrorSession.swift
++++ b/apps/mobile/modules/appshare-mirror/ios/MirrorSession.swift
+@@ -1308,7 +1308,8 @@ final class MirrorSession {
+   }
+ 
+   func shareScreen(
+-    displayId: String?, control: Bool? = nil, expectedOwner: String? = nil,
++    displayId: String?, control: Bool? = nil, matchSize: MirrorGeometry.Size? = nil,
++    expectedOwner: String? = nil,
+     focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
+   ) async throws {
+     try await performShareOperation { id, continuation in
+@@ -1345,9 +1346,9 @@ final class MirrorSession {
+         if request.control != true {
+           request.fps = desiredViewport?.fps ?? 30
+           request.maxStreamLongEdge = desiredViewport == nil ? 1280 : desiredViewport?.maxStreamLongEdge
+-          if request.display == MirrorMirrorGrant.virtualDisplayID, let desiredViewport {
+-            request.w = Int(desiredViewport.width.rounded())
+-            request.h = Int(desiredViewport.height.rounded())
++          if let match = matchRequestWH(matchSize, for: request.display) {
++            request.w = match.w
++            request.h = match.h
+           }
+         }
+         let payload = try JSONEncoder().encode(request)
+diff --git a/apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift b/apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift
+index 35b34b70..1d982ba3 100644
+--- a/apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift
++++ b/apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift
+@@ -490,6 +490,21 @@ func mirrorViewportMessage(
+   )
+ }
+ 
++/// The `w`/`h` one initial screen request carries: only "Match this device"
++/// takes a size, and only a finite positive one. The pane sizes input; it
++/// never sizes the virtual display.
++func matchRequestWH(
++  _ size: MirrorGeometry.Size?, for display: String?
++) -> (w: Int, h: Int)? {
++  guard display == MirrorMirrorGrant.virtualDisplayID, let size,
++    size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
++  else { return nil }
++  return (
++    w: Int(min(max(size.width, 1), 16384).rounded()),
++    h: Int(min(max(size.height, 1), 16384).rounded())
++  )
++}
++
+ /// Kind 202, the one choice message a v2 window request sends: the Mac's
+ /// pending request R and one opaque id from its frozen choices. No app name,
+ /// window number, path or wildcard ever travels.
+diff --git a/apps/mobile/modules/appshare-mirror/src/index.ts b/apps/mobile/modules/appshare-mirror/src/index.ts
+index 2ad69bd1..4331bafd 100644
+--- a/apps/mobile/modules/appshare-mirror/src/index.ts
++++ b/apps/mobile/modules/appshare-mirror/src/index.ts
+@@ -78,7 +78,16 @@ export type MirrorInputModeSnapshot = {
+ 
+ export type RouteShareSelection =
+   | { target: "macWindow" }
+-  | { target: "screen"; displayId?: string }
++  | {
++      target: "screen";
++      displayId?: string;
++      /**
++       * The device's picture slot with the temporary IME/accessory bands
++       * removed. Sizes the "Match this device" virtual display only; the live
++       * pane still bounds input.
++       */
++      size?: { width: number; height: number };
++    }
+   | { target: "windowId"; windowId: number }
+   | { target: "windowChoice"; offerId: string; choiceId: string };
+ 
+diff --git a/apps/mobile/modules/appshare-mirror/tests/MirrorMatchRequestProbe.swift b/apps/mobile/modules/appshare-mirror/tests/MirrorMatchRequestProbe.swift
+new file mode 100644
+index 00000000..d8378678
+--- /dev/null
++++ b/apps/mobile/modules/appshare-mirror/tests/MirrorMatchRequestProbe.swift
+@@ -0,0 +1,47 @@
++import Foundation
++
++// Offline probe for the Match request size rule: only "Match this device"
++// takes a size, and it is the device's resting slot, never the IME-shrunk
++// pane. It opens no view, socket or wire:
++//   swiftc apps/mobile/modules/appshare-mirror/ios/MirrorGeometry.swift \
++//     apps/mobile/modules/appshare-mirror/ios/MirrorTransport.swift \
++//     apps/mobile/modules/appshare-mirror/ios/MirrorControlConsent.swift \
++//     apps/mobile/modules/appshare-mirror/ios/MirrorPicturePolicy.swift \
++//     apps/mobile/modules/appshare-mirror/tests/MirrorMatchRequestProbe.swift \
++//     -o /tmp/MirrorMatchRequestProbe && /tmp/MirrorMatchRequestProbe
++
++@main
++private struct MirrorMatchRequestProbe {
++  static func main() {
++    let match = MirrorMirrorGrant.virtualDisplayID
++    let studio = "22222222-2222-4222-8222-222222222222"
++    let size = MirrorGeometry.Size(width: 390, height: 700)
++
++    // Only the virtual display takes a size.
++    let matched = matchRequestWH(size, for: match)
++    precondition(matched?.w == 390 && matched?.h == 700)
++    precondition(matchRequestWH(size, for: studio) == nil)
++    precondition(matchRequestWH(size, for: nil) == nil)
++
++    // Absent and unusable sizes compose nothing: the Mac keeps its default.
++    precondition(matchRequestWH(nil, for: match) == nil)
++    for bad in [
++      MirrorGeometry.Size(width: 0, height: 700),
++      MirrorGeometry.Size(width: 390, height: 0),
++      MirrorGeometry.Size(width: -1, height: 700),
++      MirrorGeometry.Size(width: .infinity, height: 700),
++      MirrorGeometry.Size(width: 390, height: .nan),
++    ] {
++      precondition(matchRequestWH(bad, for: match) == nil)
++    }
++
++    // Rounded and held to the wire bounds, the same rule as the viewport.
++    let tiny = matchRequestWH(MirrorGeometry.Size(width: 0.4, height: 0.4), for: match)
++    precondition(tiny?.w == 1 && tiny?.h == 1)
++    let huge = matchRequestWH(MirrorGeometry.Size(width: 20_000, height: 16_384.4), for: match)
++    precondition(huge?.w == 16384 && huge?.h == 16384)
++    let exact = matchRequestWH(MirrorGeometry.Size(width: 390.5, height: 700.25), for: match)
++    precondition(exact?.w == 391 && exact?.h == 700)
++    print("MIRROR MATCH REQUEST PROBE: display gate, absent, bounds and rounding passed")
++  }
++}
+diff --git a/apps/mobile/modules/appshare-mirror/tests/android/build.gradle b/apps/mobile/modules/appshare-mirror/tests/android/build.gradle
+index 5bbf95e7..2de5c9c9 100644
+--- a/apps/mobile/modules/appshare-mirror/tests/android/build.gradle
++++ b/apps/mobile/modules/appshare-mirror/tests/android/build.gradle
+@@ -25,7 +25,8 @@ def sources = files(
+     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
+       'MirrorFrameCoalescer.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeymap.kt',
+       'HomeTerminalProtocol.kt', 'TerminalJson.kt', 'HomeTerminalResizeCoalescer.kt',
+-      'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt', 'MirrorKeyframeThrottle.kt'
++      'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt', 'MirrorKeyframeThrottle.kt',
++      'MirrorControlProtocol.kt', 'MirrorAudioWire.kt', 'MirrorTransport.kt'
+   },
+   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
+     include 'HomeTerminalKeymapTest.kt', 'MirrorGeometryTest.kt',
+@@ -45,6 +46,7 @@ def sources = files(
+       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
+       'HomeTerminalInputBudgetTest.kt', 'HomeTerminalInputFenceTest.kt',
+       'HomeTerminalViewerInputTest.kt', 'MirrorImeCompositionTest.kt', 'MirrorImeDeletionTest.kt',
++      'MirrorMatchRequestTest.kt',
+       'FrameTimeHistogram.kt'
+   },
+   // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.
+diff --git a/apps/mobile/modules/appshare-mirror/tests/run-probes.sh b/apps/mobile/modules/appshare-mirror/tests/run-probes.sh
+index 740f68d0..4b9fc2b3 100755
+--- a/apps/mobile/modules/appshare-mirror/tests/run-probes.sh
++++ b/apps/mobile/modules/appshare-mirror/tests/run-probes.sh
+@@ -162,6 +162,10 @@ probe_sources() {
+       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
+         MirrorPicturePolicy.swift MirrorGeometry.swift
+       ;;
++    MirrorMatchRequestProbe)
++      printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
++        MirrorPicturePolicy.swift MirrorGeometry.swift
++      ;;
+     MirrorFocusKeyboardProbe)
+       printf '%s\n' MirrorFocusPolicy.swift MirrorFocusKeyboard.swift
+       ;;
+diff --git a/apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx b/apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
+index 90b250c7..c86041c0 100644
+--- a/apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
++++ b/apps/mobile/src/features/mirror/MirrorDisplayPopover.test.tsx
+@@ -1246,6 +1246,7 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
+   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+     target: "screen",
+     displayId: undefined,
++    size: { width: expect.any(Number), height: expect.any(Number) },
+   });
+ });
+ 
+@@ -1322,6 +1323,7 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
+   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+     target: "screen",
+     displayId: "b",
++    size: { width: expect.any(Number), height: expect.any(Number) },
+   });
+   await act(async () => {
+     ui.emit({
+@@ -1619,6 +1621,7 @@ it("withdraws the active grant before switching displays after a stream resize",
+   expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+     target: "screen",
+     displayId: "match",
++    size: { width: expect.any(Number), height: expect.any(Number) },
+   });
+   expect(ui.card()).toBeNull();
+   expect(chromeRect(ui.controls()!)).toEqual(controls);
+@@ -1962,6 +1965,7 @@ it("gathers once on an authorized Match and respects Mac window restoration", as
+   expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
+     target: "screen",
+     displayId: matchDisplay.id,
++    size: { width: expect.any(Number), height: expect.any(Number) },
+   });
+   await act(async () => ui.share({ ...sharing, displayId: matchDisplay.id }));
+   expect(native.setOnlyDisplay).not.toHaveBeenCalled();
+@@ -2010,6 +2014,28 @@ it("keeps Match multi-display when gathering is off and still allows a manual ga
+   expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);
+ });
+ 
++it("asks Match for the resting slot, never the IME-shrunk one", async () => {
++  const matchSources = { ...screens, screen: { ...screens.screen, displays: [matchDisplay] } };
++  const requestedSize = async () => {
++    await using ui = await openPopover({ openDisplay: false });
++    await act(async () => ui.emit(matchSources));
++    await ui.press("Open display options");
++    await ui.press("Match this device");
++    return (native.shareRoute.mock.lastCall![2] as { size: { width: number; height: number } }).size;
++  };
++  const resting = await requestedSize();
++  keyboard.visible = true;
++  keyboard.height = 336;
++  try {
++    // The virtual display is the device's, not the keyboard's: the same
++    // request with the IME up, and the pane still shrinks for input.
++    expect(await requestedSize()).toEqual(resting);
++  } finally {
++    keyboard.visible = false;
++    keyboard.height = 0;
++  }
++});
++
+ it("keeps the bar controls while the Display picker is open and idle", async () => {
+   vi.useFakeTimers();
+   vi.setSystemTime(1_000);
+diff --git a/apps/mobile/src/features/mirror/MirrorStage.tsx b/apps/mobile/src/features/mirror/MirrorStage.tsx
+index 097b2f55..d96b58b2 100644
+--- a/apps/mobile/src/features/mirror/MirrorStage.tsx
++++ b/apps/mobile/src/features/mirror/MirrorStage.tsx
+@@ -92,7 +92,13 @@ import {
+   type MirrorPanelPadding,
+   type MirrorRect,
+ } from "./mirrorLayout.ts";
+-import { deriveMirrorChrome, duoRailSlots, duoRailStackHeight } from "./mirrorChrome.ts";
++import {
++  deriveMatchRequestRect,
++  deriveMirrorChrome,
++  duoRailSlots,
++  duoRailStackHeight,
++  type MirrorChromeInput,
++} from "./mirrorChrome.ts";
+ import {
+   floatingDuoWidth,
+   MirrorCornerButtons,
+@@ -144,6 +150,9 @@ import { useMirrorSession } from "./useMirrorSession";
+ /** How long a claimed IME hide gets to move the observed geometry. */
+ const MIRROR_MENU_IME_RECOVERY_MS = 500;
+ 
++/** The Mac's virtual display that follows this device's picture slot. */
++const MATCH_DISPLAY_ID = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
++
+ function useScreenReaderEnabled() {
+   const [enabled, setEnabled] = useState<boolean | null>(null);
+   useEffect(() => {
+@@ -453,23 +462,45 @@ export function MirrorStage(props: {
+         : Platform.OS === "android"
+           ? 52
+           : 48;
+-  const reservedChrome = deriveMirrorChrome({
+-    window: { width, height },
+-    safeArea: insets,
+-    platform: Platform.OS === "android" ? "android" : "ios",
+-    hinge: pictureHinge,
+-    duo: duoPhone,
+-    iphone,
+-    keyboardReservedHeight: keyboardReservedHeight,
+-    bannerHeight,
+-    keysOpen,
+-    // The stage observer's local metrics: its bounds are this stage's, so its
+-    // safe area, native right-bar limits and active reserved frames are the
+-    // ones the rail draws in. deriveMirrorChrome ignores a stale frame size.
+-    metrics: localMetrics,
+-    // The pinned Keyboard footer exists whenever the rail draws its controls.
+-    footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
+-  });
++  const chromeInput = useMemo<MirrorChromeInput>(
++    () => ({
++      window: { width, height },
++      safeArea: insets,
++      platform: Platform.OS === "android" ? "android" : "ios",
++      hinge: pictureHinge,
++      duo: duoPhone,
++      iphone,
++      keyboardReservedHeight: keyboardReservedHeight,
++      bannerHeight,
++      keysOpen,
++      // The stage observer's local metrics: its bounds are this stage's, so its
++      // safe area, native right-bar limits and active reserved frames are the
++      // ones the rail draws in. deriveMirrorChrome ignores a stale frame size.
++      metrics: localMetrics,
++      // The pinned Keyboard footer exists whenever the rail draws its controls.
++      footerSize: showChrome ? DUO_RAIL_BUTTON_SIZE : undefined,
++    }),
++    [
++      width,
++      height,
++      insets,
++      pictureHinge,
++      duoPhone,
++      iphone,
++      keyboardReservedHeight,
++      bannerHeight,
++      keysOpen,
++      localMetrics,
++      showChrome,
++    ],
++  );
++  const reservedChrome = useMemo(() => deriveMirrorChrome(chromeInput), [chromeInput]);
++  /**
++   * The picture slot without the temporary IME/accessory bands. It is the
++   * size a "Match this device" request asks the Mac for: the keyboard never
++   * resizes the matched display, while input keeps the live slot below.
++   */
++  const matchRect = useMemo(() => deriveMatchRequestRect(chromeInput), [chromeInput]);
+   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
+   // A foreground interruption keeps the picture mounted: the view owns the
+   // selected mode and zoom, and rebinding would reset both. A real background
+@@ -1002,21 +1033,34 @@ export function MirrorStage(props: {
+   // only the inactive page takes the recovered slot.
+   // Fit and Fill need the same viewport. Matching the displayed aspect can
+   // make them identical, so resizing on zoom mode would toggle the layout.
+-  const overlayGalaxy =
++  const overlayGalaxyAt = (visible: boolean, reserved: number, keys: boolean, banner: boolean) =>
+     Platform.OS === "android" &&
+     pictureHinge === null &&
+     trackpadDeck === null &&
+-    !keyboardVisible &&
+-    keyboardReservedHeight === 0 &&
+-    !keysOpen &&
+-    railChrome.banner === null &&
++    !visible &&
++    reserved === 0 &&
++    !keys &&
++    !banner &&
+     !screenReader;
++  const overlayGalaxy = overlayGalaxyAt(
++    keyboardVisible,
++    keyboardReservedHeight,
++    keysOpen,
++    railChrome.banner !== null,
++  );
+   const pageRect =
+     mountPicture && MirrorView
+       ? overlayGalaxy
+         ? { x: 0, y: 0, width, height }
+         : pictureRect
+       : inactiveSlot;
++  // The Match request asks for the picture slot as if the IME and key
++  // accessory were gone: they are temporary, and resizing the virtual display
++  // with them would reshape the Mac desktop on every keyboard change. Input
++  // keeps the live pageRect above.
++  const matchSize = overlayGalaxyAt(false, 0, false, railChrome.banner !== null)
++    ? { width, height }
++    : { width: matchRect.width, height: matchRect.height };
+   // Any open dropdown owns the screen: the mirrored view must not see a touch
+   // even if a platform draws a native surface above the dismiss layer.
+   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
+@@ -1154,7 +1198,7 @@ export function MirrorStage(props: {
+     session.share?.phase === "sharing" &&
+     session.share.target === "screen" &&
+     session.share.displayId &&
+-    session.share.displayId !== "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
++    session.share.displayId !== MATCH_DISPLAY_ID;
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rearm the once-per-route Match default when the Mac confirms a physical display
+   useLayoutEffect(() => {
+     if (physical) gatherHandled.current = false;
+@@ -2128,21 +2172,23 @@ export function MirrorStage(props: {
+                   return;
+                 }
+                 setNotice(null);
+-                void session.selectDisplay(displayId, label, isOpeningLive).then((result) => {
+-                  if (!result || !session.isCurrentShareResult(result)) return;
+-                  // A completion from an older opening must not surface in a
+-                  // newer one; the same opening keeps its failure notice even
+-                  // after the person closed the card.
+-                  if (!result.ok && isSameOpening(openingRef.current, held)) {
+-                    setNotice(result.message);
+-                  }
+-                  // Remember the last successfully shared display for this
+-                  // Mac: preselection only, never an automatic share.
+-                  if (result.ok && displayId !== undefined) {
+-                    props.onRememberDisplay?.(props.macId, displayId);
+-                    if (held !== null && session.share?.phase === "sharing") closePopover(held);
+-                  }
+-                });
++                void session
++                  .selectDisplay(displayId, label, isOpeningLive, matchSize)
++                  .then((result) => {
++                    if (!result || !session.isCurrentShareResult(result)) return;
++                    // A completion from an older opening must not surface in a
++                    // newer one; the same opening keeps its failure notice even
++                    // after the person closed the card.
++                    if (!result.ok && isSameOpening(openingRef.current, held)) {
++                      setNotice(result.message);
++                    }
++                    // Remember the last successfully shared display for this
++                    // Mac: preselection only, never an automatic share.
++                    if (result.ok && displayId !== undefined) {
++                      props.onRememberDisplay?.(props.macId, displayId);
++                      if (held !== null && session.share?.phase === "sharing") closePopover(held);
++                    }
++                  });
+               }}
+               onRequestWindow={
+                 session.canRequestWindow
+diff --git a/apps/mobile/src/features/mirror/mirrorChrome.test.ts b/apps/mobile/src/features/mirror/mirrorChrome.test.ts
+index 1da29d98..a9a28314 100644
+--- a/apps/mobile/src/features/mirror/mirrorChrome.test.ts
++++ b/apps/mobile/src/features/mirror/mirrorChrome.test.ts
+@@ -8,6 +8,7 @@
+ import { describe, expect, test } from "vite-plus/test";
+ 
+ import {
++  deriveMatchRequestRect,
+   deriveMirrorChrome,
+   duoRailSlots,
+   duoRailStackHeight,
+@@ -989,3 +990,34 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
+     expect(chrome.keyboardButton).not.toBeNull();
+   });
+ });
++
++describe("Match request slot (the virtual display ignores temporary bands)", () => {
++  test("the IME and the key accessory never resize the Match request", () => {
++    const resting = deriveMatchRequestRect(base());
++    for (const keyboardReservedHeight of [1, 248, 336, 800]) {
++      expect(deriveMatchRequestRect(base({ keyboardReservedHeight }))).toEqual(resting);
++    }
++    expect(deriveMatchRequestRect(base({ keysOpen: true }))).toEqual(resting);
++    // The live slot still shrinks: input stays bounded to what is drawn.
++    expect(deriveMirrorChrome(base({ keyboardReservedHeight: 336 })).content.height).toBeLessThan(
++      resting.height,
++    );
++  });
++
++  test("the Duo rail keeps its width; only the IME band goes", () => {
++    const duo = base({
++      platform: "ios",
++      window: { width: 951, height: 669 },
++      safeArea: { top: 0, bottom: 20, left: 0, right: 84 },
++      duo: true,
++      hinge: verticalHinge(471, 669),
++    });
++    const resting = deriveMatchRequestRect(duo);
++    const typing = deriveMatchRequestRect({
++      ...duo,
++      keyboardReservedHeight: 300,
++    });
++    expect(typing).toEqual(resting);
++    expect(typing.width).toBe(deriveMirrorChrome(duo).content.width);
++  });
++});
+diff --git a/apps/mobile/src/features/mirror/mirrorChrome.ts b/apps/mobile/src/features/mirror/mirrorChrome.ts
+index 92f71fc4..8e4b908e 100644
+--- a/apps/mobile/src/features/mirror/mirrorChrome.ts
++++ b/apps/mobile/src/features/mirror/mirrorChrome.ts
+@@ -457,6 +457,16 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
+   };
+ }
+ 
++/**
++ * The picture slot a "Match this device" share asks the Mac for: the same
++ * chrome with the temporary IME and key-accessory bands removed. The live
++ * slot still bounds input; only the virtual display request uses this, so a
++ * keyboard that comes and goes never resizes the matched display.
++ */
++export function deriveMatchRequestRect(input: MirrorChromeInput): MirrorRect {
++  return deriveMirrorChrome({ ...input, keyboardReservedHeight: 0, keysOpen: false }).content;
++}
++
+ /** Where each Duo rail control sits, for anchoring its menu or card. */
+ export type MirrorDuoRailSlots = {
+   readonly display: MirrorRect;
+diff --git a/apps/mobile/src/features/mirror/useMirrorSession.ts b/apps/mobile/src/features/mirror/useMirrorSession.ts
+index 6dc70131..35ff2ee2 100644
+--- a/apps/mobile/src/features/mirror/useMirrorSession.ts
++++ b/apps/mobile/src/features/mirror/useMirrorSession.ts
+@@ -2463,6 +2463,7 @@ export function useMirrorSession(
+     displayId: string | undefined,
+     label: string | undefined,
+     isOpeningLive: () => boolean,
++    matchSize?: { width: number; height: number },
+   ) => {
+     const token = captureToken();
+     if (!isOpeningLive() || !isActionCurrent(token) || shareRef.current || teardownRef.current) {
+@@ -2494,7 +2495,10 @@ export function useMirrorSession(
+       !sourcesRef.current?.screen.displays.some((display) => display.id === displayId)
+     )
+       return null;
+-    return shareRoute({ target: "screen", displayId }, label);
++    return shareRoute(
++      { target: "screen", displayId, ...(matchSize !== undefined ? { size: matchSize } : {}) },
++      label,
++    );
+   };
+ 
+   // Spend one explicit open or switch on its first delivered display. A later
+diff --git a/apps/mobile/src/features/mirror/viewOnlyEnforcement.pin.test.tsx b/apps/mobile/src/features/mirror/viewOnlyEnforcement.pin.test.tsx
+index ca4e7cff..ecf25840 100644
+--- a/apps/mobile/src/features/mirror/viewOnlyEnforcement.pin.test.tsx
++++ b/apps/mobile/src/features/mirror/viewOnlyEnforcement.pin.test.tsx
+@@ -478,5 +478,5 @@ it("the initial share request still carries control:false end to end", () => {
+     ),
+     "utf8",
+   );
+-  expect(androidSession).toMatch(/shareScreen\(displayId, null, RouteShare\(owner, focus\)\)/);
++  expect(androidSession).toMatch(/shareScreen\(displayId, null, matchSize, RouteShare\(owner, focus\)\)/);
+ });
