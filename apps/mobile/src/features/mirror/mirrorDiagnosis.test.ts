@@ -111,15 +111,23 @@ describe("one vector per failure class", () => {
   });
 
   test.each([
-    ["screenRecording", "Allow Screen Recording"],
-    ["accessibility", "Allow Accessibility"],
-    ["localNetwork", "Allow Local Network"],
-  ] as const)("permission denied: %s", (name, label) => {
+    [
+      "screenRecording",
+      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
+      undefined,
+    ],
+    [
+      "accessibility",
+      "Allow Accessibility on your Mac in System Settings › Privacy & Security",
+      undefined,
+    ],
+    ["localNetwork", "Allow Local Network", "openPermissions"],
+  ] as const)("permission denied: %s", (name, label, action) => {
     const result = problem({ permissions: { [name]: "denied" } });
     expect(result.kind).toBe("permissionDenied");
     expect(result.title).toBe("Allow access to continue");
     expect(result.steps).toEqual([{ label, state: "blocked" }]);
-    expect(result.action).toBe("openPermissions");
+    expect(result.action).toBe(action);
   });
 
   test("permission denied: discovery's own policy denial names Local Network", () => {
@@ -128,6 +136,18 @@ describe("one vector per failure class", () => {
     });
     expect(result.kind).toBe("permissionDenied");
     expect(result.steps).toEqual([{ label: "Allow Local Network", state: "blocked" }]);
+    expect(result.action).toBe("openPermissions");
+  });
+
+  test("a Mac permission beside this phone's keeps the Settings action", () => {
+    const result = problem({
+      permissions: { screenRecording: "denied", localNetwork: "denied" },
+    });
+    expect(result.action).toBe("openPermissions");
+    expect(result.steps.map((step) => step.label)).toEqual([
+      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
+      "Allow Local Network",
+    ]);
   });
 
   test("window not offered: the shared window closed", () => {
@@ -272,7 +292,7 @@ describe("precedence when several apply", () => {
 
 describe("the action always names an affordance that can exist", () => {
   const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
-    ["permissionDenied", { permissions: { accessibility: "denied" } }],
+    ["permissionDenied", { permissions: { localNetwork: "denied" } }],
     ["macOutdated", { macVersion: "0.6.2", clientVersion: "0.7.0", share: { phase: "none" } }],
     ["macUnreachable", { connection: closed("timeout") }],
     ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
@@ -370,8 +390,8 @@ describe("steps stay compact and honest", () => {
       },
     });
     expect(result.steps.map((step) => step.label)).toEqual([
-      "Allow Screen Recording",
-      "Allow Accessibility",
+      "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
+      "Allow Accessibility on your Mac in System Settings › Privacy & Security",
       "Allow Local Network",
     ]);
   });

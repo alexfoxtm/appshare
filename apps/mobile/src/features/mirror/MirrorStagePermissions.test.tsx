@@ -1,6 +1,7 @@
 /**
- * The inactive panel's recovery actions: a permission diagnosis offers Open
- * Settings (which opens the system Settings), while retry and display
+ * The inactive panel's recovery actions: this phone's permission offers Open
+ * Settings (which opens the system Settings), a Mac permission names the Mac
+ * place without a phone button that cannot fix it, and retry and display
  * diagnoses keep exactly their old buttons.
  */
 
@@ -132,6 +133,18 @@ const permissionProblem: MirrorProblem = {
   action: "openPermissions",
 };
 
+const macPermissionProblem: MirrorProblem = {
+  kind: "permissionDenied",
+  title: "Allow access to continue",
+  detail: "Turn on the missing permission for AppShare, then try again.",
+  steps: [
+    {
+      label: "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
+      state: "blocked",
+    },
+  ],
+};
+
 const retryProblem: MirrorProblem = {
   kind: "macUnreachable",
   title: "Can’t reach this Mac",
@@ -217,6 +230,16 @@ it("a permission diagnosis offers neither Retry nor Display", async () => {
   const panel = await renderPanel(permissionProblem, { onOpenDisplay: () => {} });
   expect(panel.button("Retry")).toBeNull();
   expect(panel.button("Display")).toBeNull();
+  panel.unmount();
+});
+
+it("a Mac permission names the Mac place and draws no phone Settings button", async () => {
+  const panel = await renderPanel(macPermissionProblem);
+  expect(panel.button("Open Settings")).toBeNull();
+  expect(panel.button("Back")).not.toBeNull();
+  expect(panel.container.textContent).toContain(
+    "Allow Screen Recording on your Mac in System Settings › Privacy & Security",
+  );
   panel.unmount();
 });
 

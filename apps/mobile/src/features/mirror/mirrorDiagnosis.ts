@@ -112,12 +112,17 @@ const PERMISSION_ORDER: readonly PermissionName[] = [
   "localNetwork",
 ];
 
+/** Whether the permission lives on this phone or on the Mac it connects to. */
+function permissionIsLocal(name: PermissionName): boolean {
+  return name === "localNetwork";
+}
+
 function permissionStepLabel(name: PermissionName): string {
   switch (name) {
     case "screenRecording":
-      return m(msg("Allow Screen Recording"));
+      return m(msg("Allow Screen Recording on your Mac in System Settings › Privacy & Security"));
     case "accessibility":
-      return m(msg("Allow Accessibility"));
+      return m(msg("Allow Accessibility on your Mac in System Settings › Privacy & Security"));
     case "localNetwork":
       return m(msg("Allow Local Network"));
   }
@@ -146,7 +151,9 @@ function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
       label: permissionStepLabel(name),
       state: "blocked" as const,
     })),
-    action: "openPermissions",
+    // Only this phone's permission has a Settings page the app can open; the
+    // Mac's are changed on the Mac, which the steps name.
+    action: denied.some(permissionIsLocal) ? "openPermissions" : undefined,
   };
 }
 
