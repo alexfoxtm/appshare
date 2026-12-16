@@ -71,6 +71,8 @@ class MirrorSession internal constructor(
     val controlState: String? = null,
     /** Local presentation revision for the current control cycle; never a wire identity. */
     val controlRevision: String? = null,
+    /** Why a live picture has no control offer: "taken" or "stopped". */
+    val controlHold: String? = null,
     /** True only with active control and the live keyboard responder. */
     val controlKeyboard: Boolean = false,
     val onlyDisplay: Boolean? = null,
@@ -1547,6 +1549,7 @@ class MirrorSession internal constructor(
       windowOffer = offer.takeIf { list.viewerModes?.deniedPermission == null },
       controlState = controlStateLocked(),
       controlRevision = controlPresentationRevision.takeIf { controlStateLocked() != null },
+      controlHold = controlHoldLocked(),
       controlKeyboard = controlKeyboardLocked(),
       onlyDisplay = publishedLease?.let(::onlyDisplayLocked),
       mirrorAudio = syncAudioLocked(),
@@ -1956,6 +1959,12 @@ class MirrorSession internal constructor(
     else -> null
   }
 
+  /** The Mac's hold, once no ask, grant or stop of this connection is unresolved. */
+  private fun controlHoldLocked(): String? {
+    if (controlAsk != null || controlGrant != null || controlWithdrawal != null) return null
+    return MirrorControlHold.of(controlDesktopLocked())
+  }
+
   /** The keyboard claim: only an active, still-current lease and a live responder. */
   private fun controlKeyboardLocked(): Boolean {
     val lease = publishedLease ?: return false
@@ -2010,6 +2019,7 @@ class MirrorSession internal constructor(
     val offer = windowOfferLocked()
     if (sources.controlState == state && sources.controlRevision == controlPresentationRevision.takeIf { state != null } &&
       sources.controlKeyboard == keyboard && sources.windowOffer == offer &&
+      sources.controlHold == controlHoldLocked() &&
       sources.onlyDisplay == publishedLease?.let(::onlyDisplayLocked) && sources.mirrorAudio == syncAudioLocked()
     ) return
     publishSourcesLocked()
@@ -2360,6 +2370,32 @@ class MirrorSession internal constructor(
         },
       )
       publishSourcesLocked()
+    }
+  }
+
+  /**
+   * The person used this device while another one has control. One-shot: it
+   * leaves no ask behind, so the Mac may move the picture before it offers,
+   * and the ordinary ask follows that offer. One list is answered once.
+   */
+  internal suspend fun takeControlRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) {
+    shareMutex.withLock {
+      coroutineContext.ensureActive()
+      requireRouteShareLocked(RouteShare(owner, focus))
+      requireSelectedHomeLocked()
+      if (pendingShare != null || pendingRegrant != null) throw error("notOffered")
+      val generation = windowList?.viewerModes?.generation ?: throw error("notOffered")
+      val display = controlDesktopLocked()?.display ?: throw error("notOffered")
+      fun admitted() = windowList?.viewerModes?.generation == generation &&
+        generation !in consumedControl && controlHoldLocked() == MirrorControlHold.TAKEN
+      if (!admitted()) throw error("notOffered")
+      enqueueWriteLocked(
+        MirrorWireKind.VIEWER_MODE_REQUEST, MirrorControlAsk(generation, display).payload(),
+        route = RouteShare(owner, focus),
+        authorize = { committing ->
+          admitted().also { if (it && committing) consumedControl += generation }
+        },
+      )
     }
   }
 

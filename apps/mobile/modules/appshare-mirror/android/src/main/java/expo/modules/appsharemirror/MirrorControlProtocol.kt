@@ -46,6 +46,21 @@ sealed interface MirrorControlConsent {
   }
 }
 
+/** `viewerModes.mirror.controlHold`: why a live picture has no control offer. */
+internal object MirrorControlHold {
+  /** Another paired device has control; this device's own touch may claim it. */
+  const val TAKEN = "taken"
+
+  /** The person at the Mac stopped control for this connection. */
+  const val STOPPED = "stopped"
+
+  /** A hold means something only without a decision; an unknown code is no hold. */
+  fun of(mirror: MirrorMirrorGrant?): String? =
+    mirror?.controlHold?.takeIf {
+      (it == TAKEN || it == STOPPED) && mirror.controlScope == null && mirror.controlConsent == null
+    }
+}
+
 /**
  * One kind 216 that asks the Mac for control of the shown full display. The
  * marker means ask: `control` stays false, so an older parser that ignores

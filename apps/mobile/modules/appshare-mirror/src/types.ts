@@ -128,6 +128,13 @@ export type Sources = {
      */
     controlState?: ControlState;
     /**
+     * Why a live picture has no control offer. "taken": another paired device
+     * has control, and this device's own touch may claim it with
+     * `takeRouteControl`. "stopped": the person at the Mac stopped it. Never an
+     * offer, so nothing may ask by itself; absent from older Macs.
+     */
+    controlHold?: "taken" | "stopped";
+    /**
      * Local presentation revision, the sibling of `controlState`. A canonical
      * lowercase UUID minted by the client for one visible offer and exactly
      * one ask/decision cycle; it is stable across duplicates and the offer's
