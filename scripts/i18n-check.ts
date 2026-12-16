@@ -3,10 +3,14 @@
 // Fails when a committed GT catalog drifts from the source: `gt generate --check` would write a
 // different en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const APPS = ["apps/mobile"];
 const root = NodePath.resolve(import.meta.dirname, "..");
+// The AppShare phone app is English only and ships no catalogs, so it has no config.
+const APPS = ["apps/mobile"].filter((app) =>
+  NodeFS.existsSync(NodePath.join(root, app, "gt.config.json")),
+);
 let failed = false;
 
 for (const app of APPS) {
