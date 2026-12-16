@@ -272,3 +272,29 @@ it.effect("persists a remembered quality row across a reload", () => {
     expect(yield* store.load).toEqual({});
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
 });
+
+it.effect("keeps the chosen language across a restart", () => {
+  let stored: { payload: string; updatedAt: number } | null = null;
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.suspend(() =>
+      stored === null ? Effect.succeedNone : Effect.succeedSome(stored),
+    ),
+    savePreferencesJson: (payload: string, updatedAt: number) =>
+      Effect.sync(() => {
+        stored = { payload, updatedAt };
+      }),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+    removeItem: () => Effect.void,
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    yield* store.savePatch({ language: "ja" });
+    // A later load reads it back: the next launch starts in Japanese.
+    expect(yield* store.load).toEqual({ language: "ja" });
+    yield* store.savePatch({ language: "system" });
+    expect(yield* store.load).toEqual({ language: "system" });
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
