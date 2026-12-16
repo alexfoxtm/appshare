@@ -435,7 +435,7 @@ vi.mock("react-native", () => {
       setAccessibilityFocus: captured.focus,
       announceForAccessibility: captured.announce,
     },
-    AppState: { addEventListener: () => ({ remove() {} }) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     BackHandler: {
       addEventListener: (_event: string, handler: () => boolean) => {
         captured.back.push(handler);
@@ -4422,6 +4422,15 @@ it("keeps the notice's band but yields paint, touch and accessibility to an open
     await ui.press("Hide keyboard");
     const notice = () => ui.container.querySelector<HTMLElement>('[data-testid="mirror-notice"]');
     expect(notice()).not.toBeNull();
+    // Android's live region speaks the notice; iOS needs the explicit
+    // announcement, exactly once.
+    if (isAndroid) {
+      expect(captured.announce).not.toHaveBeenCalledWith("The Mac is busy.");
+    } else {
+      expect(
+        captured.announce.mock.calls.filter(([text]) => text === "The Mac is busy."),
+      ).toHaveLength(1);
+    }
     expect(notice()!.style.opacity).toBe("1");
     // More owns the screen: the notice keeps its measured band but leaves.
     await ui.press("More options");

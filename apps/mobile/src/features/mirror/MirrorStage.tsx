@@ -1606,6 +1606,22 @@ export function MirrorStage(props: {
     return () => cancelAnimationFrame(frame);
   }, [overflowOpen, pickerOpen, helpOpen]);
 
+  // Android's live region on the banner speaks a new notice; iOS ignores live
+  // regions, so announce it once there. session.error keeps its own session
+  // announcement and is not repeated here.
+  const lastNotice = useRef<string | null>(null);
+  useEffect(() => {
+    if (notice === null) {
+      lastNotice.current = null;
+      return;
+    }
+    if (lastNotice.current === notice) return;
+    lastNotice.current = notice;
+    if (Platform.OS !== "ios" || !props.isRouteActive() || AppState.currentState !== "active")
+      return;
+    AccessibilityInfo.announceForAccessibility(notice);
+  }, [notice, props.isRouteActive]);
+
   // Android hardware back closes the popover; the route itself is guarded by
   // beforeRemove above. A listener left over from a blurred or hidden opening
   // must not swallow Back, so consumption is decided at delivery against the
@@ -2297,6 +2313,7 @@ export function MirrorStage(props: {
                 >
                   <AppText
                     pointerEvents="none"
+                    accessibilityLiveRegion="polite"
                     className="text-xs font-t3-medium text-danger-foreground"
                   >
                     {bannerText}
@@ -2305,6 +2322,7 @@ export function MirrorStage(props: {
               ) : (
                 <AppText
                   pointerEvents="none"
+                  accessibilityLiveRegion="polite"
                   className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
                 >
                   {bannerText}
