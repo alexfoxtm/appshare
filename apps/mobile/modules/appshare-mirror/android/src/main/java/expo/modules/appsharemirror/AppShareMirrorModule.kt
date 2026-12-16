@@ -754,10 +754,19 @@ class AppShareMirrorModule : Module() {
         put("mirrorAudio", mapOf("revision" to audio.revision, "sound" to audio.sound, "mic" to audio.mic))
       }
       sources.spaces?.let { spaces ->
-        put("spaces", mapOf("revision" to spaces.revision, "current" to spaces.current, "ids" to spaces.ids))
+        put(
+          "spaces",
+          buildMap {
+            put("revision", spaces.revision)
+            put("current", spaces.current)
+            put("ids", spaces.ids)
+            if (spaces.consentSwitch) put("consentSwitch", 1)
+          },
+        )
         put("canSelectSpaces", sources.canSelectSpaces)
         sources.spacesOwnership?.let { put("spacesOwnership", it) }
       }
+      sources.switchingSpace?.let { put("switchingSpace", it) }
       sources.displayId?.let { put("currentDisplayId", it) }
     }
     return buildMap {

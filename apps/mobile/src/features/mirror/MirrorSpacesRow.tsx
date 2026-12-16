@@ -21,7 +21,7 @@
 
 import { msg, useGT } from "gt-react-native";
 import { useRef, useState } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { ActivityIndicator, Platform, ScrollView, View } from "react-native";
 
 import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
@@ -58,6 +58,11 @@ export function MirrorSpacesRow(props: {
     | undefined;
   /** Row width inside the popover; the strip scrolls when it is narrow. */
   readonly availableWidth: number;
+  /**
+   * The desktop a switch of ours is leaving for. The Mac listed it, so the
+   * row stays, marks it and takes no taps until the new desktop is drawn.
+   */
+  readonly switching?: string;
 }) {
   const gt = useGT();
   const sizing = useAndroidControlSizing();
@@ -66,12 +71,15 @@ export function MirrorSpacesRow(props: {
   const inFlight = useRef(false);
   const offer = validSpaces(props.spaces);
   const onSelect = props.onSelect;
-  if (
-    !canOfferSpaces(offer, props.canSelect) ||
-    onSelect === undefined ||
-    !isSpaceOwnership(props.ownership) ||
-    offer === null
-  ) {
+  const switching =
+    props.switching !== undefined && offer !== null && offer.ids.includes(props.switching)
+      ? props.switching
+      : null;
+  const selectable =
+    canOfferSpaces(offer, props.canSelect) &&
+    onSelect !== undefined &&
+    isSpaceOwnership(props.ownership);
+  if (offer === null || (!selectable && switching === null)) {
     return null;
   }
   const layout = spacesRowLayout({
@@ -97,6 +105,7 @@ export function MirrorSpacesRow(props: {
       >
         {offer.ids.map((id) => {
           const current = id === offer.current;
+          const switchingHere = id === switching;
           const number = spaceNumber(offer, id);
           return (
             <RowPressable
@@ -108,9 +117,16 @@ export function MirrorSpacesRow(props: {
                   : gt`Space ${{ number: number ?? "?" }}`
               }
               accessibilityHint={current ? undefined : gt`Shows this desktop on the Mac`}
-              accessibilityState={{ selected: current, disabled: current }}
-              disabled={current}
+              accessibilityState={{
+                selected: current,
+                disabled: current || switching !== null,
+                busy: switchingHere,
+              }}
+              disabled={current || switching !== null}
               onPress={() => {
+                // A switch already runs: nothing may be sent from this row
+                // until the Mac's next offer settles it.
+                if (switching !== null) return;
                 // Synchronous duplicate guard: no state, no pending UI.
                 if (inFlight.current) return;
                 const captured = captureSpace(offer, id, props.ownership);
@@ -119,7 +135,7 @@ export function MirrorSpacesRow(props: {
                 setNote(null);
                 let admission: MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
                 try {
-                  admission = onSelect(requestSpace(captured));
+                  admission = onSelect!(requestSpace(captured));
                 } catch {
                   inFlight.current = false;
                   return;
@@ -158,6 +174,8 @@ export function MirrorSpacesRow(props: {
                   size={14}
                   tintColorClassName="accent-primary-foreground"
                 />
+              ) : switchingHere ? (
+                <ActivityIndicator size="small" />
               ) : null}
             </RowPressable>
           );

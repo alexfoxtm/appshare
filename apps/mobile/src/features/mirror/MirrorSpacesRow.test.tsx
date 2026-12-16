@@ -18,6 +18,7 @@ const NATIVE_PAYLOAD = {
   revision: "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f",
   current: "2",
   ids: ["1", "2", "3"],
+  consentSwitch: 1,
 } as const;
 
 const OWNERSHIP = "a1b2c3d4-0000-4000-8000-000000000001";
@@ -27,7 +28,8 @@ vi.mock("react-native", () => {
   const ScrollView = ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) => (
     <div data-scroll={horizontal ? "horizontal" : "vertical"}>{children}</div>
   );
-  return { View, ScrollView, Platform: { OS: "ios" } };
+  const ActivityIndicator = () => <span data-switching="true" />;
+  return { View, ScrollView, ActivityIndicator, Platform: { OS: "ios" } };
 });
 
 vi.mock("../../i18n/messages", () => ({ m: (text: string) => text }));
@@ -47,7 +49,7 @@ vi.mock("../../components/ui/RowPressable", () => ({
     onPress,
   }: {
     accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean; disabled?: boolean };
+    accessibilityState?: { selected?: boolean; disabled?: boolean; busy?: boolean };
     children?: ReactNode;
     disabled?: boolean;
     onPress?: () => void;
@@ -149,6 +151,43 @@ it("shows the stale note only for a returned stale", async () => {
   ui.unmount();
 });
 
+it("keeps the row inert and marks the desktop while a switch runs", () => {
+  const requests: MirrorSpaceRequest[] = [];
+  const ui = render({
+    spaces: NATIVE_PAYLOAD,
+    // The Mac suspended the grant: no capability, but the row stays listed.
+    canSelect: false,
+    ownership: OWNERSHIP,
+    onSelect: (request) => {
+      requests.push(request);
+      return { outcome: "sent" } as const;
+    },
+    availableWidth: 320,
+    switching: "3",
+  });
+  expect(ui.text()).toContain("Spaces");
+  // The row marks the tapped desktop and every chip is inert meanwhile.
+  expect(ui.host.querySelectorAll("[data-switching]")).toHaveLength(1);
+  for (const button of ui.buttons()) expect(button.disabled).toBe(true);
+  ui.press("Space 1");
+  expect(requests).toHaveLength(0);
+  ui.unmount();
+  // Without the offer that lists it, the switching mark shows nothing.
+  const gone = render({
+    spaces: { ...NATIVE_PAYLOAD, ids: ["1", "2"] },
+    canSelect: false,
+    ownership: OWNERSHIP,
+    onSelect: (request) => {
+      requests.push(request);
+      return { outcome: "sent" } as const;
+    },
+    availableWidth: 320,
+    switching: "3",
+  });
+  expect(gone.text()).not.toContain("Spaces");
+  gone.unmount();
+});
+
 it("hides without a capability, an ownership, a receiver or a whole offer", () => {
   const valid = {
     spaces: NATIVE_PAYLOAD,
@@ -163,6 +202,9 @@ it("hides without a capability, an ownership, a receiver or a whole offer", () =
     { ...valid, ownership: undefined },
     { ...valid, ownership: "" },
     { ...valid, onSelect: undefined },
+    // An older Mac sends no switch marker: the row would drop the tap.
+    { ...valid, spaces: { ...NATIVE_PAYLOAD, consentSwitch: undefined } },
+    { ...valid, spaces: { ...NATIVE_PAYLOAD, consentSwitch: 0 } },
     { ...valid, spaces: { ...NATIVE_PAYLOAD, current: "9" } },
     { ...valid, spaces: { ...NATIVE_PAYLOAD, ids: ["1", "01", "2"] } },
     { ...valid, spaces: { ...NATIVE_PAYLOAD, ids: ["2"] } },

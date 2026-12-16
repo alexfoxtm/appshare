@@ -63,6 +63,9 @@ final class MirrorSession {
     /// Opaque identity of one attachment (session, display, grant). JS only
     /// carries it; it is never the grant.
     var spacesOwnership: String? = nil
+    /// The desktop our running switch is leaving for, once the Mac showed it.
+    /// The row marks it and takes no taps until the new desktop is drawn.
+    var switchingSpace: String? = nil
     /// The Mac's advertised CFBundleShortVersionString from its window list.
     /// Nil when the host sends none, so the diagnosis stays generic.
     var hostVersion: String? = nil
@@ -1397,15 +1400,18 @@ final class MirrorSession {
       controlState: control.sourceState, controlRevision: controlRevision,
       controlKeyboard: keyboard,
       spaces: spaces.offer, canSelectSpaces: spaces.canSelect, spacesOwnership: spaces.ownership,
+      switchingSpace: spaces.switchingSpace,
       hostVersion: windowList.hostVersion,
       deniedPermission: reservedGeneration == windowList.viewerModes?.generation ? nil : windowList.viewerModes?.deniedPermission)
   }
 
   /// Bind the Spaces state to one attachment and the Mac's current offer.
   /// Only a live whole-display control grant attaches: view-only sees
-  /// nothing, and a dedicated window picture has no desktop authority.
+  /// nothing, and a dedicated window picture has no desktop authority. A
+  /// switch of ours suspends input but keeps the attachment and the offer, so
+  /// the row can still mark the desktop it is leaving for.
   private func syncSpaces(control: MirrorControlPhase) {
-    let lease = control == .active ? controlLease : nil
+    let lease = (control == .active || controlSuspendedForSwitch) ? controlLease : nil
     let attachment = lease.flatMap { lease -> MirrorSpacesAttachment? in
       guard !lease.singleWindow else { return nil }
       return MirrorSpacesAttachment(
@@ -2348,6 +2354,12 @@ final class MirrorSession {
   /// keyboard is refused. Only the exact owner/grant may lift it; a real
   /// background or a detached view retires control as before.
   private var controlPausedForPictureLoss = false
+  /// Our own desktop switch is running: input is off while the lease and its
+  /// attachment stay, so the Mac's pending and renewal are read as one
+  /// suspended consent rather than a withdrawal.
+  private var controlSuspendedForSwitch = false
+  /// Bounds the wait for the Mac's renewal; cancelled by every end.
+  private var switchTimeout: Task<Void, Never>?
   // JS keeps its applied mode across a bounded pause on the same revision.
   private var pausedTrackpadRevision: String?
   /// Key downs that actually reached the wire and still owe one up. A
@@ -2431,7 +2443,7 @@ final class MirrorSession {
   /// and mounted presentation, and a frame admitted after the approval has
   /// been drawn by the visible surface.
   var controlInputArmed: Bool {
-    guard !controlPausedForPictureLoss,
+    guard !controlPausedForPictureLoss, !controlSuspendedForSwitch,
       controlLeaseCurrent, let lease = controlLease, focusStillActive(lease),
       isCurrent(owner: lease.picture.owner)
     else { return false }
@@ -2443,7 +2455,8 @@ final class MirrorSession {
   /// are still enforced by the outer `whileActive` around the write; this
   /// predicate never weakens them, it only stops relocking them.
   private var controlLeaseCurrent: Bool {
-    guard let lease = controlLease, lease.armed, lease.epoch == controlEpoch, link != nil,
+    guard !controlSuspendedForSwitch,
+      let lease = controlLease, lease.armed, lease.epoch == controlEpoch, link != nil,
       let presentation = lease.presentation, presentation == viewCallbackOwner,
       presentation == picturePresentation, canPresentControl?() == true,
       runningPicture == lease.picture
@@ -2721,14 +2734,24 @@ final class MirrorSession {
     let wholeDisplay = controlLease?.singleWindow == false
     let admission = spaces.begin(request, attached: attached, wholeDisplay: wholeDisplay)
     guard admission == .sent, let lease = controlLease,
-      let payload = MirrorSpaceGesture(space: space, revision: revision).payload()
+      let payload = MirrorSpaceGesture(
+        space: space, revision: revision, scopedWindowSwitch: lease.controlScope
+      )?.payload()
     else { return admission.rawValue }
     let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
     enqueueWrite(
       .trackpadGesture, payload: payload, focus: focus, isAppActive: isAppActive,
       authorize: { session, committing in
         guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
-        if committing { session.spaces.settle(request) }
+        if committing {
+          session.spaces.settle(request)
+          session.spaces.expect(
+            MirrorSpaceSwitch(
+              request: lease.request, display: lease.display, picture: lease.picture.scope,
+              scope: lease.controlScope, generation: lease.grantedGeneration, space: space,
+              now: session.offerNow()))
+          session.beginSwitchTimeout()
+        }
         return true
       },
       onRejected: { session in session.spaces.settle(request) },
@@ -3386,6 +3409,23 @@ final class MirrorSession {
       else { retireControlState() }
       return
     }
+    // Our own desktop switch: the Mac suspends the grant, then renews it with
+    // a fresh scope. Only a switch this phone sent is read that way; a
+    // changed scope or generation without one still ends control below.
+    switch spaces.observeSwitch(spaceConsentFacts(offer), now: offerNow()) {
+    case .switching:
+      suspendControlForSwitch()
+      return
+    case let .renewed(scope, generation, pending):
+      renewControlForSwitch(scope: scope, generation: generation, pending: pending, offer: offer)
+      return
+    case .ended:
+      endControlSwitch()
+      retireControlState()
+      return
+    case .none, .unchanged:
+      break
+    }
     if offer.phase == .offered && spentControlIDs.contains(offer.generation) &&
        !(controlAsk?.request == offer.generation && controlAsk?.pendingGeneration == nil) {
       closeControlLink()
@@ -3489,6 +3529,88 @@ final class MirrorSession {
     publishControlChange()
   }
 
+  /// The consent fields a desktop switch reads, from the closed offer.
+  private func spaceConsentFacts(_ offer: MirrorControlOffer) -> MirrorSpaceConsentFacts {
+    let phase: MirrorSpaceConsentFacts.Phase
+    switch offer.phase {
+    case .offered: phase = .offered
+    case .pending: phase = .pending
+    case .granted: phase = .granted
+    }
+    return MirrorSpaceConsentFacts(
+      phase: phase, request: offer.request, scope: offer.controlScope,
+      generation: offer.generation, display: offer.display, picture: offer.picture)
+  }
+
+  /// The Mac started our switch: input goes off now, while the lease, its
+  /// attachment, its revision and the offer stay. The keyboard lifetime is
+  /// retired once, not once per pending repeat.
+  private func suspendControlForSwitch() {
+    guard !controlSuspendedForSwitch else { return }
+    controlSuspendedForSwitch = true
+    retireKeyboardGeneration()
+    fenceInput()
+    publishControlChange()
+  }
+
+  /// The Mac renewed our switch: the same request, display and picture under
+  /// a fresh scope and generation. Rebuild the lease behind a fresh frame
+  /// fence, so no tap lands before the new desktop is drawn.
+  private func renewControlForSwitch(
+    scope: String, generation: String, pending: String, offer: MirrorControlOffer
+  ) {
+    guard let lease = controlLease, !lease.singleWindow else {
+      endControlSwitch()
+      retireControlState()
+      return
+    }
+    guard let presentation = lease.presentation, presentation == viewCallbackOwner,
+      presentation == picturePresentation, focusStillActive(lease),
+      lease.epoch == controlEpoch, let fence = admissionSource?(),
+      MirrorControlWire.agrees(
+        offer, request: lease.request, display: lease.display, picture: lease.picture.scope),
+      MirrorMirrorGrant.isNonzeroUUID(scope), MirrorMirrorGrant.isNonzeroUUID(generation),
+      scope != lease.controlScope, scope != lease.request, scope != lease.display,
+      scope != lease.picture.scope, scope != generation, scope != pending,
+      generation != lease.request, generation != lease.display, generation != lease.picture.scope,
+      generation != lease.grantedGeneration, generation != pending,
+      pending != lease.request, pending != lease.display, pending != lease.picture.scope,
+      !spentControlIDs.contains(scope), !spentControlIDs.contains(generation)
+    else {
+      endControlSwitch()
+      retireControlState()
+      return
+    }
+    spentControlIDs.insert(scope)
+    spentControlIDs.insert(generation)
+    endControlSwitch()
+    controlLease = MirrorControlLease(
+      request: lease.request, display: lease.display, picture: lease.picture,
+      controlScope: scope, pendingGeneration: pending, grantedGeneration: generation,
+      fence: fence, epoch: controlEpoch, focusId: lease.focusId, presentation: presentation)
+    publishControlChange()
+  }
+
+  /// Forget our switch wait and its bound. The lease is untouched.
+  private func endControlSwitch() {
+    switchTimeout?.cancel()
+    switchTimeout = nil
+    controlSuspendedForSwitch = false
+    spaces.endSwitch()
+  }
+
+  /// Bound the renewal wait from the write that sent the switch: a Mac that
+  /// never answers leaves control where it was, never input half on.
+  private func beginSwitchTimeout() {
+    switchTimeout?.cancel()
+    switchTimeout = Task { @MainActor [weak self] in
+      do { try await ContinuousClock().sleep(for: MirrorSpaceSwitch.wait) } catch { return }
+      guard let self, self.spaces.switchWait != nil else { return }
+      self.endControlSwitch()
+      self.retireControlState()
+    }
+  }
+
   /// Reject the current ask exactly once and forget it.
   private func rejectControlAsk(_ error: MirrorModuleError) {
     guard let ask = controlAsk else { return }
@@ -3544,6 +3666,7 @@ final class MirrorSession {
     controlLease = nil
     controlFocus = nil
     controlIsAppActive = nil
+    endControlSwitch()
     spaces.clear()
     if hadSurface {
       setKeyboardVisible(false)
@@ -3629,6 +3752,7 @@ final class MirrorSession {
     controlLease = nil
     controlFocus = nil
     controlIsAppActive = nil
+    endControlSwitch()
     spaces.clear()
     if hadSurface {
       setKeyboardVisible(false)
@@ -3706,7 +3830,7 @@ final class MirrorSession {
       || sources.mirrorAudio != audio?.snapshot
       || sources.controlRevision != controlRevision || sources.onlyDisplay != confirmedOnlyDisplay
       || sources.spaces != spaces.offer || sources.canSelectSpaces != spaces.canSelect
-      || sources.spacesOwnership != spaces.ownership
+      || sources.spacesOwnership != spaces.ownership || sources.switchingSpace != spaces.switchingSpace
     else { return }
     var next = sources
     next.controlState = state
@@ -3717,6 +3841,7 @@ final class MirrorSession {
     next.spaces = spaces.offer
     next.canSelectSpaces = spaces.canSelect
     next.spacesOwnership = spaces.ownership
+    next.switchingSpace = spaces.switchingSpace
     sources = next
     onControlChanged?()
   }
