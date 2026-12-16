@@ -183,6 +183,12 @@ probe_sources() {
     HomeTerminalReplyProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
+    HomeTerminalHardwareKeysProbe)
+      printf '%s\n' HomeTerminalHardwareKeys.swift
+      ;;
+    HomeTerminalAccessibilityProbe)
+      printf '%s\n' HomeTerminalAccessibility.swift
+      ;;
     MirrorControlConsentProbe|MirrorPictureIdentityProbe)
       printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
