@@ -273,6 +273,35 @@ Java_expo_modules_t3terminal_GhosttyBridge_nativeFeed(JNIEnv* env, jclass, jlong
   return ToJavaBytes(env, DrainResponses(session));
 }
 
+// The terminal's own paste encoding: unsafe control bytes become spaces,
+// line breaks become CR outside bracketed paste, and mode 2004 wraps the text.
+// The input is a local mutable copy; nothing is retained.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_expo_modules_t3terminal_GhosttyBridge_nativeEncodePaste(JNIEnv* env, jclass, jlong handle,
+                                                              jbyteArray data) {
+  auto* session = FromHandle(handle);
+  if (session == nullptr || data == nullptr) return env->NewByteArray(0);
+  std::lock_guard<std::mutex> lock(session->mutex);
+  const auto length = env->GetArrayLength(data);
+  if (length == 0) return env->NewByteArray(0);
+  std::vector<char> text(static_cast<size_t>(length));
+  env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(text.data()));
+  const bool bracketed = ModeEnabled(session->terminal, 2004);
+  size_t needed = 0;
+  const auto sized = ghostty_paste_encode(text.data(), text.size(), bracketed, nullptr, 0,
+                                          &needed);
+  if (sized == GHOSTTY_SUCCESS) return env->NewByteArray(0);
+  if (sized != GHOSTTY_OUT_OF_SPACE) return env->NewByteArray(0);
+  std::vector<uint8_t> encoded(needed);
+  size_t written = 0;
+  if (ghostty_paste_encode(text.data(), text.size(), bracketed, encoded.data(),
+                           encoded.size(), &written) != GHOSTTY_SUCCESS) {
+    return env->NewByteArray(0);
+  }
+  encoded.resize(written);
+  return ToJavaBytes(env, encoded);
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_expo_modules_t3terminal_GhosttyBridge_nativeResize(
     JNIEnv* env, jclass, jlong handle, jint cols, jint rows, jint cell_width, jint cell_height) {
