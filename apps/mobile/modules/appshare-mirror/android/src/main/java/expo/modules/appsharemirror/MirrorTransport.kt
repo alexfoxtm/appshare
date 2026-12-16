@@ -246,6 +246,9 @@ data class MirrorMirrorGrant(
  */
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   val text = payload.decodeToString(throwOnInvalidSequence = true)
+  // Depth is stack depth to org.json's recursive parser: refuse it on the raw
+  // text before parsing, then match the exact shape back below.
+  require(TerminalJson.depthWithin(text))
   val root = JSONObject(text)
   // Android's JSONObject collapses duplicate members, so the raw text is
   // matched back to the parsed shape for every list, not only singleWindow.
@@ -390,6 +393,7 @@ internal data class MirrorFieldFocus(val scope: String, val seq: Long, val state
     fun parse(payload: ByteArray): MirrorFieldFocus? = try {
       require(payload.size <= MAX_BYTES)
       val text = payload.decodeToString(throwOnInvalidSequence = true)
+      require(TerminalJson.depthWithin(text))
       val json = JSONObject(text)
       requireWindowJson(text, json, maxDepth = 2)
       val state = json.strictString("state")
