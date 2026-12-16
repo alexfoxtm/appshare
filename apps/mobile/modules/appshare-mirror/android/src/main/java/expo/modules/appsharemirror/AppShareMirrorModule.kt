@@ -159,6 +159,18 @@ class AppShareMirrorModule : Module() {
       session.connectRoute(macId, attempt, foreground)
     }.runOnQueue(Queues.MAIN)
 
+    // The exact terminal fact of one attempt, read after its close: Android
+    // now names a Home refusal or start outcome as iOS always could.
+    Function("currentHomeRouteFailure") { macId: String, attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.currentHomeRouteFailure(macId, attempt)
+      else null
+    }.runOnQueue(Queues.MAIN)
+
+    Function("currentMirrorStartOutcome") { macId: String, attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.currentMirrorStartOutcome(macId, attempt)
+      else null
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("releaseRoute").Coroutine { attempt: String ->
       if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.releaseRoute(attempt)
       Unit
@@ -729,6 +741,7 @@ class AppShareMirrorModule : Module() {
       // Only a real advertised version crosses; absence stays absent.
       sources.deniedPermission?.let { put("deniedPermission", it) }
       sources.hostVersion?.let { put("hostVersion", it) }
+      sources.unavailable?.let { put("unavailable", it) }
     }
   }
 }

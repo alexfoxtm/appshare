@@ -140,6 +140,28 @@ private struct MirrorLiveTransportProbe {
       guard let notice = await next.next() else { preconditionFailure("missing goodbye") }
       precondition(notice.windowClosed == closed && notice.mayReconnect == !closed)
       precondition(notice.message == "fixture" && !notice.transportLost)
+      precondition(notice.hostReason == reason)
+      await link.close()
+    }
+    // The Mac's own reason reaches the close table the same way it reaches the wire.
+    let reasons: [(String, String?)] = [
+      ("quit", "macQuit"), ("sleep", "macSleeping"), ("restarting", "macRestarting"),
+      ("busy", "busy"), ("pairingRequired", "pairingRequired"), ("update", "updateRequired"),
+      ("removed", "removed"), ("windowClosed", "windowClosed"),
+      ("remoteOff", "refused"), ("internetOff", "refused"), ("futureReason", nil),
+    ]
+    for (reason, closeReason) in reasons {
+      let peer = try Peer()
+      let events = AsyncStream<MirrorGoodbye>.makeStream()
+      var next = events.stream.makeAsyncIterator()
+      let link = try await transport(peer).open(macId: "paired", owner: 7,
+        onMessage: { _ in preconditionFailure("goodbye delivered as content") },
+        onClose: { events.continuation.yield($0) })
+      try checkHello(peer)
+      let payload = Array(#"{"reason":"\#(reason)"}"#.utf8)
+      try peer.send(header(22, 0, UInt32(payload.count)) + payload)
+      guard let notice = await next.next() else { preconditionFailure("missing goodbye") }
+      precondition(notice.closeReason == closeReason, "\(reason) maps to \(String(describing: notice.closeReason))")
       await link.close()
     }
     print("PASS hello-first, partial header/payload, ordered immutable owner/grant, keyframe flag")

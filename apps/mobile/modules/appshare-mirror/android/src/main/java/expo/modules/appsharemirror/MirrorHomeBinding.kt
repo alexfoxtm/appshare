@@ -18,8 +18,8 @@ object MirrorSessionStore {
   private val main = CoroutineScope(Dispatchers.Main)
   internal val lifetime = MirrorModuleLifetime(retireFocus = { focus ->
     main.launch { registry.existing()?.retireRouteFocus(focus) }
-  }) { foreground ->
-    main.launch { registry.existing()?.disconnectForeground(foreground) }
+  }) { foreground, reason ->
+    main.launch { registry.existing()?.disconnectForeground(foreground, reason) }
   }
 
   fun beginHomeComposition(): HomeClaim? = registry.beginHomeComposition()

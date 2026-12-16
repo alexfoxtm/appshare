@@ -79,6 +79,12 @@ class MirrorSession internal constructor(
     /** The Mac's advertised CFBundleShortVersionString; null when it sends none. */
     val hostVersion: String? = null,
     val deniedPermission: String? = null,
+    /**
+     * The Mac's own lock state from its window list: its screen is locked
+     * ("macLocked") or another user is on its console ("otherUserOnScreen").
+     * Null when the list says neither. Never a guess from a missing list.
+     */
+    val unavailable: String? = null,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -399,6 +405,15 @@ class MirrorSession internal constructor(
   private var routeRevision: String? = null
   /** This retry window was started by a transport loss, so the route must still admit it. */
   private var retryNeedsRoute = false
+  /** The Mac's own goodbye reason for this retry window, so its final close can still say why. */
+  private var retryHostReason: String? = null
+
+  /** One terminal fact JS may read back by the exact attempt, fenced by its epoch. */
+  private data class AttemptFailure(
+    val epoch: Int, val macId: String, val attempt: String, val code: String,
+  )
+  private var homeFailure: AttemptFailure? = null
+  private var startOutcome: AttemptFailure? = null
   /**
    * Best-effort admission preflight for a retry after a transport loss: the
    * saved Home row and its overlay path are still usable. The Home binding
@@ -675,14 +690,17 @@ class MirrorSession internal constructor(
               } else {
                 goodbye.mayReconnect
               }
+              val closeReason = goodbye.closeReason
               if (goodbye.windowClosed && !stopRequested && ownerToken != null &&
                 (pendingShare?.grant ?: runningPicture)?.window != null) {
                 closeConnectionLocked(owner, "windowClosed")
               } else if (mayRetry) {
-                closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
+                closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost,
+                  hostReason = closeReason)
+              } else if (closeReason != null) {
+                closeConnectionLocked(owner, closeReason, if (home == null) goodbye.message else null)
               } else {
-                closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
-                  if (home == null) goodbye.message else null)
+                closeConnectionLocked(owner, "networkLost", if (home == null) goodbye.message else null)
               }
             }
           }
@@ -747,10 +765,34 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * One terminal fact JS may read back by the exact attempt: the code only
+   * while that attempt is still the live epoch and this foreground. Mirrors
+   * the iOS readers, which pin the same facts to their admission.
+   */
+  internal fun currentHomeRouteFailure(macId: String, attempt: String): String? =
+    homeFailure?.takeIf {
+      it.epoch == connectEpoch && it.macId == macId && it.attempt == attempt &&
+        foreground?.isCurrent == true
+    }?.code
+
+  internal fun currentMirrorStartOutcome(macId: String, attempt: String): String? =
+    startOutcome?.takeIf {
+      it.epoch == connectEpoch && it.macId == macId && it.attempt == attempt &&
+        foreground?.isCurrent == true
+    }?.code
+
   private fun failOpenLocked(macId: String, failure: MirrorModuleError) {
     pendingHome?.cancel()
     pendingHome = null
     advanceConnectEpoch()
+    val attempt = routeOwner
+    when (failure.code) {
+      "homeIdentityUnavailable", "homePinMismatch", "homeRouteAmbiguous" ->
+        if (attempt != null) homeFailure = AttemptFailure(connectEpoch, macId, attempt, failure.code)
+      "homeRouteUnavailable", "homeProtocolMismatch" ->
+        if (attempt != null) startOutcome = AttemptFailure(connectEpoch, macId, attempt, failure.code)
+    }
     retireConnectionLocked(failure)
     val reason = when (failure.code) {
       "homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable" -> "refused"
@@ -760,16 +802,19 @@ class MirrorSession internal constructor(
     connection = Connection.Closed(macId, reason, failure.message.takeUnless { reason == "timeout" }, false)
   }
 
-  internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground) {
+  internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground, reason: String) {
     shareMutex.withLock {
       if (pendingRoute?.foreground === retired) pendingRoute = null
-      if (foreground === retired) closeConnectionLocked(null, "userDisconnected")
+      if (foreground === retired) closeConnectionLocked(null, reason)
     }
   }
 
   internal suspend fun releaseRoute(attempt: String) = withContext(NonCancellable) {
     val close = shareMutex.withLock {
       if (pendingRoute?.token == attempt) pendingRoute = null
+      // An exact release forgets the diagnosis pinned to that attempt.
+      if (homeFailure?.attempt == attempt) homeFailure = null
+      if (startOutcome?.attempt == attempt) startOutcome = null
       if (routeOwner == attempt) closeConnectionLocked(connectEpoch, "userDisconnected") else null
     }
     close?.join()
@@ -813,6 +858,7 @@ class MirrorSession internal constructor(
     reason: String,
     message: String? = null,
     failure: MirrorModuleError = error("cancelled"),
+    startOutcomeCode: String? = null,
   ): Job? {
     // A Stop that lands while a close or retry decision is in flight must
     // still be seen by that decision, even when this call cannot act on it.
@@ -826,6 +872,10 @@ class MirrorSession internal constructor(
     advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
+    if (startOutcomeCode != null) {
+      val attempt = routeOwner
+      if (attempt != null) startOutcome = AttemptFailure(owner, macId, attempt, startOutcomeCode)
+    }
     val close = retireConnectionLocked(failure, ended = ended)
     return scope.launch(Dispatchers.Main) {
       close?.join()
@@ -909,15 +959,19 @@ class MirrorSession internal constructor(
   /**
    * A retryable drop: keep the route owner and admission, show
    * Reconnecting(n), and let the retry owner dial once the old link closed.
+   * [hostReason] is the Mac's own reason, kept so the final close still says
+   * why if the retry window ends without a link.
    */
-  private fun closeForRetryLocked(owner: Int, macId: String, macName: String, routeRequired: Boolean) {
+  private fun closeForRetryLocked(
+    owner: Int, macId: String, macName: String, routeRequired: Boolean, hostReason: String? = null,
+  ) {
     if (closing || connectEpoch != owner) return
     if (!reconnect.allowsOverlayRetry(reconnect.overlayCost())) {
       closeConnectionLocked(owner, "refused", METERED_RETRY_MESSAGE)
       return
     }
     if (retryBudget >= reconnect.maxAttempts) {
-      closeConnectionLocked(owner, "networkLost")
+      closeConnectionLocked(owner, hostReason ?: "networkLost")
       return
     }
     val route = routeOwner
@@ -926,6 +980,7 @@ class MirrorSession internal constructor(
     routeOwner = route
     val epoch = connectEpoch
     retryNeedsRoute = routeRequired
+    retryHostReason = hostReason
     retryAttempt = ++retryBudget
     val close = retireConnectionLocked(error("cancelled"), keepOwner = true)
     connection = Connection.Reconnecting(macId, retryAttempt)
@@ -1014,6 +1069,7 @@ class MirrorSession internal constructor(
 
   private fun armStableLocked() {
     stableJob?.cancel()
+    retryHostReason = null
     stableJob = scope.launch(Dispatchers.Main) {
       delay(reconnect.stableAfter.inWholeMilliseconds)
       retryAttempt = 0
@@ -1030,7 +1086,9 @@ class MirrorSession internal constructor(
       failure == null -> "networkLost"
       failure.code == "cancelled" || failure.code == "superseded" -> "userDisconnected"
       failure.code in setOf("homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable") -> "refused"
-      else -> "networkLost"
+      // A retry that began with the Mac's own reason ends still saying it,
+      // when the failure itself is only a lost path.
+      else -> retryHostReason ?: "networkLost"
     }
     closeConnectionLocked(
       epoch, reason, failure?.message?.takeIf { reason == "networkLost" },
@@ -1045,6 +1103,7 @@ class MirrorSession internal constructor(
     retryTurn = null
     retryClose = null
     retryNeedsRoute = false
+    retryHostReason = null
     stableJob?.cancel()
     stableJob = null
   }
@@ -1066,7 +1125,7 @@ class MirrorSession internal constructor(
           if (owner != connectEpoch || offerDeadline != deadline || closing ||
             foreground?.isCurrent == false || connection !is Connection.Live) return@launch
           if (!beforeDeadline(deadline)) {
-            closeConnectionLocked(owner, "refused", failure = error("notOffered"))
+            closeConnectionLocked(owner, "refused", failure = error("notOffered"), startOutcomeCode = "offerTimeout")
             return@launch
           }
         }
@@ -1126,9 +1185,27 @@ class MirrorSession internal constructor(
         return
       }
       if (home && routeOwner != null && list != null && (list.locked == true || list.offConsole == true)) {
-        // Report only the current pinned Home link's catalog, after retiring the picture and input.
+        // A drawn picture or a window share retires with the exact reason;
+        // a waiting viewer keeps its pinned link and publishes why it waits,
+        // so the stage names the Mac's lock instead of a generic offer.
         val reason = if (list.offConsole == true) "macSessionUnavailable" else "macLocked"
-        closeConnectionLocked(inbound.owner, reason, failure = error("notOffered"))
+        if (pendingShare != null || runningPicture != null || windowFocus != null) {
+          closeConnectionLocked(
+            inbound.owner, reason, failure = error("notOffered"),
+            startOutcomeCode = if (windowList == null && pendingShare == null && runningPicture == null) {
+              "screenLocked"
+            } else {
+              null
+            },
+          )
+          return
+        }
+        windowList = null
+        reservedGeneration = null
+        withdrawControlLocked()
+        sources = Sources(
+          unavailable = if (list.offConsole == true) "otherUserOnScreen" else "macLocked",
+        )
         return
       }
       if (home && routeOwner != null && modes != null && currentCatalog != modes.generation) {
@@ -1173,6 +1250,12 @@ class MirrorSession internal constructor(
         if (home) {
           if (windowList == null && pendingShare == null && runningPicture == null &&
             list?.isPreOfferWaitingList == true) return
+          if (windowList == null && pendingShare == null && runningPicture == null && list != null &&
+            (list.viewerModes == null || !list.viewerModes.offersMirror)) {
+            closeConnectionLocked(
+              inbound.owner, "refused", failure = error("notOffered"), startOutcomeCode = "emptyOffer")
+            return
+          }
           closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
           return
         }
@@ -1182,7 +1265,15 @@ class MirrorSession internal constructor(
         if (pendingShare != null || runningPicture != null) {
           closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
         } else {
-          sources = Sources()
+          // A waiting viewer keeps the link and publishes why it waits, so the
+          // stage can name the Mac's lock instead of a generic offer.
+          sources = Sources(
+            unavailable = when {
+              list?.offConsole == true -> "otherUserOnScreen"
+              list?.locked == true -> "macLocked"
+              else -> null
+            },
+          )
         }
         return
       }

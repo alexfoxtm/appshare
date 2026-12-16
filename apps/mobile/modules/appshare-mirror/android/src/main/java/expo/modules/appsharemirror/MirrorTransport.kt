@@ -843,7 +843,29 @@ data class MirrorGoodbye(
    */
   val transportLost: Boolean = false,
   val windowClosed: Boolean = false,
-)
+  /** The Mac's reason code from kind 22, kept verbatim (Goodbye, StreamProtocol). */
+  val hostReason: String? = null,
+) {
+  /**
+   * The close reason this host goodbye names, for the reasons the phone has
+   * copy for. Null keeps the generic close: an unknown reason is never guessed.
+   */
+  val closeReason: String?
+    get() = when (hostReason) {
+      "quit" -> "macQuit"
+      "sleep" -> "macSleeping"
+      "restarting" -> "macRestarting"
+      "busy" -> "busy"
+      "pairingRequired" -> "pairingRequired"
+      "update" -> "updateRequired"
+      "removed" -> "removed"
+      "windowClosed" -> "windowClosed"
+      // Remote Access or internet access was turned off: the Mac closed on
+      // purpose, but the phone has no copy of its own for either.
+      "remoteOff", "internetOff" -> "refused"
+      else -> null
+    }
+}
 
 /**
  * The HEVC decoder seam. The native HEVC decoder is not in this repo: the
