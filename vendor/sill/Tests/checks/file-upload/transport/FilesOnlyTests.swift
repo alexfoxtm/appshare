@@ -110,6 +110,8 @@ extension FileUploadTransportTests {
             XCTAssertEqual(try message(viewer).0, .pong)
             let lock = server.lockGate.snapshot
             let viewing = try XCTUnwrap(server.issueUploadGrant(for: viewerID, at: lock, bindsGrant: true)).grant
+            let filesEnded = expectation(description: "the files link ended")
+            server.onFilesEnded = { _ in filesEnded.fulfill() }
             try withPeer(reverseFiles: false, server: server, wireHello: Data(files.utf8)) { _, filesHost, peer in
                 send(.ping, Data([2]), on: peer)
                 XCTAssertEqual(try message(peer).0, .pong)
@@ -122,8 +124,7 @@ extension FileUploadTransportTests {
                 XCTAssertEqual(Wire.decode(UploadWire.Status.self, from: try message(peer).1), .init(locked: false, grant: sending.id))
                 server.sendFilesStatus(to: viewerHost, at: lock, grant: viewing.id)
             }
-            let ended = Date().addingTimeInterval(4)
-            while server.holdNewSessions(false) != 1, Date() < ended { usleep(10_000) }
+            wait(for: [filesEnded], timeout: 4)
             XCTAssertEqual(server.holdNewSessions(false), 1)
             XCTAssertEqual(server.uploadGrant(for: viewerID, at: lock), viewing)
             send(.ping, Data([3]), on: viewer)
