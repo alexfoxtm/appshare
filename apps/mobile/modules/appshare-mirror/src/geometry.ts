@@ -1,12 +1,8 @@
 /**
- * Pure zoom geometry for the shared-window mirror module (§5 of the spec).
- *
- * No platform, view or wire dependency: the Swift and Kotlin sides implement
- * these same formulas, and the §8 vectors hold on all three devices.
- *
- * Conventions: sizes in layout units (points/dp) except `picture`, which is
- * in stream pixels — only its shape matters. Zoom is a ratio against the
- * aspect fit: zoom 1 is the whole picture fitted in the pane.
+ * Pure zoom geometry for the shared-window mirror module (§5). No platform, view or wire
+ * dependency: the Swift and Kotlin sides implement these formulas too. Sizes are layout
+ * units (points/dp) except `picture`, in stream pixels (only its shape matters). Zoom is a
+ * ratio against the aspect fit: zoom 1 is the whole picture fitted in the pane.
  */
 
 import type { Point, Rect, Size, Viewport } from "./types.ts";
@@ -135,12 +131,7 @@ export function settleZoom(zoom: number, coverZoom: number): number {
  * The drawn picture rectangle in pane coordinates (§5.1): the fitted picture
  * at `zoom`, centred, moved by `pan`.
  */
-export function pictureRect(args: {
-  pane: Size;
-  fitted: Size;
-  zoom: number;
-  pan: Point;
-}): Rect {
+export function pictureRect(args: { pane: Size; fitted: Size; zoom: number; pan: Point }): Rect {
   const { pane, fitted, zoom, pan } = args;
   const width = fitted.width * zoom;
   const height = fitted.height * zoom;
@@ -241,7 +232,10 @@ export function clampToFrame(fraction: Point): Point {
  * `dx, dy` is `to - from`, signed and not clamped (natural sign: the content
  * follows the fingers).
  */
-export function frameScroll(from: Point, to: Point): { x: number; y: number; dx: number; dy: number } {
+export function frameScroll(
+  from: Point,
+  to: Point,
+): { x: number; y: number; dx: number; dy: number } {
   const mid = clampToFrame({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
   return { x: mid.x, y: mid.y, dx: to.x - from.x, dy: to.y - from.y };
 }
@@ -293,11 +287,10 @@ export function emptyViewport(): Viewport {
 }
 
 /**
- * Derives the full viewport from the settled state. `zoom > 1` is an exact
- * comparison: the native side stores exactly 1 at fit, after a settle, after
- * `fit()` and at a fit start — there is no threshold in `fitAvailable`.
- * `isCover` is the base mode, not an equality with the cover: a pinch from
- * Fit can pass the cover and still read Fit.
+ * Derives the full viewport from the settled state. `zoom > 1` is exact: native stores
+ * exactly 1 at fit, after a settle, after `fit()` and at a fit start, so `fitAvailable`
+ * has no threshold. `isCover` is the base mode, not the cover equality: a pinch from Fit
+ * can pass the cover and still read Fit.
  */
 export function buildViewport(args: {
   pictureReady: boolean;
@@ -316,7 +309,8 @@ export function buildViewport(args: {
   const maxZoom = maxZoomFor(coverZoom);
   const zoom = clampZoom(args.zoom, maxZoom);
   const fitted = fittedSize(pane, picture);
-  const pan = zoom === MIRROR_MIN_ZOOM ? { x: 0, y: 0 } : clampPan(args.pan, panLimits(pane, fitted, zoom));
+  const pan =
+    zoom === MIRROR_MIN_ZOOM ? { x: 0, y: 0 } : clampPan(args.pan, panLimits(pane, fitted, zoom));
   return {
     pictureReady: true,
     zoom,

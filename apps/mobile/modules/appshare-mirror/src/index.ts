@@ -1,15 +1,8 @@
 /**
- * `AppShareMirror`: functions and events for Macs, the connection and what
- * is shared (§4.1–§4.3). `<AppShareMirrorView>`: the native view that draws
- * the picture and takes touches (§4.4).
- *
- * One connection at a time. One mirror view attached to it at a time. The
- * legacy calls run on iPhone, iPad and Galaxy. The Home route checks the
- * optional route capability before use. Native sizes are layout units.
- *
- * Async calls return a Promise; a rejected Promise carries a `MirrorError`.
- * Every module event has a matching `get…()` that returns the current value,
- * so a screen that mounts late never waits for an event.
+ * `AppShareMirror`: functions and events for Macs, the connection and what is shared
+ * (§4.1–§4.3); `<AppShareMirrorView>` draws the picture and takes touches (§4.4). One
+ * connection and one mirror view at a time, sizes in layout units. Async calls return a
+ * Promise (a rejection carries a `MirrorError`); every event has a matching `get…()`.
  */
 
 import { createElement, useImperativeHandle, useMemo, useRef } from "react";
@@ -29,7 +22,6 @@ import type {
   StartAt,
   Viewport,
   WindowArtwork,
-  WindowOffer,
 } from "./types.ts";
 
 export type {
@@ -143,11 +135,10 @@ export type AppShareMirrorModule = {
   stopSharingRoute: (owner: string) => Promise<void>;
   disconnectRoute: (owner: string) => Promise<void>;
   /**
-   * Ask the Mac for mouse and keyboard control of the connected route. The
-   * Mac decides with its own prompt; a resolved promise only means the ask
-   * was delivered. `Sources.screen.controlState` is authoritative. The
-   * trailing revision is the local presentation identity native validates
-   * against its serial context before admitting the ask.
+   * Ask the Mac for mouse and keyboard control. The Mac's own prompt decides, and a resolved
+   * promise only means the ask was delivered; `Sources.screen.controlState` is authoritative.
+   * The trailing revision is the local presentation identity native validates against its
+   * serial context before admitting the ask.
    */
   requestRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
   /**
@@ -675,6 +666,7 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
   );
   const Native = useMemo(() => optionalNativeView(), []);
   if (Native === null) return null;
+  // oxlint-disable-next-line react/refs -- innerRef is handed to the native view as its ref, never read during render
   return createElement(Native, { ...rest, ref: innerRef });
 }
 
@@ -735,11 +727,10 @@ export const AppShareMirror: AppShareMirrorApi = bindAppShareMirror();
 export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getAppShareMirrorView();
 
 /**
- * The promise methods on a mounted `<AppShareMirrorView>` ref, with every
- * rejection normalized to a bare `{ code, message }` (see
- * `normalizeMirrorError`). The component from `getAppShareMirrorView`
- * already exposes these on its imperative ref; use this helper only for a
- * view handle obtained another way.
+ * The promise methods on a mounted `<AppShareMirrorView>` ref, every rejection normalized to
+ * a bare `{ code, message }` (see `normalizeMirrorError`). The component from
+ * `getAppShareMirrorView` already exposes them on its imperative ref; use this only for a
+ * handle obtained another way.
  */
 export function getAppShareMirrorViewCommands(
   view: AppShareMirrorViewHandle,
