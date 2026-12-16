@@ -85,7 +85,7 @@ class MirrorFastReturnTest {
       runCurrent()
       // No backoff: the next dial is due now, not after 1 s.
       assertEquals(2, transport.openCount)
-      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      assertEquals(MirrorSession.Connection.Connected("A", "A"), session.connection)
       session.disconnect()
       advanceUntilIdle()
     } finally {
@@ -221,7 +221,7 @@ class MirrorFastReturnTest {
       transport.links.single().goodbye(transportLost = true)
       runCurrent()
       assertEquals(
-        MirrorSession.Connection.Closed("A", "refused", METERED_RETRY_MESSAGE, false),
+        MirrorSession.Connection.Closed("A", "refused", METERED_RETRY_MESSAGE),
         session.connection,
       )
       advanceTimeBy(120_000)
