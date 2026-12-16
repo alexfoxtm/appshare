@@ -1,0 +1,778 @@
+import Foundation
+import os
+
+@MainActor
+private final class Signal {
+  private var ready = false
+  private var waiter: CheckedContinuation<Void, Never>?
+
+  func wait() async {
+    if !ready { await withCheckedContinuation { waiter = $0 } }
+  }
+
+  func fire() {
+    ready = true
+    waiter?.resume()
+    waiter = nil
+  }
+}
+
+/// Deterministic stand-in for MirrorSession's retry and stable timers. Each
+/// timer keeps its own slot so a test can prove that a drop cancels the stable
+/// window instead of letting it fire inside the next attempt.
+@MainActor
+private final class ManualRetryScheduler {
+  private struct Timer {
+    let generation: Int
+    let delay: Duration
+    let fire: @MainActor () -> Void
+  }
+
+  private var timers: [Timer] = []
+  private var generation = 0
+  private(set) var delays: [Duration] = []
+
+  func schedule(_ delay: Duration, _ fire: @escaping @MainActor () -> Void) -> () -> Void {
+    delays.append(delay)
+    generation += 1
+    let mine = generation
+    timers.append(Timer(generation: mine, delay: delay, fire: fire))
+    return { [weak self] in
+      self?.timers.removeAll { $0.generation == mine }
+    }
+  }
+
+  var isPending: Bool { !timers.isEmpty }
+  var pendingDelays: [Duration] { timers.map(\.delay) }
+
+  /// Fires the oldest pending timer, the one real time would reach first.
+  func fire() {
+    guard !timers.isEmpty else { return }
+    timers.removeFirst().fire()
+  }
+}
+
+@MainActor
+private final class FakeLink: MirrorLink {
+  let owner: Int
+  let receive: (MirrorInbound) -> Void
+  let onClose: @MainActor (MirrorGoodbye) -> Void
+  let attempted = Signal()
+  let closing = Signal()
+  let closeFinished = Signal()
+  var heldWriteEntered = Signal()
+  var writeFinished = Signal()
+  var holdWrites: Signal?
+  var holdClose: Signal?
+  var attempts: [MirrorWireKind] = []
+  var writes: [(MirrorWireKind, Data?)] = []
+  var didWrite: ((MirrorWireKind) -> Void)?
+  var closeStarts = 0
+  var closes = 0
+
+  init(owner: Int, receive: @escaping (MirrorInbound) -> Void, onClose: @escaping @MainActor (MirrorGoodbye) -> Void) {
+    self.owner = owner
+    self.receive = receive
+    self.onClose = onClose
+  }
+
+  func send(
+    kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit
+  ) async throws {
+    attempts.append(kind)
+    attempted.fire()
+    if let holdWrites {
+      heldWriteEntered.fire()
+      await holdWrites.wait()
+      writeFinished.fire()
+    }
+    guard closeStarts == 0 else { return }
+    _ = commit {
+      writes.append((kind, payload))
+      didWrite?(kind)
+    }
+  }
+
+  func close() async {
+    closeStarts += 1
+    closing.fire()
+    await holdClose?.wait()
+    // Close is cleanup: it must finish even when the attempt task that
+    // received this late link was already cancelled.
+    closes += 1
+    closeFinished.fire()
+  }
+
+  func list(_ json: String, owner: Int? = nil) {
+    receive(MirrorInbound(owner: owner ?? self.owner, kind: .windowList, payload: Data(json.utf8)))
+  }
+
+  func goodbye(mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil) {
+    onClose(MirrorGoodbye(message: message, mayReconnect: mayReconnect, transportLost: transportLost))
+  }
+}
+
+@MainActor
+private final class FakeTransport: MirrorTransport {
+  var links: [FakeLink] = []
+  var opening: Signal?
+  var holdOpen: Signal?
+  /// Open calls made, including failed ones.
+  var openCount = 0
+  /// How many of the next opens throw instead of returning a link.
+  var failNext = 0
+  /// Each open's snapshot of the earlier links' completed closes, in order.
+  var closesAtOpen: [[Int]] = []
+
+  func open(
+    macId: String, selection: MirrorHomeSelection?, owner: Int,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    onClose: @escaping @MainActor (MirrorGoodbye) -> Void
+  ) async throws -> any MirrorLink {
+    openCount += 1
+    closesAtOpen.append(links.map(\.closes))
+    if failNext > 0 {
+      failNext -= 1
+      throw MirrorModuleError.connectionFailed
+    }
+    let link = FakeLink(owner: owner, receive: onMessage, onClose: onClose)
+    links.append(link)
+    opening?.fire()
+    await holdOpen?.wait()
+    return link
+  }
+}
+
+private let displayA = "22222222-2222-4222-8222-222222222222"
+private let displayB = "33333333-3333-4333-8333-333333333333"
+private let picture = "55555555-5555-4555-8555-555555555555"
+private let secondPicture = "66666666-6666-4666-8666-666666666666"
+private let legacyList = #"{"macName":"Fixture","windows":[]}"#
+private let size = MirrorGeometry.Size(width: 1440, height: 900)
+
+private func offer(
+  _ revision: Int, active: Bool = true, note: Bool = false, control: Bool = false,
+  display: String = displayA, scopeID: String = picture
+) -> String {
+  let scope = control ? "\"controlScope\":\"44444444-4444-4444-8444-444444444444\"," : ""
+  let grant = """
+    "active":"mirror",
+    "mirror":{"displays":[{"id":"\(displayA)","name":"Built-in"},{"id":"\(displayB)","name":"External"}],
+      "display":"\(display)","canControl":true,\(scope)"pictureScope":"\(scopeID)"},
+    """
+  return """
+    {"macName":"Fixture","windows":[],"viewerModes":{
+      \(active ? grant : "")\(note ? "\"note\":\"Rejected\"," : "")
+      "generation":"11111111-1111-4111-8111-11111111111\(revision)","offered":["mirror","windows"]}}
+    """
+}
+
+@main
+@MainActor
+struct MirrorOwnedLinkProbe {
+  static var assertions = 0
+
+  static func check(_ condition: Bool, _ label: String) {
+    assertions += 1
+    precondition(condition, label)
+  }
+
+  private static func connected() async throws -> (MirrorSession, FakeTransport, FakeLink) {
+    let transport = FakeTransport()
+    let session = MirrorSession()
+    session.transport = transport
+    _ = try await session.connect(macId: "A", macName: "A")
+    return (session, transport, transport.links[0])
+  }
+
+  private static func makeReconnecting() -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+    let transport = FakeTransport()
+    let scheduler = ManualRetryScheduler()
+    let session = MirrorSession(retrySchedule: { delay, fire in scheduler.schedule(delay, fire) })
+    session.transport = transport
+    var policy = MirrorReconnectPolicy()
+    policy.delay = { _ in .seconds(1) }
+    session.reconnect = policy
+    return (session, transport, scheduler)
+  }
+
+  private static func reconnecting() async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+    let made = makeReconnecting()
+    _ = try await made.0.connect(macId: "A", macName: "A")
+    return made
+  }
+
+  /// A connected route session over the fake transport, with an injectable preflight.
+  private static func routed(
+    canReconnect: @escaping @Sendable () -> Bool
+  ) async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler, MirrorHomeSelection) {
+    let (session, transport, scheduler) = makeReconnecting()
+    let selection = MirrorHomeSelection(
+      revision: "revision", current: { true }, observe: { _ in {} }, removed: {},
+      canReconnect: canReconnect)
+    let token = try session.prepareRoute(macId: "A", selection: selection)
+    _ = try await session.connectRoute(macId: "A", attempt: token)
+    return (session, transport, scheduler, selection)
+  }
+
+  private static func waitFor(
+    _ session: MirrorSession, _ match: @escaping @MainActor (MirrorSession.Connection) -> Bool
+  ) async {
+    if match(session.connection) { return }
+    let signal = Signal()
+    let previous = session.onConnection
+    session.onConnection = { connection in
+      previous?(connection)
+      if match(connection) { signal.fire() }
+    }
+    await signal.wait()
+    session.onConnection = previous
+  }
+
+  private static func isConnected(_ connection: MirrorSession.Connection) -> Bool {
+    if case .connected = connection { return true }
+    return false
+  }
+
+  private static func isClosed(_ connection: MirrorSession.Connection) -> Bool {
+    if case .closed = connection { return true }
+    return false
+  }
+
+  private static func retryRows() async throws {
+    // S9: a host-authorized goodbye starts exactly one retry.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S9 publishes attempt 1")
+      check(transport.openCount == 1 && scheduler.isPending, "S9 waits for the backoff")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S9 one open per attempt")
+      check(session.connection == .connected(macId: "A", macName: "A", route: "nearby"), "S9 retry succeeds")
+    }
+
+    // S1: the old link closed before the replacement opened, and inherited no writes.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.closesAtOpen.count == 2 && transport.closesAtOpen[1] == [1],
+        "S1 old link closed before the next open")
+      check(transport.links[1].writes.isEmpty && transport.links[1].attempts.isEmpty,
+        "S1 replacement inherits nothing")
+    }
+
+    // S2: a failed attempt moves to attempt 2, and the second succeeds.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.failNext = 1
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session) { $0 == .reconnecting(macId: "A", attempt: 2) }
+      check(scheduler.isPending, "S2 second backoff armed")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 3, "S2 three opens")
+    }
+
+    // S3: the cap ends in one terminal Closed, with no timer left.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.failNext = 100
+      transport.links[0].goodbye(mayReconnect: true)
+      for attempt in 1...5 {
+        check(session.connection == .reconnecting(macId: "A", attempt: attempt), "S3 attempt \(attempt)")
+        scheduler.fire()
+        if attempt < 5 {
+          await waitFor(session) { $0 == .reconnecting(macId: "A", attempt: attempt + 1) }
+        }
+      }
+      await waitFor(session, isClosed)
+      check(!scheduler.isPending, "S3 no timer survives")
+      check(transport.openCount == 6, "S3 initial plus five retries")
+      if case let .closed(_, _, _, willRetry) = session.connection { check(!willRetry, "S3 terminal") }
+    }
+
+    // S8: the host said final, so nothing retries.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: false)
+      await waitFor(session, isClosed)
+      check(!scheduler.isPending && transport.openCount == 1, "S8 no retry")
+    }
+
+    // S10: a drop inside the stable window keeps the budget; a stable window resets it.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(scheduler.pendingDelays.contains(.seconds(30)), "S10 inside the stable window")
+      transport.links[1].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 2),
+        "S10 an early drop continues the sequence")
+      check(!scheduler.pendingDelays.contains(.seconds(30)), "S10 a drop cancels the stable timer")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      scheduler.fire()
+      check(!scheduler.isPending, "S10 the stable window is consumed")
+      transport.links[2].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1),
+        "S10 a stable link restarts at 1")
+    }
+
+    // A terminal close inside the stable window leaves no timer behind.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(scheduler.isPending, "Stable timer armed after the retry")
+      await session.disconnect()
+      check(!scheduler.isPending, "Terminal close cancels the stable timer")
+      check(isClosed(session.connection), "Terminal close published")
+    }
+
+    // S1': a lost transport (no host goodbye) retries only when the route admits it.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S1' transport loss retries")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S1' one retry open")
+      check(transport.closesAtOpen.count == 2 && transport.closesAtOpen[1] == [1],
+        "S1' old link closed before the next open")
+      check(transport.links[1].writes.isEmpty && transport.links[1].attempts.isEmpty,
+        "S1' replacement inherits nothing")
+    }
+
+    // A lost transport with a refused preflight goes straight to Offline.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { false })
+      transport.links[0].goodbye(transportLost: true)
+      check(!scheduler.isPending, "No backoff without the preflight")
+      await waitFor(session, isClosed)
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "networkLost", "No preflight: Offline") }
+      else { check(false, "No preflight: terminal") }
+      check(transport.openCount == 1, "No preflight: zero retry opens")
+    }
+
+    // S7: a metered overlay is refused before any Reconnecting.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      session.reconnect.overlayCost = { .metered }
+      transport.links[0].goodbye(transportLost: true)
+      check(!scheduler.isPending, "S7 no backoff")
+      await waitFor(session, isClosed)
+      if case let .closed(_, reason, message, willRetry) = session.connection {
+        check(reason == "refused" && !willRetry, "S7 refused")
+        check(message == "Reconnecting would use a metered network.", "S7 safe message")
+      } else { check(false, "S7 terminal") }
+      check(transport.openCount == 1, "S7 zero retry opens")
+    }
+
+    // S4: Stop in the backoff cancels the timer.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S4 reconnecting")
+      await session.disconnect()
+      check(!scheduler.isPending, "S4 timer cancelled")
+      scheduler.fire()
+      check(transport.openCount == 1, "S4 no attempt after Stop")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4 stop reason") }
+      else { check(false, "S4 terminal") }
+    }
+
+    // S4': the owner-scoped route Stop in the backoff also cancels: the retry
+    // retirement cleared the share refs, so the old share guards would no-op.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      let token = session.ownerToken!
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S4' reconnecting")
+      await session.stopSharingRoute(token)
+      check(!scheduler.isPending, "S4' timer cancelled")
+      scheduler.fire()
+      check(transport.openCount == 1, "S4' no attempt after Stop")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4' stop reason") }
+      else { check(false, "S4' terminal") }
+    }
+
+    // S5: Stop while the first attempt is held open still owns the late link.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      let opening = Signal()
+      let hold = Signal()
+      transport.opening = opening
+      transport.holdOpen = hold
+      scheduler.fire()
+      await opening.wait()
+      check(transport.openCount == 2, "S5 attempt in flight")
+      let late = transport.links[1]
+      await session.disconnect()
+      hold.fire()
+      await late.closeFinished.wait()
+      check(late.closes == 1, "S5 late link closed once")
+      check(transport.openCount == 2, "S5 no attempt 2")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S5 stop reason") }
+      else { check(false, "S5 terminal") }
+    }
+
+    // S6: a replaced target ends the retry before it dials.
+    do {
+      let canReconnect = OSAllocatedUnfairLock(initialState: true)
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { canReconnect.withLock { $0 } })
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S6 reconnecting")
+      canReconnect.withLock { $0 = false }
+      scheduler.fire()
+      await waitFor(session, isClosed)
+      check(transport.openCount == 1, "S6 no dial")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "refused", "S6 replaced target") }
+      else { check(false, "S6 terminal") }
+    }
+
+    // S11: an admission that ends during the backoff is caught at the fire.
+    do {
+      let lifecycle = MirrorModuleLifecycle()
+      let module = UUID()
+      lifecycle.activate(module)
+      let admission = try lifecycle.admission(for: module).get()
+      let (session, transport, scheduler) = makeReconnecting()
+      _ = try await session.connect(macId: "A", macName: "A", admission: admission)
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S11 reconnecting")
+      lifecycle.enterBackground(module)
+      scheduler.fire()
+      await waitFor(session, isClosed)
+      check(transport.openCount == 1, "S11 no dial after sign-out")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S11 signed out") }
+      else { check(false, "S11 terminal") }
+    }
+  }
+
+  private static func viewportWidths(_ link: FakeLink) -> [Double] {
+    link.writes.filter { $0.0 == .viewport }.map { _, payload in
+      let body = try! JSONSerialization.jsonObject(with: payload!) as! [String: Any]
+      return body["width"] as! Double
+    }
+  }
+
+  private static func runShare(
+    _ session: MirrorSession, on link: FakeLink, layoutsBeforeAck: Bool = false
+  ) async throws -> MirrorSession.PictureGrant {
+    if layoutsBeforeAck {
+      session.paneDidChange(.init(width: 600, height: 500), fps: 60, localCursor: true)
+    }
+    link.list(offer(1, active: false))
+    let start = Task { try await session.shareScreen(displayId: nil) }
+    await link.attempted.wait()
+    let body = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? [String: Any]
+    check(link.writes[0].0 == .viewerModeRequest && body?["control"] as? Bool == false, "Explicit view-only")
+    check(session.pictureGrant(owner: link.owner) == nil, "No grant before host acceptance")
+    link.list(offer(2))
+    let grant = session.pictureGrant(owner: link.owner)!
+    check(session.share == .starting(target: "screen") && session.lastFrame == nil, "Host grant is not surface readiness")
+    session.surfaceAccepted(.init(owner: grant.owner, generation: grant.generation - 1, scope: grant.scope),
+      sequence: 1, size: size)
+    check(session.lastFrame == nil, "Stale surface acknowledgment")
+    let hold = Signal()
+    let viewportWritten = Signal()
+    if layoutsBeforeAck {
+      check(link.attempts == [.viewerModeRequest], "No viewport during start or stale ack")
+      link.holdWrites = hold
+      link.didWrite = { kind in if kind == .viewport { viewportWritten.fire() } }
+    }
+    session.surfaceAccepted(grant, sequence: 1, size: size)
+    try await start.value
+    check(session.share == .sharingScreen(displayId: displayA, picture: size), "Current surface acknowledgment")
+    if layoutsBeforeAck {
+      await link.heldWriteEntered.wait()
+      check(viewportWidths(link).isEmpty, "Viewport waits for the held link")
+      session.paneDidChange(.init(width: 640, height: 500), fps: 60, localCursor: true)
+      session.paneDidChange(.init(width: .infinity, height: 500), fps: 60, localCursor: true)
+      hold.fire()
+      await viewportWritten.wait()
+      check(viewportWidths(link) == [640], "First ack sends only the latest valid pane")
+      link.holdWrites = nil
+      link.heldWriteEntered = Signal()
+      link.writeFinished = Signal()
+    }
+    return grant
+  }
+
+  private static func errorCode(_ task: Task<Void, Error>) async -> String? {
+    do { try await task.value; return nil }
+    catch let failure as MirrorModuleError { return failure.code }
+    catch { return "unexpected" }
+  }
+
+  private static func mainPath() async throws {
+    let (session, transport, link) = try await connected()
+    let grant = try await runShare(session, on: link, layoutsBeforeAck: true)
+    let firstFrame = session.lastFrame?.id
+    let regrantWritten = Signal()
+    link.didWrite = { _ in regrantWritten.fire() }
+    let regrant = Task { try await session.shareScreen(displayId: displayA, control: true) }
+    await regrantWritten.wait()
+    link.list(offer(3, control: true))
+    try await regrant.value
+    check(session.lastFrame?.id == firstFrame && session.pictureGrant(owner: link.owner) == grant,
+      "Matching Control regrant preserves the picture")
+    let switchWritten = Signal()
+    link.didWrite = { _ in switchWritten.fire() }
+    let change = Task { try await session.shareScreen(displayId: displayB) }
+    await switchWritten.wait()
+    session.paneDidChange(.init(width: 680, height: 540), fps: 60, localCursor: true)
+    session.surfaceAccepted(grant, sequence: 2, size: .init(width: 100, height: 200))
+    check(session.lastFrame?.size == size, "Old picture cannot acknowledge a switch")
+    check(viewportWidths(link) == [640], "No viewport while a display switch is pending")
+    let rejectedReplay = Signal()
+    link.didWrite = { kind in if kind == .viewport { rejectedReplay.fire() } }
+    link.list(offer(4, note: true, control: true))
+    check(await errorCode(change) == "notOffered", "Rejected display")
+    check(session.lastFrame?.id == firstFrame && session.pictureGrant(owner: link.owner) == grant,
+      "Rejected display preserves old picture and grant")
+    await rejectedReplay.wait()
+    check(viewportWidths(link) == [640, 680], "Rejected switch replays deferred pane for the old grant")
+    session.paneDidChange(.init(width: 680, height: 540), fps: 60, localCursor: true)
+
+    let acceptedWrite = Signal()
+    link.didWrite = { kind in if kind == .viewerModeRequest { acceptedWrite.fire() } }
+    let acceptedSwitch = Task { try await session.shareScreen(displayId: displayB) }
+    await acceptedWrite.wait()
+    link.list(offer(5, display: displayB, scopeID: secondPicture))
+    let newGrant = session.pictureGrant(owner: link.owner)!
+    check(newGrant != grant && viewportWidths(link) == [640, 680], "New grant waits for its own surface ack")
+    let acceptedReplay = Signal()
+    link.didWrite = { kind in if kind == .viewport { acceptedReplay.fire() } }
+    session.surfaceAccepted(newGrant, sequence: 1, size: size)
+    try await acceptedSwitch.value
+    check(
+      session.share == .sharingScreen(displayId: displayB, picture: size),
+      "Equal-sized display switch publishes the accepted display")
+    await acceptedReplay.wait()
+    check(viewportWidths(link) == [640, 680, 680], "New grant replays the same pane exactly once")
+    link.didWrite = nil
+
+    let holdWrite = Signal()
+    link.holdWrites = holdWrite
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
+    session.sendInput(Data([1]))
+    await link.heldWriteEntered.wait()
+    let holdClose = Signal()
+    link.holdClose = holdClose
+    let stop = Task { await session.stopSharing(expectedEpoch: link.owner) }
+    await link.closing.wait()
+    check(link.closes == 0, "Stop awaits the held published link's close")
+    stop.cancel()
+    let opening = Signal()
+    let holdOpen = Signal()
+    transport.opening = opening
+    transport.holdOpen = holdOpen
+    let reconnect = Task { try await session.connect(macId: "B", macName: "B") }
+    await opening.wait()
+    let replacement = transport.links[1]
+    link.list(offer(5))
+    replacement.list(offer(5), owner: link.owner)
+    check(!session.sources.screenOffered, "Old owner cannot populate replacement offer")
+    holdWrite.fire()
+    holdClose.fire()
+    await link.writeFinished.wait()
+    await stop.value
+    holdOpen.fire()
+    _ = try await reconnect.value
+    check(link.closes == 1 && replacement.closes == 0, "Delayed cancelled Stop closes only A")
+    check(replacement.writes.isEmpty && link.writes.map { $0.0 } == [
+      .viewerModeRequest, .viewport, .viewerModeRequest, .viewerModeRequest, .viewport, .viewerModeRequest, .viewport
+    ], "No stale viewport, input, or global none")
+    check(session.connection == .connected(macId: "B", macName: "B", route: "nearby"), "Old close cannot publish on B")
+  }
+
+  private static func failurePath() async throws {
+    let (session, _, link) = try await connected()
+    let unsupportedWriteHold = Signal()
+    link.holdWrites = unsupportedWriteHold
+    link.list(offer(1, active: false))
+    check(session.sources.screenOffered && !session.sources.devicePicker, "Window share stays hidden")
+    let window = Task { try await session.shareWindow(offerId: "offer", choiceId: "choice") }
+    let windowID = Task { try await session.shareWindowId(123) }
+    check(await errorCode(window) == "notOffered", "Window choice refused before sending")
+    check(await errorCode(windowID) == "notOffered", "Window ID refused before sending")
+    link.list(legacyList)
+    check(!session.sources.screenOffered && !session.sources.devicePicker, "Unnegotiated list withdraws Share")
+    let legacyStart = Task { try await session.shareScreen(displayId: nil) }
+    check(await errorCode(legacyStart) == "notOffered", "Legacy Desktop refused before sending")
+    check(link.attempts.isEmpty && link.writes.isEmpty, "Unsupported shares never reach the held link")
+    unsupportedWriteHold.fire()
+    link.holdWrites = nil
+    _ = try await runShare(session, on: link)
+    let blocked = Signal()
+    link.holdWrites = blocked
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
+    await link.heldWriteEntered.wait()
+    let control = Task { try await session.shareScreen(displayId: displayA, control: true) }
+
+    let (expiring, transport, expiringLink) = try await connected()
+    let holdClose = Signal()
+    expiringLink.holdClose = holdClose
+    expiringLink.list(offer(1, active: false))
+    let firstPicture = Task { try await expiring.shareScreen(displayId: nil) }
+    await expiringLink.attempted.wait()
+    let (timeoutSession, _, timeoutLink) = try await connected()
+    let timeoutPublished = Signal()
+    timeoutSession.onConnection = { connection in
+      if connection == .closed(macId: "A", reason: "timeout", message: nil, willRetry: false) {
+        timeoutPublished.fire()
+      }
+    }
+    timeoutLink.list(offer(1, active: false))
+    let timeOut = Task { try await timeoutSession.shareScreen(displayId: nil) }
+    check(await errorCode(control) == "timeout", "Queued regrant expires")
+    let drained = Signal()
+    link.didWrite = { [weak link] kind in
+      if kind == .viewport, link?.writes.filter({ $0.0 == .viewport }).count == 1 { drained.fire() }
+    }
+    blocked.fire()
+    session.paneDidChange(.init(width: 800, height: 600), fps: 60, localCursor: true)
+    await drained.wait()
+    link.didWrite = nil
+    check(link.writes.filter { $0.0 == .viewerModeRequest }.count == 1, "Expired regrant sends zero packets")
+    check(viewportWidths(link) == [800], "Released stale viewport cannot overtake the latest pane")
+    link.list(legacyList)
+    await link.closeFinished.wait()
+    check(!session.sources.screenOffered && link.closes == 1, "Unnegotiated withdrawal closes the running link")
+    check(await errorCode(firstPicture) == "timeout", "Start deadline")
+    await expiringLink.closing.wait()
+    _ = try await expiring.connect(macId: "B", macName: "B")
+    holdClose.fire()
+    await expiringLink.closeFinished.wait()
+    check(expiringLink.closes == 1 && transport.links[1].closes == 0, "Expiry closes only its link across reconnect")
+
+    check(await errorCode(timeOut) == "timeout", "Start deadline without reconnect")
+    await timeoutPublished.wait()
+    check(timeoutLink.closes == 1, "Closed timeout published after one close")
+  }
+
+  private static let waiting = #"{"macName":"Fixture","windows":[],"active":{"none":{}},"scopedWindow":true,"pointerTilt":1}"#
+  private static let offered = #"{"macName":"Fixture","windows":[],"active":{"none":{}},"scopedWindow":true,"viewerModes":{"generation":"11111111-1111-4111-8111-111111111111","offered":["mirror","windows"]}}"#
+
+  private static func viewOnlyAdmission() async throws {
+    let session = MirrorSession(viewOnly: true)
+    let transport = FakeTransport()
+    session.transport = transport
+    var bindings: [MirrorSession.PictureGrant] = []
+    check(session.installPictureBinding { grant in
+      if let grant { bindings.append(grant) }
+      return true
+    }, "Install picture binding")
+    let token = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: token)
+    let link = transport.links[0]
+    link.list(waiting)
+    link.receive(MirrorInbound(owner: link.owner, kind: .macInfo, payload: Data()))
+    link.list(waiting)
+    check(session.ownerToken == token && session.sources == .init(), "Repeated catalogs keep the owner without an offer")
+    let early = Task { try await session.shareScreen(displayId: nil) }
+    check(await errorCode(early) == "notOffered", "Waiting grants nothing")
+    link.list(offered)
+    check(session.sources == .init(screenOffered: true), "Default screen only")
+    let control = Task { try await session.shareScreen(displayId: nil, control: true) }
+    check(await errorCode(control) == "notOffered", "No Control")
+    check(link.attempts.isEmpty && bindings.isEmpty, "No automatic action")
+    let start = Task { try await session.shareScreen(displayId: nil, expectedOwner: token) }
+    await link.attempted.wait()
+    check(link.writes.map { $0.0 } == [.viewerModeRequest], "One explicit kind 216")
+    let request = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? NSDictionary
+    check(request == [
+      "generation": "11111111-1111-4111-8111-111111111111", "mode": "mirror", "control": false,
+      "fps": 30, "maxStreamLongEdge": 1280,
+    ], "View only, no display, conservative stream caps before layout")
+    link.list(offer(2))
+    let grant = session.pictureGrant(owner: link.owner)!
+    check(bindings == [grant] && grant.scope == picture && !session.sources.canControl, "Only the host's picture grant")
+    check(session.surfaceAccepted(grant, sequence: 1, size: size), "Current picture accepted")
+    try await start.value
+    link.list(waiting)
+    check(session.ownerToken == nil && link.attempts == [.viewerModeRequest], "Running withdrawal retires the owner")
+    await link.closeFinished.wait()
+  }
+
+  /// A screen grant is bound to both catalog identities. The exact display
+  /// and scope stay admitted; a valid replacement catalog that names another
+  /// display under the same scope is refused, never inherited.
+  private static func screenGrantIdentity() async throws {
+    let (session, _, link) = try await connected()
+    let grant = try await runShare(session, on: link)
+    check(grant.display == displayA, "Screen grant records its accepted display")
+    link.list(offer(3))
+    check(session.pictureGrant(owner: link.owner) == grant, "Exact display and scope stay admitted")
+
+    let closed = Signal()
+    session.onConnection = { connection in
+      if case .closed = connection { closed.fire() }
+    }
+    link.list(offer(4, display: displayB, scopeID: picture))
+    // Admission is synchronous: the old grant is gone before any close lands.
+    check(session.pictureGrant(owner: link.owner) == nil, "Same scope on another display admits nothing")
+    check(session.share == .none, "Same scope on another display retires the picture")
+    await closed.wait()
+    if case let .closed(_, reason, _, _) = session.connection {
+      check(reason == "refused", "Same scope on another display is refused")
+    } else {
+      check(false, "Same scope on another display closes")
+    }
+  }
+
+  private static func viewOnlyRefusal() async throws {
+    var now = ContinuousClock.now + .seconds(3600)
+    let session = MirrorSession(viewOnly: true, offerNow: { now })
+    let transport = FakeTransport()
+    session.transport = transport
+    let first = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: first)
+    let old = transport.links[0]
+    old.list(waiting)
+    await session.releaseRoute(first)
+    let second = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: second)
+    let link = transport.links[1]
+    link.list(waiting)
+    now += .seconds(2)
+    link.list(waiting)
+    now += .seconds(1)
+    check(!session.expireOfferWait(owner: old.owner), "Stale expiry cannot retire the replacement")
+    old.list(offered)
+    check(session.ownerToken == second && !session.sources.screenOffered, "Old offer ignored")
+    link.list(offered)
+    check(session.ownerToken == nil && !session.sources.screenOffered, "Late offer cannot outrun the original deadline")
+    await link.closeFinished.wait()
+
+    let malformed = waiting.dropLast() + #","viewerModes":null}"#
+    for messages in [[String(malformed)], [offered, waiting], [waiting]] {
+      _ = try await session.connect(macId: "A", macName: "A")
+      let current = transport.links.last!
+      for message in messages { current.list(message) }
+      now += .seconds(3)
+      let expired = session.expireOfferWait(owner: current.owner)
+      check(expired == (messages == [waiting]) && session.ownerToken == nil, "Only pre-offer catalogs may wait")
+      await current.closeFinished.wait()
+    }
+    check(transport.links.allSatisfy { $0.attempts.isEmpty && $0.closes == 1 }, "No stale writes or leaked links")
+  }
+
+  static func main() async throws {
+    try await retryRows()
+    try await viewOnlyAdmission()
+    try await screenGrantIdentity()
+    try await viewOnlyRefusal()
+    try await mainPath()
+    try await failurePath()
+    print("OWNED LINK PROBE: \(assertions) assertions passed in main and failure cases")
+  }
+}
