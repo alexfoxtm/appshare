@@ -77,6 +77,7 @@ final class MirrorSession {
   /// The slow-link verdict changed. Fed by the live link's own ping round
   /// trips; only a change is published, never a periodic repeat.
   var onSlowLink: ((Bool) -> Void)?
+  var onHostSettings: ((MirrorHostSettings) -> Void)?
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
@@ -212,6 +213,99 @@ final class MirrorSession {
   private(set) var streamPreferences: MirrorStreamPreferences?
   private var committedViewport: MirrorViewportMessage?
   private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
+
+  // MARK: - Host settings (kind 16/17: quality)
+
+  /// One change's outcome: what was asked, whether the Mac took it, and the
+  /// state it answered with.
+  struct MirrorQualityAnswer {
+    let field: MirrorQualityField
+    /// The exact value asked (for Auto, the value it restores), or nil when
+    /// the selection sent nothing.
+    let requested: Double?
+    let applied: Bool
+    let settings: MirrorHostSettings
+  }
+
+  /// The Mac's settings for this connection as kind 16 last reported them;
+  /// nil before the first one (an older Mac, or not connected yet). The one
+  /// quality state: the UI reads it, never a copy of its own.
+  private(set) var hostSettings: MirrorHostSettings?
+
+  /// This device's last acknowledged change per field: the value it set, the
+  /// value right before it (what Auto restores), and the Home/away domain it
+  /// set it in. Only a real, answered change records one; a host update that
+  /// moves that field or the domain retires it, so Auto never reverts a choice
+  /// this device did not make.
+  private struct QualityPin: Equatable {
+    let value: Double
+    let restore: Double?
+    let away: Bool
+  }
+  private var qualityPins: [MirrorQualityField: QualityPin] = [:]
+
+  /// The bitrate this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedBitrate: Int? { qualityPins[.bitrate].flatMap { Int(exactly: $0.value) } }
+  /// The frame rate limit this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedMaxFPS: Int? { qualityPins[.maxFPS].flatMap { Int(exactly: $0.value) } }
+  /// The capture scale this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedCaptureScale: Double? { qualityPins[.captureScale]?.value }
+  /// The bitrate of the change waiting for its readback; nil when none waits.
+  var qualityPendingBitrate: Int? {
+    settingsWaiter.flatMap { $0.field == .bitrate ? Int(exactly: $0.target) : nil }
+  }
+  /// The frame rate limit of the change waiting for its readback; nil when none waits.
+  var qualityPendingMaxFPS: Int? {
+    settingsWaiter.flatMap { $0.field == .maxFPS ? Int(exactly: $0.target) : nil }
+  }
+  /// The capture scale of the change waiting for its readback; nil when none waits.
+  var qualityPendingCaptureScale: Double? {
+    settingsWaiter.flatMap { $0.field == .captureScale ? $0.target : nil }
+  }
+
+  /// One change in flight: the token the Mac echoes, what it asks, and the
+  /// caller's continuation, resumed exactly once.
+  private final class SettingsWaiter {
+    let token: Int
+    let field: MirrorQualityField
+    let target: Double
+    let automatic: Bool
+    /// The field's value just before the change; nil once a host update makes
+    /// it unreliable.
+    var restore: Double?
+    /// The domain the change was sent in; a different answer domain
+    /// invalidates `restore`.
+    let away: Bool
+    let timeout: Task<Void, Never>
+    private var continuation: CheckedContinuation<MirrorQualityAnswer, Error>?
+
+    init(
+      token: Int, field: MirrorQualityField, target: Double, automatic: Bool, restore: Double?,
+      away: Bool, timeout: Task<Void, Never>,
+      continuation: CheckedContinuation<MirrorQualityAnswer, Error>
+    ) {
+      self.token = token
+      self.field = field
+      self.target = target
+      self.automatic = automatic
+      self.restore = restore
+      self.away = away
+      self.timeout = timeout
+      self.continuation = continuation
+    }
+
+    /// Resumes the caller once; later answers, timeouts or closes are no-ops.
+    func finish(_ result: Result<MirrorQualityAnswer, Error>) {
+      guard let continuation else { return }
+      self.continuation = nil
+      continuation.resume(with: result)
+    }
+  }
+  private var settingsWaiter: SettingsWaiter?
+  /// Strictly increasing for this process, never reset (the Mac's token rule).
+  private var settingsToken = 0
+  /// How long one change waits for its kind 16 answer, as on Android.
+  static let settingsDeadline: Duration = .seconds(15)
 
   init(
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
@@ -723,6 +817,13 @@ final class MirrorSession {
     sources = Sources()
     settleShare(error)
     settleRegrant(error)
+    if let waiter = settingsWaiter {
+      settingsWaiter = nil
+      waiter.timeout.cancel()
+      waiter.finish(.failure(error))
+    }
+    hostSettings = nil
+    qualityPins.removeAll()
     _ = onCapturePointerRelease?()
     if hadPicture { onShareEnded?() }
     return owned.map { owned in Task { @MainActor in await owned.close() } }
@@ -914,7 +1015,13 @@ final class MirrorSession {
   private func receive(_ inbound: MirrorInbound) {
     guard isCurrent(owner: inbound.owner) else { return }
     if inbound.kind == .audio { audio?.sound(inbound.payload); return }
-    if inbound.kind == .hostSettings { audio?.settings(inbound.payload); return }
+    if inbound.kind == .hostSettings {
+      // One message carries both the mic request's fields and the Mac's
+      // stream settings: each consumer reads what it knows.
+      audio?.settings(inbound.payload)
+      receiveHostSettings(inbound.payload)
+      return
+    }
     if inbound.kind == .scopedFieldFocus {
       guard let lease = controlLease, !lease.singleWindow, focusKeyboardPermits(),
         windowList?.viewerModes?.mirror?.fieldTap == 1,
@@ -1011,6 +1118,47 @@ final class MirrorSession {
     applyControlHostState(owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
     publishSources()
+  }
+
+  /// Kind 16: the Mac's settings, or its answer to this device's change
+  /// (`answering` carries the change's token). Nothing here touches the share,
+  /// the display or the link: a quality pick restarts the Mac's encoder, not
+  /// this connection.
+  private func receiveHostSettings(_ payload: Data) {
+    guard let settings = parseMirrorHostSettings(payload) else { return }
+    hostSettings = settings
+    let away = settings.away?.thisConnectionAway == true
+    if let waiter = settingsWaiter, settings.answering == waiter.token {
+      settingsWaiter = nil
+      waiter.timeout.cancel()
+      let current = waiter.field.read(settings)
+      let applied = current == waiter.target
+      if applied && waiter.automatic {
+        qualityPins[waiter.field] = nil
+      } else if applied {
+        qualityPins[waiter.field] = QualityPin(
+          value: waiter.target, restore: waiter.away == away ? waiter.restore : nil, away: away)
+      } else if let pin = qualityPins[waiter.field], pin.value != current || pin.away != away {
+        // A refusal keeps the Mac's own value: a pin survives only while it
+        // still names what the Mac runs, in the same domain.
+        qualityPins[waiter.field] = nil
+      }
+      waiter.finish(.success(MirrorQualityAnswer(
+        field: waiter.field, requested: waiter.target, applied: applied, settings: settings)))
+    } else {
+      // A plain host update, or an answer to a request that is no longer
+      // waiting: either can move a value or the domain under a pin.
+      for field in MirrorQualityField.allCases {
+        guard let pin = qualityPins[field] else { continue }
+        if pin.value != field.read(settings) || pin.away != away { qualityPins[field] = nil }
+      }
+      if let waiter = settingsWaiter,
+        waiter.restore != waiter.field.read(settings) || waiter.away != away
+      {
+        waiter.restore = nil
+      }
+    }
+    onHostSettings?(settings)
   }
 
   /// A route admitted from a saved Mac: one attempt owns the connection.
@@ -3403,6 +3551,129 @@ final class MirrorSession {
     liveViewHost?.inputModeChanged()
   }
 
+  // MARK: - Quality changes (kind 17)
+
+  /// One row's change: `value` is an exact choice the Mac offered, or nil for
+  /// Auto. One change at a time, confirmed by the Mac's own kind 16 answer,
+  /// never by a local guess.
+  func changeQualityField(_ field: MirrorQualityField, value: Double?) async throws
+    -> MirrorQualityAnswer
+  {
+    guard case .connected = connection, link != nil, ownerToken != nil else {
+      throw MirrorModuleError.notConnected
+    }
+    guard let state = hostSettings else { throw MirrorModuleError.notConnected }
+    guard settingsWaiter == nil else { throw MirrorModuleError.busy }
+    let away = state.away?.thisConnectionAway == true
+    let choices = field.choices(of: state)
+    let exact: Double?
+    if let value {
+      // Never send a value the Mac does not offer: its choices are the gate,
+      // not just the UI's.
+      guard let checked = field.exact(value), choices.contains(checked) else {
+        throw MirrorModuleError.notOffered
+      }
+      exact = checked
+    } else {
+      exact = nil
+    }
+    let pin = qualityPins[field]
+    let current = field.read(state)
+    let target: Double?
+    if let exact {
+      // A no-op is not ownership: selecting the running value records
+      // nothing, so Auto has nothing of its own to undo.
+      if current == exact {
+        if let pin, pin.value != exact || pin.away != away { qualityPins[field] = nil }
+        target = nil
+      } else {
+        target = exact
+      }
+    } else if let pin {
+      // The Mac's value or domain moved on, or there is nothing safe to
+      // restore: drop the pin and leave the Mac's own choice alone.
+      if current != pin.value || away != pin.away {
+        qualityPins[field] = nil
+        target = nil
+      } else if pin.restore == nil || pin.restore == pin.value
+        || !(pin.restore.map(choices.contains) ?? false)
+      {
+        qualityPins[field] = nil
+        target = nil
+      } else {
+        target = pin.restore
+      }
+    } else {
+      target = nil
+    }
+    guard let target else {
+      return MirrorQualityAnswer(field: field, requested: exact, applied: true, settings: state)
+    }
+    settingsToken += 1
+    let token = settingsToken
+    guard let payload = mirrorSettingsChange(token: token, change: field.change(to: target))
+    else { throw MirrorModuleError.notOffered }
+    let deadline = ContinuousClock.now + Self.settingsDeadline
+    return try await withCheckedThrowingContinuation { continuation in
+      let timeout = Task { @MainActor [weak self] in
+        do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+        guard let self, let waiter = self.settingsWaiter, waiter.token == token else { return }
+        self.settingsWaiter = nil
+        waiter.finish(.failure(MirrorModuleError.timeout))
+        if let settings = self.hostSettings { self.onHostSettings?(settings) }
+      }
+      let waiter = SettingsWaiter(
+        token: token, field: field, target: target, automatic: exact == nil,
+        restore: exact == nil ? nil : current, away: away, timeout: timeout,
+        continuation: continuation)
+      settingsWaiter = waiter
+      enqueueWrite(
+        .changeSettings, payload: payload,
+        authorize: { session, _ in
+          guard session.settingsWaiter === waiter, session.link != nil,
+            ContinuousClock.now < deadline
+          else { return false }
+          // Auto writes only while the exact pin, host value and domain it
+          // was queued under still hold: a kind 16 that moved any of them
+          // retired the pin first, and the old restore would overwrite the
+          // Mac's newer choice. This runs again at commit, just before the
+          // bytes; after that there is no compare-and-set to rely on.
+          if exact == nil {
+            let now = session.hostSettings
+            let nowAway = now?.away?.thisConnectionAway == true
+            guard let now, session.qualityPins[field] == pin,
+              field.read(now) == current, nowAway == away
+            else {
+              session.rejectSettingsWaiter(waiter, error: .cancelled)
+              return false
+            }
+          }
+          return true
+        },
+        onRejected: { session in
+          guard session.settingsWaiter === waiter else { return }
+          session.rejectSettingsWaiter(
+            waiter, error: ContinuousClock.now >= deadline ? .timeout : .notConnected)
+        },
+        onFailure: { session in session.rejectSettingsWaiter(waiter, error: .notConnected) })
+      // Shows the pending value; the answer's own kind 16 replaces it.
+      onHostSettings?(state)
+    }
+  }
+
+  /// The bitrate row's change; see `changeQualityField`.
+  func changeQuality(_ bitrate: Int?) async throws -> MirrorQualityAnswer {
+    try await changeQualityField(.bitrate, value: bitrate.map { Double($0) })
+  }
+
+  /// Settles one waiting change with a failure, exactly once.
+  private func rejectSettingsWaiter(_ waiter: SettingsWaiter, error: MirrorModuleError) {
+    guard settingsWaiter === waiter else { return }
+    settingsWaiter = nil
+    waiter.timeout.cancel()
+    waiter.finish(.failure(error))
+  }
+
   // Input remains disabled until the authenticated control and surface scopes are wired.
   func sendInput(_ payload: Data?) {}
 }
@@ -3427,6 +3698,7 @@ enum MirrorModuleError: Error {
   case superseded
   case cancelled
   case timeout
+  case busy
 
   static func connectFailure(_ error: Error) -> MirrorModuleError {
     if let failure = error as? MirrorModuleError { return failure }
@@ -3470,6 +3742,7 @@ enum MirrorModuleError: Error {
     case .superseded: return "superseded"
     case .cancelled: return "cancelled"
     case .timeout: return "timeout"
+    case .busy: return "busy"
     }
   }
 
@@ -3494,6 +3767,7 @@ enum MirrorModuleError: Error {
     case .superseded: return "A newer connect took its place."
     case .cancelled: return "Cancelled."
     case .timeout: return "The Mac did not answer in time."
+    case .busy: return "Another change is waiting for the Mac."
     }
   }
 }

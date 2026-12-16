@@ -43,7 +43,8 @@ public final class AppShareMirrorModule: Module {
       "onConnectionStateChanged",
       "onSourcesChanged",
       "onShareStateChanged",
-      "onSlowLinkChanged"
+      "onSlowLinkChanged",
+      "onHostSettingsChanged"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -319,6 +320,55 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("getSlowLink") { (promise: Promise) in
       Task { @MainActor in
         promise.resolve(self.session.isSlowLink)
+      }
+    }
+
+    // MARK: - Stream quality (host settings, kinds 16/17)
+    //
+    // The Mac's own settings are the only quality state: these read them and
+    // change one field. No call here shares, resizes or reopens anything.
+
+    AsyncFunction("getHostSettings") { (promise: Promise) in
+      Task { @MainActor in promise.resolve(self.hostSettingsPayload()) }
+    }
+
+    AsyncFunction("changeQuality") { (bitrate: Double?, promise: Promise) in
+      Task { @MainActor in
+        do {
+          let exact: Int?
+          if let bitrate {
+            guard let value = Int(exactly: bitrate), value > 0 else {
+              throw MirrorModuleError.notOffered
+            }
+            exact = value
+          } else {
+            exact = nil
+          }
+          let answer = try await self.session.changeQuality(exact)
+          promise.resolve(self.qualityAnswerPayload(answer))
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    // One row's change: maxFPS, bitrate or captureScale; a null value returns
+    // it to Auto. The session checks the value against the Mac's own choices.
+    AsyncFunction("changeQualityField") { (field: String, value: Double?, promise: Promise) in
+      Task { @MainActor in
+        do {
+          guard let field = MirrorQualityField(rawValue: field) else {
+            throw MirrorModuleError.notOffered
+          }
+          let answer = try await self.session.changeQualityField(field, value: value)
+          promise.resolve(self.qualityAnswerPayload(answer))
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
       }
     }
 
@@ -660,6 +710,7 @@ public final class AppShareMirrorModule: Module {
         store.session.onSlowLink = { [weak self] slow in
           self?.sendEvent("onSlowLinkChanged", ["slow": slow])
         }
+        store.session.onHostSettings = { [weak self] _ in self?.sendHostSettings() }
       }
     }
 
@@ -783,6 +834,54 @@ public final class AppShareMirrorModule: Module {
     }
   }
 
+  /// A JSON value for an optional payload field: null, never omitted, so JS
+  /// reads the same shape Android sends.
+  private func jsonValue<T>(_ value: T?) -> Any {
+    value.map { $0 as Any } ?? NSNull()
+  }
+
+  @MainActor
+  private func qualityAnswerPayload(_ answer: MirrorSession.MirrorQualityAnswer) -> [String: Any] {
+    [
+      "field": answer.field.key,
+      "requested": jsonValue(answer.requested),
+      "applied": answer.applied,
+      "settings": hostSettingsPayload(),
+    ]
+  }
+
+  @MainActor
+  private func hostSettingsPayload() -> [String: Any] {
+    guard let settings = session.hostSettings else { return ["supported": false] }
+    return [
+      "supported": true,
+      "bitrate": settings.bitrate,
+      "maxFPS": settings.maxFPS,
+      "captureScale": settings.captureScale,
+      "stream": jsonValue(
+        settings.stream.map {
+          ["width": $0.width, "height": $0.height, "fps": $0.fps, "mbps": $0.mbps]
+            as [String: Any]
+        }),
+      "away": jsonValue(
+        settings.away.map {
+          [
+            "homeBitrate": $0.homeBitrate, "awayBitrate": $0.awayBitrate,
+            "thisConnectionAway": $0.thisConnectionAway, "awayRunning": $0.awayRunning,
+          ] as [String: Any]
+        }),
+      "pinnedBitrate": jsonValue(session.qualityPinnedBitrate),
+      "pinnedMaxFPS": jsonValue(session.qualityPinnedMaxFPS),
+      "pinnedCaptureScale": jsonValue(session.qualityPinnedCaptureScale),
+      "pendingBitrate": jsonValue(session.qualityPendingBitrate),
+      "pendingMaxFPS": jsonValue(session.qualityPendingMaxFPS),
+      "pendingCaptureScale": jsonValue(session.qualityPendingCaptureScale),
+      "presets": settings.bitrateChoices(),
+      "maxFPSChoices": settings.maxFPSChoices(),
+      "captureScaleChoices": settings.captureScaleChoices(),
+    ]
+  }
+
   private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
     var screen: [String: Any] = [
       "offered": sources.screenOffered,
@@ -839,5 +938,10 @@ public final class AppShareMirrorModule: Module {
 
   private func sendSources(_ state: MirrorSession.Sources) {
     sendEvent("onSourcesChanged", sourcesPayload(state))
+  }
+
+  @MainActor
+  private func sendHostSettings() {
+    sendEvent("onHostSettingsChanged", hostSettingsPayload())
   }
 }

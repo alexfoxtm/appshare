@@ -150,6 +150,7 @@ session_sources() {
     MirrorLiveTransport.swift \
     MirrorAudio.swift \
     MirrorAudioEngine.swift \
+    MirrorHostSettings.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
     MirrorFocusPolicy.swift \
@@ -214,7 +215,7 @@ probe_sources() {
     MirrorTouchFeedbackProbe)
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
       ;;
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
       session_sources
       ;;
     *)
@@ -225,7 +226,7 @@ probe_sources() {
 
 probe_skip_reason() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
       if [[ -z "$CATALYST_FRAMEWORKS" ]]; then
         printf '%s\n' "no Mac Catalyst SDK in the macOS SDK"
       fi
