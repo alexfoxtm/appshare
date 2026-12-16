@@ -2614,10 +2614,7 @@ class MirrorSession internal constructor(
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
         if (!superseded && bound === presentation && (controlAsk != null || controlGrant != null)) {
-          val reason = if (!readyDisplaced && readyPresentation === presentation) {
-            ControlStopReason.SURFACE_LOSS_SUPERSEDED
-          } else cause
-          if (controlWithdrawal == null && !stopControlLocked(null, reason) && controlWithdrawal == null) {
+          if (controlWithdrawal == null && !stopControlLocked(null, cause) && controlWithdrawal == null) {
             retireControlLinkLocked(connectEpoch)
           }
         } else if (readyDisplaced && controlAsk == null && controlGrant == null &&
@@ -4063,7 +4060,6 @@ internal enum class ControlStopReason(private val label: String) {
   PARAMETER_SWITCH("PARAMETER_SWITCH"),
   OWED_RELEASE("OWED_RELEASE"),
   SURFACE_LOSS("SURFACE_LOSS"),
-  SURFACE_LOSS_SUPERSEDED("SURFACE_LOSS_SUPERSEDED"),
   WINDOW_FOCUS_LOSS("WINDOW_FOCUS_LOSS"),
   VIEW_HIDDEN("VIEW_HIDDEN"),
   PANE_COLLAPSED("PANE_COLLAPSED"),
