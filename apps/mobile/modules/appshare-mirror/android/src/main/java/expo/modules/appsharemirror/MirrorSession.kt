@@ -546,8 +546,13 @@ class MirrorSession internal constructor(
   /** The revision the decoder stamps on a unit when it is admitted to the codec. */
   internal val controlRenderRevision: Long get() = controlRevision
 
-  /** True only after the grant and a post-grant rendered frame; the view's touch switch. */
-  internal val controlInputArmed: Boolean get() = controlLease != null
+  /**
+   * True only after the grant and a post-grant rendered frame; the view's
+   * touch switch. A suspended switch or a renewed lease still waiting for its
+   * frame is not armed: the Mac already released everything when C died.
+   */
+  internal val controlInputArmed: Boolean
+    get() = controlLease != null && !controlSuspendedForSwitch && publishedLease?.awaitingFrame != true
   internal val controlLease: MirrorControlLease? get() = publishedLease?.takeIf { it.readiness == currentReadiness() }
   internal val controlKeyboardWanted: Boolean get() = controlKeyboardVisible
   internal val controlInputMode: String get() = inputMode
@@ -2927,6 +2932,10 @@ class MirrorSession internal constructor(
     publishedLease?.pendingFieldTap = null
     val owed = inputFence.modeChanged()
     if (owed.isEmpty()) return
+    // A suspended switch: the Mac released every held key and button when C
+    // died, and a release under the suspended lease would be refused and
+    // close the picture. Forget them without writing.
+    if (controlSuspendedForSwitch || publishedLease?.awaitingFrame == true) return
     val at = lastPointerPoint
     for ((key, press) in owed) {
       val lease = press.lease
@@ -3448,6 +3457,10 @@ class MirrorSession internal constructor(
     }
     fun releaseSkipped() {
       if (!release || publishedLease !== lease) return
+      // The Mac already released everything when it suspended C for our
+      // switch, and a renewed lease waits for its frame: a refused release
+      // there is not a picture loss.
+      if (controlSuspendedForSwitch || lease.awaitingFrame) return
       // A clean resize can fence both edges before the down commits.
       // Resumption already requires that no key or button is held.
       if (controlGrant?.let(::canResumeDesktopLocked) == true) return

@@ -1149,6 +1149,55 @@ class MirrorHomeBindingTest {
   }
 
   /**
+   * A finger held when the Mac starts our desktop switch: C dies, so the Mac
+   * releases it and the phone must forget its own release instead of writing
+   * one under the suspended lease, which would be refused and close the
+   * picture. An ordinary release after the suspension is not a picture loss
+   * either.
+   */
+  @Test
+  fun aHeldTouchDuringASwitchDoesNotCloseThePicture() = onMain {
+    Peer().use { peer ->
+      val control = armedDesktopControl(peer, spaces = true)
+      val session = control.session
+      val viewer = control.viewer
+      val lease = control.lease
+      try {
+        session.sendControlPointer("leftDown", MirrorGeometry.Point(0.5, 0.5), lease)
+        withContext(Dispatchers.IO) { peer.read(8) }
+        val admission = async {
+          session.selectSpace(
+            viewer.owner, viewer.focus, requireNotNull(session.sources.spacesOwnership),
+            requireNotNull(session.sources.spaces).revision, "3",
+          )
+        }
+        assertEquals(MirrorSpaceAdmission.SENT, admission.await())
+        withContext(Dispatchers.IO) { peer.read(28) }
+        // The Mac suspends the grant: same R, no scope, a new generation.
+        peer.send(2, """
+          {"macName":"Fixture","windows":[],"scopedWindow":true,"active":{"desktop":{}},
+           "viewerModes":{"generation":"99999999-9999-4999-8999-999999999998",
+           "offered":["mirror"],"active":"mirror",
+           "mirror":{"display":"${lease.display}","displays":[{"id":"${lease.display}","name":"Built-in"}],
+           "pictureScope":"${lease.picture.scope}","canControl":true,
+           "controlConsent":{"version":1,"phase":"pending","request":"${lease.request}"}}}}
+        """.toByteArray())
+        withTimeout(5_000) { while (session.sources.switchingSpace == null) yield() }
+        assertFalse(session.controlInputArmed)
+        // The old lease's release, arriving after the suspension.
+        session.sendControlPointer("leftUp", MirrorGeometry.Point(0.5, 0.5), lease)
+        settle()
+        assertTrue(
+          "the picture stays",
+          session.connection is MirrorSession.Connection.Connected,
+        )
+      } finally {
+        session.disconnect()
+      }
+    }
+  }
+
+  /**
    * A short window-focus loss (shade, dialog, split screen, call banner) is not
    * a control loss. The grant, the lease and the chosen Touchpad mode stay, a
    * held key is released exactly once, new input is dropped instead of queued,
