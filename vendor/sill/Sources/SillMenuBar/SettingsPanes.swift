@@ -331,19 +331,23 @@ private struct SharingPane: View {
 private struct AudioPane: View {
     let model: AppModel
     @Bindable var settings: HostSettings
+    /// The driver's setup, read off the main actor; nil until the answer is back (or while it can't be read).
+    @State private var micSetup: AppShareMicrophoneSetup.Status?
 
     var body: some View {
         Form {
             Section {
                 Toggle("Use device microphones", isOn: $settings.config.deviceMicrophone)
                 if settings.config.deviceMicrophone {
-                    switch AppShareMicrophoneSetup.status {
+                    switch micSetup {
                     case .ready:
                         Footnote("AppShare Microphone is ready.")
                     case .driverNotLoaded:
                         Warning("Install the AppShare Microphone driver, then restart the Mac.")
                     case .driverUnavailable:
                         Warning("AppShare can’t use the loaded microphone driver. Install the driver that matches this AppShare build, then restart the Mac.")
+                    case nil:
+                        Footnote("Checking AppShare Microphone…")
                     }
                 }
                 if settings.config.deviceMicrophone && AppModel.isAppShare {
@@ -365,6 +369,12 @@ private struct AudioPane: View {
             } footer: {
                 Footnote("Beta. Devices play the sound of what you stream: all of the streamed window’s app, or every app for the Desktop. The Mac keeps playing it too. A connected device can also turn this on or off in AppShare and mute playback on its own device. Nothing is recorded.")
             }
+        }
+        // Core Audio stays off the main actor: the driver is asked on the microphone queue and this
+        // pane shows its answer, or "checking" while it has none.
+        .task(id: settings.config.deviceMicrophone) {
+            guard settings.config.deviceMicrophone else { micSetup = nil; return }
+            micSetup = await model.coordinator?.microphoneSetupStatus()
         }
     }
 }

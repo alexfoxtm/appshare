@@ -1589,7 +1589,7 @@ let holdExpiry = body(of: coordinator, from: "private func startBackgroundHold("
 let claim = body(of: coordinator, from: "private func claimBackgroundHold(", to: "private func closeScopedLockedRecipient(")
 check(holdCleanup?.contains("restoreFits(") == false && claim?.contains("restoreFits(") == false
         && ordered(holdExpiry, ["pointer: share.pointerRequested", "terminal: share.terminal != nil",
-                                "share.pausedDefaultInputFromPicker", "microphoneRoute?.hasDefaultInput == true"])
+                                "share.pausedDefaultInputFromPicker", "microphoneRoute?.lastKnownHoldsInput == true"])
         && ordered(holdExpiry, ["guard !Task.isCancelled", "self.cancelBackgroundHold()",
                                 "live.publication.generation == hold.generation", "self.stopScopedShare("])
         && ordered(claim, ["hold.fingerprint == fp", "systemUptime < hold.expiresAt", "hold.launched.matches(liveApp)",

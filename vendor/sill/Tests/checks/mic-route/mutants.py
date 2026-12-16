@@ -29,5 +29,8 @@ MUTANTS = [
     ("routable left on after restore", RT, "        journal.clear()\n        _ = system.setRoutable(false)\n        return .restored(target)", "        journal.clear()\n        return .restored(target)"),
     ("recover skips a journal", RT, "        guard let record = journal.load() else {", "        guard let record = Optional<Record>.none else {"),
     ("records itself as previous", RT, "guard let previous = system.defaultInputUID(), previous != system.appShareUID else {", "guard let previous = system.defaultInputUID() else {"),
+    ("route work on the caller's thread", RT, "queue.async(execute: work)", "queue.sync(execute: work)"),
+    ("the main actor's copy is never updated", RT,
+     "published.withLock { $0 = Published(routed: routed, holdsInput: holds) }", "published.withLock { _ in }"),
 ]
 module.mutate("mic-route", MUTANTS, sys.argv[1] if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))

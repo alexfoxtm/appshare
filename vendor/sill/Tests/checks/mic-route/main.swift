@@ -74,6 +74,29 @@ check(MicrophoneReaders.parse("junk").isEmpty && MicrophoneReaders.parse(nil).is
 
 // MARK: Route
 
+// A Core Audio call that blocks: the check below proves it holds its queue, never the main actor.
+final class BlockingAudio: MicrophoneRouteSystem {
+    let appShareUID = appShare
+    var current: String? = "USBMic"
+    var blocks = true
+    var finished = false
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    func defaultInputUID() -> String? {
+        if blocks {
+            blocks = false
+            entered.signal()
+            finished = release.wait(timeout: .now() + 2) == .success
+        }
+        return current
+    }
+    func setDefaultInput(_ uid: String) -> Bool { current = uid; return true }
+    func deviceExists(_ uid: String) -> Bool { uid == appShare || uid == "USBMic" }
+    func isRunningSomewhere(_ uid: String) -> Bool { false }
+    func setRoutable(_ on: Bool) -> Bool { true }
+    func fallbackInputUID() -> String? { "BuiltInMic" }
+}
+
 let appShare = "net.waypair.appshare.microphone"
 final class FakeAudio: MicrophoneRouteSystem {
     let appShareUID = appShare
@@ -115,7 +138,7 @@ final class FakeJournal: MicrophoneRouteJournal {
 func fresh() -> (FakeAudio, FakeJournal, MicrophoneRoute) {
     let a = FakeAudio(), j = FakeJournal()
     j.audio = a
-    return (a, j, MicrophoneRoute(system: a, journal: j, clock: { 1000 }))
+    return (a, j, MicrophoneRoute(system: a, journal: j, queue: .main, clock: { 1000 }))
 }
 
 do { // The plain share: routed, then restored exactly.
@@ -194,25 +217,41 @@ do { // The previous input left during the share: the built-in input, else keep 
     b.devices.remove("USBMic"); b.builtIn = nil
     check(s.end() == .noTarget && b.current == appShare && k.record != nil, "no target: journal kept")
     b.devices.insert("USBMic")
-    let later = MicrophoneRoute(system: b, journal: k)
+    let later = MicrophoneRoute(system: b, journal: k, queue: .main)
     check(later.recover() == .restored("USBMic") && b.current == "USBMic" && !b.routable && k.record == nil,
           "recovered once the input is back")
 }
 do { // A crash or kill during the share, then the next launch.
     let (a, j, r) = fresh()
     _ = r.begin()
-    let relaunched = MicrophoneRoute(system: a, journal: j)
+    let relaunched = MicrophoneRoute(system: a, journal: j, queue: .main)
     check(relaunched.recover() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil,
           "launch restores the journalled input")
     check(relaunched.recover() == .nothing, "once")
     let (b, k, s) = fresh()
     _ = s.begin()
     b.current = "BuiltInMic" // changed in Sound settings while AppShare was not running
-    check(MicrophoneRoute(system: b, journal: k).recover() == .keptUserChoice && b.current == "BuiltInMic" && !b.routable && k.record == nil,
+    check(MicrophoneRoute(system: b, journal: k, queue: .main).recover() == .keptUserChoice && b.current == "BuiltInMic" && !b.routable && k.record == nil,
           "launch keeps a choice made meanwhile")
     let (c, _, t) = fresh()
     c.routable = true
     check(t.recover() == .nothing && !c.routable, "a routable driver without a journal is made non-routable")
+}
+do { // A Core Audio call that blocks holds its queue, never the main actor.
+    let queue = DispatchQueue(label: "check.mic-route.off-main")
+    let audio = BlockingAudio()
+    let route = MicrophoneRoute(system: audio, journal: FakeJournal(), queue: queue)
+    route.perform { _ = route.begin(); route.publish() }
+    check(audio.entered.wait(timeout: .now() + 2) == .success, "the route's work runs on its queue")
+    var mainRan = false
+    DispatchQueue.main.async { mainRan = true }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+    check(mainRan && !audio.finished, "the main actor keeps running while a Core Audio call is blocked")
+    check(!route.lastKnownRouted, "the main actor's copy is read without calling Core Audio")
+    audio.release.signal()
+    queue.sync {}
+    check(route.lastKnownRouted && route.lastKnownHoldsInput && audio.finished,
+          "the call finishes and hands its word to the main actor's copy")
 }
 
 if failures == 0 { print("mic-route: demand binding and the default-input route hold.") } else { exit(1) }

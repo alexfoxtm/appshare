@@ -139,9 +139,11 @@ final class MicrophoneReceiver: @unchecked Sendable {
         }
     }
 
-    /// Clear the feed at an explicit host scope or session stop.
+    /// Clear the feed at an explicit host scope or session stop. Never waits: the clear runs on
+    /// `sill.mic` in order with everything already handed to it, so a wedged Core Audio cannot hold
+    /// the main actor here.
     func fence() {
-        queue.sync { stopPlayout(flush: true) }
+        queue.async { [self] in stopPlayout(flush: true) }
     }
 
     /// Each session's key as the trust list has it now (the status snapshot, on every change): one that left

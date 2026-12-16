@@ -1205,6 +1205,8 @@ package final class StreamCoordinator {
     /// Microphone in scoped mode, only on the person's opt-in for one share, restored at every exit and at launch.
     private var microphoneRoute: MicrophoneRoute?
     private var microphoneRouteSystem: CoreAudioMicrophoneRouteSystem?
+    /// Counts route operations so an older one's late answer cannot overwrite a newer one's choice.
+    private var microphoneRouteEpoch = 0
     /// Ends a route kept through an authorized window handoff that never arrived.
     private var microphoneRouteLapse: Task<Void, Never>?
     private var microphoneRouteFromPicker = false
@@ -1336,16 +1338,28 @@ package final class StreamCoordinator {
                                             binding: scopedWindowMode ? .none : .anyReader), gate: lockGate)
             if scopedWindowMode {
                 let system = CoreAudioMicrophoneRouteSystem()
-                let route = MicrophoneRoute(system: system, journal: FileMicrophoneRouteJournal.standard())
+                let route = MicrophoneRoute(system: system, journal: FileMicrophoneRouteJournal.standard(),
+                                            queue: micQueue)
                 microphoneRouteSystem = system
                 microphoneRoute = route
-                // A route left by a crash, a kill or a power loss during a share is restored now.
-                switch route.recover() {
-                case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)) after AppShare stopped during a share.")
-                case .noTarget: print("Microphone: AppShare Microphone is still the Mac’s default input; choose an input in Sound settings.")
-                default: break
+                // A route left by a crash, a kill or a power loss during a share is restored now, on
+                // `sill.mic`: a wedged Core Audio holds the microphone, never the launch.
+                route.perform { [weak route] in
+                    guard let route else { return }
+                    switch route.recover() {
+                    case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)) after AppShare stopped during a share.")
+                    case .noTarget: print("Microphone: AppShare Microphone is still the Mac’s default input; choose an input in Sound settings.")
+                    default: break
+                    }
+                    route.publish()
                 }
-                system.watchDefaultInput { [weak route] in route?.observe() }
+                // The listener and the call it makes run on `sill.mic` too; it reports the route's
+                // word back for the main actor's copies.
+                system.watchDefaultInput(on: micQueue) { [weak route] in
+                    guard let route else { return }
+                    route.observe()
+                    route.publish()
+                }
             }
         } else {
             microphone = nil
@@ -6360,7 +6374,7 @@ package final class StreamCoordinator {
         stopVirtualDesktop(reason: .quit)
         stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
         endMicrophoneRoute()
-        microphoneRouteSystem?.stopWatching()
+        if let queue = microphone?.queue { microphoneRouteSystem?.stopWatching(on: queue) }
         if let scopedSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(scopedSleepObserver) }
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
@@ -7826,6 +7840,15 @@ extension StreamCoordinator {
 
     package var scopedMicrophoneAvailable: Bool {
         target.deviceMicrophone && (micAdvertised ?? 0) > 0
+    }
+
+    /// The AppShare Microphone driver's setup, read on the microphone queue: the Settings pane shows it,
+    /// and a wedged Core Audio must leave the menu running (it then stays "checking").
+    package func microphoneSetupStatus() async -> AppShareMicrophoneSetup.Status {
+        guard let queue = microphone?.queue else { return .driverNotLoaded }
+        return await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: AppShareMicrophoneSetup.status) }
+        }
     }
 
     // MARK: Capture readiness (CaptureAccessGate)
@@ -9328,6 +9351,24 @@ extension StreamCoordinator {
         stopScopedShare(reason: "request", windowSwitch: false, preserveOnScreenLock: lockReading == .screenLocked)
     }
 
+    /// Hands one route operation to `sill.mic` (never the main actor) and brings its result back, after the
+    /// route's main-visible copies, in the order the operations were handed over. An older operation's
+    /// answer is dropped once a newer one exists.
+    private func onMicrophoneRoute<T>(_ route: MicrophoneRoute, _ work: @escaping (MicrophoneRoute) -> T,
+                                      then: @escaping @MainActor (T) -> Void) {
+        microphoneRouteEpoch += 1
+        let epoch = microphoneRouteEpoch
+        route.perform { [weak route] in
+            guard let route else { return }
+            let result = work(route)
+            route.publish()
+            Task { @MainActor [weak self] in
+                guard let self, epoch == self.microphoneRouteEpoch else { return }
+                then(result)
+            }
+        }
+    }
+
     /// The granted app's reads of AppShare Microphone become demand; with the opt-in, the Mac's default input
     /// is routed to it for this share (never over a live call: MicrophoneRoute).
     private func startScopedMicrophone(_ share: ScopedWindowShare, defaultInput: Bool, pickedOnDevice: Bool) {
@@ -9341,23 +9382,32 @@ extension StreamCoordinator {
         // A pick can wait for capture startup while the Mac's input setting changes.
         guard defaultInput, target.deviceMicrophone, let route = microphoneRoute,
               !pickedOnDevice || windowPickerPolicy?.routeDefaultInput == true else { endMicrophoneRoute(); return }
-        switch route.begin() {
-        case .routed:
-            microphoneRouteFromPicker = pickedOnDevice
-            print("Microphone: the Mac’s default input is AppShare Microphone while this window is shared.")
-        case .kept: microphoneRouteFromPicker = pickedOnDevice
-        case .pendingVerification:
-            microphoneRouteFromPicker = pickedOnDevice
-            note("AppShare couldn’t confirm the Mac’s input. Check the selected input in Sound settings.",
-                 owner: .window(share.publication.generation))
-        case .userChose: microphoneRouteFromPicker = false
-        case .busy:
-            note("The Mac’s input wasn’t changed because another app is using the microphone. Choose AppShare Microphone in the shared app, or end the call and share again.",
-                 owner: .window(share.publication.generation))
-        case .unavailable, .failed:
-            note("The Mac’s input couldn’t be changed. Choose AppShare Microphone in the shared app’s settings.",
-                 owner: .window(share.publication.generation))
-        }
+        let generation = share.publication.generation
+        onMicrophoneRoute(route, { route in
+            let result = route.begin()
+            if result == .routed {
+                print("Microphone: the Mac’s default input is AppShare Microphone while this window is shared.")
+            }
+            return result
+        }, then: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .routed, .kept:
+                self.microphoneRouteFromPicker = pickedOnDevice
+            case .pendingVerification:
+                self.microphoneRouteFromPicker = pickedOnDevice
+                self.note("AppShare couldn’t confirm the Mac’s input. Check the selected input in Sound settings.",
+                          owner: .window(generation))
+            case .userChose:
+                self.microphoneRouteFromPicker = false
+            case .busy:
+                self.note("The Mac’s input wasn’t changed because another app is using the microphone. Choose AppShare Microphone in the shared app, or end the call and share again.",
+                          owner: .window(generation))
+            case .unavailable, .failed:
+                self.note("The Mac’s input couldn’t be changed. Choose AppShare Microphone in the shared app’s settings.",
+                          owner: .window(generation))
+            }
+        })
     }
 
     private func endMicrophoneRoute() {
@@ -9366,12 +9416,15 @@ extension StreamCoordinator {
         microphoneRouteLapse = nil
         microphoneRouteHold = nil
         guard let route = microphoneRoute else { return }
-        switch route.end() {
-        case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)).")
-        case .noTarget: print("Microphone: the previous input is gone; AppShare Microphone stays the default input until another is chosen.")
-        case .failed: print("Microphone: could not restore the Mac’s default input; it will be retried at next launch.")
-        case .nothing, .keptUserChoice: break
-        }
+        onMicrophoneRoute(route, { route in
+            switch route.end() {
+            case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)).")
+            case .noTarget: print("Microphone: the previous input is gone; AppShare Microphone stays the default input until another is chosen.")
+            case .failed: print("Microphone: could not restore the Mac’s default input; it will be retried at next launch.")
+            case .nothing, .keptUserChoice: break
+            }
+            return ()
+        }, then: { _ in })
     }
 
     private func resumeScopedMicrophone(_ share: ScopedWindowShare) {
@@ -9422,7 +9475,7 @@ extension StreamCoordinator {
             microphone: share.publication.microphone,
             appAudio: share.publication.appAudio,
             defaultInputFromPicker: share.backgroundPaused ? share.pausedDefaultInputFromPicker
-                : (microphoneRoute?.hasDefaultInput == true ? microphoneRouteFromPicker : nil),
+                : (microphoneRoute?.lastKnownHoldsInput == true ? microphoneRouteFromPicker : nil),
             viewport: viewport,
             expiresAt: expiresAt
         )
@@ -9450,7 +9503,7 @@ extension StreamCoordinator {
         }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         let invalidated = share.captureEpoch
-        share.pausedDefaultInputFromPicker = microphoneRoute?.hasDefaultInput == true ? microphoneRouteFromPicker : nil
+        share.pausedDefaultInputFromPicker = microphoneRoute?.lastKnownHoldsInput == true ? microphoneRouteFromPicker : nil
         share.backgroundPaused = true
         if let hardwareReturn {
             if let epoch = share.captureEpoch {
@@ -9997,7 +10050,7 @@ extension StreamCoordinator {
             clipboard.setEnabled(false)
             microphone?.bind(.none)
         }
-        if !single, windowSwitch, microphoneRoute?.isRouted == true, let key = pickerBroker.handoffKey {
+        if !single, windowSwitch, microphoneRoute?.lastKnownRouted == true, let key = pickerBroker.handoffKey {
             // An authorized handoff keeps the route until the same device's next grant takes it, or it lapses.
             microphoneRouteHold = (key, nil)
             microphoneRouteLapse?.cancel()
@@ -10292,7 +10345,7 @@ extension StreamCoordinator {
                 }
                 share.switchingSibling = true
             }
-            let wasRouted = self.microphoneRoute?.isRouted == true
+            let wasRouted = self.microphoneRoute?.lastKnownRouted == true
             let defaultInputFromPicker = self.microphoneRouteFromPicker
             var triggerWithdrawn = false
             var terminalRefused = false
@@ -12102,7 +12155,7 @@ extension StreamCoordinator {
                     if restoreForegroundInput {
                         self.resumeScopedMicrophone(share)
                     } else {
-                        self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.isRouted == true,
+                        self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.lastKnownRouted == true,
                                                    pickedOnDevice: self.microphoneRouteFromPicker)
                     }
                     self.audioFollow()
