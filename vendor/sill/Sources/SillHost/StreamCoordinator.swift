@@ -4363,6 +4363,11 @@ package final class StreamCoordinator {
                                     exactFallback: sourceRect == nil ? exactFallback : nil)
         } catch {
             guard !shuttingDown else { active = .none; broadcastList(); return }
+            if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
+                // The menu says why, in the same words as the log; the device's own paths say them too.
+                status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                print("Capture: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
+            }
             if let token = stageCaptureToken, let owner = stageOwner, let w = picked {
                 guard stage.acquisitionToken == token else { return }
                 // The display filter failed to start: send the window home and stream it there.
@@ -4776,9 +4781,6 @@ package final class StreamCoordinator {
             } }
             let publication = self.publication
             let waitsForFirstFrame = mirror || (scopedGeneration.map { scopedStarting == $0 } ?? false)
-            // A full display can spend longer in ScreenCaptureKit startup than a scoped window.
-            // Mirror uses ordinary desktop capture's budget while retaining the scoped first-frame fence.
-            var scopedDeadline = scopedGeneration.map { _ in ContinuousClock.now + .seconds(mirror ? 5 : 2) }
             let onUnavailable: ((WindowCapture.ScopedLoss) -> Void)? = scopedGeneration.map { generation in
                 { [weak self] loss in
                     guard let captureEpoch,
@@ -4848,7 +4850,6 @@ package final class StreamCoordinator {
                     if let failure = error as? MirrorRetargetFailure, case .failed = failure {
                         mirrorRetargetFailed = true
                     }
-                    scopedDeadline = ContinuousClock.now + .seconds(5)
                     let detail = (error as? MirrorRetargetFailure).map { " (\($0))" } ?? ""
                     print("Mirror filter switch did not prove the selected display\(detail). Starting a fresh capture.")
                 }
@@ -4861,7 +4862,6 @@ package final class StreamCoordinator {
                     await capture.stop(owned: previous)
                     guard !lockReading.locked, scopedStillWanted?() == true,
                           let scopedGeneration, publication.contains(scopedGeneration) else { throw CancellationError() }
-                    scopedDeadline = ContinuousClock.now + .seconds(5)
                 }
                 // Reserve before the suspension, preserving the coordinator's capture order.
                 let slot = capture.reserveStart()
@@ -4869,7 +4869,7 @@ package final class StreamCoordinator {
                                                   sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
                                                   mode: mirror ? .mirror : (source == .desktop ? .desktop : .window),
                                                   scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
-                                                  waitForFirstFrame: waitsForFirstFrame, scopedDeadline: scopedDeadline,
+                                                  waitForFirstFrame: waitsForFirstFrame,
                                                   scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
                                                   frameHandler: frameHandler, attachedHandler: attachedHandler,
                                                   reserved: slot, mirrorBounds: mirrorBounds)
@@ -4881,16 +4881,6 @@ package final class StreamCoordinator {
             }
             if exactCapture { exactCaptureStream = started }
             if let scopedGeneration {
-                if waitsForFirstFrame, let deadline = scopedDeadline {
-                    while !capture.hasCompleteFrame {
-                        guard ContinuousClock.now < deadline, !lockReading.locked,
-                              scopedStillWanted?() ?? true,
-                              publication.contains(scopedGeneration) else { throw CancellationError() }
-                        try await Task.sleep(for: .milliseconds(20))
-                    }
-                    guard ContinuousClock.now < deadline else { throw CancellationError() }
-                    if mirror { print("Mirror pipeline: complete frame wait \(Int((ProcessInfo.processInfo.systemUptime - streamReady) * 1_000)) ms.") }
-                }
                 let virtualLive = virtualCapture && virtualDesktopGrant == scopedGeneration
                     && virtualDesktopEpoch == captureEpoch && virtualDesktopHost.framesAllowed()
                 let mirrorLive = mirror && mirrorCapture?.epoch == captureEpoch && capture.currentStream === started
@@ -9018,7 +9008,11 @@ extension StreamCoordinator {
                 }
                 if CaptureAccessProbe.isRefusal(error) { captureRefused() }
                 let aborted = abort()
-                if captureGate.verdict == .denied {
+                if error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut {
+                    // The device reads this as its picker's denial note; the Mac's menu says it too.
+                    status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                    note(CaptureStartWatch.failureNote)
+                } else if captureGate.verdict == .denied {
                     note(keepConnectionOnAbort ? CaptureReadiness.denied.deviceNote : CaptureReadiness.denied.detail)
                 } else {
                     note("The Mac couldn’t get a picture from the selected window. Bring it to the front on the Mac, then try again.")
@@ -14373,7 +14367,14 @@ extension StreamCoordinator {
                                       connection: connection, current: current)
             }
         } catch {
-            fail("capture pipeline", "The selected display did not start streaming. Choose Full Screen Mirror again.", error: error)
+            let stalled = error is CaptureStartStalled || error is ScopedCaptureWait.TimedOut
+            if stalled {
+                // The Mac's menu and the log say it too; the device reads the session's note.
+                status.update { $0.lastStageFailure = "screen capture didn’t start" }
+                print("Mirror start: screen capture didn’t start in time. \(CaptureStartWatch.failureNote)")
+            }
+            fail("capture pipeline", stalled ? CaptureStartWatch.failureNote
+                 : "The selected display did not start streaming. Choose Full Screen Mirror again.", error: error)
         }
     }
 

@@ -39,10 +39,8 @@ final class HALMicrophoneOutput: MicrophoneOutput {
         self.queue = queue
         self.binding = binding
         self.facts = facts
-        if let (device, _) = Self.route() {
-            self.device = device
-            ready = true
-        }
+        // No Core Audio here. This init runs on the main actor at launch (StreamCoordinator), and a
+        // wedged coreaudiod must never hold the picture: `watch()` reads the route on `queue`.
     }
 
     /// On the receiver queue: the granted app changed (a share began or ended). Takes effect at once.

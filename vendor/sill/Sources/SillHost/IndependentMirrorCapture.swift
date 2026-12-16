@@ -47,15 +47,17 @@ final class IndependentMirrorCapture {
             state = .starting
             return encoder
         }
-        let deadline = ContinuousClock.now + .seconds(5)
         do {
             try Task.checkCancellation()
             let stream = try await capture.start(
                 filter: filter, width: encoder.width, height: encoder.height, fps: captureFPS, showsCursor: true,
-                mode: .mirror, waitForFirstFrame: true, scopedDeadline: deadline,
+                mode: .mirror, waitForFirstFrame: true,
                 scopedUnavailable: { [weak self] _ in self?.lost() },
                 frameHandler: { [weak self] _, pixels, pts in self?.receive(pixels, pts: pts) },
                 reserved: ticket, mirrorBounds: bounds)
+            // The start already waited for the first complete frame; its handler runs just after
+            // that on the capture queue, so this only waits for the handoff, not for capture.
+            let deadline = ContinuousClock.now + .seconds(1)
             while ContinuousClock.now < deadline {
                 try Task.checkCancellation()
                 guard capture.currentStream === stream else { throw CancellationError() }
