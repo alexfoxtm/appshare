@@ -387,14 +387,14 @@ function rowValue(container: HTMLElement, label: string): string | null {
 
 test("the overflow menu keeps its rows, order and current values per platform", async () => {
   const expected = [
-    "Quality",
-    "Frame rate",
+    "Spaces",
+    "Keys",
+    "Gestures & help",
     "Input",
     "Scaling",
-    "Keys",
-    "Spaces",
     "Split at fold",
-    "Gestures & help",
+    "Quality",
+    "Frame rate",
   ];
   const rows = [
     { variant: "android", node: <MirrorOverflowMenu {...menuProps()} /> },

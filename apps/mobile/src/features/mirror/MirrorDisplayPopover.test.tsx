@@ -2168,11 +2168,17 @@ it("keeps Match multi-display when gathering is off and still allows a manual ga
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay).not.toHaveBeenCalled();
   await ui.press("Open display options");
+  expect(ui.button("Use only this display")?.getAttribute("aria-description")).toBe(
+    "Move Mac windows here until you disconnect or use your Mac.",
+  );
   await ui.press("Use only this display");
   await act(async () =>
     ui.emit({ ...matchedControl, screen: { ...matchedControl.screen, onlyDisplay: true } }),
   );
   await ui.press("Open display options");
+  expect(ui.button("Restore Mac windows")?.getAttribute("aria-description")).toBe(
+    "Return windows to their original displays.",
+  );
   await ui.press("Restore Mac windows");
   await act(async () => ui.emit(matchedControl));
   expect(native.setOnlyDisplay.mock.calls.map((call) => call[3])).toEqual([true, false]);

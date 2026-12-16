@@ -257,12 +257,12 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
     await ui.render();
     expect(ui.labels()).toEqual([
       "Close",
-      "Quality",
-      "Reset zoom",
-      "Keys",
       "Spaces",
-      "Split at fold",
+      "Keys",
       "Gestures & help",
+      "Reset zoom",
+      "Split at fold",
+      "Quality",
     ]);
     expect(ui.row("Quality")!.getAttribute("aria-valuetext")).toBe("Balanced · 15 Mbps");
     expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
@@ -508,7 +508,7 @@ it("disables a row that cannot act and ignores its press", async () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(ui.row("Reset zoom")).toBeNull();
     expect(ui.row("Keys")!.disabled).toBe(true);
-    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Off");
+    expect(ui.row("Keys")!.getAttribute("aria-valuetext")).toBe("Unavailable");
   } finally {
     await ui.dispose();
   }

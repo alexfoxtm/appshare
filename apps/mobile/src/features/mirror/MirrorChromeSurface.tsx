@@ -778,6 +778,10 @@ export function MirrorDismissLayer(props: {
   );
 }
 
+const MENU_ROW_HEIGHT = 48;
+// Header target, py-1 and the two borders.
+const MENU_HEADER_HEIGHT = MENU_ROW_HEIGHT + 8 + 2;
+
 /**
  * One anchored menu panel: a dark M3 surface with an optional header. The
  * panel is accessibility-modal, so it owns the whole reading order while it is
@@ -786,6 +790,7 @@ export function MirrorDismissLayer(props: {
  */
 export function MirrorMenuPanel(props: {
   readonly rect: MirrorRect & { readonly bottom?: number };
+  readonly fontScale?: number;
   readonly title?: string;
   readonly onBack?: () => void;
   /** The labeled close button; drawn in the header whenever it is given. */
@@ -795,6 +800,14 @@ export function MirrorMenuPanel(props: {
   readonly children: ReactNode;
 }) {
   const gt = useGT();
+  const bodyHeight = props.rect.height - MENU_HEADER_HEIGHT;
+  const remainder = bodyHeight % MENU_ROW_HEIGHT;
+  const trimPartialRow =
+    props.onClose &&
+    !props.onBack &&
+    (props.fontScale ?? 1) <= 1 &&
+    bodyHeight >= 2 * MENU_ROW_HEIGHT &&
+    remainder < MENU_ROW_HEIGHT - 4;
   return (
     <View
       accessibilityRole="menu"
@@ -825,7 +838,7 @@ export function MirrorMenuPanel(props: {
               <HiddenIcon>
                 <SymbolView name="chevron.left" size={16} tintColorClassName={CHROME_BODY_TINT} />
               </HiddenIcon>
-              <AppText className={`text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
+              <AppText className={`shrink text-sm font-t3-bold ${CHROME_TITLE_TEXT}`}>
                 {props.title}
               </AppText>
             </Pressable>
@@ -848,12 +861,15 @@ export function MirrorMenuPanel(props: {
           ) : null}
         </View>
       ) : null}
-      {/* The panel is bounded, so its rows scroll: every action stays
-          reachable at any height. */}
+      {/* The root starts with 48pt actions. Leave a partial row outside the
+          viewport on open; wrapped content still scrolls without snapping. */}
       <ScrollView
         bounces={false}
-        showsVerticalScrollIndicator={false}
-        style={{ flexShrink: 1 }}
+        showsVerticalScrollIndicator
+        style={{
+          flexShrink: 1,
+          maxHeight: trimPartialRow ? bodyHeight - remainder : undefined,
+        }}
         contentContainerStyle={{ paddingBottom: 4 }}
       >
         {props.children}
@@ -862,7 +878,7 @@ export function MirrorMenuPanel(props: {
   );
 }
 
-/** One menu row: leading icon, one-line title, trailing value/check/chevron. */
+/** One menu row: leading icon, wrapping title, trailing value/check/chevron. */
 export function MirrorMenuRow(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
@@ -886,10 +902,10 @@ export function MirrorMenuRow(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={[
-        "min-h-[48px] flex-row items-center gap-3 px-4",
+        "min-h-[48px] flex-row items-center gap-3 px-4 py-1",
         // The selected radio/toggle row carries its subtle tonal fill.
         props.checked === true ? "bg-[#232B3D] rounded-xl" : "",
-        props.disabled ? "opacity-[0.38]" : "active:bg-white/10",
+        props.disabled ? (props.value ? "" : "opacity-[0.38]") : "active:bg-white/10",
       ].join(" ")}
     >
       <HiddenIcon>
@@ -899,7 +915,9 @@ export function MirrorMenuRow(props: {
           tintColorClassName={props.destructive ? DESTRUCTIVE_ICON_TINT : CHROME_BODY_TINT}
         />
       </HiddenIcon>
-      <AppText className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT}`}>
+      <AppText
+        className={`shrink flex-1 text-[15px] font-t3-medium ${CHROME_TITLE_TEXT} ${props.disabled && props.value ? "opacity-[0.38]" : ""}`}
+      >
         {props.title}
       </AppText>
       {props.value ? (
@@ -931,20 +949,21 @@ export type MirrorMenuChoice<T extends string | number> = {
 
 /**
  * A root menu row that sets its value in place: the title over a pill of
- * 2 to 4 choices, so Input or Frame rate is one tap with no submenu. The
+ * choices, so Input or Frame rate is one tap with no submenu. The
  * same pill on Galaxy and iPhone; only the selected fill follows the platform.
  */
 export function MirrorMenuChoiceRow<T extends string | number>(props: {
   readonly icon: AppSymbolName;
   readonly title: string;
   readonly choices: readonly MirrorMenuChoice<T>[];
-  readonly singleLine?: boolean;
+  readonly columns?: number;
   readonly selected: T;
   readonly disabled?: boolean;
   readonly note?: string | null;
   readonly onSelect: (value: T) => void;
 }) {
-  const wraps = props.choices.length > 4 && !props.singleLine;
+  const columns = props.columns ?? props.choices.length;
+  const wraps = columns < props.choices.length;
   return (
     <View
       accessibilityRole="radiogroup"
@@ -986,8 +1005,14 @@ export function MirrorMenuChoiceRow<T extends string | number>(props: {
                   if (!disabled && !on) props.onSelect(choice.value);
                 }}
                 className={[
-                  "min-h-[44px] items-center justify-center rounded-full px-2 android:min-h-[48px]",
-                  wraps ? "min-w-[64px] basis-[30%] grow" : "flex-1",
+                  "min-h-[44px] items-center justify-center rounded-full px-2 py-1 android:min-h-[48px]",
+                  !wraps
+                    ? "flex-1"
+                    : columns === 1
+                      ? "basis-full"
+                      : columns === 2
+                        ? "basis-[45%] grow"
+                        : "basis-[30%] grow",
                   on ? CHOICE_SELECTED_FILL : disabled ? "" : "active:bg-white/10",
                   choice.disabled && !props.disabled ? "opacity-[0.38]" : "",
                 ].join(" ")}
@@ -1102,22 +1127,14 @@ export function MirrorHelpPopover(props: {
     imeDismissalAsked.current = true;
     props.onDismissIme?.();
   }, [cramped, props.imeVisible, props.onDismissIme]);
-  const rows =
-    props.mode === "touchpad"
-      ? [
-          gt`Slide = move the Mac pointer`,
-          gt`Tap = click`,
-          gt`2-finger tap = right-click`,
-          gt`2-finger drag = scroll`,
-          gt`Pinch = local zoom (Fit resets)`,
-        ]
-      : [
-          gt`Tap = click where you point`,
-          gt`Hold & drag = drag`,
-          gt`2-finger tap = right-click`,
-          gt`2-finger drag = scroll`,
-          gt`Pinch = local zoom (Fit resets)`,
-        ];
+  const rows = [
+    ...(props.mode === "touchpad"
+      ? [gt`Slide = move the Mac pointer`, gt`Tap = click`]
+      : [gt`Tap = click where you point`, gt`Hold & drag = drag`]),
+    gt`2-finger drag = scroll`,
+    gt`2-finger tap = right-click`,
+    gt`Pinch = local zoom (Fit resets)`,
+  ];
   return (
     <>
       <MirrorDismissLayer testID="mirror-help-scrim" onDismiss={props.onClose} />
@@ -1158,7 +1175,7 @@ export function MirrorHelpPopover(props: {
             is at its floor: the last row stays reachable, never clipped. */}
         <ScrollView bounces={false} showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
           {rows.map((row) => (
-            <AppText key={row} className="py-0.5 text-sm text-[#BFC1C7]">
+            <AppText key={row} accessible className="py-0.5 text-sm text-[#BFC1C7]">
               {row}
             </AppText>
           ))}
@@ -1176,10 +1193,7 @@ export function MirrorKeyStrip(props: {
   readonly rect: MirrorRect;
   readonly disabled: boolean;
   /** One HID key with the latched modifier bits the key event schema carries. */
-  readonly onPress: (
-    usage: number,
-    modifiers: MirrorModifierBits,
-  ) => Promise<string | null> | void;
+  readonly onPress: (usage: number, modifiers: MirrorModifierBits) => Promise<string | null> | void;
   /** Absent on the Duo, where the rail's own Keyboard closes the row. */
   readonly onHide?: (() => void) | undefined;
   readonly hideLabel?: string;

@@ -302,6 +302,9 @@ export function MirrorDisplayPopover(props: {
     props.onShareWindowChoice({ offerId, choiceId });
   };
   const matchedId = "fbdc8d6e-97a2-4d23-9401-0d3a77bb7231";
+  const layoutDetail = props.onlyDisplay
+    ? gt`Return windows to their original displays.`
+    : gt`Move Mac windows here until you disconnect or use your Mac.`;
   const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && screen.currentDisplayId === undefined;
@@ -339,6 +342,7 @@ export function MirrorDisplayPopover(props: {
               <PickerRow
                 key={display.id}
                 icon={matched ? "iphone" : "desktopcomputer"}
+                wrapTitle
                 displayNumber={number}
                 text={
                   number ? label.replace(/ \(\d{1,2}\)$/, "").replace(/^\d{1,2}\. /, "") : label
@@ -400,12 +404,10 @@ export function MirrorDisplayPopover(props: {
                   <View className="mt-1 border-t border-white/10 pt-1">
                     <PickerRow
                       icon={props.onlyDisplay ? "arrow.uturn.backward" : "macwindow"}
+                      wrapTitle
                       text={props.onlyDisplay ? gt`Restore Mac windows` : gt`Use only this display`}
-                      detail={
-                        props.onlyDisplay
-                          ? gt`Return windows to their original displays.`
-                          : gt`Move Mac windows here until you disconnect or use your Mac.`
-                      }
+                      detail={layoutDetail}
+                      hint={layoutDetail}
                       disabled={props.disabled || changing}
                       onPress={() => {
                         if (changingLayout.current || !props.onOnlyDisplay) return;
@@ -526,13 +528,14 @@ export function MirrorDisplayPopover(props: {
 }
 
 /**
- * One compact dropdown row: a leading icon, one line (plus an optional muted
+ * One compact dropdown row: a leading icon, a title (plus an optional muted
  * detail), and a trailing checkmark for the active choice. Without a press it
  * is plain text, so a status can never read as an action.
  */
 function PickerRow(props: {
   readonly icon: AppSymbolName;
   readonly displayNumber?: string | undefined;
+  readonly wrapTitle?: boolean;
   readonly text: string;
   readonly detail?: string;
   readonly label?: string;
@@ -569,7 +572,7 @@ function PickerRow(props: {
       )}
       <View className="min-w-0 flex-1">
         <AppText
-          numberOfLines={props.icon === "macwindow" ? 2 : 1}
+          numberOfLines={props.wrapTitle ? undefined : props.icon === "macwindow" ? 2 : 1}
           ellipsizeMode="middle"
           className="text-[15px] font-t3-medium text-white"
         >

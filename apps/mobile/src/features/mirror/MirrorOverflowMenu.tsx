@@ -94,6 +94,7 @@ export function MirrorOverflowMenu(props: {
     quality: gt`Quality`,
     spaces: gt`Spaces`,
   };
+  const choiceWidth = props.rect.width / Math.max(1, props.fontScale ?? 1);
   const frameRates = ["auto", 30, 60, 120] as const;
   const frameRateName = (value: (typeof frameRates)[number]) =>
     value === "auto" ? gt`Auto` : `${value} fps`;
@@ -124,6 +125,7 @@ export function MirrorOverflowMenu(props: {
   return (
     <MirrorMenuPanel
       rect={props.rect}
+      fontScale={props.fontScale ?? 1}
       title={titles[page]}
       onBack={page === "root" ? undefined : () => setPage("root")}
       onClose={props.onClose}
@@ -131,6 +133,13 @@ export function MirrorOverflowMenu(props: {
     >
       {page === "root" ? (
         <>
+          {props.onRequestControl ? (
+            <MirrorMenuRow
+              icon={{ ios: "hand.point.up.left", android: "touch_app" }}
+              title={gt`Request control`}
+              onPress={props.onRequestControl}
+            />
+          ) : null}
           {props.onOpenWindow ? (
             <MirrorMenuRow
               icon="macwindow"
@@ -142,88 +151,54 @@ export function MirrorOverflowMenu(props: {
               }}
             />
           ) : null}
-          {props.onRequestControl ? (
+          {props.spaces && spacesRow !== null ? (
             <MirrorMenuRow
-              icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-              title={gt`Request control`}
-              onPress={props.onRequestControl}
-            />
-          ) : null}
-          {qualitySection ? (
-            <MirrorMenuRow
-              icon="slider.horizontal.3"
-              title={gt`Quality`}
-              value={qualityValue}
+              icon="square.grid.2x2"
+              title={gt`Spaces`}
+              value={props.spaces.value}
               submenu
               chevron
-              onPress={() => setPage("quality")}
+              onPress={() => setPage("spaces")}
             />
           ) : null}
-          {frameRate ? (
-            <MirrorMenuChoiceRow
-              icon="timer"
-              title={gt`Frame rate`}
-              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
-              selected={frameRate.value}
-              disabled={frameRate.disabled}
-              note={frameRate.disabled ? gt`Screen shares only.` : null}
-              onSelect={(value) => frameRate.onChange(value)}
-            />
-          ) : null}
-          {props.gatherOnMatch ? (
+          {props.keys ? (
             <MirrorMenuRow
-              icon="macwindow"
-              title={gt`Gather windows on Match`}
-              value={props.gatherOnMatch.value ? gt`On` : gt`Off`}
-              checked={props.gatherOnMatch.value}
-              onPress={() => props.gatherOnMatch?.onChange(!props.gatherOnMatch.value)}
+              icon="keyboard"
+              title={gt`Keys`}
+              value={!props.keys.available ? gt`Unavailable` : props.keys.open ? gt`On` : gt`Off`}
+              checked={props.keys.open}
+              disabled={!props.keys.available}
+              // The strip it opens lives at the bottom edge: dismiss to see it.
+              onPress={() => {
+                props.keys?.onToggle();
+                props.onClose();
+              }}
             />
           ) : null}
-          {props.resolution ? (
-            <MirrorMenuChoiceRow
-              icon="desktopcomputer"
-              title={gt`Resolution`}
-              singleLine={props.rect.width >= 408 * Math.max(1, props.fontScale ?? 1)}
-              choices={MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
-                value,
-                label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
-              }))}
-              selected={props.resolution.value}
-              onSelect={props.resolution.onChange}
+          {props.help ? (
+            <MirrorMenuRow
+              icon="questionmark.bubble"
+              title={gt`Gestures & help`}
+              chevron
+              onPress={() => {
+                props.onClose();
+                props.help?.();
+              }}
             />
           ) : null}
           {props.input ? (
             <MirrorMenuChoiceRow
               icon={{ ios: "hand.point.up.left", android: "touch_app" }}
               title={gt`Input`}
+              columns={choiceWidth >= 252 ? 2 : 1}
               choices={[
                 { value: "directTouch", label: gt`Direct Touch` },
                 { value: "touchpad", label: gt`Trackpad` },
               ]}
               selected={props.input.mode}
               disabled={!props.input.enabled}
+              note={!props.input.enabled ? gt`Unavailable` : null}
               onSelect={(mode) => props.input?.onChange(mode)}
-            />
-          ) : null}
-          <MirrorMenuChoiceRow
-            icon="arrow.up.left.and.arrow.down.right"
-            title={gt`Scaling`}
-            choices={[
-              { value: "fit", label: props.scaling.fitLabel },
-              { value: "fill", label: gt`Fill screen`, disabled: props.scaling.fillDisabled },
-            ]}
-            selected={props.scaling.mode}
-            disabled={!props.scaling.enabled}
-            onSelect={props.scaling.onSelect}
-          />
-          {props.scaling.onReset ? (
-            <MirrorMenuRow
-              icon="minus"
-              title={gt`Reset zoom`}
-              onPress={() => {
-                props.scaling.onReset?.();
-                props.onClose();
-              }}
             />
           ) : null}
           {props.audio
@@ -254,28 +229,36 @@ export function MirrorOverflowMenu(props: {
                 );
               })
             : null}
-          {props.keys ? (
+          {props.gatherOnMatch ? (
             <MirrorMenuRow
-              icon="keyboard"
-              title={gt`Keys`}
-              value={props.keys.open ? gt`On` : gt`Off`}
-              checked={props.keys.open}
-              disabled={!props.keys.available}
-              // The strip it opens lives at the bottom edge: dismiss to see it.
-              onPress={() => {
-                props.keys?.onToggle();
-                props.onClose();
-              }}
+              icon="macwindow"
+              title={gt`Gather windows on Match`}
+              value={props.gatherOnMatch.value ? gt`On` : gt`Off`}
+              checked={props.gatherOnMatch.value}
+              onPress={() => props.gatherOnMatch?.onChange(!props.gatherOnMatch.value)}
             />
           ) : null}
-          {props.spaces && spacesRow !== null ? (
+          <MirrorMenuChoiceRow
+            icon="arrow.up.left.and.arrow.down.right"
+            title={gt`Scaling`}
+            columns={choiceWidth >= 252 ? 2 : 1}
+            choices={[
+              { value: "fit", label: props.scaling.fitLabel },
+              { value: "fill", label: gt`Fill screen`, disabled: props.scaling.fillDisabled },
+            ]}
+            selected={props.scaling.mode}
+            disabled={!props.scaling.enabled}
+            note={!props.scaling.enabled ? gt`Unavailable` : null}
+            onSelect={props.scaling.onSelect}
+          />
+          {props.scaling.onReset ? (
             <MirrorMenuRow
-              icon="square.grid.2x2"
-              title={gt`Spaces`}
-              value={props.spaces.value}
-              submenu
-              chevron
-              onPress={() => setPage("spaces")}
+              icon="minus"
+              title={gt`Reset zoom`}
+              onPress={() => {
+                props.scaling.onReset?.();
+                props.onClose();
+              }}
             />
           ) : null}
           {props.split ? (
@@ -287,15 +270,39 @@ export function MirrorOverflowMenu(props: {
               onPress={() => props.split?.onChange(!props.split.value)}
             />
           ) : null}
-          {props.help ? (
+          {qualitySection ? (
             <MirrorMenuRow
-              icon="questionmark.bubble"
-              title={gt`Gestures & help`}
+              icon="slider.horizontal.3"
+              title={gt`Quality`}
+              value={qualityValue}
+              submenu
               chevron
-              onPress={() => {
-                props.onClose();
-                props.help?.();
-              }}
+              onPress={() => setPage("quality")}
+            />
+          ) : null}
+          {frameRate ? (
+            <MirrorMenuChoiceRow
+              icon="timer"
+              title={gt`Frame rate`}
+              columns={choiceWidth >= 320 ? 4 : choiceWidth >= 176 ? 2 : 1}
+              choices={frameRates.map((value) => ({ value, label: frameRateName(value) }))}
+              selected={frameRate.value}
+              disabled={frameRate.disabled}
+              note={frameRate.disabled ? gt`Screen shares only.` : null}
+              onSelect={(value) => frameRate.onChange(value)}
+            />
+          ) : null}
+          {props.resolution ? (
+            <MirrorMenuChoiceRow
+              icon="desktopcomputer"
+              title={gt`Resolution`}
+              columns={choiceWidth >= 408 ? 5 : choiceWidth >= 252 ? 3 : choiceWidth >= 176 ? 2 : 1}
+              choices={MIRROR_MAX_STREAM_LONG_EDGE_CHOICES.map((value) => ({
+                value,
+                label: value === 0 ? gt`Auto` : value === 3840 ? "4K" : `${(value * 9) / 16}p`,
+              }))}
+              selected={props.resolution.value}
+              onSelect={props.resolution.onChange}
             />
           ) : null}
         </>
