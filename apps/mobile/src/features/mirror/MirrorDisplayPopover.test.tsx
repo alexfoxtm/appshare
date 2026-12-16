@@ -527,7 +527,7 @@ vi.mock("react-native", () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { addListener: () => () => {} };
+  const navigation = { addListener: () => () => {}, setOptions: () => {} };
   return { useNavigation: () => navigation };
 });
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.7.0" } } }));

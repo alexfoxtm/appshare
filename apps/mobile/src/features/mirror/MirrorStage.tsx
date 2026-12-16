@@ -151,6 +151,8 @@ import { MirrorZoomChip } from "./MirrorZoomChip";
 import { deriveZoomChipRect } from "./mirrorZoomChipLayout.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
+import { mirrorGeometryKey } from "./mirrorImmersive.ts";
+import { useMirrorImmersiveStatusBar, useMirrorInsetHold } from "./useMirrorImmersive";
 
 /** How long a claimed IME hide gets to move the observed geometry. */
 const MIRROR_MENU_IME_RECOVERY_MS = 500;
@@ -276,11 +278,11 @@ export function MirrorStage(props: {
     mirrorMaxStreamLongEdge,
     setMirrorMaxStreamLongEdge,
   } = useAppearancePreferences();
-  const insets = useSafeAreaInsets();
+  const safeArea = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
   const { height: keyboardHeight, reservedHeight: keyboardReservedHeight } = useMirrorKeyboard(
-    insets.bottom,
+    safeArea.bottom,
   );
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
@@ -296,7 +298,17 @@ export function MirrorStage(props: {
   const hinge = useMirrorPosture(localMetrics, androidHinge);
   // The native hinge flag survives even when no active crease divides the window.
   const sharedMetrics = useNativeLayoutMetrics();
-  const metrics = localMetrics ?? sharedMetrics;
+  const reportedMetrics = localMetrics ?? sharedMetrics;
+  // The status bar's room is held across its hide (mirrorImmersive.ts), so
+  // the picture, the toolbar and the Duo rail lay out exactly as they did
+  // with the bar; a new window geometry drops the hold.
+  const insetHold = useMirrorInsetHold({
+    geometry: mirrorGeometryKey({ width, height, hinge }),
+    insets: safeArea,
+    metrics: reportedMetrics,
+  });
+  const insets = insetHold.insets;
+  const metrics = insetHold.metrics;
   const duoPhone = Platform.OS === "ios" && !Platform.isPad && metrics?.hasHinge === true;
   /** An ordinary iPhone: the horizontal Neon grammar, never the Duo rail. */
   const iphone = Platform.OS === "ios" && !Platform.isPad;
@@ -641,7 +653,12 @@ export function MirrorStage(props: {
    */
   const floatingRailAt = (
     chrome: MirrorChrome,
-    moment: { readonly keyboard: number; readonly ime: boolean; readonly keys: boolean; readonly sharing: boolean },
+    moment: {
+      readonly keyboard: number;
+      readonly ime: boolean;
+      readonly keys: boolean;
+      readonly sharing: boolean;
+    },
   ) => {
     const lane = chrome.duoRailLayout;
     // Use the same confirmed hit lane as the edge rail, without reserving its
@@ -1102,15 +1119,21 @@ export function MirrorStage(props: {
   // toolbar, the Android overlay grammar) read at rest too. Input keeps the
   // live pageRect above; only the virtual display is sized from this.
   const matchSize = matchRequestSize(
-    deriveMatchRequestRect(restChrome, { width, height }, {
-      // The rail draws only with a layout; the picture goes full window exactly then.
-      floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
-      overlay: overlayGalaxyAt(restChrome, { ime: false, keyboard: 0, keys: false }),
-    }),
+    deriveMatchRequestRect(
+      restChrome,
+      { width, height },
+      {
+        // The rail draws only with a layout; the picture goes full window exactly then.
+        floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
+        overlay: overlayGalaxyAt(restChrome, { ime: false, keyboard: 0, keys: false }),
+      },
+    ),
   );
   // Any open dropdown owns the screen: the mirrored view must not see a touch
   // even if a platform draws a native surface above the dismiss layer.
   const dropdownOpen = pickerOpen || overflowOpen || helpOpen;
+  // Menus and dialogs leave it hidden, so the bar never blinks over a live picture.
+  useMirrorImmersiveStatusBar(mountPicture && props.active && props.foreground);
   // A capped notice band still keeps its text and dismissal: the action goes
   // compact before the picture does.
   const noticeCompact = (railChrome.banner?.height ?? 0) < 44;
