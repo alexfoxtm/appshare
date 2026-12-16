@@ -143,6 +143,17 @@ export function renderReport(report: CheckReport): string {
       );
     }
   }
+  // Any other stop outside a phase is not this P0, but the tester must see it.
+  for (const stop of report.controlWithdrawals) {
+    const inPhase = report.phases.some(
+      ({ phase }) => stop.at >= phase.start && stop.at <= phase.end,
+    );
+    if (stop.label !== DECODER_LOSS && !inPhase) {
+      lines.push(
+        `  other control stop outside a marked phase: ${stop.label} at ${formatClock(stop.at)}`,
+      );
+    }
+  }
   for (const finding of report.phases) {
     const range = `${formatClock(finding.phase.start)}-${formatClock(finding.phase.end)}`;
     const marker =
