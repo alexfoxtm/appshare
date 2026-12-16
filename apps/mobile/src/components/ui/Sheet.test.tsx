@@ -143,7 +143,7 @@ vi.mock("./GlassSurface", () => ({
 }));
 
 import { Sheet } from "./Sheet";
-import { SheetOpenContext } from "./SheetOpenContext";
+import { SheetOpenContext, SheetRetiredContext } from "./SheetOpenContext";
 
 // The react project compiles Platform.OS per test platform.
 const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
@@ -354,6 +354,38 @@ test("content is delivered the sheet's open state and stays mounted while closin
     // so content can stop work while it stays mounted for the animation.
     expect(seen.at(-1)).toBe(false);
     expect(ui.container.querySelector("p")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+test("a temporary cover suspends the sheet content without retiring it", async () => {
+  const seen: Array<{ open: boolean; retired: boolean }> = [];
+  function Probe() {
+    seen.push({ open: useContext(SheetOpenContext), retired: useContext(SheetRetiredContext) });
+    return null;
+  }
+  const ui = await render(
+    <Sheet title="Add Mac" onClose={() => {}}>
+      <Probe />
+    </Sheet>,
+  );
+  const sheet = env.formSheet as NonNullable<typeof env.formSheet> & {
+    onWillDisappear?: () => void;
+    onDidAppear?: () => void;
+    onDidDisappear?: () => void;
+  };
+  try {
+    expect(seen.at(-1)).toEqual({ open: true, retired: false });
+    await act(async () => sheet.onWillDisappear?.());
+    expect(seen.at(-1)).toEqual({ open: false, retired: false });
+    await act(async () => sheet.onDidAppear?.());
+    expect(seen.at(-1)).toEqual({ open: true, retired: false });
+    // A covering modal produces did-disappear too: suspended, not retired.
+    await act(async () => sheet.onDidDisappear?.());
+    expect(seen.at(-1)).toEqual({ open: false, retired: false });
+    await act(async () => sheet.onDismiss?.());
+    expect(seen.at(-1)).toEqual({ open: false, retired: true });
   } finally {
     await ui.dispose();
   }
