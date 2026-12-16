@@ -761,6 +761,93 @@ it("withdraws the exact Home refusal on replacement or blur in either delivery o
 });
 
 /**
+ * The Mirror start's own refusal record: native stores one start outcome for
+ * the exact attempt and JS names it. Every outcome has its own line; an
+ * unknown or throwing reader is dropped instead of shown as a code.
+ */
+it("records a Mirror start refusal and names every outcome with its own line", async () => {
+  const outcomes = [
+    ["emptyOffer", "The Mac is not offering a mirror right now."],
+    ["offerTimeout", "No screen offer arrived in time. Check AppShare on your Mac and try again."],
+    ["screenLocked", "Check that your Mac is unlocked and try again."],
+    [
+      "homeRouteUnavailable",
+      "Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices.",
+    ],
+    [
+      "homeProtocolMismatch",
+      "The connection protocol didn’t match. Update AppShare on both devices and try again.",
+    ],
+  ] as const;
+  const lines = new Set<string>();
+  for (const [outcome, text] of outcomes) {
+    const harness = setup();
+    const { api } = harness;
+    api.holdConnect.value = true;
+    Object.assign(api, {
+      currentMirrorStartOutcome: (macId: string, attempt: string) =>
+        macId === MAC_A && attempt === "attempt-a" && api.currentAttempt() === attempt
+          ? outcome
+          : null,
+    });
+    await harness.ready();
+    try {
+      await harness.render();
+      await resolveSnapshot({ api, connection: idle });
+      // The Mac refused the start; the close carries no owner.
+      await act(async () =>
+        api.emit("onConnectionStateChanged", { ...closedA, reason: "refused" }),
+      );
+      // The outcome is what the start line says, not the generic close copy.
+      expect(harness.latest().error).toBe(text);
+      expect(harness.latest().error).not.toBe("The mirror connection closed.");
+      // The record is live: a blur retires the exact refusal.
+      await act(async () => api.blur());
+      expect(harness.latest().error).toBeNull();
+      // Guards: a real sentence per outcome, never the raw code or the
+      // generic fallback, and no two outcomes share a line.
+      expect(text).not.toContain(outcome);
+      expect(text).not.toBe("Something went wrong.");
+      expect(lines.has(text)).toBe(false);
+      lines.add(text);
+    } finally {
+      await harness.dispose();
+    }
+  }
+  expect(lines.size).toBe(outcomes.length);
+});
+
+it("drops an unknown or throwing Mirror start outcome instead of naming it", async () => {
+  const readers = [
+    () => "notAStartOutcome",
+    () => {
+      throw new Error("bridge failure");
+    },
+  ];
+  for (const reader of readers) {
+    const harness = setup();
+    const { api } = harness;
+    api.holdConnect.value = true;
+    Object.assign(api, { currentMirrorStartOutcome: reader });
+    await harness.ready();
+    try {
+      await harness.render();
+      await resolveSnapshot({ api, connection: idle });
+      await act(async () =>
+        api.emit("onConnectionStateChanged", { ...closedA, reason: "refused" }),
+      );
+      // The reader is normalized at the contract boundary: no code, no line,
+      // and nothing named from the bridge.
+      expect(harness.latest().error).toBeNull();
+      expect(JSON.stringify(harness.latest())).not.toContain("notAStartOutcome");
+      expect(JSON.stringify(harness.latest())).not.toContain("bridge failure");
+    } finally {
+      await harness.dispose();
+    }
+  }
+});
+
+/**
  * `isControlRevision` accepts only a canonical lowercase UUIDv4, so each
  * distinct consent presentation needs a distinct valid revision.
  */
