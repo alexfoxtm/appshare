@@ -30,8 +30,6 @@ You can always watch. A paired phone controls the Mac as soon as its screen open
 
 A second paired phone can watch at the same time. When the phone that controls leaves, the Mac gives control to a waiting paired phone.
 
-With two paired devices open, the one you touched last has control and the other keeps watching. Tap its picture to take control back; that first tap does nothing else on the Mac. After **Stop Control**, choose **Allow Control** on the Mac before that device can take control again.
-
 - Your finger is the pointer, or switch to **Trackpad** to move a cursor. See [Mirror input modes](./input-modes.md).
 - A mouse or trackpad connected to the phone works too, including right-click and scrolling.
 - **⋯ → Keys** adds the keys a phone keyboard lacks: Esc, Tab, arrows, F1–F12 and ⌘ ⌥ ⇧ ⌃. A modifier applies to the next key only. Hold an arrow to repeat it.
