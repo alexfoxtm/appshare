@@ -63,6 +63,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   internal fun resetForRecycle() {
     maxFrameRate = null
     maxStreamLongEdge = null
+    matchRequestSize = null
   }
 
   private val displayListener = object : DisplayManager.DisplayListener {
