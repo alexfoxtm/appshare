@@ -105,6 +105,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.
 - [Guest links](./guest-links.md) — Sharing a live thread with a teammate in their browser (no account needed).
 - [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `t3 thread` host scripting.
+- [AppShare](./appshare.md) — Pairing a Mac, viewing a display or one window, control, keys, quality, and reaching the Mac through AppShare Network.
 - [Mirror input modes](./input-modes.md) — Direct Touch and Touchpad control of a shared Mac, and when the switch appears.
 - [Mirror stream quality](./input-modes.md#quality) — Auto and presets from the Mac's own quality settings.
 - [Mirror zoom](./zoom.md) — Pinch to zoom on this device, Fit vs. Fill, and tapping after zooming.
