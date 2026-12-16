@@ -15,7 +15,7 @@ class MirrorTextPacerTest {
   /** A link with the control write budget (MirrorSession.MAX_CONTROL_WRITES) that settles only when told to. */
   private class SlowLink(private val budget: Int = 16) {
     val handed = mutableListOf<MirrorControlEvent>()
-    private val settling = ArrayDeque<() -> Unit>()
+    private val settling = ArrayDeque<(Boolean) -> Unit>()
     var writes = 0
       private set
     var closed = false
@@ -25,7 +25,7 @@ class MirrorTextPacerTest {
 
     val free: Int get() = budget - writes
 
-    fun hand(event: MirrorControlEvent, settle: () -> Unit) {
+    fun hand(event: MirrorControlEvent, settle: (Boolean) -> Unit) {
       if (writes >= budget) {
         closed = true
         return
@@ -33,18 +33,18 @@ class MirrorTextPacerTest {
       writes += 1
       minFree = minOf(minFree, budget - writes)
       handed += event
-      settling.addLast {
+      settling.addLast { committed ->
         writes -= 1
-        settle()
+        settle(committed)
       }
     }
 
-    fun settleOne() {
-      settling.removeFirst().invoke()
+    fun settleOne(committed: Boolean = true) {
+      settling.removeFirst().invoke(committed)
     }
 
-    fun settleAll() {
-      while (settling.isNotEmpty()) settleOne()
+    fun settleAll(committed: Boolean = true) {
+      while (settling.isNotEmpty()) settleOne(committed)
     }
   }
 
@@ -130,6 +130,28 @@ class MirrorTextPacerTest {
     link.settleAll()
     assertTrue("nothing after the stop: ${link.handed.size} vs $before", link.handed.size - before <= 4)
     assertFalse(link.closed)
+  }
+
+  @Test
+  fun aRefusedPieceEndsThePasteAtItsTail() {
+    val pacer = MirrorTextPacer()
+    val link = SlowLink()
+    pacer.enqueue((0..<40).map { MirrorControlEvent.Text("piece$it") })
+    pump(pacer, link)
+    val handed = link.handed.size
+    assertTrue("a few pieces are on the wire", handed > 0 && !pacer.isEmpty)
+    // The first piece is refused: nothing after it may be typed, or a gap
+    // would open in the middle; the pieces already handed are not recalled.
+    link.settleOne(committed = false)
+    assertTrue("the rest is dropped", pacer.isEmpty)
+    // A replacement lease's queue is not dropped by an older unit's refusal.
+    val next1 = MirrorControlEvent.Text("next1")
+    val next2 = MirrorControlEvent.Text("next2")
+    pacer.enqueue(listOf(next1, next2))
+    pump(pacer, link)
+    link.settleOne(committed = false)
+    assertEquals("the replacement survives", next2, link.handed.last())
+    link.settleAll()
   }
 
   @Test

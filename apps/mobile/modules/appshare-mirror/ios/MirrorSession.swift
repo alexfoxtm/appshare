@@ -3323,7 +3323,7 @@ final class MirrorSession {
 
   private func writeControl(
     _ event: MirrorInput, lease: MirrorControlLease, keyboardEpoch: UInt64?, tapRelease: Bool = false,
-    repeatTap: RepeatingTap? = nil, paced: Bool = false, onSettled: (() -> Void)? = nil
+    repeatTap: RepeatingTap? = nil, paced: Bool = false, onSettled: ((Bool) -> Void)? = nil
   ) {
     // A pointer stroke carries no keyboard lifetime: it neither owns nor ends
     // the waiting string, so only an event with one can retire it.
@@ -3369,7 +3369,8 @@ final class MirrorSession {
       }
     }
     let settleTicket = ControlWriteTicket()
-    func settled() { settleTicket.once { onSettled?() } }
+    var committed = false
+    func settled() { settleTicket.once { onSettled?(committed) } }
     let key: (usage: UInt32, down: Bool, modifiers: UInt32)? = {
       if case let .key(hidUsage, down, modifiers) = event { return (hidUsage, down, modifiers) }
       return nil
@@ -3433,7 +3434,10 @@ final class MirrorSession {
       // During a switch the Mac already released everything, so a refused
       // release from the old lease is not a picture loss.
       let currentRelease = key?.down == false && keyboardEpoch == self.keyboardEpoch
-      if controlLease == lease && !controlSuspendedForSwitch
+      // A paced up whose down never reached the wire balances nothing: its
+      // skip is quiet, not a picture loss.
+      let quietPacedRelease = paced && key?.down == false && !balancing
+      if controlLease == lease && !controlSuspendedForSwitch && !quietPacedRelease
         && (currentRelease || balancing || releasingPointer) { closeControlLink() }
       settled()
       return
@@ -3521,6 +3525,7 @@ final class MirrorSession {
           if let pointer {
             session.lastPointerPoint = move?.point ?? MirrorGeometry.Point(x: pointer.x, y: pointer.y)
           }
+          committed = true
           ticket.once { session.controlWritesPending -= 1 }
           settled()
           session.wakeTextPacer()
@@ -3579,6 +3584,16 @@ final class MirrorSession {
     return units
   }
 
+  /// Whether a refused write of this event leaves a hole a later piece would
+  /// type after: a text run or a key press. A refused release is not one.
+  private static func endsPasteOnRefusal(_ event: MirrorInput) -> Bool {
+    switch event {
+    case .text: return true
+    case let .key(_, down, _): return down
+    case .pointer, .scroll: return false
+    }
+  }
+
   /// Hands the next units over while a few are in flight and the queue keeps
   /// its reserve. Drops everything left once the lease, keyboard lifetime or
   /// armed input no longer holds.
@@ -3600,13 +3615,19 @@ final class MirrorSession {
       pendingTextUnits.removeFirst()
       textUnitsInFlight += 1
       var remaining = unit.count
+      var lost = false
       for event in unit {
         writeControl(
           event, lease: lease, keyboardEpoch: epoch, paced: true,
-          onSettled: { [weak self] in
+          onSettled: { [weak self] committed in
             remaining -= 1
+            if !committed, Self.endsPasteOnRefusal(event) { lost = true }
             guard remaining == 0, let self else { return }
             self.textUnitsInFlight -= 1
+            // A refused piece can never be retried in order: keep the tail
+            // only, never a gap in the middle. Only this lease's queue is
+            // ended: a replacement lease's text is not this unit's to drop.
+            if lost, self.pendingTextLease == lease { self.dropPendingText() }
             // Never pump inside the commit: it holds the admission lock the
             // armed-lease checks take. One main-actor turn later is still
             // ordered, because the queue is FIFO and the pump is idempotent.
