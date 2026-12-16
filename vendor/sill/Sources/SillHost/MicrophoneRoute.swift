@@ -68,6 +68,7 @@ final class MicrophoneRoute {
         self.journal = journal
         self.queue = queue
         self.clock = clock
+        published.withLock { $0.beat = clock() }   // just made: the queue is fresh until it stops answering
     }
 
     /// Runs `work` on `queue` (never the caller's thread), after every call already handed to it. The
@@ -76,7 +77,7 @@ final class MicrophoneRoute {
 
     /// What the main actor reads of the route: the last completed call's word. Written on `queue`,
     /// read from any thread; a Core Audio call is never made to answer it.
-    private struct Published { var routed = false; var holdsInput = false }
+    private struct Published { var routed = false; var holdsInput = false; var beat: Double = 0 }
     private let published = OSAllocatedUnfairLock(initialState: Published())
     var lastKnownRouted: Bool { published.withLock { $0.routed } }
     var lastKnownHoldsInput: Bool { published.withLock { $0.holdsInput } }
@@ -86,7 +87,32 @@ final class MicrophoneRoute {
         dispatchPrecondition(condition: .onQueue(queue))
         let routed = isRouted
         let holds = hasDefaultInput
-        published.withLock { $0 = Published(routed: routed, holdsInput: holds) }
+        let now = clock()
+        published.withLock { $0 = Published(routed: routed, holdsInput: holds, beat: now) }
+    }
+
+    /// On `queue`: a sign of life while nothing else runs (the receiver's second timer carries it,
+    /// every second). A queue stuck in Core Audio stops beating.
+    func beat() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let now = clock()
+        published.withLock { $0.beat = now }
+    }
+
+    /// Whether the queue gave a sign of life within `limit` seconds: the main actor treats a route that
+    /// has not as unavailable. Reads the clock and a lock, never Core Audio, and clears by itself when
+    /// the queue answers again.
+    func answering(within limit: Double = 3) -> Bool {
+        let now = clock()
+        return published.withLock { now - $0.beat < limit }
+    }
+
+    /// Waits up to `seconds` for the work already handed to the queue (the quit path): a wedged sound
+    /// system costs that much, never the quit. Call it off the queue.
+    func drain(within seconds: Double) {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { done.signal() }
+        _ = done.wait(timeout: .now() + seconds)
     }
 
     var isRouted: Bool {

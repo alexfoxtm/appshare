@@ -335,7 +335,7 @@ package final class StreamCoordinator {
         let microphone: Bool
         let appAudio: Bool
         /// Nil when no route was in effect. The Bool records which approval supplied it.
-        let defaultInputFromPicker: Bool?
+        var defaultInputFromPicker: Bool?
         let viewport: Viewport?
         let expiresAt: TimeInterval
         var fit: ScopedFitHome?
@@ -1207,6 +1207,9 @@ package final class StreamCoordinator {
     private var microphoneRouteSystem: CoreAudioMicrophoneRouteSystem?
     /// Counts route operations so an older one's late answer cannot overwrite a newer one's choice.
     private var microphoneRouteEpoch = 0
+    /// Whether a route was asked for and not ended: the main actor's optimistic half, paired with the
+    /// queue's last word so a lagging word never ends a route the person just asked for.
+    private var microphoneRouteAsked = false
     /// Ends a route kept through an authorized window handoff that never arrived.
     private var microphoneRouteLapse: Task<Void, Never>?
     private var microphoneRouteFromPicker = false
@@ -1342,6 +1345,10 @@ package final class StreamCoordinator {
                                             queue: micQueue)
                 microphoneRouteSystem = system
                 microphoneRoute = route
+                // The receiver's existing once-a-second timer on `sill.mic` is the route's heartbeat:
+                // a queue stuck in Core Audio stops it, and the main actor then treats the microphone
+                // as unavailable instead of waiting on it.
+                microphone?.onSecond = { [weak route] in route?.beat() }
                 // A route left by a crash, a kill or a power loss during a share is restored now, on
                 // `sill.mic`: a wedged Core Audio holds the microphone, never the launch.
                 route.perform { [weak route] in
@@ -6375,6 +6382,10 @@ package final class StreamCoordinator {
         stopScopedShareAtMac(processExiting: HeadlessWindowPolicy.stopExitsProcess(.quit))
         endMicrophoneRoute()
         if let queue = microphone?.queue { microphoneRouteSystem?.stopWatching(on: queue) }
+        // The restore and the listener removal just handed over must finish before the process
+        // exits (the journal repairs it at the next launch if not), but a wedged sound system may
+        // not hold the quit: one second, inside this shutdown's 2.4 s budget.
+        microphoneRoute?.drain(within: 1)
         if let scopedSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(scopedSleepObserver) }
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
@@ -7175,7 +7186,7 @@ package final class StreamCoordinator {
         list.keyRepeat = KeyRepeat.generation
         // The devices' microphones: 1 while this host takes them, 0 while its switch is off or Sill Microphone is
         // not set up, nothing from a host without a receiver (the CLI); never while locked (LockPolicy.list).
-        list.microphone = micAdvertised
+        list.microphone = micAdvertisedNow
         // This host shows a device's recording of the stream (#284) in its menu and its log, in every
         // list (a locked Mac's too: LockPolicy.list keeps it), so the device's Settings can say so.
         list.recordings = RecordingNotice.generation
@@ -7453,6 +7464,13 @@ package final class StreamCoordinator {
         if value == 0, let mirror = mirrorCapture, mirrorMicApp != nil { stopMirrorAudio(.mic, mirror: mirror) }
         broadcastList()
         publishSettings()
+    }
+
+    /// The receiver's word as of now, or 0 while its queue has not answered for 3 s (a wedged sound
+    /// system): devices are told the microphone is unavailable instead of losing packets silently.
+    private var micAdvertisedNow: Int? {
+        guard let micAdvertised else { return nil }
+        return microphoneRoute?.answering() == false ? 0 : micAdvertised
     }
 
     /// Whether connection `id`'s key is on this Mac's trust list now, as the status snapshot lists it
@@ -7839,15 +7857,26 @@ extension StreamCoordinator {
     package var scopedDefaultInputAvailable: Bool { microphoneRoute != nil && scopedMicrophoneAvailable }
 
     package var scopedMicrophoneAvailable: Bool {
-        target.deviceMicrophone && (micAdvertised ?? 0) > 0
+        target.deviceMicrophone && (micAdvertisedNow ?? 0) > 0
     }
 
-    /// The AppShare Microphone driver's setup, read on the microphone queue: the Settings pane shows it,
-    /// and a wedged Core Audio must leave the menu running (it then stays "checking").
-    package func microphoneSetupStatus() async -> AppShareMicrophoneSetup.Status {
+    /// The AppShare Microphone driver's setup, read on the microphone queue. Nil when the queue has
+    /// not answered within `timeout`: the sound system is stuck, and the menu says so instead of
+    /// waiting (a later read clears it once the queue answers).
+    package func microphoneSetupStatus(timeout: Double = 2) async -> AppShareMicrophoneSetup.Status? {
         guard let queue = microphone?.queue else { return .driverNotLoaded }
         return await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: AppShareMicrophoneSetup.status) }
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            func answer(_ status: AppShareMicrophoneSetup.Status?) {
+                let first: Bool = answered.withLock { done in
+                    if done { return false }
+                    done = true
+                    return true
+                }
+                if first { continuation.resume(returning: status) }
+            }
+            queue.async { answer(AppShareMicrophoneSetup.status) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { answer(nil) }
         }
     }
 
@@ -9383,6 +9412,9 @@ extension StreamCoordinator {
         guard defaultInput, target.deviceMicrophone, let route = microphoneRoute,
               !pickedOnDevice || windowPickerPolicy?.routeDefaultInput == true else { endMicrophoneRoute(); return }
         let generation = share.publication.generation
+        // What the person asked for is recorded now, so a lagging answer cannot undo it.
+        microphoneRouteAsked = true
+        microphoneRouteFromPicker = pickedOnDevice
         onMicrophoneRoute(route, { route in
             let result = route.begin()
             if result == .routed {
@@ -9393,9 +9425,8 @@ extension StreamCoordinator {
             guard let self else { return }
             switch result {
             case .routed, .kept:
-                self.microphoneRouteFromPicker = pickedOnDevice
+                break
             case .pendingVerification:
-                self.microphoneRouteFromPicker = pickedOnDevice
                 self.note("AppShare couldn’t confirm the Mac’s input. Check the selected input in Sound settings.",
                           owner: .window(generation))
             case .userChose:
@@ -9410,21 +9441,23 @@ extension StreamCoordinator {
         })
     }
 
-    private func endMicrophoneRoute() {
+    private func endMicrophoneRoute(onEnd: (@MainActor (MicrophoneRoute.EndResult) -> Void)? = nil) {
+        microphoneRouteAsked = false
         microphoneRouteFromPicker = false
         microphoneRouteLapse?.cancel()
         microphoneRouteLapse = nil
         microphoneRouteHold = nil
         guard let route = microphoneRoute else { return }
         onMicrophoneRoute(route, { route in
-            switch route.end() {
+            let result = route.end()
+            switch result {
             case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)).")
             case .noTarget: print("Microphone: the previous input is gone; AppShare Microphone stays the default input until another is chosen.")
             case .failed: print("Microphone: could not restore the Mac’s default input; it will be retried at next launch.")
             case .nothing, .keptUserChoice: break
             }
-            return ()
-        }, then: { _ in })
+            return result
+        }, then: { result in onEnd?(result) })
     }
 
     private func resumeScopedMicrophone(_ share: ScopedWindowShare) {
@@ -9475,7 +9508,7 @@ extension StreamCoordinator {
             microphone: share.publication.microphone,
             appAudio: share.publication.appAudio,
             defaultInputFromPicker: share.backgroundPaused ? share.pausedDefaultInputFromPicker
-                : (microphoneRoute?.lastKnownHoldsInput == true ? microphoneRouteFromPicker : nil),
+                : (microphoneRouteAsked && (microphoneRoute?.lastKnownHoldsInput == true) ? microphoneRouteFromPicker : nil),
             viewport: viewport,
             expiresAt: expiresAt
         )
@@ -9503,7 +9536,7 @@ extension StreamCoordinator {
         }
         sessionLog.notice("bg.pause win=\(share.window.windowID)")
         let invalidated = share.captureEpoch
-        share.pausedDefaultInputFromPicker = microphoneRoute?.lastKnownHoldsInput == true ? microphoneRouteFromPicker : nil
+        share.pausedDefaultInputFromPicker = microphoneRouteAsked && (microphoneRoute?.lastKnownHoldsInput == true) ? microphoneRouteFromPicker : nil
         share.backgroundPaused = true
         if let hardwareReturn {
             if let epoch = share.captureEpoch {
@@ -9529,7 +9562,13 @@ extension StreamCoordinator {
         clipboard.setEnabled(false)
         microphone?.fence()
         microphone?.bind(.none)
-        endMicrophoneRoute()
+        endMicrophoneRoute { [weak self, weak share] result in
+            // The person chose another input while the word was still the old one: their choice wins
+            // on resume and on the hold.
+            guard result == .keptUserChoice else { return }
+            share?.pausedDefaultInputFromPicker = nil
+            if self?.backgroundHold?.generation == generation { self?.backgroundHold?.defaultInputFromPicker = nil }
+        }
         audioFollow()
         encoder = nil
         lastParameterSets = nil
@@ -10721,7 +10760,7 @@ extension StreamCoordinator {
             }
         }
         if let share, share.publication.microphone {
-            list.microphone = target.deviceMicrophone ? micAdvertised : 0
+            list.microphone = target.deviceMicrophone ? micAdvertisedNow : 0
             list.scopedMic = share.publication.generation.uuidString.lowercased()
         }
         if let share, share.publication.recipient == id, sessionPaired(id),
@@ -12155,7 +12194,7 @@ extension StreamCoordinator {
                     if restoreForegroundInput {
                         self.resumeScopedMicrophone(share)
                     } else {
-                        self.startScopedMicrophone(share, defaultInput: self.microphoneRoute?.lastKnownRouted == true,
+                        self.startScopedMicrophone(share, defaultInput: self.microphoneRouteAsked,
                                                    pickedOnDevice: self.microphoneRouteFromPicker)
                     }
                     self.audioFollow()
@@ -12432,6 +12471,11 @@ extension StreamCoordinator {
         share.nextSoundCheck = now + 0.5
         guard share.publication.microphone, let microphone, target.deviceMicrophone else {
             sendSessionCheck(.micOff, for: share, request: check.request)
+            return
+        }
+        // A stuck sound system never answers the receipt read: say so now instead.
+        if let route = microphoneRoute, !route.answering() {
+            sendSessionCheck(.micWaiting, for: share, request: check.request)
             return
         }
         microphone.recentReceipt(from: share.connection) { [weak self, weak share] received in

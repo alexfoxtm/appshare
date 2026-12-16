@@ -59,6 +59,8 @@ final class MicrophoneReceiver: @unchecked Sendable {
     private var mirrorRequest: String?
     var onAdvertised: ((Int) -> Void)?
     var onInUse: ((String?) -> Void)?
+    /// Once a second on `sill.mic`: the route's sign of life (a queue stuck in Core Audio stops it).
+    var onSecond: (() -> Void)?
 
     /// `queue` is `sill.mic`, made by the caller before the output, which runs on it too.
     init(queue: DispatchQueue, output: MicrophoneOutput, gate: LockGate, testLog: Bool = false) {
@@ -423,6 +425,7 @@ final class MicrophoneReceiver: @unchecked Sendable {
     /// Once a second: the policy's time (the grace, the silence, a refusal's end), the output's idle stop, and
     /// a test host's line of the playout's numbers.
     private func second() {
+        onSecond?()
         handle(.tick)
         let t = now
         let s = model.takeSecond(now: t)

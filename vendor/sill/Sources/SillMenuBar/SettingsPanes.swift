@@ -329,10 +329,16 @@ private struct SharingPane: View {
 
 /// What devices hear and what they can use as a microphone.
 private struct AudioPane: View {
+    /// The driver's setup as the pane shows it: the queue's answer, or that it hasn't answered.
+    private enum MicSetup: Equatable {
+        case checking
+        case status(AppShareMicrophoneSetup.Status)
+        case notResponding
+    }
     let model: AppModel
     @Bindable var settings: HostSettings
-    /// The driver's setup, read off the main actor; nil until the answer is back (or while it can't be read).
-    @State private var micSetup: AppShareMicrophoneSetup.Status?
+    /// Read off the main actor, on the microphone queue.
+    @State private var micSetup = MicSetup.checking
 
     var body: some View {
         Form {
@@ -340,14 +346,16 @@ private struct AudioPane: View {
                 Toggle("Use device microphones", isOn: $settings.config.deviceMicrophone)
                 if settings.config.deviceMicrophone {
                     switch micSetup {
-                    case .ready:
+                    case .status(.ready):
                         Footnote("AppShare Microphone is ready.")
-                    case .driverNotLoaded:
+                    case .status(.driverNotLoaded):
                         Warning("Install the AppShare Microphone driver, then restart the Mac.")
-                    case .driverUnavailable:
+                    case .status(.driverUnavailable):
                         Warning("AppShare can’t use the loaded microphone driver. Install the driver that matches this AppShare build, then restart the Mac.")
-                    case nil:
+                    case .checking:
                         Footnote("Checking AppShare Microphone…")
+                    case .notResponding:
+                        Footnote("The sound system isn’t responding. AppShare will try again when it answers.")
                     }
                 }
                 if settings.config.deviceMicrophone && AppModel.isAppShare {
@@ -371,10 +379,23 @@ private struct AudioPane: View {
             }
         }
         // Core Audio stays off the main actor: the driver is asked on the microphone queue and this
-        // pane shows its answer, or "checking" while it has none.
-        .task(id: settings.config.deviceMicrophone) {
-            guard settings.config.deviceMicrophone else { micSetup = nil; return }
-            micSetup = await model.coordinator?.microphoneSetupStatus()
+        // pane shows its answer, "checking" while it has none, or that the sound system isn't
+        // responding after a bounded wait.
+        .task(id: settings.config.deviceMicrophone) { await readMicSetup() }
+        // The driver can be installed while the pane is open: re-read when the app comes back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await readMicSetup() }
+        }
+    }
+
+    private func readMicSetup() async {
+        guard settings.config.deviceMicrophone else { micSetup = .checking; return }
+        guard let coordinator = model.coordinator else { micSetup = .checking; return }
+        micSetup = .checking
+        if let status = await coordinator.microphoneSetupStatus() {
+            micSetup = .status(status)
+        } else {
+            micSetup = .notResponding
         }
     }
 }

@@ -253,5 +253,32 @@ do { // A Core Audio call that blocks holds its queue, never the main actor.
     check(route.lastKnownRouted && route.lastKnownHoldsInput && audio.finished,
           "the call finishes and hands its word to the main actor's copy")
 }
+do { // Quit: a stuck queue costs the drain's bound, not the quit.
+    let queue = DispatchQueue(label: "check.mic-route.drain")
+    let audio = BlockingAudio()
+    let route = MicrophoneRoute(system: audio, journal: FakeJournal(), queue: queue)
+    route.perform { _ = route.begin(); route.publish() }
+    check(audio.entered.wait(timeout: .now() + 2) == .success, "a Core Audio call holds the queue")
+    let started = Date()
+    route.drain(within: 0.5)
+    let spent = Date().timeIntervalSince(started)
+    check(spent >= 0.4 && spent < 1.5, "a stuck queue costs the quit its bound (\(spent)s)")
+    check(!audio.finished, "and the quit does not wait for Core Audio")
+    audio.release.signal()
+    queue.sync {}
+    let free = Date()
+    route.drain(within: 0.5)
+    check(Date().timeIntervalSince(free) < 0.2 && audio.finished, "a free queue drains at once")
+}
+do { // A silent sound system is visible to the main actor, and clears when the queue answers.
+    var now = 1000.0
+    let queue = DispatchQueue(label: "check.mic-route.answering")
+    let route = MicrophoneRoute(system: FakeAudio(), journal: FakeJournal(), queue: queue, clock: { now })
+    check(route.answering(), "a just-made route is available")
+    now += 4
+    check(!route.answering(), "no sign for 3 s: not available")
+    queue.sync { route.beat() }
+    check(route.answering(), "it clears by itself when the queue answers again")
+}
 
 if failures == 0 { print("mic-route: demand binding and the default-input route hold.") } else { exit(1) }
