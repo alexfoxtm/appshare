@@ -834,15 +834,13 @@ async function reachActiveControl(harness: ReturnType<typeof setup>, revision: s
   );
 }
 
-it("asks for control once per explicit open or switch and never again on its own", async () => {
+it("asks once per available offer and never twice for a republished revision", async () => {
   const harness = setup();
   await harness.ready();
   await harness.render();
   await resolveSnapshot({ api: harness.api });
   harness.api.live.connection = connectedA;
   const revision1 = controlRevisionOf(1);
-  const revision2 = controlRevisionOf(2);
-  const revision3 = controlRevisionOf(3);
 
   // One explicit screen open arms the one-shot display start.
   let openResult: unknown;
@@ -897,44 +895,161 @@ it("asks for control once per explicit open or switch and never again on its own
   expect(harness.latest().control.phase).toBe("active");
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
 
-  // Host Stop republishes available with a new revision: no automatic re-ask.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: revision2 }),
-    ),
-  );
-  expect(harness.latest().control.phase).toBe("available");
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-
-  // An explicit display switch arms one fresh start for the new display.
-  await act(async () => {
-    await harness.latest().selectDisplay("d2", "Desk", () => true);
-  });
-  await act(async () => {
-    harness.api.emit("onShareStateChanged", { ...sharingD1, displayId: "d2" });
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({
-        controlState: "available",
-        controlRevision: revision3,
-        currentDisplayId: "d2",
-      }),
-    );
-  });
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(2);
-  expect(harness.api.requestRouteControl).toHaveBeenLastCalledWith(
-    "attempt-a",
-    "focus-1",
-    revision3,
-  );
-
-  // The public snapshot no longer exposes any request or stop affordance.
+  // The public snapshot no longer exposes any request affordance.
+  const session = harness.latest() as unknown as Record<string, unknown>;
+  for (const removed of [
+    "canRequestMirrorControl",
+    "requestMirrorControl",
+    "request",
+    "canRequest",
+    "stop",
+    "canStop",
+  ]) {
+    expect(session).not.toHaveProperty(removed);
+  }
   const control = harness.latest().control as unknown as Record<string, unknown>;
   for (const removed of ["request", "canRequest", "stop", "canStop"]) {
     expect(control).not.toHaveProperty(removed);
   }
   await harness.dispose();
+});
+
+it("backs off 1 s, 2 s then 5 s while the Mac keeps refusing, and resets after a held grant", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    // A grant held for a second is a real grant: its end asks at once.
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+    expect(harness.api.requestRouteControl).toHaveBeenLastCalledWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(2),
+    );
+
+    // Each refused ask returns a fresh offer; the next ask waits 1 s, 2 s, 5 s.
+    for (const [step, digit, wait] of [
+      [1, 3, 1_000],
+      [2, 4, 2_000],
+      [3, 5, 5_000],
+    ] as const) {
+      await act(async () =>
+        harness.api.emit(
+          "onSourcesChanged",
+          screenSources({ controlState: "available", controlRevision: controlRevisionOf(digit) }),
+        ),
+      );
+      expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(step);
+      await act(async () => {
+        vi.advanceTimersByTime(wait - 1);
+      });
+      expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(step);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(step + 1);
+      expect(harness.api.requestRouteControl).toHaveBeenLastCalledWith(
+        "attempt-a",
+        "focus-1",
+        controlRevisionOf(digit),
+      );
+    }
+
+    // A duplicate republish of the waiting revision neither doubles nor resets.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(5) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(4);
+
+    // A grant resets the wait: once held, the next offer asks at once.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({
+          controlState: "active",
+          controlRevision: controlRevisionOf(5),
+          controlKeyboard: false,
+        }),
+      ),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(6) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(5);
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("counts a grant lost within a second as a failed ask instead of looping", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    // Lost at once: the next ask waits instead of taking control back.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(2),
+    );
+    // A second short grant escalates the wait instead of repeating 1 s.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({
+          controlState: "active",
+          controlRevision: controlRevisionOf(2),
+          controlKeyboard: false,
+        }),
+      ),
+    );
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }),
+      ),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(1_999);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(2);
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends no input without a control grant, even when a picture is shared", async () => {
@@ -972,73 +1087,88 @@ it("sends no input without a control grant, even when a picture is shared", asyn
   await harness.dispose();
 });
 
-it("asks once for control and never re-asks after a revoke", async () => {
-  const harness = setup();
-  await harness.ready();
-  await harness.render();
-  await resolveSnapshot({ api: harness.api });
-  harness.api.live.connection = connectedA;
-  const revision1 = controlRevisionOf(1);
-  const revision2 = controlRevisionOf(2);
-  await act(async () => {
-    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
-  });
-  await act(async () => {
-    harness.api.emit("onShareStateChanged", sharingD1);
-    harness.api.gates.shareScreen.resolve();
-  });
-  // A control-capable Mac offers input: the explicit open asks exactly once.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: revision1 }),
-    ),
-  );
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  const preference = harness.latest().control.inputMode;
-  if (!preference) throw new Error("missing local input preference");
-  await act(async () => {
-    await preference.select("touchpad");
-  });
-  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
-  expect(harness.api.setRouteInputMode).not.toHaveBeenCalled();
-  // The Mac grants it: input is live.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({
-        controlState: "active",
-        controlRevision: revision1,
-        controlKeyboard: false,
-      }),
-    ),
-  );
-  expect(harness.latest().control.phase).toBe("active");
-  expect(harness.api.setRouteInputMode).toHaveBeenCalledExactlyOnceWith(
-    "attempt-a",
-    "focus-1",
-    "touchpad",
-    revision1,
-  );
-  await act(async () => {
-    harness.api.inputModeCalls[0]!.resolve({
-      mode: "touchpad",
-      requested: "touchpad",
-      available: ["directTouch", "touchpad"],
+it("asks again by itself after a revoke and keeps the viewer's input preference", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await harness.ready();
+    await harness.render();
+    await resolveSnapshot({ api: harness.api });
+    harness.api.live.connection = connectedA;
+    const revision1 = controlRevisionOf(1);
+    const revision2 = controlRevisionOf(2);
+    await act(async () => {
+      void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
     });
-  });
-  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
-  // The Mac revokes it and offers input again: still no second ask.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: revision2 }),
-    ),
-  );
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  expect(harness.api.setRouteInputMode).toHaveBeenCalledTimes(1);
-  expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
-  await harness.dispose();
+    await act(async () => {
+      harness.api.emit("onShareStateChanged", sharingD1);
+      harness.api.gates.shareScreen.resolve();
+    });
+    // A control-capable Mac offers input: the explicit open asks exactly once.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: revision1 }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+    const preference = harness.latest().control.inputMode;
+    if (!preference) throw new Error("missing local input preference");
+    await act(async () => {
+      await preference.select("touchpad");
+    });
+    expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+    expect(harness.api.setRouteInputMode).not.toHaveBeenCalled();
+    // The Mac grants it: input is live.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({
+          controlState: "active",
+          controlRevision: revision1,
+          controlKeyboard: false,
+        }),
+      ),
+    );
+    expect(harness.latest().control.phase).toBe("active");
+    expect(harness.api.setRouteInputMode).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      "touchpad",
+      revision1,
+    );
+    await act(async () => {
+      harness.api.inputModeCalls[0]!.resolve({
+        mode: "touchpad",
+        requested: "touchpad",
+        available: ["directTouch", "touchpad"],
+      });
+    });
+    expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+    // The Mac revokes it and offers input again: the phone asks again by
+    // itself, after the 1 s backoff a just-lost grant earns.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: revision2 }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(2);
+    expect(harness.api.requestRouteControl).toHaveBeenLastCalledWith(
+      "attempt-a",
+      "focus-1",
+      revision2,
+    );
+    expect(harness.api.setRouteInputMode).toHaveBeenCalledTimes(1);
+    expect(harness.latest().control.inputMode?.mode).toBe("touchpad");
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("does not retry a rejected Trackpad preference on the same grant", async () => {
@@ -1934,48 +2064,81 @@ it("keeps a manual Try again after a window request times out", async () => {
   await harness.dispose();
 });
 
-it("refuses a second control ask in the same tick", async () => {
-  const harness = setup();
-  await reachActiveControl(harness, controlRevisionOf(1));
-  // Host Stop returns the offer to available: a fresh explicit ask is allowed.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
-    ),
-  );
-  const session = harness.latest();
-  await act(async () => {
-    // Both presses read the same render; only the first may reach native.
-    void session.requestMirrorControl();
-    void session.requestMirrorControl();
-  });
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  await harness.dispose();
+it("asks only the newest offer when a publication replaces a scheduled ask", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    // A just-lost grant schedules the next ask instead of asking at once.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    // The Mac replaces the offer before the timer fires: the old ask is
+    // dropped and only the newest offer is asked.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }),
+      ),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(3),
+    );
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
-it("asks nothing with a presentation a newer publication replaced", async () => {
-  const harness = setup();
-  await reachActiveControl(harness, controlRevisionOf(1));
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
-    ),
-  );
-  const stale = harness.latest();
-  // A newer publication lands between the render and the press.
-  await act(async () =>
-    harness.api.emit(
-      "onSourcesChanged",
-      screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }),
-    ),
-  );
-  await act(async () => {
-    await stale.requestMirrorControl();
-  });
-  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
-  await harness.dispose();
+it("waits for an explicit display switch to reach its display before asking", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    await reachActiveControl(harness, controlRevisionOf(1));
+    // A just-lost grant leaves a scheduled ask for the old display.
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    await act(async () => {
+      await harness.latest().selectDisplay("d2", "Desk", () => true);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    // The target display arrives: the switch's own ask goes out exactly once.
+    await act(async () => {
+      harness.api.emit("onShareStateChanged", { ...sharingD1, displayId: "d2" });
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({
+          controlState: "available",
+          controlRevision: controlRevisionOf(3),
+          currentDisplayId: "d2",
+        }),
+      );
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(3),
+    );
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends nothing from a stale row after the app goes to the background", async () => {
@@ -1994,10 +2157,10 @@ it("sends nothing from a stale row after the app goes to the background", async 
   await harness.dispose();
 });
 
-it("never lets a late Stop answer retire a newer ask", async () => {
+it("never races a stop in flight with an automatic ask", async () => {
   const harness = setup();
   await reachActiveControl(harness, controlRevisionOf(1));
-  // Hold the native Stop so a successor ask can exist before its answer.
+  // Hold the native Stop so an automatic ask could race it.
   const stopped = deferred<void>();
   harness.api.stopRouteControl.mockImplementationOnce(async () => {
     await stopped.promise;
@@ -2007,25 +2170,60 @@ it("never lets a late Stop answer retire a newer ask", async () => {
     await Promise.resolve();
   });
   expect(harness.api.stopRouteControl).toHaveBeenCalledTimes(1);
-  // The Mac returns the offer to available and a fresh ask starts.
+  // The Mac offers control again while Stop is still in flight: no ask.
   await act(async () =>
     harness.api.emit(
       "onSourcesChanged",
       screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
     ),
   );
-  await act(async () => {
-    await harness.latest().requestMirrorControl();
-  });
-  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  expect(harness.latest().control.phase).toBe("requesting");
-  // The old Stop settles late: it owns nothing of the newer ask.
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  // The stop settles: the switch owns the surface, so still no ask for the
+  // offer it replaced.
   await act(async () => {
     stopped.resolve();
     await Promise.resolve();
   });
-  expect(harness.latest().control.phase).toBe("requesting");
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
   await harness.dispose();
+});
+
+it("never asks by itself while the app is backgrounded, and resumes its wait", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    // A foreground interruption keeps the session; only interactivity drops.
+    harness.api.flags.foreground = true;
+    await reachActiveControl(harness, controlRevisionOf(1));
+    await act(async () =>
+      harness.api.emit(
+        "onSourcesChanged",
+        screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+      ),
+    );
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    // An interruption keeps the route but drops interactivity: the timer dies.
+    harness.api.flags.active = false;
+    await harness.rerender();
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+    // Back: the same offer is asked after its remaining backoff, once.
+    harness.api.flags.active = true;
+    await harness.rerender();
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+      "attempt-a",
+      "focus-1",
+      controlRevisionOf(2),
+    );
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps one keyboard call in flight", async () => {

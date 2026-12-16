@@ -5,13 +5,19 @@ Two regression pins guard the view-only removal (`t3/viewonly-remove`,
 mode — input affordances come from the live control grant alone — while the
 Mac's consent, the control lease, and the no-grant refusal paths stay.
 
+A paired client now controls by default: the phone asks for control by itself
+whenever the Mac offers it, and no Request control button or menu row exists.
+The Mac withholds control after **Stop Control** until it allows it again or
+the phone reconnects.
+
 ## The pins
 
 - `viewOnlyRemoval.pin.test.ts` — asserts no user-selectable view-only
   identifiers remain in the mobile mirror source: the removed
   `mirrorControlLabel` module (and its `MirrorControlLabel` types),
   `describeControlLabel`, the `ControlAccessLabel` chip, the `controlLabel`
-  prop, and their `mirrorControlCopy` copy. It scans the source files under
+  prop, and their `mirrorControlCopy` copy. It also asserts `Request control`
+  appears in no source file. It scans the source files under
   `apps/mobile/src` (pin files excluded), not a snapshot, and it also asserts
   the deleted label module and its vectors stay deleted.
 - `viewOnlyEnforcement.pin.test.tsx` — asserts the enforcement that the

@@ -16,7 +16,7 @@ AppShare shows your Mac on your phone or tablet. Watch a whole display or a sing
 
 iPhone and iPad can also pair away from the Mac's Wi-Fi: scan the code from **Settings → AppShare Network → Pair Device…** on the Mac. Android pairs over Wi-Fi only.
 
-Pair only devices you own. A paired device can ask to control your Mac and to open a Terminal on it. Saved Macs stay hidden while the phone is locked.
+Pair only devices you own. A paired device can control your Mac and open a Terminal on it. Saved Macs stay hidden while the phone is locked.
 
 ## See a display or one window
 
@@ -26,7 +26,7 @@ If the Mac has several displays, **Display** lists them. **Match** is an extra d
 
 ## Control the Mac
 
-You can always watch; control needs a yes from the Mac. Tap **Request control** and allow it on the Mac. The Mac can take control back at any time, and so does a locked screen.
+You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. The Mac can stop control from its menu (**Stop Control**), and a locked screen ends it too.
 
 - Your finger is the pointer, or switch to **Trackpad** to move a cursor. See [Mirror input modes](./input-modes.md).
 - A mouse or trackpad connected to the phone works too, including right-click and scrolling.

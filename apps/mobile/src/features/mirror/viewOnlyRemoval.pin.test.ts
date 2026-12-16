@@ -89,4 +89,16 @@ describe.skipIf(!merged)(`view-only removal pin${pending}`, () => {
     expect(existsSync(join(here, "mirrorControlLabel.ts"))).toBe(false);
     expect(existsSync(join(here, "mirrorControlLabel.test.ts"))).toBe(false);
   });
+
+  it("offers no Request control button or menu row in any phase", () => {
+    const hits: string[] = [];
+    for (const file of collectSources(mobileSrc)) {
+      const text = readFileSync(file, "utf8");
+      const match = /Request control/.exec(text);
+      if (match && match.index !== undefined) {
+        hits.push(`${relative(mobileSrc, file)}:${lineOf(text, match.index)}`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
 });

@@ -25,7 +25,6 @@ export type MirrorMenuPage = "root" | "quality" | "spaces";
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
   readonly fontScale?: number;
-  readonly onRequestControl?: (() => void) | undefined;
   /** The open submenu page; the stage owns it so hardware Back can pop it. */
   readonly page: MirrorMenuPage;
   readonly onPage: (page: MirrorMenuPage) => void;
@@ -132,13 +131,6 @@ export function MirrorOverflowMenu(props: {
     >
       {page === "root" ? (
         <>
-          {props.onRequestControl ? (
-            <MirrorMenuRow
-              icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-              title={gt`Request control`}
-              onPress={props.onRequestControl}
-            />
-          ) : null}
           {props.onOpenWindow ? (
             <MirrorMenuRow
               icon="macwindow"

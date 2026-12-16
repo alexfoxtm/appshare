@@ -608,6 +608,30 @@ export function useMirrorSession(
     "owner" | "focus" | "gen"
   > | null>(null);
   const controlAttemptRef = useRef<ControlAttempt | null>(null);
+  /**
+   * The automatic control ask: one episode per owner, focus and display.
+   * `revision`/`consent` name the offer already asked for (or scheduled), so a
+   * duplicate republish asks nothing; `step` is the bounded retry backoff.
+   */
+  const autoControlRef = useRef<{
+    target: { owner: string; focus: string; displayId: string | undefined } | null;
+    revision: string | null;
+    consent: ControlState | null;
+    /** Whether the ask for `revision` actually reached native. */
+    delivered: boolean;
+    step: number;
+    /** When the offer on screen first reached `active`, for the 1 s rule. */
+    activeAt: number | null;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({
+    target: null,
+    revision: null,
+    consent: null,
+    delivered: false,
+    step: 0,
+    activeAt: null,
+    timer: null,
+  });
   const displayStart = useRef<{
     token: MirrorActionToken;
     focus: string;
@@ -668,6 +692,11 @@ export function useMirrorSession(
   }, []);
 
   const retireControl = useCallback(() => {
+    const auto = autoControlRef.current;
+    if (auto.timer !== null) {
+      clearTimeout(auto.timer);
+      auto.timer = null;
+    }
     controlAttemptRef.current = null;
     onlyDisplayOpRef.current += 1;
     keyboardInFlightRef.current = null;
@@ -2754,20 +2783,6 @@ export function useMirrorSession(
     controlStopping: controlAttemptRef.current?.kind === "stop",
   });
 
-  const canRequestMirrorControl =
-    controlPhase === "available" &&
-    snapshot.share?.phase === "sharing" &&
-    snapshot.share.target === "screen" &&
-    displayStart.current === null &&
-    controlAttemptRef.current === null;
-
-  const requestMirrorControl = async (): Promise<string | null> => {
-    if (!canRequestMirrorControl || !controlPresentation || displayStart.current !== null)
-      return null;
-    const message = await requestControl(controlPresentation);
-    return message && isControlTargetCurrent(controlPresentation, false) ? message : null;
-  };
-
   const setMirrorAudio = async (
     feature: MirrorAudioFeature,
     enabled: boolean,
@@ -2922,6 +2937,136 @@ export function useMirrorSession(
     requestControl,
   ]);
 
+  // A paired client controls by default: every `available` offer on this live
+  // full-display share asks by itself, once per revision, with a bounded
+  // retry. An explicit display start still owns its first ask and its error.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the ask follows the Mac's consent publication, which only an effect can observe
+  useEffect(() => {
+    const auto = autoControlRef.current;
+    const cancel = () => {
+      if (auto.timer === null) return;
+      clearTimeout(auto.timer);
+      auto.timer = null;
+    };
+    if (
+      !controlEligible ||
+      controlPresentation === null ||
+      snapshot.share?.phase !== "sharing" ||
+      snapshot.share.target !== "screen" ||
+      // An explicit open or switch owns its ask until it reaches its display.
+      displayStart.current !== null
+    ) {
+      cancel();
+      return;
+    }
+    const target = controlPresentation;
+    if (
+      auto.target === null ||
+      auto.target.owner !== target.owner ||
+      auto.target.focus !== target.focus ||
+      auto.target.displayId !== target.displayId
+    ) {
+      cancel();
+      auto.target = { owner: target.owner, focus: target.focus, displayId: target.displayId };
+      auto.revision = null;
+      auto.consent = null;
+      auto.delivered = false;
+      auto.step = 0;
+      auto.activeAt = null;
+    }
+    if (controlPhase === "active") {
+      cancel();
+      if (auto.activeAt === null || auto.revision !== target.revision) auto.activeAt = Date.now();
+      auto.revision = target.revision;
+      auto.consent = "active";
+      auto.delivered = true;
+      return;
+    }
+    if (controlPhase === "stopping") {
+      cancel();
+      return;
+    }
+    const attempt = controlAttemptRef.current;
+    if (attempt !== null) {
+      cancel();
+      // An ask or stop already owns this revision: its outcome decides the
+      // next offer, so a second ask never stacks on it.
+      if (attempt.presentation.revision === target.revision) {
+        auto.revision = target.revision;
+        auto.consent = target.consent;
+        auto.delivered = true;
+      }
+      return;
+    }
+    if (controlPhase !== "available") {
+      cancel();
+      return;
+    }
+    if (
+      auto.revision === target.revision &&
+      auto.consent === target.consent &&
+      (auto.delivered || auto.timer !== null)
+    ) {
+      return;
+    }
+    cancel();
+    // An offer that never became a grant, or a grant that just ended, moves
+    // the retry on: 1 s, 2 s, then 5 s. A grant held for a second resets it,
+    // and one lost inside that second counts as a failed ask.
+    if (auto.revision !== null && auto.delivered) {
+      auto.step =
+        auto.activeAt === null || Date.now() - auto.activeAt < 1_000
+          ? Math.min(auto.step + 1, 3)
+          : 0;
+    }
+    auto.activeAt = null;
+    auto.revision = target.revision;
+    auto.consent = target.consent;
+    auto.delivered = false;
+    const token = captureToken();
+    const ask = () => {
+      if (controlAttemptRef.current !== null) return;
+      if (!isActionCurrent(token)) return;
+      if (!isControlTargetCurrent(target, false)) return;
+      auto.delivered = true;
+      // A failed automatic ask stays quiet: only an explicit open or switch
+      // reports its error.
+      void requestControl(target);
+    };
+    const delay = auto.step === 0 ? 0 : auto.step === 1 ? 1_000 : auto.step === 2 ? 2_000 : 5_000;
+    if (delay === 0) {
+      ask();
+      return;
+    }
+    auto.timer = setTimeout(() => {
+      auto.timer = null;
+      // The exact presentation, the route and any explicit start are checked
+      // again when the timer fires: anything newer owns the ask instead.
+      if (displayStart.current !== null) return;
+      ask();
+    }, delay);
+  }, [
+    controlEligible,
+    controlPresentation,
+    controlPhase,
+    snapshot.share,
+    captureToken,
+    isActionCurrent,
+    isControlTargetCurrent,
+    requestControl,
+  ]);
+
+  // A scheduled ask never outlives the route that scheduled it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the scheduled native ask until this route unmounts
+  useEffect(() => {
+    const auto = autoControlRef.current;
+    return () => {
+      if (auto.timer === null) return;
+      clearTimeout(auto.timer);
+      auto.timer = null;
+    };
+  }, []);
+
   // The Mac's Sources consent is the single authority. Leaving `active` for
   // any reason (owner, focus, display, revoke or background) drops the local
   // keyboard intent and fences any settlement still in flight; the native
@@ -2962,8 +3107,6 @@ export function useMirrorSession(
     getWindowEpoch,
     shareRoute,
     selectDisplay,
-    canRequestMirrorControl,
-    requestMirrorControl,
     setOnlyDisplay,
     setMirrorAudio,
     requestWindowChoices,
