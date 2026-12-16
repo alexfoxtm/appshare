@@ -534,8 +534,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
   });
 
   // The overlay path is managed by AppShare Network: no address is carried,
-  // even if a future native reply tried to attach one. Its measured sample is
-  // kept: that is the honest latency for the path in use.
+  // even if a future native reply tried to attach one. The app's overlay
+  // socket is loopback to the engine, so an attached sample and its transport
+  // can never describe the Mac round trip and are dropped too.
   const overlay = await managementFor({
     kind: "overlay",
     interface: "cellular",
@@ -556,9 +557,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
     peerEndpoint: null,
     tailnetAddress: null,
     stale: false,
-    rttMs: 31,
-    sampleAgeMs: 5000,
-    transport: "udp",
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
   });
 
   // Unknown kinds, non-numeric "addresses" (a token or host name), malformed
