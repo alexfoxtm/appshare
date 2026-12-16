@@ -178,7 +178,19 @@ internal class MirrorAudioSession(
 
   fun sound(data: ByteArray) {
     val request = requests["sound"] ?: return
-    if (request.subscribed && request.packets?.trySend(data)?.isFailure == true) stop(request, tellMac = true)
+    if (!request.subscribed) return
+    val channel = request.packets ?: return
+    // A burst must not end the sound: drop the oldest payload and let the worker
+    // resync on the sequence gap (it resets its decoder there), which also bounds
+    // the lag. A format is never dropped: it goes back behind the packets it
+    // already named, which the worker skips on the epoch check.
+    while (channel.trySend(data).isFailure) {
+      val oldest = channel.tryReceive().getOrNull() ?: return
+      if (oldest.firstOrNull()?.toInt() == 1) {
+        channel.trySend(oldest)
+        return
+      }
+    }
   }
 
   fun settings(data: ByteArray) {

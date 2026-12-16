@@ -1,7 +1,9 @@
 package expo.modules.appsharemirror
 
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.ReceiveChannel
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -106,6 +108,56 @@ class MirrorAudioOfferTest {
     session.set("mic", true)
     session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "pending", micRequest = request))))
     assertEquals("off", session.status.mic)
+  }
+
+  /**
+   * A burst past the playback queue drops the oldest payload instead of ending
+   * the sound: the worker resyncs on the sequence gap, so the lag stays bounded.
+   */
+  @Test
+  fun aFullSoundQueueDropsTheOldestPayloadInsteadOfEndingTheSound() {
+    val writes = CopyOnWriteArrayList<MirrorAudioWrite>()
+    val device = object : MirrorAudioDevice {
+      override fun permitted() = true
+      override fun acquire(interrupted: () -> Unit): AutoCloseable = AutoCloseable {}
+      override suspend fun play(
+        scope: String,
+        id: String,
+        data: ReceiveChannel<ByteArray>,
+        current: () -> Boolean,
+      ) {
+        // Never drains the queue, as a codec stuck behind a route change would not.
+        awaitCancellation()
+      }
+
+      override suspend fun record(
+        current: () -> Boolean,
+        send: suspend (ByteArray, Double) -> Unit,
+      ) {}
+    }
+    val foreground = MirrorModuleLifetime.Foreground()
+    val focus = MirrorModuleLifetime.RouteFocus("focus", "mac", foreground)
+    foreground.replaceFocus(focus)
+    val session = MirrorAudioSession(
+      MirrorSession.PictureGrant(1, 1, scope), focus, MirrorPresentation(Any(), MirrorMount({}, {})), 0,
+      device, CoroutineScope(Dispatchers.Unconfined), { true }, { it() },
+      write = { message ->
+        writes += message
+        if (message.allowed()) message.commit()
+        message.finished()
+      },
+    )
+    session.set("sound", true)
+    val ask = JSONObject(
+      writes.last { it.kind == MirrorWireKind.MIRROR_AUDIO }.bytes.decodeToString(),
+    ).getString("request")
+    session.update(MirrorAudioOffer(scope, "on", "off", ask, null))
+    assertEquals("on", session.status.sound)
+
+    // 20 payloads into a 16-slot queue: the oldest are dropped, none ends it.
+    repeat(20) { session.sound(byteArrayOf(2, 0, 7, 0, 0, 0, 0, 0, 1, 0, 1, 9)) }
+    assertEquals("on", session.status.sound)
+    assertTrue(session.accepts("sound", false))
   }
 
   @Test
