@@ -21,6 +21,7 @@ import sill.protocol.Json
  * - `pairingState()`: JSON `{phase, error?}`.
  * - `isPairingAvailable()`, `scanAndPair(options)`: native pairing presentation;
  *   `scanAndPair` runs on the main queue and resolves once with a safe envelope.
+ * - `cancelPairing(requestId)`: synchronous, exactly that scan, even before it opens.
  * - `forgetPairing(peer)`, `resetPairings()`.
  *
  * No Expo function takes a pairing URL or answers the comparison. The
@@ -120,6 +121,8 @@ class AppShareNetworkModule : Module() {
     AsyncFunction("scanAndPair") { options: Any?, promise: Promise ->
       pairing.present(appContext, options) { promise.resolve(it) }
     }.runOnQueue(Queues.MAIN)
+
+    Function("cancelPairing") { requestId: String -> pairing.cancel(requestId) }
 
     View(AppSharePairingAnchorView::class) { Name("PairingAnchor") }
 

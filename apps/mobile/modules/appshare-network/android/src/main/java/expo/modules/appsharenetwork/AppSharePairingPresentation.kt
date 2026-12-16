@@ -18,7 +18,8 @@ import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import java.util.UUID
 
-class AppSharePairingAnchorView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+/** AppShareHome's anchor extends this one, so the sheet's single anchor serves both pairings. */
+open class AppSharePairingAnchorView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   internal var retireMount: (() -> Unit)? = null
 
   init {
@@ -49,6 +50,7 @@ internal object PairingActivityGate {
       app != null && app.packageManager.getApplicationInfo(app.packageName, PackageManager.GET_META_DATA)
         .metaData?.getBoolean(ENABLED, false) == true
     },
+    savesMacs = { NetworkPairingHome.current != null },
     cameraDeclared = {
       val app = context()
       app != null && app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
@@ -63,6 +65,7 @@ internal class AppSharePairingPresentation(
 ) {
   // Expo enters present on the main queue. Activity and view callbacks use the same queue.
   private val main = Handler(Looper.getMainLooper())
+  private val requests = PairingRequests()
   @Volatile private var destroyed = false
 
   fun available(context: () -> Context?): Boolean = gateError(context) == null && !destroyed
@@ -98,6 +101,13 @@ internal class AppSharePairingPresentation(
     mounted.launch(scanner)
   }
 
+  /** From the JS thread: nothing can be saved after this returns, and the screen closes after it. */
+  fun cancel(requestId: String) {
+    if (!PairingScanPolicy.isRequest(requestId)) return
+    requests.cancel(requestId)
+    main.post { active?.takeIf { it.owner === this && it.request == requestId }?.session?.close() }
+  }
+
   fun destroy() {
     destroyed = true
     if (Looper.myLooper() == Looper.getMainLooper()) closeOwned()
@@ -129,6 +139,7 @@ internal class AppSharePairingPresentation(
     private val anchorRef = WeakReference(anchor)
     private var screen: AppSharePairingActivity? = null
     private var dismissed = false
+    val request: String = options.requestId
     private val launchTimeout = Runnable { session.close("timeout") }
     val id: String = UUID.randomUUID().toString()
     val session = PairingScanSession(
@@ -137,6 +148,7 @@ internal class AppSharePairingPresentation(
       dispatch = { task -> owner.main.post(task) },
       dismiss = ::dismiss,
       resolve = { reply ->
+        owner.requests.release(request)
         if (active === this) active = null
         resolve(reply)
       },
@@ -148,6 +160,7 @@ internal class AppSharePairingPresentation(
       anchorRef.get()?.retireMount = { session.close() }
       session.open(provider)
       if (dismissed) return
+      if (!owner.requests.admit(request, session.revoker())) return session.close()
       try {
         caller.startActivity(Intent(caller, AppSharePairingActivity::class.java).putExtra(SESSION, id))
         owner.main.postDelayed(launchTimeout, LAUNCH_TIMEOUT_MS)

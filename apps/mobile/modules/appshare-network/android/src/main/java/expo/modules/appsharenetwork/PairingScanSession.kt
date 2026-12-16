@@ -31,7 +31,6 @@ internal sealed interface PairingScanUpdate {
 
 internal sealed interface PairingScanPrompt {
   data class Scan(val issue: String? = null) : PairingScanPrompt
-  data class Consent(val macId: String) : PairingScanPrompt
   data object Waiting : PairingScanPrompt
   data class Compare(val attempt: Long, val digits: String) : PairingScanPrompt
 }
@@ -58,7 +57,6 @@ internal class PairingScanSession(
   private var camera: PairingScanCamera? = null
   private var render: ((PairingScanPrompt) -> Unit)? = null
   private var prompt: PairingScanPrompt = PairingScanPrompt.Scan()
-  private var invite: NetworkPairInvite? = null
   private var requestedPeer: String? = null
   private var requestedPin: ByteArray? = null
   private var attempt: Long? = null
@@ -72,6 +70,12 @@ internal class PairingScanSession(
     } catch (error: Exception) {
       finish(PairingScanPolicy.failure(PairingScanPolicy.safeFailure(PairingCodes.failure(error))))
     }
+  }
+
+  /** Ends the pairing from any thread. The screen closes on the main queue. */
+  fun revoker(): () -> Unit {
+    val held = lease
+    return { held?.cancel() }
   }
 
   fun attach(camera: PairingScanCamera, render: (PairingScanPrompt) -> Unit) {
@@ -103,30 +107,19 @@ internal class PairingScanSession(
           show(PairingScanPrompt.Scan("wrong-mac"))
           return
         }
-        if (lease?.identifyPeer(scanned.nodeID) != true) {
+        val owner = lease
+        if (owner?.identifyPeer(scanned.nodeID) != true) {
           scanned.close()
           return
         }
+        // The Scan button already said that this contacts the Mac in the code.
         pauseCamera()
-        invite = scanned
-        show(PairingScanPrompt.Consent(scanned.macID))
+        requestedPeer = scanned.nodeID
+        requestedPin = scanned.fingerprint.copyOf()
+        show(PairingScanPrompt.Waiting)
+        owner.start(scanned)
       }
     }
-  }
-
-  fun consent() {
-    if (!canInteract()) return
-    val scanned = invite ?: return
-    val owner = lease ?: return close("pairing-unavailable")
-    invite = null
-    if (scanned.isExpired(System.currentTimeMillis())) {
-      scanned.close()
-      return close("refused-expired")
-    }
-    requestedPeer = scanned.nodeID
-    requestedPin = scanned.fingerprint.copyOf()
-    show(PairingScanPrompt.Waiting)
-    owner.start(scanned)
   }
 
   fun answer(id: Long, matches: Boolean) {
@@ -193,8 +186,6 @@ internal class PairingScanSession(
     pauseCamera()
     camera = null
     render = null
-    invite?.close()
-    invite = null
     prompt = PairingScanPrompt.Waiting
     dismiss()
   }
