@@ -76,6 +76,18 @@ describe("shouldInvalidatePending", () => {
   test("a first-seen foreign Mac invalidates", () => {
     expect(shouldInvalidatePending(null, { ...connectedA, macId: "mac-b" }, MAC_A)).toBe(true);
   });
+
+  test("a first-seen non-live connection for this Mac still invalidates", () => {
+    // Only a brand-new *live* connect starts clean; a closed one could already
+    // have retired something a pending action was scoped to.
+    expect(
+      shouldInvalidatePending(
+        null,
+        { phase: "closed", macId: MAC_A, reason: "timeout", willRetry: false },
+        MAC_A,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("offer-scoped rows", () => {

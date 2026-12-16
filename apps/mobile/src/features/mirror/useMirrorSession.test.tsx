@@ -1257,6 +1257,11 @@ it("pins the keyboard and Keys through Stop and a fresh approval, then one tap e
   // but disabled: the row never jumps while the person aims.
   expect(harness.latest().control.keyboardVisible).toBe(false);
   expect(harness.latest().control.keys).toMatchObject({ disabled: true });
+  // A tap on the disabled row belongs to the grant being stopped: refused.
+  await act(async () => {
+    expect(await harness.latest().control.keys?.send(41)).toBeNull();
+  });
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
   // Showing during Stop belongs to the grant being stopped: refused. Hiding is
   // local to the phone, so it still goes through.
   await act(async () => {
@@ -1926,5 +1931,282 @@ it("keeps a manual Try again after a window request times out", async () => {
   expect(harness.latest().pendingWindow).toBeNull();
   // One dead end, no self-restart.
   expect(api.calls.filter((call) => call === "shareMacWindow")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("refuses a second control ask in the same tick", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  // Host Stop returns the offer to available: a fresh explicit ask is allowed.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+    ),
+  );
+  const session = harness.latest();
+  await act(async () => {
+    // Both presses read the same render; only the first may reach native.
+    void session.requestMirrorControl();
+    void session.requestMirrorControl();
+  });
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  await harness.dispose();
+});
+
+it("asks nothing with a presentation a newer publication replaced", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+    ),
+  );
+  const stale = harness.latest();
+  // A newer publication lands between the render and the press.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(3) }),
+    ),
+  );
+  await act(async () => {
+    await stale.requestMirrorControl();
+  });
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("sends nothing from a stale row after the app goes to the background", async () => {
+  const harness = setup();
+  // An interruption keeps the route; only interactivity drops.
+  harness.api.flags.foreground = true;
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  harness.api.flags.active = false;
+  await harness.rerender();
+  await act(async () => {
+    expect(await keys.send(41)).toBeNull();
+  });
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("never lets a late Stop answer retire a newer ask", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  // Hold the native Stop so a successor ask can exist before its answer.
+  const stopped = deferred<void>();
+  harness.api.stopRouteControl.mockImplementationOnce(async () => {
+    await stopped.promise;
+  });
+  await act(async () => {
+    void harness.latest().selectDisplay("d2", "Desk", () => true);
+    await Promise.resolve();
+  });
+  expect(harness.api.stopRouteControl).toHaveBeenCalledTimes(1);
+  // The Mac returns the offer to available and a fresh ask starts.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+    ),
+  );
+  await act(async () => {
+    await harness.latest().requestMirrorControl();
+  });
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+  expect(harness.latest().control.phase).toBe("requesting");
+  // The old Stop settles late: it owns nothing of the newer ask.
+  await act(async () => {
+    stopped.resolve();
+    await Promise.resolve();
+  });
+  expect(harness.latest().control.phase).toBe("requesting");
+  await harness.dispose();
+});
+
+it("keeps one keyboard call in flight", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const held = deferred<void>();
+  harness.api.setRouteKeyboard.mockImplementationOnce(async () => {
+    await held.promise;
+  });
+  const show = harness.latest().control.setKeyboard;
+  await act(async () => {
+    // Both presses read the same render; only the first may reach native.
+    void show(true);
+    void show(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenCalledTimes(1);
+  await act(async () => held.resolve());
+  await harness.dispose();
+});
+
+it("keeps one quality change and drops an answer that outlived its connection", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  const answers: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> =
+    [];
+  Object.assign(harness.api, {
+    getHostSettings: vi.fn(async () => ({ supported: false })),
+    changeQuality: vi.fn(
+      () =>
+        new Promise((resolve, reject) => {
+          answers.push({ resolve, reject });
+        }),
+    ),
+  });
+
+  let staleSuccess: unknown;
+  let staleFailure: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .quality.change(2000)
+      .then((value) => {
+        staleSuccess = value;
+      });
+    // A second tap is refused, not stacked.
+    void harness.latest().quality.change(3000);
+  });
+  expect(harness.api.changeQuality).toHaveBeenCalledTimes(1);
+  // A reconnect retires the in-flight change: its answer settles nothing.
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "reconnecting",
+      macId: MAC_A,
+      attempt: 1,
+    }),
+  );
+  // No live connected link: a new change is refused instead of bridged.
+  await act(async () => {
+    expect(await harness.latest().quality.change(2500)).toBeNull();
+  });
+  expect(harness.api.changeQuality).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    answers[0]!.resolve({
+      field: "bitrate",
+      requested: 2000,
+      applied: true,
+      settings: { supported: false },
+    });
+  });
+  expect(staleSuccess).toBeNull();
+  expect(harness.latest().quality.note).toBeNull();
+
+  // The same fence drops a late failure too.
+  await act(async () => harness.api.emit("onConnectionStateChanged", connectedA));
+  await act(async () => {
+    void harness
+      .latest()
+      .quality.change(2000)
+      .then((value) => {
+        staleFailure = value;
+      });
+  });
+  expect(harness.api.changeQuality).toHaveBeenCalledTimes(2);
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "networkLost",
+      willRetry: true,
+    }),
+  );
+  await act(async () => answers[1]!.reject({ code: "notOffered" }));
+  expect(staleFailure).toBeNull();
+  expect(harness.latest().quality.note).toBeNull();
+  await harness.dispose();
+});
+
+it("drops a sound answer that belongs to an older publication", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  const audio = { revision: "audio-1", sound: "off" as const, mic: "off" as const };
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", {
+      ...screenSources({}),
+      screen: { ...screenSources({}).screen, mirrorAudio: audio },
+    });
+  });
+  expect(harness.latest().sources.screen.mirrorAudio).toEqual(audio);
+
+  const held = deferred<void>();
+  Object.assign(harness.api, {
+    setMirrorAudio: vi.fn(async () => {
+      await held.promise;
+      throw { code: "notOffered" };
+    }),
+  });
+  let result: string | null | undefined;
+  await act(async () => {
+    void harness
+      .latest()
+      .setMirrorAudio("sound", true)
+      .then((value) => {
+        result = value;
+      });
+  });
+  // A new publication lands before the native answer: the answer is stale.
+  await act(async () => {
+    harness.api.emit("onSourcesChanged", {
+      ...screenSources({}),
+      screen: { ...screenSources({}).screen, mirrorAudio: { ...audio, revision: "audio-2" } },
+    });
+  });
+  await act(async () => {
+    held.resolve();
+    await Promise.resolve();
+  });
+  expect(result).toBeNull();
+
+  // One answer per call: a superseded call's failure stays silent.
+  const heldTwo = deferred<void>();
+  let firstOfTwo = false;
+  Object.assign(harness.api, {
+    setMirrorAudio: vi.fn(async () => {
+      if (!firstOfTwo) {
+        firstOfTwo = true;
+        await heldTwo.promise;
+        throw { code: "notOffered" };
+      }
+      return null;
+    }),
+  });
+  let supersededAnswer: string | null | undefined;
+  await act(async () => {
+    void harness
+      .latest()
+      .setMirrorAudio("sound", false)
+      .then((value) => {
+        supersededAnswer = value;
+      });
+  });
+  await act(async () => {
+    await harness.latest().setMirrorAudio("sound", false);
+  });
+  await act(async () => {
+    heldTwo.resolve();
+    await Promise.resolve();
+  });
+  expect(supersededAnswer).toBeNull();
   await harness.dispose();
 });
