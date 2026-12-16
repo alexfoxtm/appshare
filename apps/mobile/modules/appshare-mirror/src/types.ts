@@ -51,6 +51,9 @@ export type CloseReason =
   | "networkLost"
   | "refused"
   | "timeout"
+  // The Mac's own catalog said locked (off console included).
+  | "macLocked"
+  | "macSessionUnavailable"
   // The Apple Home lifecycle reasons (`MirrorModuleError.connectionReason`).
   | "appBackgrounded"
   | "moduleInactive"

@@ -500,6 +500,36 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun explicitLockedCatalogKeepsItsReasonOnTheHomeRoute() = onMain {
+    for ((offConsole, reason) in listOf(false to "macLocked", true to "macSessionUnavailable")) {
+      Peer().use { peer ->
+        val ticket = Ticket(peer)
+        val session = makeSession(source = MirrorHomeRouteSource { _, _, _ -> ticket })
+        val lifetime = MirrorModuleLifetime {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val owner = session.prepareRoute("saved", foreground)
+        try {
+          session.connectRoute("saved", owner, foreground)
+          peer.read(23)
+          val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+          session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+          val flag = if (offConsole) ",\"offConsole\":true" else ""
+          peer.send(2, """{"macName":"Fixture","windows":[],"locked":true$flag}""".toByteArray())
+          val state = closed.await()
+          assertEquals(reason, state.reason)
+          assertFalse(state.willRetry)
+          assertNull(session.ownerToken)
+          assertFalse(session.sources.screenOffered)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
   private fun makeSession(timeout: Long = 8_000, source: MirrorHomeRouteSource) =
     MirrorHomeBinding.createSession(true, "0.7", 317, "Fixture", source, timeout) { TestDecoder() }
 

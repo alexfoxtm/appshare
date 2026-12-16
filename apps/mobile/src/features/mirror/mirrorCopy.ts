@@ -19,6 +19,8 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   networkLost: () => m(msg("Lost the connection to the Mac.")),
   refused: () => m(msg("The mirror connection closed.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
+  macLocked: () => m(msg("The Mac is locked.")),
+  macSessionUnavailable: () => m(msg("Another user is on screen")),
   appBackgrounded: () => m(msg("Mirroring stopped when the app went to the background.")),
   moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),
   moduleReplaced: () => m(msg("Mirror restarted in the app.")),

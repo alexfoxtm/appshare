@@ -331,6 +331,17 @@ fun mirrorEligibility(list: MirrorWindowList): MirrorEligibility {
   )
 }
 
+/**
+ * The reason a paired Home route keeps when the Mac's own catalog says locked
+ * (`offConsole` included), or null: the generic refusal stays for every other
+ * session, so no lock detail is shown before a paired route.
+ */
+fun MirrorWindowList.lockedHomeReason(home: Boolean, routeOwner: String?): String? {
+  if (!home || routeOwner == null) return null
+  if (locked != true && offConsole != true) return null
+  return if (offConsole == true) "macSessionUnavailable" else "macLocked"
+}
+
 /** The host's `Source` (kind 6), in the JSON the Kotlin protocol writes. */
 sealed interface MirrorStreamSource {
   data object None : MirrorStreamSource

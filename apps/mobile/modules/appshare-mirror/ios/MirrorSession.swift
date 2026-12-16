@@ -132,6 +132,12 @@ final class MirrorSession {
     }
   }
 
+  /// A saved Mac's Home route owns this connection: the only session told
+  /// why the Mac's catalog is locked.
+  private var isSelectedHomeRoute: Bool {
+    connectionOwner.withLock { $0.routeAttempt != nil }
+  }
+
   private var hasLiveOwner: Bool {
     guard !closing else { return false }
     switch connection {
@@ -348,6 +354,15 @@ final class MirrorSession {
     let eligibility = list.map(mirrorEligibility) ?? MirrorEligibility()
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
+    // The Mac's own catalog is the only lock signal: keep its exact reason
+    // instead of the generic refusal below, and only on a paired Home route.
+    if isSelectedHomeRoute, let list, list.locked == true || list.offConsole == true {
+      closeConnection(
+        expectedEpoch: inbound.owner,
+        reason: list.offConsole == true ? "macSessionUnavailable" : "macLocked",
+        error: .notOffered)
+      return
+    }
     guard let modes = list?.viewerModes, eligibility.share == .viewerMode else {
       // A view-only owner retains its first offer until retirement. An empty
       // catalog after that point withdraws the offer, even before a press.

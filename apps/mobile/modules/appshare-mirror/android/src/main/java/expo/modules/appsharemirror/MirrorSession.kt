@@ -447,6 +447,13 @@ class MirrorSession internal constructor(
     val modes = list?.viewerModes
     shareMutex.withLock {
       if (connectEpoch != inbound.owner || foreground?.isCurrent == false) return
+      // The Mac's own catalog is the only lock signal: keep its exact reason
+      // instead of the generic refusal below, and only on a paired Home route.
+      val lockReason = list?.lockedHomeReason(homeTransport != null, routeOwner)
+      if (lockReason != null) {
+        closeConnectionLocked(inbound.owner, lockReason, failure = error("notOffered"))
+        return
+      }
       if (modes == null || eligibility.share != MirrorEligibility.Share.VIEWER_MODE) {
         windowList = null
         reservedGeneration = null
