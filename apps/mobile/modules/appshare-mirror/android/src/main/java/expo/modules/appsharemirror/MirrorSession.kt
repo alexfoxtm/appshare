@@ -43,7 +43,6 @@ class MirrorSession internal constructor(
       val macId: String,
       val reason: String,
       val message: String?,
-      val willRetry: Boolean,
     ) : Connection
   }
 
@@ -804,7 +803,7 @@ class MirrorSession internal constructor(
       "cancelled" -> "userDisconnected"
       else -> "timeout"
     }
-    connection = Connection.Closed(macId, reason, failure.message.takeUnless { reason == "timeout" }, false)
+    connection = Connection.Closed(macId, reason, failure.message.takeUnless { reason == "timeout" })
   }
 
   internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground, reason: String) {
@@ -888,7 +887,7 @@ class MirrorSession internal constructor(
       shareMutex.withLock {
         if (connectEpoch == owner) {
           closing = false
-          connection = Connection.Closed(macId, reason, message, false)
+          connection = Connection.Closed(macId, reason, message)
         }
       }
     }

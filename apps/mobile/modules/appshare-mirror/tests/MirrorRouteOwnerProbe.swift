@@ -252,7 +252,7 @@ struct MirrorRouteOwnerProbe {
       transport.holdOpen = hold
       var observed = false
       session.onConnection = { state in
-        if case .closed("A", let reason, _, false) = state {
+        if case .closed("A", let reason, _) = state {
           observed = true
           check(reason == refusal.connectionReason && session.ownerToken == nil, "Ownerless terminal")
           check(read(attempt) == expected, "Published with the close before promise settlement")
@@ -796,7 +796,7 @@ struct MirrorRouteOwnerProbe {
 
     let locked = RouteSignal()
     session.onConnection = {
-      if $0 == .closed(macId: "A", reason: "macLocked", message: nil, willRetry: false) {
+      if $0 == .closed(macId: "A", reason: "macLocked", message: nil) {
         locked.fire()
       }
     }
@@ -817,7 +817,7 @@ struct MirrorRouteOwnerProbe {
 
     let unavailable = RouteSignal()
     session.onConnection = {
-      if $0 == .closed(macId: "A", reason: "macSessionUnavailable", message: nil, willRetry: false) {
+      if $0 == .closed(macId: "A", reason: "macSessionUnavailable", message: nil) {
         unavailable.fire()
       }
     }
@@ -838,7 +838,7 @@ struct MirrorRouteOwnerProbe {
     link.list(#"{"macName":"Fixture","windows":[]}"#)
     link.list(#"{"macName":"Fixture","windows":[],"locked":true}"#)
     check(session.sources.unavailable == "macLocked", "A waiting viewer names the Mac's lock")
-    check(session.connection != .closed(macId: "A", reason: "macLocked", message: nil, willRetry: false),
+    check(session.connection != .closed(macId: "A", reason: "macLocked", message: nil),
       "A waiting viewer is not closed by a locked catalog")
     link.list(#"{"macName":"Fixture","windows":[],"locked":true,"offConsole":true}"#)
     check(session.sources.unavailable == "otherUserOnScreen", "Off-console takes precedence over the lock bit")
@@ -863,7 +863,7 @@ struct MirrorRouteOwnerProbe {
       let link = transport.links.last!
       let closed = RouteSignal()
       session.onConnection = { state in
-        if case .closed("A", let got, _, false) = state {
+        if case .closed("A", let got, _) = state {
           check(got == expected, "\(reason) closes as \(expected), got \(got)")
           closed.fire()
         }
@@ -885,7 +885,7 @@ struct MirrorRouteOwnerProbe {
     let link = transport.links.last!
     let closed = RouteSignal()
     session.onConnection = { state in
-      if case .closed("A", let got, _, false) = state {
+      if case .closed("A", let got, _) = state {
         check(got == "macSleeping", "A refused retry after sleep still says the Mac slept, got \(got)")
         closed.fire()
       }

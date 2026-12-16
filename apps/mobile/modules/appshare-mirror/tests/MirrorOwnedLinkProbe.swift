@@ -295,7 +295,7 @@ struct MirrorOwnedLinkProbe {
       await waitFor(session, isClosed)
       check(!scheduler.isPending, "S3 no timer survives")
       check(transport.openCount == 6, "S3 initial plus five retries")
-      if case let .closed(_, _, _, willRetry) = session.connection { check(!willRetry, "S3 terminal") }
+      check(Self.isClosed(session.connection), "S3 terminal")
     }
 
     // S8: the host said final, so nothing retries.
@@ -358,7 +358,7 @@ struct MirrorOwnedLinkProbe {
       transport.links[0].goodbye(transportLost: true)
       check(!scheduler.isPending, "No backoff without the preflight")
       await waitFor(session, isClosed)
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "networkLost", "No preflight: Offline") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "networkLost", "No preflight: Offline") }
       else { check(false, "No preflight: terminal") }
       check(transport.openCount == 1, "No preflight: zero retry opens")
     }
@@ -370,8 +370,8 @@ struct MirrorOwnedLinkProbe {
       transport.links[0].goodbye(transportLost: true)
       check(!scheduler.isPending, "S7 no backoff")
       await waitFor(session, isClosed)
-      if case let .closed(_, reason, message, willRetry) = session.connection {
-        check(reason == "refused" && !willRetry, "S7 refused")
+      if case let .closed(_, reason, message) = session.connection {
+        check(reason == "refused", "S7 refused")
         check(message == "Reconnecting would use a metered network.", "S7 safe message")
       } else { check(false, "S7 terminal") }
       check(transport.openCount == 1, "S7 zero retry opens")
@@ -386,7 +386,7 @@ struct MirrorOwnedLinkProbe {
       check(!scheduler.isPending, "S4 timer cancelled")
       scheduler.fire()
       check(transport.openCount == 1, "S4 no attempt after Stop")
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4 stop reason") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "userDisconnected", "S4 stop reason") }
       else { check(false, "S4 terminal") }
     }
 
@@ -401,7 +401,7 @@ struct MirrorOwnedLinkProbe {
       check(!scheduler.isPending, "S4' timer cancelled")
       scheduler.fire()
       check(transport.openCount == 1, "S4' no attempt after Stop")
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4' stop reason") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "userDisconnected", "S4' stop reason") }
       else { check(false, "S4' terminal") }
     }
 
@@ -422,7 +422,7 @@ struct MirrorOwnedLinkProbe {
       await late.closeFinished.wait()
       check(late.closes == 1, "S5 late link closed once")
       check(transport.openCount == 2, "S5 no attempt 2")
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S5 stop reason") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "userDisconnected", "S5 stop reason") }
       else { check(false, "S5 terminal") }
     }
 
@@ -436,7 +436,7 @@ struct MirrorOwnedLinkProbe {
       scheduler.fire()
       await waitFor(session, isClosed)
       check(transport.openCount == 1, "S6 no dial")
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "refused", "S6 replaced target") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "refused", "S6 replaced target") }
       else { check(false, "S6 terminal") }
     }
 
@@ -454,7 +454,7 @@ struct MirrorOwnedLinkProbe {
       scheduler.fire()
       await waitFor(session, isClosed)
       check(transport.openCount == 1, "S11 no dial after sign-out")
-      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S11 signed out") }
+      if case let .closed(_, reason, _) = session.connection { check(reason == "userDisconnected", "S11 signed out") }
       else { check(false, "S11 terminal") }
     }
   }
@@ -908,7 +908,7 @@ struct MirrorOwnedLinkProbe {
     let (timeoutSession, _, timeoutLink) = try await connected()
     let timeoutPublished = Signal()
     timeoutSession.onConnection = { connection in
-      if connection == .closed(macId: "A", reason: "timeout", message: nil, willRetry: false) {
+      if connection == .closed(macId: "A", reason: "timeout", message: nil) {
         timeoutPublished.fire()
       }
     }
@@ -1014,7 +1014,7 @@ struct MirrorOwnedLinkProbe {
     check(session.pictureGrant(owner: link.owner) == nil, "Same scope on another display admits nothing")
     check(session.share == .none, "Same scope on another display retires the picture")
     await closed.wait()
-    if case let .closed(_, reason, _, _) = session.connection {
+    if case let .closed(_, reason, _) = session.connection {
       check(reason == "refused", "Same scope on another display is refused")
     } else {
       check(false, "Same scope on another display closes")

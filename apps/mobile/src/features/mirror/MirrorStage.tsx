@@ -440,9 +440,7 @@ export function MirrorStage(props: {
   // A native retry in flight is not a terminal close: its reason would read as
   // final and wake the manual Retry the retry owner already owns. Only an
   // explicit native fact counts, never a retryable-looking reason.
-  const retrying =
-    session.connection?.phase === "reconnecting" ||
-    (session.connection?.phase === "closed" && session.connection.willRetry === true);
+  const retrying = session.connection?.phase === "reconnecting";
   const closedReason =
     session.connection?.phase === "closed" && !retrying
       ? (session.connection.reason ?? "closed")
@@ -1304,7 +1302,7 @@ export function MirrorStage(props: {
   // Leaving the route while this route owns a live session goes through the
   // same scoped Disconnect confirmation. The one navigation that follows a
   // successful owned disconnect is allowed without re-confirmation, even
-  // before React updates. Leaving this Mac's connecting or closed-willRetry
+  // before React updates. Leaving this Mac's connecting or reconnecting
   // state cleans up quietly without a dialog; an idle, foreign, failed or
   // already-closed session never blocks escape and never starts teardown.
   useEffect(() => {

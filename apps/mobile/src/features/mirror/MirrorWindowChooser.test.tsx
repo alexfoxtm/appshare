@@ -498,7 +498,7 @@ it("offers Try again after the shared window closed", async () => {
     pendingWindow: null,
     pendingOffer: undefined,
     share: { phase: "ended", reason: "windowClosed" },
-    connection: { phase: "closed", macId: "mac-1", reason: "windowClosed", willRetry: false },
+    connection: { phase: "closed", macId: "mac-1", reason: "windowClosed" },
     windowDeadEnd: true,
     restartWindow: () => {
       restarts.count += 1;

@@ -800,8 +800,8 @@ public final class AppShareMirrorModule: Module {
       payload = ["phase": "connected", "macId": macId, "macName": macName]
     case let .reconnecting(macId, attempt):
       payload = ["phase": "reconnecting", "macId": macId, "attempt": attempt]
-    case let .closed(macId, reason, message, willRetry):
-      payload = ["phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry]
+    case let .closed(macId, reason, message):
+      payload = ["phase": "closed", "macId": macId, "reason": reason]
       if let message { payload["message"] = message }
       if reason == "windowClosed", case let .ended(_, owner) = session.share { payload["endedOwner"] = owner }
       return payload

@@ -1,8 +1,8 @@
 /**
  * The Mirror stage's status line as one pure model. `reconnecting` follows
- * the native retry owner: shown only for a `reconnecting` bridge state or a
- * close with `willRetry`, never inferred from a reason. Old hosts without a
- * retry simply close. The stage keeps Retry/Back ownership.
+ * the native retry owner: shown only for a `reconnecting` bridge state,
+ * never inferred from a reason. A close is terminal. The stage keeps
+ * Retry/Back ownership.
  */
 
 import type {
@@ -107,17 +107,12 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
     return { kind: "foreign", title: mirrorStatusCopy.foreignMac() };
   }
   const connection = input.connection;
-  if (
-    connection?.phase === "reconnecting" ||
-    (connection?.phase === "closed" && connection.willRetry === true)
-  ) {
+  if (connection?.phase === "reconnecting") {
     // Native owns the retry, so this is not a terminal close: no reason and no
-    // manual Retry belong here. Attempt context is shown only when the bridge
+    // manual Retry belong here. Attempt context is shown when the bridge
     // exposes it.
     const attempt =
-      connection.phase === "reconnecting" &&
-      Number.isInteger(connection.attempt) &&
-      connection.attempt > 0
+      Number.isInteger(connection.attempt) && connection.attempt > 0
         ? connection.attempt
         : undefined;
     return { kind: "reconnecting", title: mirrorStatusCopy.reconnecting(attempt) };

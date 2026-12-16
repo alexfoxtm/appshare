@@ -292,7 +292,6 @@ function createHomeDiagnosis() {
       } else if (
         connection.phase === "closed" &&
         connection.reason === "refused" &&
-        connection.willRetry === false &&
         ownerOf(connection) === undefined
       ) {
         current.refused = true;

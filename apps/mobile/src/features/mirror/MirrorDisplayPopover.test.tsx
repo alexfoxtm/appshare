@@ -918,7 +918,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
           phase: "closed",
           reason,
           macId,
-          willRetry: false,
         }),
       );
     },
@@ -937,7 +936,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
           phase: "closed",
           reason: "cancelled",
           macId: "fixture-mac",
-          willRetry: false,
         }),
       );
       owner = nextOwner;
@@ -1083,7 +1081,6 @@ it("keeps the window close line until Try again and ignores both old callbacks a
       ...ended,
       phase: "closed",
       macId: "fixture-mac",
-      willRetry: false,
     });
   };
   live = false;
@@ -1191,7 +1188,6 @@ it("still retires the picture for a generic close from an old bridge without a M
     emitNative("onConnectionStateChanged", {
       phase: "closed",
       reason: "timeout",
-      willRetry: false,
     }),
   );
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
@@ -1229,26 +1225,6 @@ it("adopts an ownerless native retry instead of opening a competing connection",
   expect(connectCalls).toBe(0);
 });
 
-it("shows a retrying close as reconnecting rather than a terminal reason", async () => {
-  await using ui = await openPopover();
-  // A held locked publication is a waiting cause; a native retry owns the
-  // line and must not be renamed by it.
-  await act(async () => ui.emit({ ...available, unavailable: "macLocked" }));
-  await act(async () =>
-    emitNative("onConnectionStateChanged", {
-      phase: "closed",
-      macId: "fixture-mac",
-      reason: "networkLost",
-      willRetry: true,
-    }),
-  );
-  expect(ui.container.textContent).toContain("Reconnecting…");
-  expect(ui.container.textContent).not.toContain("Can’t reach this Mac");
-  expect(ui.container.textContent).not.toContain("The Mac is locked");
-  expect(ui.container.textContent).not.toContain("Lost the connection to the Mac.");
-  expect(ui.button("Retry")).toBeNull();
-});
-
 it("keeps a terminal close terminal: one manual Retry, no retry claim", async () => {
   await using ui = await openPopover();
   await act(async () =>
@@ -1256,7 +1232,6 @@ it("keeps a terminal close terminal: one manual Retry, no retry claim", async ()
       phase: "closed",
       macId: "fixture-mac",
       reason: "networkLost",
-      willRetry: false,
     }),
   );
   expect(ui.container.textContent).toContain("Can’t reach this Mac");
@@ -1264,9 +1239,9 @@ it("keeps a terminal close terminal: one manual Retry, no retry claim", async ()
   expect(ui.button("Retry")).not.toBeNull();
 });
 
-it("treats an old bridge without a retry fact as a plain close", async () => {
+it("treats a close without a retry phase as a plain close", async () => {
   await using ui = await openPopover();
-  // An old host knows no willRetry field and never emits reconnecting.
+  // Native only retries in the reconnecting phase; a close is terminal.
   await act(async () =>
     emitNative("onConnectionStateChanged", {
       phase: "closed",

@@ -574,7 +574,7 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertFalse(session.sources.screenOffered)
       assertEquals(1, link.closes)
-      assertEquals(MirrorSession.Connection.Closed("A", "refused", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "refused", null), session.connection)
 
       val (expiring, _, expiringLink) = connected()
       val closeHold = CompletableDeferred<Unit>().also { expiringLink.closeHold = it }
@@ -589,7 +589,7 @@ class MirrorOwnedLinkTest {
       closeHold.complete(Unit)
       runCurrent()
       assertEquals(1, expiringLink.closes)
-      assertEquals(MirrorSession.Connection.Closed("A", "timeout", null, false), expiring.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "timeout", null), expiring.connection)
       assertTrue(expiringLink.writes.none { it.first == MirrorWireKind.SELECT_SOURCE })
     } finally {
       Dispatchers.resetMain()
@@ -697,7 +697,6 @@ class MirrorOwnedLinkTest {
       }
       val terminal = session.connection as MirrorSession.Connection.Closed
       assertEquals("A", terminal.macId)
-      assertFalse(terminal.willRetry)
       assertEquals(6, transport.openCount)
       assertEquals(5, events.filterIsInstance<MirrorSession.Connection.Reconnecting>().size)
       assertEquals(terminal, events.last())
@@ -724,7 +723,6 @@ class MirrorOwnedLinkTest {
       runCurrent()
       assertEquals(1, transport.openCount)
       val terminal = session.connection as MirrorSession.Connection.Closed
-      assertFalse(terminal.willRetry)
       assertEquals(terminal, events.last())
       advanceTimeBy(120_000)
       runCurrent()
@@ -778,7 +776,7 @@ class MirrorOwnedLinkTest {
       val (session, transport, events) = reconnecting()
       transport.links.single().goodbye(transportLost = true)
       runCurrent()
-      assertEquals(MirrorSession.Connection.Closed("A", "networkLost", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "networkLost", null), session.connection)
       assertTrue(events.none { it is MirrorSession.Connection.Reconnecting })
       advanceTimeBy(120_000)
       runCurrent()
@@ -799,7 +797,7 @@ class MirrorOwnedLinkTest {
       transport.links.single().goodbye(transportLost = true)
       runCurrent()
       assertEquals(
-        MirrorSession.Connection.Closed("A", "refused", METERED_RETRY_MESSAGE, false),
+        MirrorSession.Connection.Closed("A", "refused", METERED_RETRY_MESSAGE),
         session.connection,
       )
       assertTrue(events.none { it is MirrorSession.Connection.Reconnecting })
@@ -825,7 +823,7 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(120_000)
       runCurrent()
       assertEquals(1, transport.openCount)
-      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null), session.connection)
       assertEquals(session.connection, events.last())
       assertTrue(events.none { it is MirrorSession.Connection.Reconnecting && it.attempt > 1 })
     } finally {
@@ -854,7 +852,7 @@ class MirrorOwnedLinkTest {
       stop.join()
       assertEquals(1, late.closeStarts)
       assertEquals(1, late.closes)
-      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null), session.connection)
       assertEquals(2, transport.openCount)
       assertTrue(events.none { it is MirrorSession.Connection.Connected })
       assertEquals(session.connection, events.last())
@@ -877,7 +875,7 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(1_000)
       runCurrent()
       assertEquals(1, transport.openCount)
-      assertEquals(MirrorSession.Connection.Closed("A", "refused", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "refused", null), session.connection)
       assertEquals(session.connection, events.last())
     } finally {
       Dispatchers.resetMain()
@@ -991,7 +989,7 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(120_000)
       runCurrent()
       assertEquals(1, transport.openCount)
-      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null), session.connection)
       assertEquals(session.connection, events.last())
     } finally {
       Dispatchers.resetMain()

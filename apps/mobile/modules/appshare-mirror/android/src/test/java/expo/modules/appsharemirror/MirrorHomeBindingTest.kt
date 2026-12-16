@@ -68,7 +68,6 @@ class MirrorHomeBindingTest {
           peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
           val state = closed.await()
           assertEquals(reason, state.reason)
-          assertFalse(state.willRetry)
           assertNull(session.ownerToken)
           assertNull(session.lastFrame)
           assertFalse(session.sources.screenOffered)
@@ -105,7 +104,6 @@ class MirrorHomeBindingTest {
           peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
           val state = closed.await()
           assertEquals(reason, state.reason)
-          assertFalse(state.willRetry)
           assertNull(session.ownerToken)
           assertNull(session.lastFrame)
           assertFalse(session.sources.screenOffered)
@@ -147,7 +145,6 @@ class MirrorHomeBindingTest {
           peer.send(22, goodbye.toByteArray())
           val state = closed.await()
           assertEquals("$goodbye names $reason", reason, state.reason)
-          assertFalse(state.willRetry)
         } finally {
           session.disconnect()
         }
@@ -174,7 +171,6 @@ class MirrorHomeBindingTest {
         peer.send(22, """{"reason":"sleep","message":"The Mac went to sleep.","reconnect":true}""".toByteArray())
         val state = closed.await()
         assertEquals("macSleeping", state.reason)
-        assertFalse(state.willRetry)
       } finally {
         session.disconnect()
       }
@@ -628,7 +624,6 @@ class MirrorHomeBindingTest {
         else -> "refused"
       }
       assertEquals(reasonCode, closed.reason)
-      assertFalse(closed.willRetry)
     }
 
     Peer().use { queued ->
@@ -825,7 +820,6 @@ class MirrorHomeBindingTest {
         peer.send(22, """{"reason":"windowClosed","reconnect":true}""".toByteArray())
         viewer.closed.await()
         assertEquals(MirrorSession.Share.Ended("windowClosed", viewer.owner), viewer.session.share)
-        assertFalse((viewer.session.connection as MirrorSession.Connection.Closed).willRetry)
         assertNull(viewer.session.pictureAccess.display)
         assertFalse(viewer.shown)
       } finally {
@@ -1540,7 +1534,6 @@ class MirrorHomeBindingTest {
           session.stopSharingRoute(attempt)
           val terminal = withTimeout(2_000) { closed.await() }
           assertEquals("userDisconnected", terminal.reason)
-          assertFalse(terminal.willRetry)
 
           // The armed retry never dials: one capture, no second opening.
           settle()
@@ -1595,7 +1588,6 @@ class MirrorHomeBindingTest {
         first.close()
         val terminal = withTimeout(2_000) { closed.await() }
         assertEquals("networkLost", terminal.reason)
-        assertFalse(terminal.willRetry)
         assertNull(terminal.message)
 
         settle()
