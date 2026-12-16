@@ -803,7 +803,8 @@ it("accepts exactly the well-formed IPv6 literals", async () => {
   }
 
   // Wrong group counts, a lone boundary colon, a second compression, oversized
-  // groups, zones and the embedded-IPv4 shorthand are all refused.
+  // groups, zones, the embedded-IPv4 shorthand and leading-zero IPv4 are all
+  // refused.
   const refused = [
     "1:2:3:4:5:6:7",
     "1:2:3:4:5:6:7:8:9",
@@ -819,6 +820,7 @@ it("accepts exactly the well-formed IPv6 literals", async () => {
     "12345::1",
     "fd00::1%en0",
     "::ffff:192.168.0.1",
+    "010.0.0.1",
     "::g",
     "",
   ];
@@ -929,6 +931,19 @@ it("accepts the reported route facts and refuses anything that is not an exact t
         region: "",
         peerEndpoint: "192.0.2.20:",
         tailnetAddress: "999.0.0.1",
+      },
+      via: "direct",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
+    },
+    {
+      // Valid to inet_pton, refused here: the native projection must not
+      // emit a spelling this parser drops.
+      path: {
+        via: "direct",
+        peerEndpoint: "010.0.0.1:41641",
+        tailnetAddress: "::ffff:100.64.0.9",
       },
       via: "direct",
       region: null,
