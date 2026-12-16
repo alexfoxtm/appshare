@@ -29,9 +29,34 @@ struct MirrorReconnectPolicyProbe {
     let policy = MirrorReconnectPolicy()
     check(policy.maxAttempts == 5, "five attempts")
     check(policy.stableAfter == .seconds(30), "thirty second stable window")
+    check(policy.fastFloor == .seconds(2), "two second fast floor")
     check(policy.overlayCost() == .unknown, "default cost unknown")
     check(policy.allowsOverlayRetry(.unknown) && policy.allowsOverlayRetry(.unmetered), "unknown and unmetered allow")
     check(!policy.allowsOverlayRetry(.metered), "metered denies")
+
+    // A stable link's first drop is immediate; later tries are the old steps.
+    var curved = MirrorReconnectPolicy()
+    curved.delay = { .seconds($0) }
+    check(curved.waitBefore(attempt: 1, stableLink: true) == .zero, "stable drop at once")
+    check(curved.waitBefore(attempt: 2, stableLink: true) == .seconds(2), "then the old curve")
+    check(curved.waitBefore(attempt: 3, stableLink: true) == .seconds(3), "the old curve continues")
+    check(curved.waitBefore(attempt: 1, stableLink: false) == .seconds(1), "unstable keeps 1 s")
+    check(curved.waitBefore(attempt: 2, stableLink: false) == .seconds(2), "unstable keeps 2 s")
+
+    // Fast retries are held to the floor, and the floor is injectable.
+    let clock = ContinuousClock()
+    let zero = clock.now
+    check(policy.fastRetryAllowed(now: zero, lastFast: nil), "first fast retry is free")
+    check(!policy.fastRetryAllowed(now: zero.advanced(by: .milliseconds(1_999)), lastFast: zero),
+      "a hair under two seconds is refused")
+    check(policy.fastRetryAllowed(now: zero.advanced(by: .seconds(2)), lastFast: zero),
+      "exactly two seconds is allowed")
+    var patient = MirrorReconnectPolicy()
+    patient.fastFloor = .seconds(5)
+    check(!patient.fastRetryAllowed(now: zero.advanced(by: .seconds(4)), lastFast: zero),
+      "a wider floor is honored")
+    check(patient.fastRetryAllowed(now: zero.advanced(by: .seconds(5)), lastFast: zero),
+      "the wider floor releases at five")
 
     var denied = MirrorReconnectPolicy()
     denied.allowsOverlayRetry = { _ in false }
