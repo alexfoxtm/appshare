@@ -1227,9 +1227,11 @@ struct MirrorOwnedLinkProbe {
         == "unavailable",
       "A second switch is refused, never queued")
 
-    // The Mac starts: pending with the same R, no scope, input paused.
-    link.list(offer(5, consent: "pending", inputPaused: true, spaces: true))
+    // The Mac starts: pending with the same R, no scope, input paused. Its
+    // list has no desktops (Mission Control can do that): the last offer stays.
+    link.list(offer(5, consent: "pending", inputPaused: true))
     check(session.sources.controlState == "pending", "A running switch is pending, never ended")
+    check(session.sources.spaces?.ids == ["1", "2", "3"], "The last offer outlives an empty list")
     check(session.sources.switchingSpace == "3", "The row marks the desktop it is leaving for")
     check(!session.controlInputArmed, "No input during the switch")
     check(session.inputMode == .directTouch, "Input off is Direct Touch on the wire")
@@ -1240,10 +1242,11 @@ struct MirrorOwnedLinkProbe {
     link.list(offer(6, control: true, scope: renewedScope, spaces: true))
     check(session.sources.controlState == "pending", "A renewed grant waits for its frame")
     check(!session.controlInputArmed, "No input before the new desktop is drawn")
-    check(session.sources.switchingSpace == nil, "The switch is over once renewed")
+    check(session.sources.switchingSpace == "3", "The mark stays until the new desktop is drawn")
     check(session.sources.spacesOwnership != ownership, "A renewed grant is a new attachment")
     session.surfaceAccepted(grant, sequence: 4, size: size)
     check(session.controlInputArmed, "A frame after the renewal gives input back")
+    check(session.sources.switchingSpace == nil, "The mark clears on the frame")
     check(session.inputMode == .touchpad, "The same revision restores Touchpad")
     check(session.sources.canSelectSpaces, "The renewed offer is selectable again")
     await session.disconnect()

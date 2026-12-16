@@ -198,6 +198,9 @@ struct MirrorSpacesState {
   private(set) var switchPending: String?
   /// Input is off during our switch while the lease and the attachment stay.
   private(set) var suspended = false
+  /// The desktop our switch is leaving for, kept past the renewal until the
+  /// frame that shows the new desktop is drawn.
+  private(set) var switchMark: String?
 
   private var attachment: MirrorSpacesAttachment?
   private let makeID: () -> String
@@ -211,25 +214,36 @@ struct MirrorSpacesState {
   /// the whole-display share are the caller's checks.
   var canSelect: Bool { offer?.consentSwitch == true && ownership != nil && !suspended }
 
-  /// The desktop a running switch is leaving for, once the Mac showed it.
-  var switchingSpace: String? { suspended ? switchWait?.space : nil }
+  /// The desktop a running switch is leaving for, once the Mac showed it; a
+  /// renewed switch keeps it until the new desktop is drawn.
+  var switchingSpace: String? { suspended ? switchWait?.space : switchMark }
 
   /// Rebind to one attachment. Any field change mints a fresh ownership and
-  /// settles the old switch; nil clears both.
+  /// settles the old switch; nil clears both. A renewed switch changes the
+  /// grant while its mark must still last until the frame.
   mutating func attach(_ next: MirrorSpacesAttachment?) {
     guard next != attachment else { return }
     attachment = next
     ownership = next.map { _ in makeID() }
     inFlight = nil
+    let mark = switchMark
     endSwitch()
+    if next != nil { switchMark = mark }
   }
 
   /// The Mac's current offer. A new revision settles the old tap: it cannot be
   /// about the same request any more. A sent switch is not a tap: it waits for
-  /// its own answer.
+  /// its own answer. A list with no desktops during our switch keeps the last
+  /// offer, so the row and its mark do not blink out.
   mutating func publish(_ next: MirrorSpacesOffer?) {
     if next?.revision != offer?.revision { inFlight = nil }
+    if next == nil && (switchWait != nil || switchMark != nil) { return }
     offer = next
+  }
+
+  /// The frame that shows the renewed desktop was drawn: the mark is done.
+  mutating func frameDrawn() {
+    switchMark = nil
   }
 
   /// Authorize one switch before its write. Ownership, revision, the current
@@ -262,6 +276,7 @@ struct MirrorSpacesState {
     switchWait = next
     switchPending = nil
     suspended = false
+    switchMark = next.space
   }
 
   /// The Mac's answer to our switch, or none when no switch is waiting.
@@ -312,7 +327,11 @@ struct MirrorSpacesState {
         endSwitch()
         return .ended
       }
-      endSwitch()
+      // The mark outlives the renewal: only the frame that shows the new
+      // desktop may clear it.
+      switchWait = nil
+      switchPending = nil
+      suspended = false
       return .renewed(scope: scope, generation: generation, pending: pending)
     }
   }
@@ -333,6 +352,7 @@ struct MirrorSpacesState {
     switchWait = nil
     switchPending = nil
     suspended = false
+    switchMark = nil
   }
 
   /// No offer, no ownership, no switch.

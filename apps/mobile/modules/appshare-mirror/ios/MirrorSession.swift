@@ -1411,7 +1411,10 @@ final class MirrorSession {
   /// switch of ours suspends input but keeps the attachment and the offer, so
   /// the row can still mark the desktop it is leaving for.
   private func syncSpaces(control: MirrorControlPhase) {
-    let lease = (control == .active || controlSuspendedForSwitch) ? controlLease : nil
+    // A switch keeps its attachment from the write until the new desktop is
+    // drawn, so the row and its mark never blink out in between.
+    let lease = (control == .active || controlSuspendedForSwitch || spaces.switchMark != nil)
+      ? controlLease : nil
     let attachment = lease.flatMap { lease -> MirrorSpacesAttachment? in
       guard !lease.singleWindow else { return nil }
       return MirrorSpacesAttachment(
@@ -3380,6 +3383,8 @@ final class MirrorSession {
     else { return }
     lease.armed = true
     controlLease = lease
+    // The renewed desktop is drawn: the row's switch mark is done.
+    spaces.frameDrawn()
     mountFocusKeyboard(lease)
     publishControlChange()
   }
@@ -3601,7 +3606,10 @@ final class MirrorSession {
     }
     spentControlIDs.insert(scope)
     spentControlIDs.insert(generation)
-    endControlSwitch()
+    // The switch wait is over, but its row mark lasts until the new frame.
+    switchTimeout?.cancel()
+    switchTimeout = nil
+    controlSuspendedForSwitch = false
     controlLease = MirrorControlLease(
       request: lease.request, display: lease.display, picture: lease.picture,
       controlScope: scope, pendingGeneration: pending, grantedGeneration: generation,

@@ -251,11 +251,17 @@ struct MirrorSpacesProbe {
     precondition(good.switchingSpace == "3")
     // Another pending repeat stays switching, never a renewal.
     precondition(good.observeSwitch(facts(phase: .pending, scope: nil), now: now) == .switching)
-    // Granted with the same R, display and picture and a new C2: renewed.
+    // A list with no desktops during our switch keeps the last offer.
+    good.publish(nil)
+    precondition(good.offer?.ids == ["1", "2", "3"])
+    // Granted with the same R, display and picture and a new C2: renewed,
+    // with the mark kept until the new desktop's frame.
     let renewed = good.observeSwitch(
       facts(scope: nextScope, generation: nextGeneration), now: now)
     precondition(renewed == .renewed(scope: nextScope, generation: nextGeneration, pending: generation))
-    precondition(good.switchWait == nil && good.switchingSpace == nil)
+    precondition(good.switchWait == nil && good.switchingSpace == "3")
+    good.frameDrawn()
+    precondition(good.switchingSpace == nil)
 
     // The same lists with no ask of ours: no suspension at all.
     var unasked = MirrorSpacesState(makeID: { "own-1" })
