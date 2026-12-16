@@ -797,6 +797,34 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    /// The Full Desktop Mode alert: true to start it. Cancel is the Return default and Escape
+    /// cancels too, so a stray key never restarts the Mac with every paired device able to
+    /// control it.
+    static func confirmDesktopMode() -> Bool {
+        let alert = desktopModeAlert()
+        // With Cancel as the default, no button is left to take Escape: take it here.
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            NSApp.stopModal(withCode: .abort)
+            return nil
+        }
+        defer { if let escape { NSEvent.removeMonitor(escape) } }
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The alert `confirmDesktopMode` runs: Cancel first (the Return default), the risky choice
+    /// second with no key of its own.
+    static func desktopModeAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Start Full Desktop Mode?"
+        alert.informativeText = "AppShare will restart. Devices paired on your local network can see and control the whole Mac until you return to Window Sharing."
+        let cancel = alert.addButton(withTitle: "Cancel")
+        let start = alert.addButton(withTitle: "Start Desktop Mode")
+        cancel.keyEquivalent = "\r"
+        start.keyEquivalent = ""
+        return alert
+    }
+
     @objc private func menuAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? MenuEntry.Action else { return }
         perform(action)
@@ -831,12 +859,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .setDesktopMode(let enabled):
             if enabled {
                 model.coordinator?.beginLocalPrompt(.desktopMode)
-                let alert = NSAlert()
-                alert.messageText = "Start Full Desktop Mode?"
-                alert.informativeText = "AppShare will restart. Devices paired on your local network can see and control the whole Mac until you return to Window Sharing."
-                alert.addButton(withTitle: "Start Desktop Mode")
-                alert.addButton(withTitle: "Cancel")
-                let allowed = alert.runModal() == .alertFirstButtonReturn
+                let allowed = Self.confirmDesktopMode()
                 model.coordinator?.endLocalPrompt(.desktopMode)
                 guard allowed else { return }
             }
