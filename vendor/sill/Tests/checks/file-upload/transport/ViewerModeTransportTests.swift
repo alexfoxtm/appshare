@@ -6,6 +6,56 @@ import XCTest
 @testable import SillHostCore
 
 extension FileUploadTransportTests {
+    func testSingleWindowCaptureDenialIsAnEmptyTerminalAnswer() throws {
+        let modes = HostViewerModeSession(singleWindow: 2)
+        let offer = modes.offer([.mirror, .windows], at: 9)
+        _ = try XCTUnwrap(modes.begin(.init(generation: offer.generation, mode: .windows, singleWindow: 2), at: 9))
+        let pending = modes.offer([.windows], at: 9)
+        XCTAssertFalse(modes.publishChoices([], captureDenied: true))
+        modes.sentPending(pending)
+        XCTAssertTrue(modes.publishChoices([], captureDenied: true))
+        let refused = modes.offer([.windows], at: 9)
+        let list = try XCTUnwrap(HostViewerModeSession.singleWindowList(refused, macName: "Fixture",
+                                                                       launchID: UUID().uuidString, info: nil))
+        XCTAssertEqual(Wire.decode(WindowList.self, from: Wire.encode(list))?.viewerModes?.note, "permission:screenRecording")
+        XCTAssertEqual(refused.singleWindow?.choices, [])
+        XCTAssertNil(modes.selected)
+        XCTAssertTrue(modes.publishes(refused))
+        XCTAssertFalse(modes.publishes(pending))
+        XCTAssertFalse(modes.publishChoices([]))
+        modes.reset()
+        XCTAssertFalse(modes.publishes(refused))
+    }
+
+    func testMirrorPermissionNotesRequireALiveOfferAndNeverRejectTheInitialGrant() throws {
+        let modes = HostViewerModeSession(mirrorControlConsent: true)
+        modes.reset(note: HostViewerModeSession.recordingDenied)
+        XCTAssertNil(modes.offer([], at: 9).note)
+        modes.reset(note: HostViewerModeSession.recordingDenied)
+        let offer = modes.offer([.mirror], at: 9)
+        XCTAssertEqual(offer.note, "permission:screenRecording")
+        let selected = try XCTUnwrap(modes.begin(.init(generation: offer.generation, mode: .mirror), at: 9))
+        XCTAssertTrue(modes.activate(selected))
+        let id = UUID().uuidString.lowercased()
+        func refresh(paused: Bool = false, missing: Bool = true) -> ViewerModeState {
+            let picture = ViewerMirrorState(displays: [.init(id: id, name: "Fixture")], display: id,
+                                            canControl: !missing, inputPaused: paused ? true : nil,
+                                            pictureScope: selected.id.uuidString.lowercased())
+            return modes.offer([.mirror], at: 9, mirror: picture, accessibilityMissing: missing)
+        }
+        let grant = refresh()
+        XCTAssertNil(grant.note)
+        modes.sentPictureOffer(grant)
+        let denied = refresh()
+        XCTAssertEqual(denied.note, "permission:accessibility")
+        XCTAssertTrue(modes.publishes(denied))
+        XCTAssertEqual(denied.mirror, grant.mirror)
+        XCTAssertNil(refresh(paused: true).note)
+        XCTAssertFalse(modes.publishes(denied))
+        XCTAssertNotNil(refresh().note)
+        XCTAssertNil(refresh(missing: false).note)
+    }
+
     func testConfirmedWindowCloseFencesFramesUntilTheWatchRetiresThatSelection() throws {
         let modes = HostViewerModeSession(singleWindow: 1)
         let offer = modes.offer([.windows], at: 9)

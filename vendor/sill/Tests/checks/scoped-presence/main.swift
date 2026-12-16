@@ -286,6 +286,26 @@ let server = try! String(contentsOfFile: "Sources/SillHost/StreamServer.swift", 
 let modesSource = try! String(contentsOfFile: "Sources/SillHost/HostViewerModeSession.swift", encoding: .utf8)
 func section(_ source: String?, from start: String, to end: String) -> String? { source.flatMap { body($0, from: start, to: end) } }
 
+let lookup = body(coordinator, from: "private func publishSingleWindowChoices(", to: "var used: Set<String>")
+check(lookup?.contains("if failure?.stage == .captureDenied,") == true
+      && lookup?.contains("else if failure?.stage == .emptyCatalog, session.publishChoices([])") == true,
+      "only an explicit capture denial ends the wait with a permission code")
+check(lookup?.contains("offeredViewerModes(to: recipient.connection).contains(.mirror),") == true
+      && lookup?.contains("session.publishChoices([], captureDenied: true)") == true
+      && lookup?.contains("viewerModeOwner = nil") == true,
+      "recheck the viewer after lookup and release the denied window slot immediately")
+let permissionOffer = body(coordinator, from: "let otherwiseEligible = session.mirrorControlConsent", to: "var state = ViewerMirrorState(")
+check(permissionOffer?.contains("if consent == nil, otherwiseEligible, controlScope == nil, !mirrorInputPaused,") == true
+      && permissionOffer?.contains("else if liveScope == nil, mirrorControlPending == nil, !session.hasPendingControls,") == true
+      && permissionOffer?.contains("&& !shuttingDown && viewerModeOwner == id && !revoked.contains(id)") == true
+      && permissionOffer?.contains("&& connection.state == .ready && sessionPaired(id)") == true,
+      "a competing denial, pending consent or ineligible viewer cannot get the Accessibility note")
+check(coordinator.contains("let denied = captureReadiness == .denied && current()"),
+      "unavailable capture or a superseded screen request is not a permission denial")
+check(server.contains("guard !client.evicted, client.route.encrypted, client.route.fingerprint != nil,")
+      && server.contains("if sent, let modeState, modeState.mirror != nil"),
+      "permission notes require a pinned viewer and the first grant must have been handed off")
+
 let presenceSource = body(shareSource, from: "nonisolated static func presence(", to: "let bounds = (info[kCGWindowBounds")
 check(presenceSource?.contains("as? [[String: Any]] else {\n            return .unknown") == true,
       "a nil enumeration is unknown in ScopedShare.presence")

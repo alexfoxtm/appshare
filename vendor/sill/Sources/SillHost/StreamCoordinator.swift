@@ -10413,6 +10413,7 @@ extension StreamCoordinator {
         if let connection = connections[id] { advertiseUpload(connection, at: lock, in: &list) }
         if reading.locked { return LockPolicy.list(list, reading: reading) }
         if let session = viewerModes[id], let connection = connections[id] {
+            var accessibilityMissing = false
             let mirror: ViewerMirrorState? = (independentMirrors[id]?.picture ?? mirrorCapture).flatMap { capture in
                 guard capture.recipient == id, session.activeMode == .mirror else { return nil }
                 let choices = MatchDisplay.choices(capture.displays, current: capture.displayUUID,
@@ -10426,14 +10427,16 @@ extension StreamCoordinator {
                 // A viewer that never negotiated the consent marker is never told it can control,
                 // however trusted this Mac is. A paired local device's marked ask is granted by
                 // the coordinator's own rechecks, with no question at the Mac.
-                let canControl = session.mirrorControlConsent && !session.automaticMirrorControl
+                let trusted = AXIsProcessTrusted()
+                let otherwiseEligible = session.mirrorControlConsent && !session.automaticMirrorControl
                     && !localPromptShowing
                     && !shuttingDown && viewerModeOwner == id && !revoked.contains(id)
                     && connection.state == .ready && sessionPaired(id)
                     && routes[id]?.encrypted == true && routes[id]?.admitsNewViewerProfile == true
-                    && AXIsProcessTrusted() && captureAllowed()
+                    && captureAllowed()
                     && publication.allowsMirror(display: capture.display, generation: capture.generation,
                                                 epoch: capture.epoch, to: id)
+                let canControl = otherwiseEligible && trusted
                 let liveScope = publication.mirrorInputScope(for: id, generation: capture.generation)
                 var consent = session.mirrorControlState
                 if consent?.phase == .granted, !canControl || liveScope == nil {
@@ -10451,11 +10454,17 @@ extension StreamCoordinator {
                 // Offered only on the live whole display, after the Mac can actually ask: a viewer
                 // with automatic control, a paused picture, a pending window or another local
                 // authorization surface never sees it.
-                if consent == nil, canControl, controlScope == nil, !mirrorInputPaused,
+                if consent == nil, otherwiseEligible, controlScope == nil, !mirrorInputPaused,
                    mirrorSpaces?.offer.current != nil,
                    session.mirrorControlConsent, !session.automaticMirrorControl,
                    session.selected?.singleRequest == nil, !localPromptShowing {
-                    consent = .init(phase: .offered)
+                    if trusted { consent = .init(phase: .offered) }
+                    else if liveScope == nil, mirrorControlPending == nil, !session.hasPendingControls,
+                            mirrorDisplayLive(capture), CGDisplayIsOnline(capture.display) > 0,
+                            CGDisplayIsActive(capture.display) > 0, CGDisplayBounds(capture.display) == capture.bounds,
+                            mirrorSpaces?.offer.current == mirrorSpaceNow(display: capture.display) {
+                        accessibilityMissing = true
+                    }
                 }
                 var state = ViewerMirrorState(displays: choices, display: capture.displayUUID,
                                          canControl: canControl, controlScope: controlScope, spaces: mirrorSpaces?.offer,
@@ -10472,7 +10481,8 @@ extension StreamCoordinator {
                 return state
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision,
-                                             mirror: mirror, allowSingleWindow: false)
+                                             mirror: mirror, allowSingleWindow: false,
+                                             accessibilityMissing: accessibilityMissing)
             if let mirror {
                 list.active = .desktop
                 if mirror.controlScope != nil { list.keyRepeat = KeyRepeat.generation }
@@ -13134,9 +13144,19 @@ extension StreamCoordinator {
         let (content, failure) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: { current() })
         guard current() else { return }
         guard let content else {
-            // An empty catalog is a real "no available window"; any other failure stays loading,
-            // and the request's existing deadline ends it, never an extension.
-            if failure?.stage == .emptyCatalog, session.publishChoices([]) { publishPicker(id) }
+            if failure?.stage == .captureDenied,
+               offeredViewerModes(to: recipient.connection).contains(.mirror),
+               session.publishChoices([], captureDenied: true) {
+                // A frozen empty refusal has no selectable window. Release the slot now;
+                // cancelling the socket here would race the queued refusal.
+                singleWindowWatch?.cancel()
+                singleWindowWatch = nil
+                singleWindowChoices[id] = nil
+                viewerModeOwner = nil
+                republishPickers()
+            } else if failure?.stage == .emptyCatalog, session.publishChoices([]) {
+                publishPicker(id)
+            }
             return
         }
         let request = selection.singleRequest ?? ""
@@ -13994,7 +14014,9 @@ extension StreamCoordinator {
             republishPickers()
         }
         guard current(), await requalifyCapture(), current() else {
-            fail("access", captureReadiness.deviceNote ?? "The Mac could not confirm Screen Recording access. Choose again.")
+            let denied = captureReadiness == .denied && current()
+            fail("access", denied ? HostViewerModeSession.recordingDenied
+                 : captureReadiness.deviceNote ?? "The Mac could not confirm Screen Recording access. Choose again.")
             return
         }
         var created: DesktopDisplays.Display?
@@ -14220,7 +14242,7 @@ extension StreamCoordinator {
             }
             mirrorWatch = Task { @MainActor in
                 var nextSpaceLook = ContinuousClock.now + .seconds(2)
-                var lastAccessibility = AXIsProcessTrusted()
+                var lastAccessibility: Bool?
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
@@ -14240,10 +14262,12 @@ extension StreamCoordinator {
                         // One retirement path: C first, then held input, then the consent and question.
                         retireMirrorControl(capture: live)
                     }
-                    if lastAccessibility != accessibility || lostControl {
+                    // Publish a missing-permission hint only after the unannotated grant reached the socket.
+                    if (lastAccessibility != accessibility && session.pictureSent(generation)) || lostControl {
+                        let changed = lastAccessibility != nil || lostControl
                         lastAccessibility = accessibility
-                        publishPicker(id)
-                        if let encoder { capture.recoverKeyframe(using: encoder) }
+                        if changed || !accessibility { publishPicker(id) }
+                        if changed, let encoder { capture.recoverKeyframe(using: encoder) }
                     }
                     if ContinuousClock.now >= nextSpaceLook, mirrorSpaceSwitch == nil {
                         nextSpaceLook = .now + .seconds(2)

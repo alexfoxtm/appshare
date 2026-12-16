@@ -2544,6 +2544,11 @@ final class StreamServer {
                   client.connection.state == .ready, viewerForeground?() != false else { return }
             let currentLock = lockGate.snapshot
             if let modeState, client.viewerModes?.publishes(modeState) != true { return }
+            if let note = modeState?.note,
+               note == HostViewerModeSession.recordingDenied || note == HostViewerModeSession.accessibilityDenied {
+                guard !client.evicted, client.route.encrypted, client.route.fingerprint != nil,
+                      currentLock.reading == .unlocked, let foreground = client.pickerForeground(), foreground() else { return }
+            }
             // From the Hello on, a consent link carries only its dedicated Terminal list: a general
             // list queued before the negotiation is discarded here.
             if client.viewerModes?.supportsTerminalConsent == true {
@@ -2662,7 +2667,8 @@ final class StreamServer {
             if let uploadGrant {
                 guard whileUploadAuthorized(uploadGrant, for: id, at: currentLock, { send(data, to: client) }) != nil else { return }
             } else {
-                send(data, to: client)
+                let sent = send(data, to: client)
+                if sent, let modeState, modeState.mirror != nil { client.viewerModes?.sentPictureOffer(modeState) }
             }
             published = true
             if message.kind == .windowList, !client.evicted {

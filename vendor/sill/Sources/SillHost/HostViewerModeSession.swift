@@ -85,7 +85,10 @@ final class HostViewerModeSession: @unchecked Sendable {
     private var revision: UInt64?
     private var selection: Selection?
     private var active: ViewerMode?
+    static let recordingDenied = "permission:screenRecording"
+    static let accessibilityDenied = "permission:accessibility"
     private var note: String?
+    private var sentPicture: String?
     private var mirror: ViewerMirrorState?
     let automaticMirrorControl: Bool
     /// The hello's `mirrorControlConsent` 1: this viewer may be asked, and only the Mac's answer grants.
@@ -149,7 +152,9 @@ final class HostViewerModeSession: @unchecked Sendable {
     static func singleWindowList(_ state: ViewerModeState, macName: String, launchID: String,
                                  info: WindowInfo?) -> WindowList? {
         guard let single = state.singleWindow, single.version == 1 || single.version == 2,
-              state.mirror == nil, state.offered.contains(.windows), state.note == nil,
+              state.mirror == nil, state.offered.contains(.windows),
+              state.note == nil || (state.note == recordingDenied && single.version == 2
+                  && single.phase == .pending && single.choices?.isEmpty == true),
               ViewerMirrorState.isDisplayID(state.generation) else { return nil }
         var list = WindowList(macName: macName, windows: [], active: .none,
                               launchID: launchID.lowercased(), protocol: SillProtocol.current)
@@ -216,6 +221,18 @@ final class HostViewerModeSession: @unchecked Sendable {
     var isSingleWindowV2: Bool { singleWindow == 2 }
     var isDedicated: Bool { lock.withLock { dedicated } }
 
+    // Older iOS viewers read any note on the initial grant as a refusal.
+    func sentPictureOffer(_ state: ViewerModeState) {
+        lock.withLock {
+            guard let scope = state.mirror?.pictureScope, scope == mirror?.pictureScope else { return }
+            sentPicture = scope
+        }
+    }
+
+    func pictureSent(_ scope: UUID) -> Bool {
+        lock.withLock { sentPicture == scope.uuidString.lowercased() }
+    }
+
     func sentPending(_ state: ViewerModeState) {
         lock.withLock {
             if state.singleWindow?.phase == .pending, state.singleWindow == window,
@@ -252,7 +269,7 @@ final class HostViewerModeSession: @unchecked Sendable {
 
     /// Offers the one frozen list for this pending request. The pending generation rotates so the
     /// update is a fresh list, but the request and the selection's deadline do not change.
-    func publishChoices(_ choices: [ViewerSingleWindow.Choice]) -> Bool {
+    func publishChoices(_ choices: [ViewerSingleWindow.Choice], captureDenied: Bool = false) -> Bool {
         lock.withLock {
             guard isSingleWindowV2, let current = window, current.phase == .pending,
                   current.version == 2, current.choices == nil, let request = current.request else { return false }
@@ -260,6 +277,11 @@ final class HostViewerModeSession: @unchecked Sendable {
             while choices.contains(where: { $0.id == next.uuidString.lowercased() }) { next = UUID() }
             guard ViewerSingleWindow.validChoices(choices, request: request,
                                                   generation: next.uuidString.lowercased()) else { return false }
+            if captureDenied {
+                guard pendingSent, choices.isEmpty else { return false }
+                note = Self.recordingDenied
+                selection = nil
+            }
             generation = next
             pendingSent = false
             window = .init(phase: .pending, request: request, version: 2, choices: choices)
@@ -526,8 +548,17 @@ final class HostViewerModeSession: @unchecked Sendable {
     }
 
     func offer(_ modes: [ViewerMode], at revision: UInt64, mirror: ViewerMirrorState? = nil,
-               allowSingleWindow: Bool = true, allowTerminalConsent: Bool = true) -> ViewerModeState {
+               allowSingleWindow: Bool = true, allowTerminalConsent: Bool = true,
+               accessibilityMissing: Bool = false) -> ViewerModeState {
         lock.withLock {
+            if note == Self.accessibilityDenied { note = nil }
+            if !modes.contains(.mirror), !dedicated, note == Self.recordingDenied { note = nil }
+            if accessibilityMissing, note == nil, modes.contains(.mirror), active == .mirror,
+               let mirror, let scope = mirror.pictureScope, scope == sentPicture,
+               !mirror.canControl, mirror.inputPaused != true, mirror.controlScope == nil,
+               mirror.controlConsent == nil, mirrorControlConsent, !automaticMirrorControl {
+                note = Self.accessibilityDenied
+            }
             let priorWindow = window
             let priorTerminal = terminal
             if !dedicated {
@@ -550,7 +581,8 @@ final class HostViewerModeSession: @unchecked Sendable {
                     terminalRequestedAt = nil
                     terminalHandoffLost = false
                 }
-            } else if !modes.contains(.windows) || selection?.lockRevision != revision {
+            } else if !modes.contains(.windows)
+                        || (note == Self.recordingDenied ? self.revision : selection?.lockRevision) != revision {
                 window = nil
                 active = nil
             }
@@ -851,6 +883,7 @@ final class HostViewerModeSession: @unchecked Sendable {
             sourceCurrent = nil
             active = nil
             self.note = note
+            sentPicture = nil
             mirror = nil
             clearMirrorControlLocked()
         }

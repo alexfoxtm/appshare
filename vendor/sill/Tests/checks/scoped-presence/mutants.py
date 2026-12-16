@@ -16,6 +16,16 @@ CHECK = "scoped-presence"
 READ = ["Sources/SillHost/ScopedShare.swift", "Sources/SillHost/StreamCoordinator.swift",
         "Sources/SillHost/StreamServer.swift", "Sources/SillHost/HostViewerModeSession.swift"]
 MUTANTS = [
+    ("lookup timeout leaks a permission diagnosis", "Sources/SillHost/StreamCoordinator.swift",
+     "if failure?.stage == .captureDenied,", "if failure?.stage != .emptyCatalog,"),
+    ("any failed screen start reports recording denied", "Sources/SillHost/StreamCoordinator.swift",
+     "let denied = captureReadiness == .denied && current()", "let denied = current()"),
+    ("pending control also blamed on Accessibility", "Sources/SillHost/StreamCoordinator.swift",
+     "else if liveScope == nil, mirrorControlPending == nil, !session.hasPendingControls,", "else if liveScope == nil,"),
+    ("skipped post-lookup Mirror authorization", "Sources/SillHost/StreamCoordinator.swift",
+     "               offeredViewerModes(to: recipient.connection).contains(.mirror),", ""),
+    ("an unpaired viewer receives a permission note", "Sources/SillHost/StreamServer.swift",
+     "guard !client.evicted, client.route.encrypted, client.route.fingerprint != nil,", "guard !client.evicted,"),
     ("a moved window is reported closed", "Sources/SillHost/StreamCoordinator.swift",
      "presence == .closed ? .windowClosed : nil", "presence != nil ? .windowClosed : nil"),
     ("waiting cancels the connection", "Sources/SillHost/StreamServer.swift",
