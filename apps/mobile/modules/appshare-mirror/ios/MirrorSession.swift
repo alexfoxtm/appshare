@@ -623,7 +623,7 @@ final class MirrorSession {
           self.closeForRetry(
             expectedEpoch: owner, macId: macId, macName: macName, routeRequired: goodbye.transportLost)
         } else {
-          self.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
+          self.closeConnection(expectedEpoch: owner, reason: goodbye.closeReason, message: goodbye.message)
         }
       }
       let selection = connectionOwner.withLock { $0.selection }

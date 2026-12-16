@@ -681,7 +681,7 @@ class MirrorSession internal constructor(
               } else if (mayRetry) {
                 closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
               } else {
-                closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
+                closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else goodbye.closeReason,
                   if (home == null) goodbye.message else null)
               }
             }

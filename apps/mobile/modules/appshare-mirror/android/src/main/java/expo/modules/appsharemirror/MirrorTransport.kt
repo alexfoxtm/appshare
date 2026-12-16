@@ -843,7 +843,30 @@ data class MirrorGoodbye(
    */
   val transportLost: Boolean = false,
   val windowClosed: Boolean = false,
+  /**
+   * The host's own reason string (`Goodbye.reason`), kept so a close can say
+   * what happened instead of blaming the network. Null for a link that died
+   * without one, and from a host too old to send it.
+   */
+  val reason: String? = null,
 )
+
+/**
+ * This module's close reason for the host's: the reasons it has copy for, and
+ * networkLost for one it does not know (the host's message still shows).
+ */
+val MirrorGoodbye.closeReason: String
+  get() = when (reason) {
+    "busy" -> "busy"
+    "sleep" -> "macSleeping"
+    "restarting" -> "macRestarting"
+    "quit", "remoteOff", "internetOff" -> "macQuit"
+    "pairingRequired" -> "pairingRequired"
+    "update" -> "updateRequired"
+    "removed" -> "removed"
+    "windowClosed" -> "windowClosed"
+    else -> "networkLost"
+  }
 
 /**
  * The HEVC decoder seam. The native HEVC decoder is not in this repo: the

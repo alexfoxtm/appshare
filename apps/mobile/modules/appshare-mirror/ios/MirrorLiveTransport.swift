@@ -581,7 +581,7 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       let windowClosed = goodbye?.reason == "windowClosed"
       fail(goodbye: MirrorGoodbye(
         message: goodbye?.message, mayReconnect: !windowClosed && goodbye?.reconnect == true,
-        windowClosed: windowClosed && authenticated.isCurrent()))
+        windowClosed: windowClosed && authenticated.isCurrent(), reason: goodbye?.reason))
       return
     }
     guard authenticated.isCurrent() else { fail(MirrorLiveTransportError.unauthorized); return }

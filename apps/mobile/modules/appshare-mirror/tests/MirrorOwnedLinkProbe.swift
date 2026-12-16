@@ -106,8 +106,10 @@ private final class FakeLink: MirrorLink {
     receive(MirrorInbound(owner: owner ?? self.owner, kind: .windowList, payload: Data(json.utf8)))
   }
 
-  func goodbye(mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil) {
-    onClose(MirrorGoodbye(message: message, mayReconnect: mayReconnect, transportLost: transportLost))
+  func goodbye(mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil,
+               reason: String? = nil) {
+    onClose(MirrorGoodbye(message: message, mayReconnect: mayReconnect, transportLost: transportLost,
+      reason: reason))
   }
 }
 
@@ -298,12 +300,18 @@ struct MirrorOwnedLinkProbe {
       if case let .closed(_, _, _, willRetry) = session.connection { check(!willRetry, "S3 terminal") }
     }
 
-    // S8: the host said final, so nothing retries.
+    // S8: the host said final, so nothing retries. Its reason is kept: a busy
+    // Mac is named as busy, not as a lost network.
     do {
       let (session, transport, scheduler) = try await reconnecting()
-      transport.links[0].goodbye(mayReconnect: false)
+      transport.links[0].goodbye(mayReconnect: false, reason: "busy")
       await waitFor(session, isClosed)
       check(!scheduler.isPending && transport.openCount == 1, "S8 no retry")
+      if case let .closed(_, reason, _, willRetry) = session.connection {
+        check(reason == "busy" && !willRetry, "S8 the host's reason is kept")
+      } else {
+        check(false, "S8 closed")
+      }
     }
 
     // S10: a drop inside the stable window keeps the budget; a stable window resets it.

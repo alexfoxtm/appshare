@@ -127,7 +127,15 @@ private struct MirrorLiveTransportProbe {
 
   static func main() async throws {
     try await helloAndIngress()
-    for (reason, closed) in [("windowClosed", true), ("futureReason", false)] {
+    // The host's reason is kept and mapped to this module's own: a reason the
+    // build does not know stays networkLost, and the host's message still shows.
+    for (reason, closed, closeReason) in [
+      ("windowClosed", true, "windowClosed"), ("busy", false, "busy"),
+      ("sleep", false, "macSleeping"), ("restarting", false, "macRestarting"),
+      ("quit", false, "macQuit"), ("pairingRequired", false, "pairingRequired"),
+      ("update", false, "updateRequired"), ("removed", false, "removed"),
+      ("futureReason", false, "networkLost"),
+    ] {
       let peer = try Peer()
       let events = AsyncStream<MirrorGoodbye>.makeStream()
       var next = events.stream.makeAsyncIterator()
@@ -140,6 +148,8 @@ private struct MirrorLiveTransportProbe {
       guard let notice = await next.next() else { preconditionFailure("missing goodbye") }
       precondition(notice.windowClosed == closed && notice.mayReconnect == !closed)
       precondition(notice.message == "fixture" && !notice.transportLost)
+      precondition(notice.reason == reason && notice.closeReason == closeReason,
+        "\(reason) maps to \(notice.closeReason), expected \(closeReason)")
       await link.close()
     }
     print("PASS hello-first, partial header/payload, ordered immutable owner/grant, keyframe flag")

@@ -762,6 +762,26 @@ struct MirrorGoodbye {
   /// EOF, protocol error). A host goodbye is always false.
   var transportLost: Bool = false
   var windowClosed: Bool = false
+  /// The host's own reason string (`Goodbye.reason`), kept so a close can say
+  /// what happened instead of blaming the network. Nil for a link that died
+  /// without one, and from a host too old to send it.
+  var reason: String? = nil
+
+  /// This module's close reason for the host's: the reasons it has copy for,
+  /// and networkLost for one it does not know (the host's message still shows).
+  var closeReason: String {
+    switch reason {
+    case "busy": return "busy"
+    case "sleep": return "macSleeping"
+    case "restarting": return "macRestarting"
+    case "quit", "remoteOff", "internetOff": return "macQuit"
+    case "pairingRequired": return "pairingRequired"
+    case "update": return "updateRequired"
+    case "removed": return "removed"
+    case "windowClosed": return "windowClosed"
+    default: return "networkLost"
+    }
+  }
 }
 
 /// The HEVC decoder seam. The native HEVC decoder is not in this repo: the
