@@ -9,6 +9,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
@@ -24,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 abstract class AgentNotificationsFixture {
   protected lateinit var context: Application
@@ -745,6 +747,34 @@ class AgentNotificationChannelsTest {
       finished + ("activity_expires_at" to (System.currentTimeMillis() - 1).toString())
     )
     assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun channelNamesFollowTheCatalogLanguages() {
+    val context = RuntimeEnvironment.getApplication()
+    fun names(tag: String): Pair<String, String> {
+      val configuration = Configuration(context.resources.configuration)
+      configuration.setLocale(Locale.forLanguageTag(tag))
+      val localized = context.createConfigurationContext(configuration)
+      return localized.getString(R.string.agent_alerts_channel) to
+        localized.getString(R.string.agent_activity_channel)
+    }
+    assertEquals("Agent alerts" to "Ongoing agent activity", names("en"))
+    assertEquals("Alertas de agentes" to "Actividad de agentes en curso", names("es"))
+    assertEquals("Alertes d’agent" to "Activité d’agent en cours", names("fr"))
+    assertEquals("Agent-Hinweise" to "Laufende Agent-Aktivität", names("de"))
+    assertEquals(
+      "Alertas de agentes" to "Atividade de agentes em andamento",
+      names("pt-BR")
+    )
+    assertEquals("Оповещения агентов" to "Текущая активность агентов", names("ru"))
+    assertEquals("Alerty agentów" to "Bieżąca aktywność agentów", names("pl"))
+    assertEquals("Agentaviseringar" to "Pågående agentaktivitet", names("sv"))
+    assertEquals("エージェントの通知" to "実行中のエージェントアクティビティ", names("ja"))
+    assertEquals("에이전트 알림" to "진행 중인 에이전트 활동", names("ko"))
+    assertEquals("智能体提醒" to "智能体活动进行中", names("zh"))
+    // A phone language without a catalog keeps the English channel names.
+    assertEquals("Agent alerts" to "Ongoing agent activity", names("it"))
   }
 }
 

@@ -1,0 +1,8 @@
+{
+  "ios": {
+    "NSLocalNetworkUsageDescription": "Erlaube AppShare, deinen gekoppelten Mac in deinem lokalen Netzwerk zu finden und eine Verbindung zu ihm herzustellen.",
+    "NSPhotoLibraryAddUsageDescription": "Erlaube AppShare, Bilder und Videos in deiner Fotomediathek zu speichern.",
+    "NSCameraUsageDescription": "Erlaube AppShare, mit deiner Kamera Kopplungs-QR-Codes zu scannen und Fotos zum Anhängen aufzunehmen.",
+    "NSMicrophoneUsageDescription": "Erlaube AppShare, dein Mikrofon für das Diktat zu verwenden."
+  }
+}

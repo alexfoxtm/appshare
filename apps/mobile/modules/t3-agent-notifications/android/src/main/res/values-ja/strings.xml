@@ -1,0 +1,4 @@
+<resources>
+  <string name="agent_alerts_channel">エージェントの通知</string>
+  <string name="agent_activity_channel">実行中のエージェントアクティビティ</string>
+</resources>

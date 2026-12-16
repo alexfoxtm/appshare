@@ -1,0 +1,4 @@
+<resources>
+  <string name="agent_alerts_channel">에이전트 알림</string>
+  <string name="agent_activity_channel">진행 중인 에이전트 활동</string>
+</resources>

@@ -1,0 +1,4 @@
+<resources>
+  <string name="agent_alerts_channel">Agentaviseringar</string>
+  <string name="agent_activity_channel">Pågående agentaktivitet</string>
+</resources>

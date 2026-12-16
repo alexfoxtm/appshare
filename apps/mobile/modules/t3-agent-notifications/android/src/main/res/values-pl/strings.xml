@@ -1,0 +1,4 @@
+<resources>
+  <string name="agent_alerts_channel">Alerty agentów</string>
+  <string name="agent_activity_channel">Bieżąca aktywność agentów</string>
+</resources>
