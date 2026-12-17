@@ -74,6 +74,33 @@ check("ipv4-format", HomePathAddress.format(Data([192, 168, 1, 20])) == "192.168
 check("ipv6-format", HomePathAddress.format(Data(repeating: 0, count: 15) + Data([1])) == "::1")
 check("bad-length", HomePathAddress.format(Data([1, 2, 3])) == nil)
 
+// Address text is held to the JS bound: a dotted quad with no leading zero,
+// hex groups with at most one `::`, and no zone or embedded IPv4 shorthand.
+// Forms the old inet_pton check took (leading-zero octets, `::ffff:1.2.3.4`)
+// are refused like the JS projection refuses them.
+check("address-ipv4", EnginePathFacts.numericAddress("192.168.1.20") == "192.168.1.20")
+check("address-ipv4-zero-octet", EnginePathFacts.numericAddress("0.0.0.0") == "0.0.0.0")
+check("address-ipv4-leading-zero", EnginePathFacts.numericAddress("01.2.3.4") == nil)
+check("address-ipv4-octet-over", EnginePathFacts.numericAddress("256.1.1.1") == nil)
+check("address-ipv6", EnginePathFacts.numericAddress("fd00::1") == "fd00::1")
+check("address-ipv6-any", EnginePathFacts.numericAddress("::") == "::")
+check("address-ipv6-full", EnginePathFacts.numericAddress("1:2:3:4:5:6:7:8") != nil)
+check("address-ipv6-too-many", EnginePathFacts.numericAddress("1:2:3:4:5:6:7:8:9") == nil)
+check("address-ipv6-double-compression", EnginePathFacts.numericAddress("1::2::3") == nil)
+check("address-ipv6-embedded-ipv4", EnginePathFacts.numericAddress("::ffff:192.168.0.1") == nil)
+check("address-ipv6-zone", EnginePathFacts.numericAddress("fe80::1%en0") == nil)
+check("address-name", EnginePathFacts.numericAddress("mac.local") == nil)
+check("endpoint-ipv4-port", EnginePathFacts.numericEndpoint("100.64.0.9:41641") == "100.64.0.9:41641")
+check("endpoint-ipv6-bracketed", EnginePathFacts.numericEndpoint("[fd00::1]:41641") == "[fd00::1]:41641")
+check("endpoint-ipv6-bare", EnginePathFacts.numericEndpoint("2001:db8::1:2") == "2001:db8::1:2")
+check("endpoint-embedded-ipv4", EnginePathFacts.numericEndpoint("[::ffff:192.168.0.1]:80") == nil)
+check("endpoint-leading-zero-host", EnginePathFacts.numericEndpoint("01.2.3.4:80") == nil)
+check("endpoint-port-zero", EnginePathFacts.numericEndpoint("100.64.0.9:0") == nil)
+check("endpoint-port-over", EnginePathFacts.numericEndpoint("100.64.0.9:65536") == nil)
+check("endpoint-host-needs-dot", EnginePathFacts.numericEndpoint("100:41641") == nil)
+check("region", EnginePathFacts.region("fra") == "fra")
+check("region-trailing-newline", EnginePathFacts.region("fra\n") == nil)
+
 // The description stays redacted even through string interpolation.
 let redacted = "\(local)"
 check("description-redacts", !redacted.contains("192.168.1.5") && redacted.contains("present"))

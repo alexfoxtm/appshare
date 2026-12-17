@@ -162,6 +162,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var twoFinger: MirrorTwoFingerGesture? = null
   /** The classified pinch's arithmetic; null outside one. */
   private var pinch: MirrorPinchStroke? = null
+  /** Double-tap state: the second of two quick, close taps resets to Fit. */
+  private var doubleTap = MirrorDoubleTap()
   /** The JS event cadence only: the native transform is never behind it. */
   private val emitCadence = MirrorEmitCadence()
   /** Pinch-path cost counters: integers only, reported once per stroke. */
@@ -344,6 +346,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     discardTrackpad()
     feedback.clear()
+    doubleTap.cancel()
     // Nothing of this view outlives it: the classified stroke's pane, picture
     // and ceiling are frozen to the old surface, and the queued delivery would
     // target a detached view. The next attach starts clean.
@@ -604,6 +607,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private fun setFirstPicture(size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
     discardTrackpad()
+    doubleTap.cancel()
     // A new share replaces the drawing: nothing of the old stroke may survive
     // into it. The stroke froze its pane, picture and ceiling, and its pending
     // delivery describes the old picture, so both go before the swap. A
@@ -662,6 +666,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!MirrorGeometry.isDrawable(pane, size) || !MirrorGeometry.sameShape(current, size)) {
       if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     }
+    doubleTap.cancel()
     discardTrackpad()
     picture = size
     if (!MirrorGeometry.isDrawable(pane, size)) {
@@ -684,6 +689,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // one leftUp at the cached point before the view clears.
     releasePointer(null, null, tap = false)
     discardTrackpad()
+    doubleTap.cancel()
     trackpad = MirrorTrackpadInterpreter()
     feedback.clear()
     scrollLease = null
@@ -1185,6 +1191,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_POINTER_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true
         if (event.pointerCount == 2) {
+          // A second finger is never a tap: forget a pending first tap.
+          doubleTap.cancel()
           if (strokeMode != StrokeMode.PINCH && strokeMode != StrokeMode.SCROLL) {
             val stroke = controlStroke
             if (stroke != null && !stroke.committed) {
@@ -1238,6 +1246,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         liftTransition(remaining = 0, liftedX = null, liftedY = null)
         // An interrupted stroke is not a settle: no keyframe ask.
         cancelLiftAsk()
+        doubleTap.cancel()
       }
       MotionEvent.ACTION_POINTER_UP -> liftTransition(
         remaining = event.pointerCount - 1,
@@ -1411,6 +1420,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     hardware.cancel()
     // A mode change owns the gesture: no ask from the last pinch survives it.
     cancelLiftAsk()
+    doubleTap.cancel()
     if (trackpadActive) discardTrackpad()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     feedback.clear()
@@ -1581,14 +1591,57 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (remaining == 0) {
       if (strokeMode == StrokeMode.POINTER && liftedX != null && liftedY != null) {
         // A tap is down + up with no drag, so a stationary tap sends input.
+        val wasTap = liftWasTap(liftedX, liftedY)
+        // Read before releasePointer consumes the stroke: with a control
+        // lease the taps went to the Mac as clicks, and a double-tap there is
+        // a double-click, never a local zoom reset.
+        val wasControlTap = controlStroke != null
         releasePointer(liftedX, liftedY)
+        endStroke()
+        if (wasTap && !wasControlTap) {
+          noteTap(liftedX, liftedY)
+        } else {
+          doubleTap.cancel()
+        }
+      } else {
+        endStroke()
       }
-      endStroke()
       return
     }
     // Otherwise the stroke stays classified until the last lift: no settle,
     // no reclassification, and no pointer for the finger left down. A scroll
     // is not a pointer; at 1.01 a one-finger lift must not reset zoom to 1.
+  }
+
+  /**
+   * Whether this lift was a committed tap rather than a drag or a hold: the
+   * double-tap detector only ever sees these. Read before [releasePointer],
+   * which consumes the stroke. A control tap is an uncommitted press (slop
+   * or hold would have committed it); a view-only tap is a stationary lift
+   * with no hold.
+   */
+  private fun liftWasTap(x: Double, y: Double): Boolean {
+    val stroke = controlStroke
+    if (stroke != null) return !stroke.committed
+    if (!press.isDown) return false
+    return hypot(x - downX, y - downY) <= touchSlop() && !holdFired
+  }
+
+  /**
+   * A completed single-finger tap's lift in view-only mode: the second of
+   * two quick, close taps returns the drawing to its own base through the
+   * existing Fit/Fill path — local only, no new wire. A controlling tap
+   * never reaches here: the Mac got its clicks. At the base there is
+   * nothing to reset.
+   */
+  private fun noteTap(x: Double, y: Double) {
+    if (!doubleTap.tap(x, y, SystemClock.uptimeMillis())) return
+    val picture = picture
+    if (base == MirrorBaseScale.FILL) {
+      if (picture != null && MirrorGeometry.isDrawable(pane, picture) && picturePresented()) fill()
+    } else if (zoom > MirrorGeometry.MIN_ZOOM) {
+      fit()
+    }
   }
 
   /**
@@ -1601,6 +1654,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val stroke = controlStroke
     if (stroke != null && !stroke.committed) cancelControlStroke() else releasePointer(null, null)
     feedback.clear()
+    doubleTap.cancel()
     scrollLease = null
     strokeLease = null
     zoom = strokeZoom

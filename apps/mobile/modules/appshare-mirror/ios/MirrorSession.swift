@@ -228,6 +228,11 @@ final class MirrorSession {
   private var pendingShare: PendingShare?
   private var pendingRegrant: PendingRegrant?
   private var runningPicture: PictureGrant?
+  /// The one kind-44 floor shared by the decoder's recovery asks and the
+  /// view's lift ask, and the one deferred recovery flush it can arm.
+  private let keyframeThrottle = MirrorKeyframeThrottle<PictureGrant>()
+  private var keyframeFlush: DispatchWorkItem?
+  private var keyframeFlushAt: UInt64?
   private var windowFocus: MirrorRouteFocus?
   private var pictureSequence: UInt64?
   /// The registration whose surface last accepted a frame. Session-wide
@@ -842,6 +847,8 @@ final class MirrorSession {
     retireAudio()
     audioSuspended = false
     wireTurn = nil
+    cancelKeyframeFlush()
+    keyframeThrottle.retire()
     offerWait?.timeout.cancel()
     offerWait = nil
     windowList = nil
@@ -2192,13 +2199,79 @@ final class MirrorSession {
     }
   }
 
-  /// Ask the Mac for one keyframe under the exact picture. The write commit
-  /// already runs inside the admission lock, so this check stays commit-safe:
-  /// owner identity, selection and the grant, never `Admission.failure`.
-  func requestKeyframe(origin: PictureGrant) {
-    enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, _ in
-      session.ownerIsCurrent(origin.owner) && session.pictureForAdmittedOwner(origin.owner) == origin
+  /// Ask the Mac for one keyframe under the exact picture, through the one
+  /// kind-44 floor: one write a second, a lift never taken over a recovery,
+  /// and a recovery that waits for the next opening instead of being lost.
+  /// The write commit already runs inside the admission lock, so its check
+  /// stays commit-safe: owner identity, selection and the grant, never
+  /// `Admission.failure`.
+  func requestKeyframe(origin: PictureGrant, reason: MirrorKeyframeReason = .recovery) {
+    let now = DispatchTime.now().uptimeNanoseconds
+    switch keyframeThrottle.offer(grant: origin, reason: reason, now: now) {
+    case .write:
+      cancelKeyframeFlush()
+      writeKeyframeRequest(origin: origin, reason: reason)
+    case let .wait(at):
+      armKeyframeFlush(origin: origin, at: at)
+    case .drop:
+      break
+    }
+  }
+
+  /// The one kind-44 write; the grant check at send time retires a moved picture.
+  private func writeKeyframeRequest(origin: PictureGrant, reason: MirrorKeyframeReason) {
+    enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, committing in
+      guard session.ownerIsCurrent(origin.owner),
+        session.pictureForAdmittedOwner(origin.owner) == origin
+      else { return false }
+      guard committing else { return true }
+      let now = DispatchTime.now().uptimeNanoseconds
+      if session.keyframeThrottle.commit(now: now) { return true }
+      // The wire opened late: keep a recovery pending for the next opening; a lift is dropped.
+      if reason == .recovery, let at = session.keyframeThrottle.nextOpening() {
+        session.keyframeThrottle.reserve(at: at)
+        session.armKeyframeFlush(origin: origin, at: at)
+      }
+      return false
     })
+  }
+
+  /// The recovery ask the floor deferred, delivered at its next opening. One
+  /// flush per opening: a lift that arrives meanwhile neither replaces it nor
+  /// posts a second one.
+  private func armKeyframeFlush(origin: PictureGrant, at: UInt64) {
+    if keyframeFlushAt == at, keyframeFlush != nil { return }
+    cancelKeyframeFlush()
+    keyframeFlushAt = at
+    let now = DispatchTime.now().uptimeNanoseconds
+    let delay = at > now ? DispatchTimeInterval.nanoseconds(Int(at - now)) : .nanoseconds(0)
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.keyframeFlush = nil
+      self.keyframeFlushAt = nil
+      guard self.pictureForAdmittedOwner(origin.owner) == origin else {
+        self.keyframeThrottle.retire()
+        return
+      }
+      self.requestKeyframe(origin: origin, reason: .recovery)
+    }
+    keyframeFlush = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+  private func cancelKeyframeFlush() {
+    keyframeFlush?.cancel()
+    keyframeFlush = nil
+    keyframeFlushAt = nil
+  }
+
+  /// The one keyframe ask after a pinch settles sharper than fit: the same
+  /// kind-44 write the decoder's recovery uses, aimed at the picture on screen.
+  func requestPictureKeyframe(isCurrent: @escaping @MainActor () -> Bool) {
+    // The view's current-picture check runs before the ask; the write's own
+    // authorize (owner, selection, grant) stays the commit-safe check.
+    guard let grant = pendingShare?.grant ?? runningPicture, isCurrent() else { return }
+    requestKeyframe(origin: grant, reason: .lift)
   }
 
   /// The adapter may tag new media only with a grant from this owner; the

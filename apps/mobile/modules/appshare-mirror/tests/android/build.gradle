@@ -38,7 +38,7 @@ def androidJar = [
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
     include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorFocalZoom.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt',
-      'MirrorFrameCoalescer.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeys.kt',
+      'MirrorFrameCoalescer.kt', 'MirrorDoubleTap.kt', 'MirrorImeComposition.kt', 'MirrorImeDeletion.kt', 'HomeTerminalKeys.kt',
       'HomeTerminalProtocol.kt', 'TerminalJson.kt', 'HomeTerminalResizeCoalescer.kt',
       'HomeTerminalInputBudget.kt', 'HomeTerminalInputFence.kt', 'MirrorKeyframeThrottle.kt',
       'MirrorSpaces.kt'
@@ -57,6 +57,7 @@ def sources = files(
       'MirrorTransformGenerationTest.kt',
       'MirrorPinchGestureTest.kt',
       'MirrorBaseScaleTest.kt',
+      'MirrorDoubleTapTest.kt',
       'MirrorPinchTraceTest.kt',
       'HomeTerminalKeysTest.kt',
       'HomeTerminalResizeCoalescerTest.kt', 'HomeTerminalReplyChunksTest.kt',
