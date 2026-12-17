@@ -86,7 +86,7 @@ enum InstalledOpenDecision: Equatable {
             return launched.bounded
         case .refuse(let refusal):
             return InstalledChooserReply(offer: launched.offer, id: launched.id,
-                                         result: .couldNotOpen, note: refusal.note)
+                                         result: .couldNotOpen, note: refusal.note).bounded
         }
     }
 }

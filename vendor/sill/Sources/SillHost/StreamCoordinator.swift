@@ -14202,7 +14202,7 @@ extension StreamCoordinator {
         case .refuse(let refusal):
             server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
                                                                  result: .couldNotOpen,
-                                                                 note: refusal.note),
+                                                                 note: refusal.note).bounded,
                                           to: connection, lock: lock, session: session,
                                           foreground: foreground)
             return
@@ -14219,7 +14219,7 @@ extension StreamCoordinator {
         guard let launch else {
             server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
                                                                  result: .couldNotOpen,
-                                                                 note: InstalledOpenDecision.appUnavailableNote),
+                                                                 note: InstalledOpenDecision.appUnavailableNote).bounded,
                                           to: connection, lock: lock, session: session,
                                           foreground: foreground)
             return
@@ -14227,9 +14227,12 @@ extension StreamCoordinator {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let launched = await InstalledOfferOpen.reply(for: launch, offer: ask.offer, id: ask.id)
+            // The launch may have taken a while: judge the offer again on the lock as it is now,
+            // and send with that same snapshot. The pre-await one served the replies above.
+            let after = self.lockGate.snapshot
             let reply = InstalledOpenDecision.answer(launched, facts: self.installedOpenFacts(
-                ask, from: connection, session: session, lock: lock, foreground: foreground))
-            self.server.sendInstalledOpenReply(reply, to: connection, lock: lock, session: session,
+                ask, from: connection, session: session, lock: after, foreground: foreground))
+            self.server.sendInstalledOpenReply(reply, to: connection, lock: after, session: session,
                                               foreground: foreground)
         }
     }

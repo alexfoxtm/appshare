@@ -186,6 +186,17 @@ check(InstalledOpenDecision.answer(success, facts: liveFacts) == success,
 check(InstalledOpenDecision.answer(success, facts: noPage).result == .couldNotOpen,
       "a success whose page vanished during the await becomes couldNotOpen")
 
+var lockMoved = liveFacts
+lockMoved.lockRevision += 1
+let lockRefused = InstalledOpenDecision.answer(success, facts: lockMoved)
+check(lockRefused.result == .couldNotOpen,
+      "a success whose lock revision moved during the await becomes couldNotOpen")
+check(lockRefused != success, "and it does not keep the successful launch result")
+lockMoved = liveFacts
+lockMoved.selection?.lockRevision += 1
+check(InstalledOpenDecision.answer(success, facts: lockMoved).result == .couldNotOpen,
+      "a success whose selection lock moved during the await becomes couldNotOpen")
+
 let long = InstalledChooserReply(offer: offer, id: unknownID, result: .couldNotOpen,
                                  note: String(repeating: "x", count: InstalledChooser.maxNote * 4))
 let bounded = InstalledOpenDecision.answer(long, facts: liveFacts)
@@ -196,6 +207,17 @@ let boundedPayload = Wire.encode(bounded)
 check(boundedPayload.count <= InstalledChooser.maxReplyBytes, "the bounded reply fits the reply cap")
 check(InstalledChooserReply.parse(boundedPayload)?.note == bounded.note,
       "and the device reads the bounded note back whole")
+
+// A 160-code-point note is not 512 bytes in a 3- or 4-byte script, so the reply bound counts bytes.
+for (name, note) in [("CJK", String(repeating: "界", count: InstalledChooser.maxNote)),
+                     ("emoji", String(repeating: "😀", count: InstalledChooser.maxNote))] {
+    let wide = InstalledChooserReply(offer: offer, id: unknownID, result: .couldNotOpen, note: note).bounded
+    let payload = Wire.encode(wide)
+    check(payload.count <= InstalledChooser.maxReplyBytes,
+          "a \(InstalledChooser.maxNote)-code-point \(name) note encodes within the reply cap (\(payload.count) bytes)")
+    check(InstalledChooserReply.parse(payload)?.note == wide.note,
+          "and the device reads the \(name) note back")
+}
 
 // MARK: the wiring, read as text
 
@@ -235,6 +257,38 @@ check(awaitAt != nil && answerAt != nil && awaitAt! < answerAt!,
       "the same live-offer decision runs again after the launch await")
 for forbidden in ["singleWindowChoices[id] = nil", "permitsPicker", "startSingleWindow", "beginCapture"] {
     check(!open.contains(forbidden), "the open never runs \(forbidden)")
+}
+
+/// The name a line binds to `lockGate.snapshot`, from the first such line in `text`.
+func snapshotBinding(in text: Substring) -> String? {
+    guard let at = text.range(of: "lockGate.snapshot") else { return nil }
+    let lineStart = text[..<at.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) }
+        ?? text.startIndex
+    guard let lineEnd = text[at.upperBound...].firstIndex(of: "\n"),
+          let letAt = text[lineStart..<lineEnd].range(of: "let ") else { return nil }
+    let rest = text[letAt.upperBound..<lineEnd]
+    guard let eq = rest.firstIndex(of: "=") else { return nil }
+    return rest[..<eq].trimmingCharacters(in: .whitespaces)
+}
+
+if let awaitAt {
+    let afterAwait = open[awaitAt...]
+    let snapshotAt = afterAwait.range(of: "lockGate.snapshot")
+    let factsAt = afterAwait.range(of: "installedOpenFacts")
+    let sendAt = afterAwait.range(of: "sendInstalledOpenReply")
+    check(snapshotAt != nil && factsAt != nil && sendAt != nil
+          && snapshotAt!.lowerBound < factsAt!.lowerBound && factsAt!.lowerBound < sendAt!.lowerBound,
+          "after the await the open reads the lock, decides, then sends")
+    if let fresh = snapshotBinding(in: afterAwait), let factsAt, let sendAt {
+        check(afterAwait[factsAt.lowerBound..<sendAt.lowerBound].contains("lock: \(fresh)"),
+              "the decision after the await takes the fresh lock snapshot")
+        check(afterAwait[sendAt.lowerBound...].contains("lock: \(fresh)"),
+              "the reply after the await takes that same fresh snapshot")
+    } else {
+        check(false, "the path after the await binds a fresh lock snapshot")
+    }
+} else {
+    check(false, "the open awaits the launch")
 }
 
 check(coordinator.contains("catalog: InstalledOfferCatalog)] = [:]"),

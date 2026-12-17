@@ -97,10 +97,19 @@ public struct InstalledChooserReply: Codable, Equatable, Sendable {
     }
 
     /// The same reply with its note at the bound the wire allows; a reply without a note is unchanged.
+    /// The code-point cap alone is not enough: a note in a 3- or 4-byte script can still encode past
+    /// `maxReplyBytes`, so it is shortened (to nothing if that is what fits) until the encoded reply
+    /// payload fits.
     public var bounded: InstalledChooserReply {
         guard let note else { return self }
-        return InstalledChooserReply(offer: offer, id: id, result: result,
-                                     note: InstalledChooser.boundedNote(note))
+        func reply(_ note: String) -> InstalledChooserReply {
+            InstalledChooserReply(offer: offer, id: id, result: result, note: note)
+        }
+        var text = InstalledChooser.boundedNote(note)
+        while Wire.encode(reply(text)).count > InstalledChooser.maxReplyBytes, !text.isEmpty {
+            text.removeLast()
+        }
+        return reply(text)
     }
 
     /// A bounded payload naming a valid ask: version 1, two canonical distinct ids, a known result.
