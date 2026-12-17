@@ -10,7 +10,6 @@ dest=/Applications
 app=
 quit=1
 launch=1
-host_only=0
 force_quit=0
 fail() { printf 'AppShare Mac deploy: %s\n' "$*" >&2; exit 1; }
 usage() { fail "usage: $0 [--dest DIR] [--no-quit] [--force-quit] [--no-launch] [--host-only] [APP]"; }
@@ -19,7 +18,7 @@ while [[ $# -gt 0 ]]; do
         --dest) [[ $# -ge 2 && -n "$2" ]] || usage; dest="$2"; shift ;;
         --no-quit) quit=0 ;;
         --no-launch) launch=0 ;;
-        --host-only) host_only=1 ;;
+        --host-only) ;;   # accepted for compatibility: no iPad app is staged any more
         --force-quit) force_quit=1 ;;
         -*) usage ;;
         *) [[ -z "$app" ]] || usage; app="$1" ;;
@@ -46,11 +45,6 @@ if [[ -z "$app" ]]; then
     app="$("$here/build-mac-app.sh")"
 fi
 "$here/check-mac-signature.sh" "$app"
-
-# The unsigned iPad app Settings › iPhone & iPad installs, stored outside AppShare.app before the
-# installed app is replaced (a no-op when the iOS inputs did not change). A failure stops the deploy.
-[[ "$host_only" == 1 ]] || "$here/stage-ipad-app.sh" ||
-    fail "Staging the iPad app failed (scripts/stage-ipad-app.sh); the installed AppShare.app was not replaced."
 
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd -P)"

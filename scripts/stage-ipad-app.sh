@@ -25,6 +25,8 @@
 # pid's start token and exits 0 when it exists, exits 1 with nothing when it does not, and any other
 # failure is unknown.
 set -euo pipefail
+printf 'error: the iPhone and iPad are the T3 app; build them from the T3 phone app (apps/mobile).\n' >&2
+exit 2
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$HOME/Library/Application Support/AppShare/ios-developer"

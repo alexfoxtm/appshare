@@ -92,6 +92,8 @@
 #   the Organizer makes it), so --privacy-report prints what that report is made of and the way
 #   to it.
 set -euo pipefail
+printf 'error: the iPhone and iPad are the T3 app; build them from the T3 phone app (apps/mobile).\n' >&2
+exit 2
 
 usage() {
     cat <<'USAGE'

@@ -62,25 +62,23 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
         assert "APPSHARE_BUILD_NUMBER" in rejected.stderr, (value, rejected)
     assert not shared_state.exists() or not any(shared_state.iterdir()), shared_state
 
-    # Entry points: each one takes the build number from the allocator (the shared number
-    # is resolved there), and the Android build still refuses -PversionCode. The Mac and
-    # iOS scripts need Xcode to run, so this pins their selection path.
+    # Entry points: the Mac build takes the build number from the allocator (the shared number
+    # is resolved there), and the Android build still refuses -PversionCode. The Mac script
+    # needs Xcode to run, so this pins its selection path.
     root = Path(allocator).resolve().parent.parent
     mac = (root / "scripts" / "build-mac-app.sh").read_text()
     assert 'next-build-number.py" mac)' in mac, "build-mac-app.sh must take the number from the allocator"
-    ipad_build = (root / "scripts" / "build-ipad.sh").read_text()
-    assert 'next-build-number.py" ipad)' in ipad_build, "build-ipad.sh must take the number from the allocator"
-    ipad_signed = (root / "scripts" / "build-ipad-signed.sh").read_text()
-    assert ipad_signed.count('next-build-number.py" ipad') == 2, "build-ipad-signed.sh must take the number from the allocator"
-    stage = (root / "scripts" / "stage-ipad-app.sh").read_text()
-    assert 'next-build-number.py" ipad --after' in stage, "stage-ipad-app.sh must take the number from the allocator"
+    # The iPhone and iPad are the T3 app: the Sill iPad entry points refuse before allocating.
+    for rel in ("scripts/build-ipad.sh", "scripts/build-ipad-signed.sh", "scripts/stage-ipad-app.sh"):
+        text = (root / rel).read_text()
+        assert "the iPhone and iPad are the T3 app" in text, f"{rel} must refuse a Sill iPad build"
+        assert text.index("the iPhone and iPad are the T3 app") < text.index("next-build-number.py"), \
+            f"{rel} must refuse before allocating a build number"
     gradle = (root / "vendor" / "sill-android" / "app" / "build.gradle.kts").read_text()
     assert 'add("android")' in gradle, "build.gradle.kts must take the versionCode from the allocator"
     assert 'providers.gradleProperty("versionCode")' in gradle and "Remove -PversionCode" in gradle
-    # The Mac, iOS and Gradle entry points take the number from the allocator only. The stage
-    # script reads the shared variable itself, only to validate it in the up-to-date fast path.
-    for rel in ("scripts/build-mac-app.sh", "scripts/build-ipad.sh", "scripts/build-ipad-signed.sh",
-                "vendor/sill-android/app/build.gradle.kts"):
+    # The Mac and Gradle entry points take the number from the allocator only.
+    for rel in ("scripts/build-mac-app.sh", "vendor/sill-android/app/build.gradle.kts"):
         assert "APPSHARE_BUILD_NUMBER" not in (root / rel).read_text(), rel
 
     print("build-number: concurrent reservations, corrupt-state guard, shared release number and entry-point selection passed")

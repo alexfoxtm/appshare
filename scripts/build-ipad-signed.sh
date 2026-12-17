@@ -4,6 +4,8 @@
 # profiles for this app so Xcode issues a new one. A successful build deletes
 # those parked profiles. A failed build restores them. This script never installs.
 set -euo pipefail
+printf 'error: the iPhone and iPad are the T3 app; build them from the T3 phone app (apps/mobile).\n' >&2
+exit 2
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/.." && pwd)"

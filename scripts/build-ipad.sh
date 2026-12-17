@@ -1,6 +1,8 @@
 #!/bin/bash
 # Build a simulator bundle, or a device binary for later signing.
 set -euo pipefail
+printf 'error: the iPhone and iPad are the T3 app; build them from the T3 phone app (apps/mobile).\n' >&2
+exit 2
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-simulator}" in
     simulator) platform="iOS Simulator"; sdk=iphonesimulator ;;

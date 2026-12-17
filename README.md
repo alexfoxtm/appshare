@@ -59,7 +59,7 @@ The screenshots show the demo builds with neutral window titles and no personal 
 
 ## Get started
 
-1. **Install the Mac host and a viewer.** Download the 0.7.0 prerelease: iPhone, iPad, and Galaxy from <https://github.com/alexfoxtm/appshare/releases/tag/v0.7.0-rc.1>, and the Mac from the `mac-v0.7.0-rc.1` tag next to it on [Releases](https://github.com/alexfoxtm/appshare/releases). The [installation guide](docs/BUILD.md) covers the signed iPhone/iPad workflow and the Galaxy APK build.
+1. **Install the Mac host and a viewer.** Download the 0.7.0 prerelease: iPhone, iPad, and Galaxy from <https://github.com/alexfoxtm/appshare/releases/tag/v0.7.0-rc.1>, and the Mac from the `mac-v0.7.0-rc.1` tag next to it on [Releases](https://github.com/alexfoxtm/appshare/releases). The [installation guide](docs/BUILD.md) covers the signed Mac workflow and the Galaxy APK build.
 2. **Allow screen access on the Mac.** AppShare needs Screen Recording to show windows and Accessibility to click, scroll, and type. Allow Local Network access when macOS or your viewer asks.
 3. **Pair your device.** Choose **AppShare → Pair Device…** on the Mac. In the viewer, choose **Add a Mac… → Scan the code**, or enter the displayed pairing code. Both screens show six digits; accept on the device and press **Trust** on the Mac only if they match.
 4. **Choose a window.** Connect to the Mac and select an app from **Running**. You can also choose **Share Window…** from the Mac panel.
@@ -96,8 +96,9 @@ git clone https://github.com/alexfoxtm/appshare.git
 cd appshare
 ./scripts/build-mac-app.sh
 ./scripts/build-galaxy.sh
-./scripts/build-ipad.sh simulator
 ```
+
+The iPhone and iPad are built from the T3 phone app. `scripts/build-ipad.sh`, `scripts/build-ipad-signed.sh`, and `scripts/stage-ipad-app.sh` refuse.
 
 Each build command prints its output path. Apple builds require Xcode and the configured signing workflow for hardware packages. Galaxy builds require the Android SDK, NDK, and JDK. The [build guide](docs/BUILD.md) gives exact toolchain versions, signing requirements, verification commands, and installation steps.
 
