@@ -55,9 +55,14 @@ internal class MirrorAudioSession(
   private var permissionTicket: Any? = null
   private val denied = mutableSetOf<String>()
   private var lastOffer: MirrorAudioOffer? = null
+  private var micNotice: String? = null
 
   val status: MirrorAudioStatus
-    get() = MirrorAudioStatus(revision, state("sound"), state("mic"))
+    get() {
+      val mic = state("mic")
+      // The Mac's reason an off microphone is not plain off rides the off status itself.
+      return MirrorAudioStatus(revision, state("sound"), mic, micNotice.takeIf { mic == "off" })
+    }
 
   private fun state(feature: String) = when {
     feature == "mic" && micUnavailable -> "unavailable"
@@ -134,6 +139,8 @@ internal class MirrorAudioSession(
     lastOffer = offer
     micUnavailable = offer.mic == "unavailable"
     soundUnavailable = offer.sound == "unavailable"
+    // Only an off microphone has a notice, and it lands with the off state.
+    micNotice = if (offer.mic == "off") offer.micNotice else null
     if (micUnavailable) permissionTicket = null
     if (offer.sound == "denied" && "sound" !in requests) denied.add("sound")
     if (offer.mic == "denied" && "mic" !in requests) denied.add("mic")

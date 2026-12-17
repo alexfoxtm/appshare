@@ -1077,7 +1077,7 @@ class AppShareMirrorModule : Module() {
       sources.controlHold?.let { put("controlHold", it) }
       sources.onlyDisplay?.let { put("onlyDisplay", it) }
       sources.mirrorAudio?.let { audio ->
-        put("mirrorAudio", mapOf("revision" to audio.revision, "sound" to audio.sound, "mic" to audio.mic))
+        put("mirrorAudio", MirrorAudioWire.statusPayload(audio))
       }
       sources.spaces?.let { spaces ->
         put(

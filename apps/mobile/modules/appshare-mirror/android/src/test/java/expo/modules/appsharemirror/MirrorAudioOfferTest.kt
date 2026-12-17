@@ -28,11 +28,13 @@ class MirrorAudioOfferTest {
     mic: String,
     soundRequest: String? = null,
     micRequest: String? = null,
+    micNotice: String? = null,
   ) = JSONObject().put(
     "mirrorAudio",
     JSONObject().put("version", 1).put("scope", scope).put("sound", sound).put("mic", mic).apply {
       soundRequest?.let { put("soundRequest", it) }
       micRequest?.let { put("micRequest", it) }
+      micNotice?.let { put("micNotice", it) }
     },
   )
 
@@ -58,6 +60,12 @@ class MirrorAudioOfferTest {
   @Test
   fun anUnavailableSoundNeedsNoOutstandingRequest() {
     assertNotNull(MirrorAudioOffer.parse(catalog("unavailable", "off", soundRequest = request)))
+  }
+
+  @Test
+  fun aReplacedNoticeSurvivesTheParse() {
+    assertEquals("replaced", MirrorAudioOffer.parse(catalog("off", "off", micNotice = "replaced"))?.micNotice)
+    assertNull(MirrorAudioOffer.parse(catalog("off", "off"))?.micNotice)
   }
 
   @Test
@@ -206,5 +214,37 @@ class MirrorAudioOfferTest {
     session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "off"))))
     assertEquals("off", session.status.sound)
     assertTrue(session.accepts("sound", true))
+  }
+
+  @Test
+  fun aReplacedNoticeRidesTheOffStatus() {
+    val session = session()
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "off", micNotice = "replaced"))))
+    assertEquals("off", session.status.mic)
+    assertEquals("replaced", session.status.micNotice)
+
+    // A notice never outlives the off state it was sent with.
+    session.update(
+      requireNotNull(MirrorAudioOffer.parse(catalog("off", "pending", micRequest = request, micNotice = "replaced"))),
+    )
+    assertEquals("off", session.status.mic)
+    assertNull(session.status.micNotice)
+  }
+
+  @Test
+  fun onlyAReplacedNoticeIsPublished() {
+    val session = session()
+    fun published(): Map<String, Any?> = MirrorAudioWire.statusPayload(session.status)
+
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "off", micNotice = "replaced"))))
+    assertEquals("replaced", published()["micNotice"])
+
+    // A plain off stays plain off: no key at all.
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "off"))))
+    assertFalse(published().containsKey("micNotice"))
+    assertEquals(setOf("revision", "sound", "mic"), published().keys)
+
+    session.update(requireNotNull(MirrorAudioOffer.parse(catalog("off", "off", micNotice = "taken"))))
+    assertFalse(published().containsKey("micNotice"))
   }
 }

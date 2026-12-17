@@ -7,6 +7,7 @@ import org.json.JSONObject
 /** The primary desktop's independent, picture-scoped audio permissions. */
 data class MirrorAudioOffer(
   val scope: String, val sound: String, val mic: String, val soundRequest: String?, val micRequest: String?,
+  val micNotice: String? = null,
 ) {
   companion object {
     fun parse(list: JSONObject): MirrorAudioOffer? {
@@ -20,6 +21,7 @@ data class MirrorAudioOffer(
       if (sound !in states || mic !in states) return null
       val speaker = audio.opt("soundRequest") as? String
       val recorder = audio.opt("micRequest") as? String
+      val notice = audio.opt("micNotice") as? String
       if (speaker != null && (!MirrorMirrorGrant.isDisplayID(speaker) || speaker == scope || speaker == recorder)) return null
       if (recorder != null && (!MirrorMirrorGrant.isDisplayID(recorder) || recorder == scope)) return null
       if (sound != "off" && sound != "unavailable" && speaker == null ||
@@ -27,12 +29,14 @@ data class MirrorAudioOffer(
       ) return null
       if (sound == "on" && list.opt("scopedAudio") != scope) return null
       if (mic == "on" && (list.opt("microphone") != 1 || list.opt("scopedMic") != recorder)) return null
-      return MirrorAudioOffer(scope, sound, mic, speaker, recorder)
+      return MirrorAudioOffer(scope, sound, mic, speaker, recorder, notice)
     }
   }
 }
 
-data class MirrorAudioStatus(val revision: String, val sound: String, val mic: String)
+data class MirrorAudioStatus(
+  val revision: String, val sound: String, val mic: String, val micNotice: String? = null,
+)
 
 internal object MirrorAudioWire {
   const val PCM = "pcm-s16le"
@@ -50,6 +54,15 @@ internal object MirrorAudioWire {
 
   fun claim(id: String) = id.toByteArray() + byteArrayOf(1) + """{"claim":true}""".toByteArray()
   fun end(id: String) = id.toByteArray() + byteArrayOf(3)
+
+  /** The source map's status fields: only a replaced notice rides an off microphone. */
+  fun statusPayload(status: MirrorAudioStatus): Map<String, Any?> = buildMap {
+    put("revision", status.revision)
+    put("sound", status.sound)
+    put("mic", status.mic)
+    if (status.mic == "off" && status.micNotice == "replaced") put("micNotice", "replaced")
+  }
+
   fun format(id: String, epoch: Int) = id.toByteArray() + byteArrayOf(1) +
     JSONObject().put("codec", PCM).put("sampleRate", SAMPLE_RATE).put("channels", 1)
       .put("framesPerPacket", SAMPLES).put("primingFrames", 0).put("epoch", epoch)
