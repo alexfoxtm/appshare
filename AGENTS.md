@@ -73,7 +73,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - **Process lifecycle:** Start dev servers, Metro, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop (`vp` does not forward SIGTERM to child Vite/server processes).
 - **Sharing (`vp run dev --share`):** Wait for `pairingUrl:` and hand the full URL to the user. Never wire `tailscale serve` by hand, open the URL yourself, or consume the user's one-time pairing link. Mint another with `node apps/server/src/bin.ts pair` if needed.
 - **Test data:** Always copy in (never symlink) and refresh `statev2.sqlite`, not `state.sqlite`. Bring `secrets` / `settings.json` only if the flow under test needs them.
-- **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
+- **Worktrees (2026-12-16):** One worktree per writing lane. Never put two writers in one worktree. Read-only helpers (review, tracking, research, design) get no worktree; they read the lane worktree or the main checkout. A restarted or retried helper reuses that lane's worktree and its partial work, and never gets a second worktree for the same lane, branch, or issue. Add a worktree beside this checkout, not in `/tmp`. When a lane lands or is abandoned, and the worktree is clean and its commits are pushed, run `git worktree remove` without `--force`, keep the branch, and delete that lane's build output and scratch. Bulk worktree cleanup needs approval through Mac Studio Tooling.
 
 ## Verifying
 
