@@ -67,7 +67,7 @@ check(ask.contains("c.phoneMicrophonePairingFingerprint(for: session)"),
       "the question is for that pairing")
 check(ask.contains("microphoneQuestions.insert(fingerprint).inserted"),
       "one question per pairing while it is open")
-check(ask.contains("scheduleMicrophoneQuestion(c, session: session, fingerprint: fingerprint)"),
+check(ask.contains("scheduleMicrophoneQuestion(session: session, fingerprint: fingerprint)"),
       "a needs-trust hands it to the run-loop scheduler")
 
 let question = body(app, "private func scheduleMicrophoneQuestion(")
@@ -88,6 +88,14 @@ check(question.contains("c.phoneMicrophonePairingFingerprint(for: session) != ni
       "a session gone before the question appears is not asked")
 check(question.contains("microphoneQuestionShowing") && question.contains("microphoneQuestionsWaiting"),
       "one alert at a time: another pairing waits for it")
+check(question.contains("self.microphoneQuestions.remove(fingerprint) self.scheduleNextMicrophoneQuestion() return"),
+      "a skipped question keeps the queue moving")
+
+let next = body(app, "private func scheduleNextMicrophoneQuestion(")
+check(next.contains("guard !microphoneQuestionShowing else { return }"),
+      "the next waiter starts nothing while an alert is showing")
+check(next.contains("scheduleMicrophoneQuestion(session: next.session, fingerprint: next.fingerprint)"),
+      "and starts it once none is")
 
 let remote = try String(contentsOfFile: "Sources/SillHost/RemoteAccess.swift", encoding: .utf8)
 let allow = body(remote, "package func allowMicrophone(")

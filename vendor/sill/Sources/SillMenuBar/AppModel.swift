@@ -37,8 +37,9 @@ final class AppModel {
     /// so a second needs-trust while that pairing's question is open asks nothing more.
     private var microphoneQuestions: Set<String> = []
     /// Questions waiting for the one alert on screen to close, in order: the modal loop must not
-    /// nest. Each is already in `microphoneQuestions`.
-    private var microphoneQuestionsWaiting: [(c: StreamCoordinator, session: ObjectIdentifier, fingerprint: String)] = []
+    /// nest. Each is already in `microphoneQuestions`. A waiter holds no coordinator, so a retired
+    /// host is not kept alive by it; the timer reads the live one.
+    private var microphoneQuestionsWaiting: [(session: ObjectIdentifier, fingerprint: String)] = []
     private var microphoneQuestionShowing = false
     /// The coordinator could not be created (the listener refused its parameters). Shown in the
     /// menu; the app keeps running so the user can read it and quit.
@@ -413,29 +414,38 @@ final class AppModel {
     private func askPhoneMicrophone(_ c: StreamCoordinator, session: ObjectIdentifier) {
         guard let fingerprint = c.phoneMicrophonePairingFingerprint(for: session),
               microphoneQuestions.insert(fingerprint).inserted else { return }
-        scheduleMicrophoneQuestion(c, session: session, fingerprint: fingerprint)
+        scheduleMicrophoneQuestion(session: session, fingerprint: fingerprint)
     }
 
-    private func scheduleMicrophoneQuestion(_ c: StreamCoordinator, session: ObjectIdentifier, fingerprint: String) {
-        let timer = Timer(timeInterval: 0.01, repeats: false) { [weak self, weak c] _ in
+    /// Starts the next waiter, if any, when nothing is on screen. A skipped question and a finished
+    /// one both call this, so a waiter whose session is gone never strands the ones behind it.
+    private func scheduleNextMicrophoneQuestion() {
+        guard !microphoneQuestionShowing else { return }
+        guard let next = microphoneQuestionsWaiting.first else { return }
+        microphoneQuestionsWaiting.removeFirst()
+        scheduleMicrophoneQuestion(session: next.session, fingerprint: next.fingerprint)
+    }
+
+    private func scheduleMicrophoneQuestion(session: ObjectIdentifier, fingerprint: String) {
+        let timer = Timer(timeInterval: 0.01, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let c, self.coordinator === c,
+                guard let self else { return }
+                // Read the live coordinator: a waiter stores no host, so a retired one is not retained.
+                guard let c = self.coordinator,
                       c.phoneMicrophonePairingFingerprint(for: session) != nil else {
-                    self?.microphoneQuestions.remove(fingerprint)
+                    self.microphoneQuestions.remove(fingerprint)
+                    self.scheduleNextMicrophoneQuestion()
                     return
                 }
                 guard !self.microphoneQuestionShowing else {
-                    self.microphoneQuestionsWaiting.append((c, session, fingerprint))
+                    self.microphoneQuestionsWaiting.append((session, fingerprint))
                     return
                 }
                 self.microphoneQuestionShowing = true
                 defer {
                     self.microphoneQuestionShowing = false
                     self.microphoneQuestions.remove(fingerprint)
-                    if let next = self.microphoneQuestionsWaiting.first {
-                        self.microphoneQuestionsWaiting.removeFirst()
-                        self.scheduleMicrophoneQuestion(next.c, session: next.session, fingerprint: next.fingerprint)
-                    }
+                    self.scheduleNextMicrophoneQuestion()
                 }
                 MicrophoneTrustPrompt(phone: c.phoneMicrophoneName(for: session), fingerprint: fingerprint) { [weak self, weak c] in
                     guard let self, let c, self.coordinator === c else { return "AppShare is no longer running." }
