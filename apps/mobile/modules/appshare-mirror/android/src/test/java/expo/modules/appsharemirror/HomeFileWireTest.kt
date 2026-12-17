@@ -29,10 +29,12 @@ class HomeFileWireTest {
       if (terminal) put("terminalConsent", 1) else put("singleWindow", single)
       consent?.let {
         put("mirrorControlConsent", it)
-        put("scopedWindowSwitch", MirrorFieldFocusHello.SCOPED_WINDOW_SWITCH)
-        put("scopedFieldFocus", MirrorFieldFocusHello.SCOPED_FIELD_FOCUS)
-        put("mirrorFieldFocus", MirrorFieldFocusHello.MIRROR_FIELD_FOCUS)
-        put("mirrorFieldTap", MirrorFieldFocusHello.MIRROR_FIELD_TAP)
+        // The Mac's generations, written as literals on purpose: the Hello must
+        // match the host even if someone edits MirrorFieldFocusHello.
+        put("scopedWindowSwitch", 1)
+        put("scopedFieldFocus", 2)
+        put("mirrorFieldFocus", 1)
+        put("mirrorFieldTap", 1)
       }
     }.toString().toByteArray(Charsets.UTF_8)
 
@@ -63,10 +65,12 @@ class HomeFileWireTest {
       MirrorNegotiatedHello("0.7", "42", 1, "Pixel 8", mirrorControlConsent = MirrorControlConsent.VERSION)
         .payload().toString(Charsets.UTF_8),
     )
-    assertEquals(MirrorFieldFocusHello.SCOPED_WINDOW_SWITCH, marked.getInt("scopedWindowSwitch"))
-    assertEquals(MirrorFieldFocusHello.SCOPED_FIELD_FOCUS, marked.getInt("scopedFieldFocus"))
-    assertEquals(MirrorFieldFocusHello.MIRROR_FIELD_FOCUS, marked.getInt("mirrorFieldFocus"))
-    assertEquals(MirrorFieldFocusHello.MIRROR_FIELD_TAP, marked.getInt("mirrorFieldTap"))
+    // Literals, not the constants: the Mac registers these exact generations,
+    // so changing a constant must fail here instead of staying green.
+    assertEquals(1, marked.getInt("scopedWindowSwitch"))
+    assertEquals(2, marked.getInt("scopedFieldFocus"))
+    assertEquals(1, marked.getInt("mirrorFieldFocus"))
+    assertEquals(1, marked.getInt("mirrorFieldTap"))
     for (absent in listOf("scopedFieldTap", "scopedSlider")) {
       assertFalse("$absent is not negotiated by this link", marked.has(absent))
     }
