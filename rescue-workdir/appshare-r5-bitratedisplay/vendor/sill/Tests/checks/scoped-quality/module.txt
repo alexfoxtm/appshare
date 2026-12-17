@@ -1,0 +1,12 @@
+flags: -package-name sill
+# The host's settings rules and the scoped share's grant, compiled together with the real
+# StreamProtocol message and settings definitions.
+Sources/SillHost/HostConfig.swift
+Sources/SillHost/DeviceSettings.swift
+Sources/SillHost/AwayPolicy.swift
+Sources/SillHost/OriginPolicy.swift
+Sources/SillHost/LiveQuality.swift
+Sources/SillHost/ScopedSettings.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/StreamProtocol/HostSettings.swift
+Sources/StreamProtocol/StreamMessage.swift
