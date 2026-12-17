@@ -35,6 +35,7 @@ enum MirrorWireKind: Int {
   case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
+  case fileTransfer = 209 // in/out: explicit file transfer; upload frames on a files link
 }
 
 /// Ordinary screen catalogs tolerate new keys. The negotiated window

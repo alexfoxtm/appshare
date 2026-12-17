@@ -19,7 +19,7 @@ export function MirrorAppearanceSection() {
       title={gt`Mirror frame rate`}
       footer={gt`Limits the frame rate on this device when you mirror a screen. Individual windows are unaffected.`}
     >
-      <View accessibilityRole="radiogroup">
+      <View accessibilityRole="radiogroup" accessibilityLabel={gt`Mirror frame rate`}>
         {MIRROR_FRAME_RATE_CHOICES.map((choice, index) => (
           <ListChoiceRow
             key={choice}

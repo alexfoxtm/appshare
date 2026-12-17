@@ -295,6 +295,11 @@ function remainingIds(event: HomeFilesEvent): string[] {
 
 function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
   if (!event) return "connecting";
+  // Every row saved is done, whatever the link says now: the Mac may lock
+  // right after the last receipt, and that must not replace Done.
+  if (event.items.length > 0 && event.items.every((item) => item.state === "sent")) {
+    return "done";
+  }
   switch (event.link) {
     case "connecting":
       return "connecting";
@@ -311,6 +316,8 @@ function screenState(event: HomeFilesEvent | null): SendFilesScreenState {
     case "blocked-by-terminal":
       return "blocked-by-terminal";
     case "closed":
+      // A Stop that closed the link is still a Stop, never a lost connection.
+      if (event.stop && event.stop !== "lost" && event.stop !== "background") return "stopped";
       return hasList(event) ? "broken-off" : "closed";
     case "ready":
       break;
@@ -355,11 +362,12 @@ function buttonsFor(state: SendFilesScreenState, canSendRemaining: boolean): Sen
     case "stopped":
     case "broken-off":
       return canSendRemaining ? ["send-remaining", "done"] : ["done"];
+    case "blocked-by-mirror":
+    case "blocked-by-terminal":
+      return ["try-again"];
     case "not-allowed":
     case "locked":
     case "outdated":
-    case "blocked-by-mirror":
-    case "blocked-by-terminal":
       return [];
   }
 }
