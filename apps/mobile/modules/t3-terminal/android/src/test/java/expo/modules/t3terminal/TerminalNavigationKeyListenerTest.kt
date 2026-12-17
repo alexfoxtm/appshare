@@ -24,7 +24,7 @@ class TerminalNavigationKeyListenerTest {
     val input = EditText(activity).apply {
       setSingleLine(true)
       isFocusableInTouchMode = true
-      setOnKeyListener(TerminalNavigationKeyListener { sent.append(it) })
+      setOnKeyListener(TerminalNavigationKeyListener({ sent.append(it) }))
     }
     val nextControl = Button(activity).apply { isFocusableInTouchMode = true }
     val root = LinearLayout(activity).apply {

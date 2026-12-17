@@ -446,7 +446,7 @@ export function MirrorWindowChooser(props: {
                   accessibilityLabel={rowLabel(row.choice, row.title)}
                   disabled={props.disconnecting}
                   onPress={() => {
-                    setPickedUri(windowArtworkUri(artwork.icons(), choices, row.choice));
+                    setPickedUri(windowArtworkUri(artwork.pictures(), choices, row.choice));
                     props.onChoose(row.choice.id);
                   }}
                   style={{ width: rowWidth, minHeight: 48 }}

@@ -262,7 +262,7 @@ it("says a blocked link plainly and ends nothing on the other session", async ()
         listener({ owner: selection.owner, link, sending: false, items: [] });
     });
     expect(state.viewProps?.stateLine).toBe(sentence);
-    expect(state.viewProps?.primary.label).toBe("Back");
+    expect(state.viewProps?.primary.label).toBe("Try Again");
   }
   expect(native.stopHomeFiles).not.toHaveBeenCalled();
   expect(native.closeHomeFiles).not.toHaveBeenCalled();

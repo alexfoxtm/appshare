@@ -193,6 +193,7 @@ function setup() {
   let last: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {};
   const render = async (overrides: Partial<ComponentProps<typeof MirrorOverflowMenu>> = {}) => {
     last = overrides;
+    const callerClose = overrides.onClose;
     await act(async () =>
       root.render(
         open ? (
@@ -205,6 +206,7 @@ function setup() {
               },
               onClose: () => {
                 open = false;
+                callerClose?.();
               },
               onEscape: () => {
                 if (page !== "root") page = "root";
@@ -568,6 +570,7 @@ it("offers Select text only where the native still is supported, and only while 
     expect(onSelect).toHaveBeenCalledOnce();
 
     // Busy: the row stays, disabled, and sends nothing.
+    await ui.reopen();
     await ui.render({ selectText: { enabled: false, onSelect } });
     expect(ui.row("Select text")!.disabled).toBe(true);
     ui.row("Select text")!.click();
