@@ -235,6 +235,15 @@ function floatingDuoAnchors(
 /** What the Mac published about the phone microphone. */
 type MicAudioState = "off" | "pending" | "on" | "denied" | "unavailable";
 
+/** The Mac's reason an off microphone is not plain off: only "replaced" exists. */
+type MicNotice = "replaced";
+
+function readMicNotice(audio: unknown): MicNotice | null {
+  return (audio as { readonly micNotice?: unknown } | undefined)?.micNotice === "replaced"
+    ? "replaced"
+    : null;
+}
+
 /**
  * Fold one Mac publication into the button's state. The Mac's answer is the
  * state, and MicrophoneControl names the fallback each answer leaves.
@@ -243,6 +252,7 @@ function foldMicrophone(
   state: MicrophoneState,
   inSession: boolean,
   mic: MicAudioState,
+  notice: MicNotice | null,
 ): MicrophoneState {
   const next = microphoneSession(state, inSession);
   if (!inSession) return next;
@@ -259,7 +269,10 @@ function foldMicrophone(
     case "denied":
       return microphoneAnswered(microphoneSent(next, MICROPHONE_ARM), "microphone.denied");
     case "off":
-      return microphoneAnswered(next, "microphone.stopped");
+      return microphoneAnswered(
+        next,
+        notice === "replaced" ? "microphone.replaced" : "microphone.stopped",
+      );
     case "unavailable":
       return microphoneSession(next, false);
   }
@@ -273,9 +286,10 @@ function buildMicrophoneControl(input: {
   readonly previous: MicrophoneState;
   readonly inSession: boolean;
   readonly mic: MicAudioState;
+  readonly notice: MicNotice | null;
   readonly onCommand: (command: MicrophoneCommand) => void;
 }): MirrorMicrophoneControl {
-  const state = foldMicrophone(input.previous, input.inSession, input.mic);
+  const state = foldMicrophone(input.previous, input.inSession, input.mic, input.notice);
   return {
     state,
     onPress: () => {
@@ -620,6 +634,7 @@ export function MirrorStage(props: {
     previous: microphoneState.current,
     inSession: microphoneOffered && mountPicture,
     mic: micAudio?.mic ?? "unavailable",
+    notice: readMicNotice(micAudio),
     onCommand: (command) => {
       void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
         if (message !== null) setNotice(message);

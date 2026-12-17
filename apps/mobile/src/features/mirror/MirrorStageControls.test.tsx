@@ -442,6 +442,45 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledOnce();
 
+  // Back on, then another phone takes it: the Mac keeps mic off and adds the
+  // replaced notice, so the fallback names the takeover, not a plain stop.
+  const onAgainSources = {
+    ...offSources,
+    screen: {
+      ...offSources.screen,
+      mirrorAudio: { ...offSources.screen.mirrorAudio, mic: "on" as const },
+    },
+  };
+  current = session({
+    share,
+    sources: onAgainSources,
+    sourcePublication: onAgainSources,
+    setMirrorAudio,
+  });
+  await ui.rerender();
+  expect(ui.button("Microphone on")).not.toBeNull();
+  expect(harness.announce).toHaveBeenCalledOnce();
+  const replacedSources = {
+    ...onAgainSources,
+    screen: {
+      ...onAgainSources.screen,
+      mirrorAudio: {
+        ...onAgainSources.screen.mirrorAudio,
+        mic: "off" as const,
+        micNotice: "replaced" as const,
+      },
+    },
+  };
+  current = session({
+    share,
+    sources: replacedSources,
+    sourcePublication: replacedSources,
+    setMirrorAudio,
+  });
+  await ui.rerender();
+  expect(harness.announce).toHaveBeenCalledTimes(2);
+  expect(harness.announce).toHaveBeenLastCalledWith("Another phone took the microphone");
+
   // The button's on command is the arm string, not the older mic feature.
   await ui.press("Microphone");
   expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);

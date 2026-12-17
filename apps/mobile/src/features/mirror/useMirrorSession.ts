@@ -437,6 +437,23 @@ function withoutMirrorAudio(sources: Sources): Sources {
     : { ...sources, screen: { ...sources.screen, mirrorAudio: undefined } };
 }
 
+/**
+ * The Mac's reason an off microphone is not plain off. Only "replaced" exists;
+ * any other value is not a notice this build understands, so it is dropped
+ * rather than reaching the button as an unknown state.
+ */
+function keptMicNotice(sources: Sources): Sources {
+  const audio = sources.screen.mirrorAudio;
+  if (audio === undefined) return sources;
+  const notice = (audio as { readonly micNotice?: unknown }).micNotice;
+  if (notice === undefined || notice === "replaced") return sources;
+  const kept = { ...audio } as NonNullable<Sources["screen"]["mirrorAudio"]> & {
+    micNotice?: unknown;
+  };
+  delete kept.micNotice;
+  return { ...sources, screen: { ...sources.screen, mirrorAudio: kept } };
+}
+
 /** An audio permission prompt can retire input consent without ending the picture. */
 function withoutControlConsent(sources: Sources): Sources {
   if (
@@ -1176,6 +1193,7 @@ export function useMirrorSession(
       if (sources.screen.mirrorAudio !== undefined && !audioLive(incoming)) {
         sources = withoutMirrorAudio(sources);
       }
+      sources = keptMicNotice(sources);
       const share = shareStateRef.current;
       if (
         sources.screen.onlyDisplay !== undefined &&
