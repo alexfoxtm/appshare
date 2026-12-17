@@ -97,3 +97,92 @@ it("rests the cursor after a multiline prompt", () => {
   expect(frame.cursor).toEqual({ x: 4, y: 1 });
   expect(frame.rows[1]!.map((cell) => cell.char).join("")).toBe("~ $ ");
 });
+
+/** Every assigned powerline codepoint, per the Nerd Fonts glyph list. */
+const POWERLINE_ASSIGNED: ReadonlyArray<number> = [
+  0xe0a0, 0xe0a1, 0xe0a2, 0xe0a3,
+  ...Array.from({ length: 0xe0c8 - 0xe0b0 + 1 }, (_, i) => 0xe0b0 + i),
+  0xe0ca,
+  ...Array.from({ length: 0xe0d2 - 0xe0cc + 1 }, (_, i) => 0xe0cc + i),
+  0xe0d4,
+];
+
+/** Range gaps Nerd Fonts leaves unassigned (absent from MesloLGS NF too). */
+const POWERLINE_UNASSIGNED: ReadonlyArray<number> = [
+  ...Array.from({ length: 0xe0af - 0xe0a4 + 1 }, (_, i) => 0xe0a4 + i),
+  0xe0c9,
+  0xe0cb,
+  0xe0d3,
+];
+
+it("keeps every powerline separator a real glyph on fallback surfaces", () => {
+  expect(POWERLINE_ASSIGNED).toHaveLength(38);
+  for (const codepoint of POWERLINE_ASSIGNED) {
+    const fallback = fallbackGlyphForCodepoint(codepoint);
+    expect(fallback).not.toBeNull();
+    // One narrow cell: the substitution must never move the cursor.
+    expect([...fallback!]).toHaveLength(1);
+    // Never another private-use codepoint: the fallback itself cannot be tofu.
+    expect(isNerdFontCodepoint(fallback!.codePointAt(0)!)).toBe(false);
+  }
+  // Spot-check the shapes stay direction-faithful.
+  expect(fallbackGlyphForCodepoint(0xe0a1)).toBe("≡");
+  expect(fallbackGlyphForCodepoint(0xe0a3)).toBe("#");
+  expect(fallbackGlyphForCodepoint(0xe0b5)).toBe(")");
+  expect(fallbackGlyphForCodepoint(0xe0b7)).toBe("(");
+  expect(fallbackGlyphForCodepoint(0xe0b9)).toBe("\\");
+  expect(fallbackGlyphForCodepoint(0xe0bb)).toBe("/");
+  expect(fallbackGlyphForCodepoint(0xe0c0)).toBe("~");
+  expect(fallbackGlyphForCodepoint(0xe0c4)).toBe("#");
+  expect(fallbackGlyphForCodepoint(0xe0cc)).toBe("o");
+  expect(fallbackGlyphForCodepoint(0xe0d2)).toBe("▶");
+  expect(fallbackGlyphForCodepoint(0xe0d4)).toBe("◀");
+  // Unassigned gaps degrade to the generic marker, never tofu.
+  for (const codepoint of POWERLINE_UNASSIGNED) {
+    expect(fallbackGlyphForCodepoint(codepoint)).toBe("?");
+  }
+});
+
+it("degrades any private-use codepoint to a visible marker", () => {
+  // Codepoints the bundled Meslo snapshot does not draw: unassigned gaps,
+  // ranges newer Nerd Fonts releases added, and the second PUA plane.
+  for (const codepoint of [0xe0a5, 0xe0c9, 0xe0d3, 0xe0d5, 0xe6ab, 0xf2e1, 0x100000, 0x10fffd]) {
+    expect(isNerdFontCodepoint(codepoint)).toBe(true);
+    expect(fallbackGlyphForCodepoint(codepoint)).toBe("?");
+  }
+  // Covered text still needs no fallback (U+2713 is ordinary text; the
+  // private-use U+F00C check maps to the same look on fallback surfaces).
+  expect(fallbackGlyphForCodepoint("✓".codePointAt(0)!)).toBeNull();
+  expect(fallbackGlyphForCodepoint(0xf00c)).toBe("✓");
+  expect(fallbackGlyphForCodepoint("😀".codePointAt(0)!)).toBeNull();
+});
+
+it("renders a full-range prompt fixture with no tofu and a correct cursor", () => {
+  const uncovered = [0xe0a5, 0xe0d5, 0xf2e1, 0x100000];
+  const prompt =
+    `✓ ${String.fromCodePoint(...POWERLINE_ASSIGNED)}${String.fromCodePoint(...uncovered)}` +
+    "\r\n~ $ ";
+  const display = replaceNerdFontGlyphs(prompt);
+  // Covered glyphs pass through byte-identical.
+  expect(display.startsWith("✓ ")).toBe(true);
+  expect(display).toContain("▶");
+  expect(display).toContain("~ $ ");
+  // Separators keep shapes; only the uncovered codepoints become markers.
+  expect([...display].filter((char) => char === "?")).toHaveLength(uncovered.length);
+  // No private-use survivor: nothing left that a font without Nerd Font
+  // coverage would draw as a tofu box.
+  for (const char of display) {
+    expect(isNerdFontCodepoint(char.codePointAt(0)!)).toBe(false);
+  }
+  const frame = renderPromptToCells(display, 400);
+  expect(frame.rows.length).toBe(2);
+  for (const row of frame.rows) {
+    for (const cell of row) {
+      expect([...cell.char]).toHaveLength(1);
+      expect(isNerdFontCodepoint(cell.char.codePointAt(0)!)).toBe(false);
+    }
+  }
+  expect(frame.rows[0]!.length).toBe(2 + POWERLINE_ASSIGNED.length + uncovered.length);
+  expect(frame.rows[1]!.map((cell) => cell.char).join("")).toBe("~ $ ");
+  expect(frame.cursor).toEqual({ x: 4, y: 1 });
+});

@@ -42,6 +42,8 @@ internal object GhosttyBridge {
   /** One wheel report at a grid position in px; empty when none is due. */
   @JvmStatic external fun nativeWheelReport(handle: Long, up: Boolean, x: Float, y: Float): ByteArray
 
+  @JvmStatic external fun nativeModeEnabled(handle: Long, mode: Int): Boolean
+
   @JvmStatic
   external fun nativeSetTheme(
     handle: Long,

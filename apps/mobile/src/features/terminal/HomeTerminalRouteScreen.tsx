@@ -17,8 +17,8 @@ import {
   Pressable,
   Platform,
   StyleSheet,
-  View,
   useWindowDimensions,
+  View,
   type NativeSyntheticEvent,
 } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -151,6 +151,16 @@ function terminalOwnerKey(selection: Pick<TerminalSelection, "macId" | "revision
   return `${selection.macId}:${selection.revision}`;
 }
 
+/** A route param can be a Mirror selection too; only a Terminal press has a string owner. */
+function isTerminalPress(value: unknown): value is TerminalSelection {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "owner" in value &&
+    typeof (value as { readonly owner?: unknown }).owner === "string"
+  );
+}
+
 function publishLiveTerminal(next: LiveTerminal | null) {
   if (liveTerminal === next) return;
   liveTerminal = next;
@@ -228,13 +238,15 @@ export function HomeTerminalRouteScreen({
   // One stable tree shape: the refusal is an overlay, never a replacement.
   // Replacing the session element would unmount the live native attachment.
   return (
-    <View style={{ flex: 1 }}>
+    // With a live owner the container is transparent to touches; every child
+    // (header, copy, cover, refusal) keeps its own hit area.
+    <View pointerEvents={live === null ? "auto" : "box-none"} style={{ flex: 1 }}>
       {!refused || holdsLive ? (
         <View
           style={{ flex: 1 }}
           accessibilityElementsHidden={refused}
           importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
-          pointerEvents={refused ? "none" : "auto"}
+          pointerEvents={refused ? "none" : "box-none"}
         >
           <HomeTerminalSession
             key={`${route.key}:${visit.index}`}
@@ -615,7 +627,17 @@ function HomeTerminalSession({
         return;
       }
       setMeasuredEmpty(false);
-      setFrame({ x, y, width, height });
+      // A parent-only origin shift (a 180° rotation swaps the insets without
+      // resizing this view) keeps the numbers equal; never republish them.
+      setFrame((current) =>
+        current !== null &&
+        current.x === x &&
+        current.y === y &&
+        current.width === width &&
+        current.height === height
+          ? current
+          : { x, y, width, height },
+      );
     });
   }, []);
 
@@ -639,17 +661,12 @@ function HomeTerminalSession({
       const stack = navigation.getState();
       const top = stack.routes[stack.index];
       if (top?.key !== routeKey || top.name !== "HomeTerminal") return false;
+      // The reservation is the truth. Params can already point at a refused or
+      // resumed press while this route still holds the live owner, and a copied
+      // route can never match: the exact owner is the one we reserved.
+      if (selection !== undefined && liveTerminal?.owner === selection.owner) return true;
       const selected = top.params && "selection" in top.params ? top.params.selection : undefined;
-      if (selected === selection) return true;
-      // A resumed press for the same Mac replaces the params object but not the
-      // live owner; this route still owns it. A copied route cannot match: the
-      // owner string alone is not enough, the live reservation must be ours.
-      return (
-        selected !== undefined &&
-        selection !== undefined &&
-        terminalOwnerKey(selected) === terminalOwnerKey(selection) &&
-        liveTerminal?.owner === selection.owner
-      );
+      return selected === selection;
     }
 
     function maySend() {
@@ -686,6 +703,18 @@ function HomeTerminalSession({
       stopped = true;
       claim.current = null;
       discardInput();
+      // A press that arrived while this owner was live must not start after
+      // it: its handoff dies with the owner it was refused or resumed against.
+      // Another route's press is left alone.
+      const stack = navigation.getState();
+      const top = stack.routes[stack.index];
+      if (top?.key === routeKey && top.name === "HomeTerminal" && selection) {
+        const pressed = top.params && "selection" in top.params ? top.params.selection : undefined;
+        // Only a Terminal press has an owner; a Mirror selection is not ours.
+        if (pressed !== undefined && pressed !== selection && isTerminalPress(pressed)) {
+          consumeTerminal(pressed, routeKey);
+        }
+      }
       if (reserved && selection) {
         reserved = false;
         if (liveTerminal?.owner === selection.owner) publishLiveTerminal(null);
@@ -703,7 +732,17 @@ function HomeTerminalSession({
       closing = true;
       try {
         finish();
-        if (!ownsRoute()) return;
+        // finish just retired our own live entry, so only the route's place is
+        // checked here, not the params it may already have replaced.
+        const stack = navigation.getState();
+        const top = stack.routes[stack.index];
+        if (
+          !mounted ||
+          !navigation.isFocused() ||
+          top?.key !== routeKey ||
+          top.name !== "HomeTerminal"
+        )
+          return;
         if (navigation.canGoBack()) navigation.goBack();
         else navigation.navigate("Connections");
       } finally {
@@ -897,6 +936,10 @@ function HomeTerminalSession({
         setState({ kind: "live", selection, phase: "connecting" });
       });
     }
+    // A pop retires here, at unmount, after the pop animation. There is no
+    // beforeRemove listener: that event also fires for a dismissal another
+    // listener can still prevent, and a prevented dismissal must never end
+    // the owner. An explicit end retires synchronously before navigating.
     return () => {
       mounted = false;
       actions.current = null;
@@ -1012,9 +1055,9 @@ function HomeTerminalSession({
   // this one from under it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
   useLayoutEffect(() => {
-    if (!viewer) return;
+    if (!viewer || windowWidth <= 0 || windowHeight <= 0) return;
     measureArea();
-  }, [measureArea, viewer]);
+  }, [measureArea, viewer, windowHeight, windowWidth]);
 
   // A covering route keeps the session but drops focus reconciliation, and
   // returning is not an AppState event: a minimum generation raised while
@@ -1217,11 +1260,19 @@ function HomeTerminalSession({
   const accessoryLeft = bookPage !== null && bookPage.x > 0 ? bookPage.x : insets.left;
   const accessoryRight =
     bookPage !== null && bookPage.x === 0 ? windowWidth - bookPage.width : railRight;
+  // The native Terminal lives in the host under this route: while it is the
+  // live, interactive surface, the column over it must not capture touches.
+  // The header band, the copy, the refusal card and the inactive cover keep
+  // their own hit areas.
+  const hole = showNative && interactive;
 
   return (
     // The hoisted native view draws under this route; only the header band and
     // the non-terminal states paint, so the Terminal stays visible through it.
-    <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+    <View
+      pointerEvents={hole ? "box-none" : "auto"}
+      style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}
+    >
       {/* Posture observer takes no touches and reports window-local bounds, so
           the grid can stay on one pane of a bent display. A cleared fold is a
           flat layout again. */}
@@ -1258,8 +1309,12 @@ function HomeTerminalSession({
           />
         </View>
       )}
-      <View style={{ flex: 1 }}>
+      <View pointerEvents={hole ? "box-none" : "auto"} style={{ flex: 1 }}>
         <View
+          // The margins follow the insets, so a 180° rotation moves this view
+          // without resizing the area below: only this layout reports it.
+          onLayout={viewer ? measureArea : undefined}
+          pointerEvents={hole ? "box-none" : "auto"}
           style={{
             flex: 1,
             paddingBottom: bottom,
@@ -1267,7 +1322,12 @@ function HomeTerminalSession({
             marginRight: railRight + 6,
           }}
         >
-          <View ref={areaRef} onLayout={measureArea} style={{ flex: 1 }}>
+          <View
+            ref={areaRef}
+            onLayout={viewer ? measureArea : undefined}
+            pointerEvents={hole ? "box-none" : "auto"}
+            style={{ flex: 1 }}
+          >
             {copy !== null ? (
               <View
                 style={[

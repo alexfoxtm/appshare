@@ -4,7 +4,8 @@ import android.view.KeyEvent
 import android.view.View
 
 internal class TerminalNavigationKeyListener(
-  private val send: (String) -> Unit
+  private val send: (String) -> Unit,
+  private val applicationCursorKeys: () -> Boolean = { false }
 ) : View.OnKeyListener {
   override fun onKey(view: View?, keyCode: Int, event: KeyEvent): Boolean {
     val sequence = sequenceFor(keyCode, event) ?: return false
@@ -17,13 +18,17 @@ internal class TerminalNavigationKeyListener(
   private fun sequenceFor(keyCode: Int, event: KeyEvent): String? = when {
     keyCode == KeyEvent.KEYCODE_TAB && event.hasModifiers(KeyEvent.META_SHIFT_ON) -> "\u001b[Z"
     !event.hasNoModifiers() -> null
-    keyCode == KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A"
-    keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B"
-    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C"
-    keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D"
+    keyCode == KeyEvent.KEYCODE_DPAD_UP -> arrow("A")
+    keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> arrow("B")
+    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> arrow("C")
+    keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> arrow("D")
     keyCode == KeyEvent.KEYCODE_TAB -> "\t"
     keyCode == KeyEvent.KEYCODE_ESCAPE -> "\u001b"
     keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> "\u001b[3~"
     else -> null
   }
+
+  /** DECCKM changes only the unmodified arrow introducer; Tab and Esc never move. */
+  private fun arrow(final: String): String =
+    if (applicationCursorKeys()) "\u001bO$final" else "\u001b[$final"
 }

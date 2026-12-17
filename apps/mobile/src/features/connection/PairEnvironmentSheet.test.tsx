@@ -549,6 +549,17 @@ discoveryTest("keeps nearby discovery inside the Add Mac flow as unverified info
   ).toEqual(["Find nearby Macs"]);
 });
 
+discoveryTest("releases nearby discovery when the sheet starts closing", async () => {
+  harness.local = true;
+  harness.anchorTag = 42;
+  using sheet = setup();
+  expect(harness.discovery.listeners.length).toBeGreaterThan(0);
+  // The sheet stays mounted through its dismissal animation; discovery must
+  // stop at the close boundary, not when the parent finally unmounts it.
+  await act(async () => harness.formSheet!.onDismiss!());
+  expect(harness.discovery.listeners).toHaveLength(0);
+});
+
 networkTest(
   "has no text ingress and hides Scan until the anchor reports an exact int32 tag",
   () => {

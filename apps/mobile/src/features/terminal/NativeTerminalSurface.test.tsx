@@ -19,7 +19,13 @@ const mocks = vi.hoisted(() => ({
   paste: (_text: string) => {},
 }));
 
-function RawView({ ref: nativeRef, initialBuffer, onResize, onPaste }: NativeTerminalSurfaceProps) {
+function RawView({
+  ref: nativeRef,
+  initialBuffer,
+  onResize,
+  onModes,
+  onPaste,
+}: NativeTerminalSurfaceProps) {
   useLayoutEffect(() => {
     mocks.paste = (text) =>
       onPaste?.({ nativeEvent: { text } } as NativeSyntheticEvent<{ text: string }>);
@@ -43,6 +49,11 @@ function RawView({ ref: nativeRef, initialBuffer, onResize, onPaste }: NativeTer
       rows: number;
     }>);
   }, [onResize]);
+  useLayoutEffect(() => {
+    onModes?.({ nativeEvent: { cursorKeys: "application" } } as NativeSyntheticEvent<{
+      cursorKeys: "normal" | "application";
+    }>);
+  }, [onModes]);
   return null;
 }
 
@@ -94,6 +105,8 @@ function setup(revision: number | null) {
         isRunning?: boolean;
         readOnly?: boolean;
         onPaste?: (text: string) => void;
+        onResize?: (size: { cols: number; rows: number }) => void;
+        onModes?: (mode: "normal" | "application") => void;
       } = {},
     ) {
       await act(async () => {
@@ -184,3 +197,16 @@ it.each([1])(
     }
   },
 );
+
+it("forwards the native grid and cursor keys mode to its owner", async () => {
+  await using harness = setup(1);
+  const resizes: Array<{ cols: number; rows: number }> = [];
+  const modes: Array<"normal" | "application"> = [];
+  await harness.render(EMPTY_TERMINAL_BUFFER_STATE, "environment:thread:term-1", {
+    onResize: (size) => resizes.push(size),
+    onModes: (mode) => modes.push(mode),
+  });
+  // A keyboard open or close is a new grid; the PTY resize rides on this event.
+  expect(resizes.at(-1)).toEqual({ cols: 80, rows: 24 });
+  expect(modes.at(-1)).toBe("application");
+});

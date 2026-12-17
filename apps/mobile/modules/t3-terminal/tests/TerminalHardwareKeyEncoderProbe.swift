@@ -52,6 +52,14 @@ struct TerminalHardwareKeyEncoderProbe {
       TerminalHardwareKeyEncoder.sequence(input: UIKeyCommand.inputDelete, modifiers: []) == nil,
       "Backspace is not remapped by the encoder")
 
+    // DECCKM: application cursor keys use SS3 for a plain arrow.
+    check(
+      TerminalHardwareKeyEncoder.sequence(
+        input: UIKeyCommand.inputUpArrow, modifiers: [], cursorKeysApplication: true) == "\u{1B}OA")
+    check(
+      TerminalHardwareKeyEncoder.sequence(
+        input: UIKeyCommand.inputLeftArrow, modifiers: [], cursorKeysApplication: true) == "\u{1B}OD")
+
     // The mappings that already existed stay exactly as they were.
     check(TerminalHardwareKeyEncoder.sequence(input: UIKeyCommand.inputEscape, modifiers: []) == "\u{1B}")
     check(TerminalHardwareKeyEncoder.sequence(input: UIKeyCommand.inputUpArrow, modifiers: []) == "\u{1B}[A")

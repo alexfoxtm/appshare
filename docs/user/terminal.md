@@ -2,6 +2,16 @@
 
 T3 Code includes integrated terminals running on the environment's host machine, with persistent scrollback across reconnects.
 
+## When a terminal session ends
+
+A quick switch to another app or pulling down notifications won't end your terminal — the screen stays on while a terminal is visible and active.
+
+A session ends only when you close it, lock your phone or leave the app, revoke pairing, or the Mac disconnects.
+
+## If you get disconnected
+
+If the connection drops, the phone reports "result unknown" — it won't claim your Mac command finished or failed. The Mac keeps the shell only while the link is open, so there is no automatic resume yet: reconnect and check whether your command finished before running it again.
+
 ## Choose a shell
 
 Set `T3CODE_TERMINAL_SHELL` in the T3 server's environment to an executable name or full path (no quotes or arguments) to override the platform default shell for new terminals. This does not affect agent commands or project setup/settle scripts.

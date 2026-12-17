@@ -178,6 +178,9 @@ session_sources() {
 
 probe_sources() {
   case "$1" in
+    HomeTerminalKeysProbe)
+      printf '%s\n' HomeTerminalKeys.swift
+      ;;
     HomeTerminalWireProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
