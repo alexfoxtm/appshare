@@ -14,6 +14,13 @@ export function LoadingScreen(props: {
   const { themeAppearance: colorScheme } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
   const messagePlacement = props.messagePlacement ?? "below-spinner";
+  // The spinner carries the message as its accessible name, so the visible
+  // sentence stays out of the tree instead of becoming a second stop.
+  const message = (
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Text className="font-t3-bold text-lg text-foreground">{props.message}</Text>
+    </View>
+  );
 
   return (
     <View
@@ -23,13 +30,9 @@ export function LoadingScreen(props: {
       <StatusBar barStyle={colorScheme === "dark" ? "light-content" : "dark-content"} />
       <View className="flex-1 items-center justify-center gap-5 px-6">
         <BrandMark compact />
-        {messagePlacement === "above-spinner" ? (
-          <Text className="font-t3-bold text-lg text-foreground">{props.message}</Text>
-        ) : null}
+        {messagePlacement === "above-spinner" ? message : null}
         <AppActivityIndicator accessibilityLabel={props.message} size="large" />
-        {messagePlacement === "below-spinner" ? (
-          <Text className="font-t3-bold text-lg text-foreground">{props.message}</Text>
-        ) : null}
+        {messagePlacement === "below-spinner" ? message : null}
       </View>
     </View>
   );
