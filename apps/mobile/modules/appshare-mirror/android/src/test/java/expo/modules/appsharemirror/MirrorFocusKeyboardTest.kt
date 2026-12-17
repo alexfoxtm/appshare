@@ -362,6 +362,41 @@ class MirrorFocusKeyboardTest {
   }
 
   /**
+   * A kind-207 text hint is the one entry point that engages the bridge
+   * itself: the Mac sends it only for a granted scope, and the session has
+   * already matched the scope and tap. It opens the IME once; a `none` hint
+   * closes it.
+   */
+  @Test
+  fun fieldHintEngagesAndDrivesTheIme() {
+    val intents = mutableListOf<MirrorFocusDecision>()
+    val keyboard = MirrorFocusKeyboard(permits = { true }, perform = { intents += it })
+    keyboard.mount(MirrorFocusScope("session-1", "lease-1"))
+    assertFalse(keyboard.isEngaged)
+    keyboard.receiveFieldHint(MirrorFieldFocus("0f5c2f5e-6a1b-4c3d-9e8f-0a1b2c3d4e5f", 1, "text", null))
+    assertTrue(keyboard.isEngaged)
+    assertTrue(keyboard.keyboardVisible)
+    assertEquals(listOf(MirrorFocusDecision.SHOW_KEYBOARD), intents)
+    keyboard.receiveFieldHint(MirrorFieldFocus("0f5c2f5e-6a1b-4c3d-9e8f-0a1b2c3d4e5f", 2, "none", null))
+    assertFalse(keyboard.keyboardVisible)
+    assertEquals(
+      listOf(MirrorFocusDecision.SHOW_KEYBOARD, MirrorFocusDecision.HIDE_KEYBOARD),
+      intents,
+    )
+  }
+
+  /** No grant, no IME: a hint under a denied permission is watermarked and never opens. */
+  @Test
+  fun fieldHintWithoutGrantNeverOpens() {
+    val intents = mutableListOf<MirrorFocusDecision>()
+    val keyboard = MirrorFocusKeyboard(permits = { false }, perform = { intents += it })
+    keyboard.mount(MirrorFocusScope("session-1", "lease-1"))
+    keyboard.receiveFieldHint(MirrorFieldFocus("0f5c2f5e-6a1b-4c3d-9e8f-0a1b2c3d4e5f", 1, "text", null))
+    assertFalse(keyboard.keyboardVisible)
+    assertTrue(intents.isEmpty())
+  }
+
+  /**
    * The host message carries no field text, geometry or content, and neither
    * does the subscription or the transport gate: the bridge can only ever see
    * an opaque scope, an ordering number, an opaque editor token and a kind.
