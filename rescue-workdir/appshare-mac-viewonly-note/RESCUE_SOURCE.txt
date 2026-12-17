@@ -1,0 +1,3 @@
+Source checkout: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-mac-viewonly-note
+Files: 1938
+Git dir was missing or corrupt, so this working tree was snapshotted before cleanup.
