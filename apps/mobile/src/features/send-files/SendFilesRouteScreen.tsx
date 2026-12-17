@@ -321,6 +321,40 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
   const guidance = [view.detail, view.total, view.timeLeft].filter(
     (line): line is string => line !== null && line !== "",
   );
+  const fileRows = view.rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    detail: row.sentence ?? stateWord(row.state),
+    ...(row.canSendAgain
+      ? {
+          action: {
+            label: gt`Send Again`,
+            accessibilityLabel: gt`Send ${{ name: row.name }} again`,
+            onPress: () => runTap({ kind: "send-again", id: row.id }),
+          },
+        }
+      : row.canRemove
+        ? {
+            action: {
+              label: gt`Remove`,
+              accessibilityLabel: gt`Remove ${{ name: row.name }}`,
+              onPress: () => runTap({ kind: "remove", id: row.id }),
+            },
+          }
+        : {}),
+  }));
+  // A row in the same list as the picked files: the browser is a way to look
+  // around, not a second set of controls over this send.
+  const deviceFilesRow = {
+    id: "device-files",
+    name: gt`Device files`,
+    detail: gt`Browse files stored on this device`,
+    action: {
+      label: gt`Open`,
+      accessibilityLabel: gt`Open device files`,
+      onPress: () => navigation.navigate("Files"),
+    },
+  };
 
   return (
     <SendFilesView
@@ -332,28 +366,7 @@ function SendFilesSession({ selection }: { readonly selection: SendSelection }) 
         : {})}
       primary={primary}
       {...(secondary ? { secondary } : {})}
-      items={view.rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        detail: row.sentence ?? stateWord(row.state),
-        ...(row.canSendAgain
-          ? {
-              action: {
-                label: gt`Send Again`,
-                accessibilityLabel: gt`Send ${{ name: row.name }} again`,
-                onPress: () => runTap({ kind: "send-again", id: row.id }),
-              },
-            }
-          : row.canRemove
-            ? {
-                action: {
-                  label: gt`Remove`,
-                  accessibilityLabel: gt`Remove ${{ name: row.name }}`,
-                  onPress: () => runTap({ kind: "remove", id: row.id }),
-                },
-              }
-            : {}),
-      }))}
+      items={[...fileRows, deviceFilesRow]}
       clearance={{ top: insets.top, bottom: insets.bottom, left: insets.left, right: insets.right }}
     />
   );

@@ -203,6 +203,15 @@ it("opens one run on mount and closes it on leave", async () => {
   expect(native.closeHomeFiles).toHaveBeenCalledWith(selection.owner);
 });
 
+it("opens the files browser from the screen's own list", async () => {
+  const { unmount } = await mount();
+  const row = state.viewProps?.items.find((item) => item.id === "device-files");
+  expect(row?.name).toBe("Device files");
+  await act(async () => row?.action?.onPress());
+  expect(state.navigate).toHaveBeenCalledWith("Files");
+  await unmount();
+});
+
 it("keeps the run while the route is covered and closes it on unmount", async () => {
   const { native, selection, rerender, unmount } = await mount();
   expect(native.openHomeFiles).toHaveBeenCalledOnce();
