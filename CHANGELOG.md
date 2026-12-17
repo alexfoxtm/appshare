@@ -4,6 +4,32 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.3, iOS build 376, Android build 377
+
+Prerelease [v0.7.3-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.3-rc.1) for the iPhone, iPad, and Galaxy. The Mac tag is `mac-v0.7.3-rc.1`, build 378. Desktop switching stays off. 0.7.2 was not shipped.
+
+### Added
+
+- Send files opens the device files browser. An empty list says "No files found". A failed list says "Files unavailable", the reason, and Try again (#60, `4c83bafe`).
+- Mirror controls sit in the Duo side bar when the system reports a left or right edge, the hinge is open, and the screen is wider than it is tall. Otherwise they stay in one horizontal strip. A left rail keeps the window list wide enough to tap (#54, `ce08ecc1`).
+
+### Fixed
+
+- The loading screen and the loading App bar action expose the name already on screen (`8b70384b`, `1e12c50b`).
+- A failed observability export runs the export, shows the reason under the button, and keeps the previous report (#65, `152db4d9`).
+- Android Mirror controls have names for TalkBack (#63, `da669397`).
+- iOS zoom animates when motion is allowed (#50, `094a2735`).
+- A failed terminal keeps its session and its reason (#59, `109783dd`).
+- An empty nearby Mac list can be tried again (#57, `fac10171`).
+- Settings controls and the root tab lists have names (`123c52ac`, `2bf02648`).
+- The mirror overlay does not retry on a metered path (`8cf83a8c`).
+
+### Changed
+
+- The iPhone and iPad app is the T3 app in `apps/mobile`. A Sill iOS build is refused (`e5b41ae7`).
+
+Known issues: a refused share is not shown, and the incoming-share plugin stays off (#61). Restoring the previous Mac input after the host dies during a phone-microphone session is still open (#48). A failed folder inside the files browser can look empty. Naming the phone layout regions has no reachable screen (#64).
+
 ## 0.7.1, build 374
 
 Prerelease [v0.7.1-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.1-rc.1) for the iPhone, iPad, and Galaxy. The Mac tag is `mac-v0.7.1-rc.1`. Desktop switching stays off.
