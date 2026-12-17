@@ -3648,8 +3648,7 @@ it("names Fit window in Scaling on a window share", async () => {
 
 it("switches Fit and Fill in More on the mounted picture without dismissing it", async () => {
   await using ui = await openPopover({ openDisplay: false, isPad: false });
-  // Android's view commands take no options object; iOS keeps { animated }.
-  const commandArgs = isAndroid ? [] : [{ animated: true }];
+  const commandArgs = [{ animated: true }];
   const fitted = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fitted);
   native.fit.mockResolvedValue(fitted);
