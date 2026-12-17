@@ -411,6 +411,42 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   };
 }
 
+/** Air between the chooser's header and the chrome floating above it. */
+const CHOOSER_HEADER_GAP = 12;
+
+/**
+ * The window chooser covers the picture slot, and that slot is the whole
+ * window while the Duo toolbar floats or Android draws its overlay grammar.
+ * Its header still has to clear the chrome drawn above it, so the safe edges
+ * resolve against the slot and the top bar or right rail push it inward.
+ */
+export function deriveChooserPadding(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: MirrorInsets;
+  readonly slot: MirrorRect;
+  readonly topBar: MirrorRect | null;
+  readonly rail: MirrorRect | null;
+  readonly bottom: number;
+}): MirrorInsets {
+  const { slot, safeArea: safe } = input;
+  const slotRight = slot.x + slot.width;
+  const baseTop = clampNonNegative(safe.top - slot.y);
+  const baseLeft = clampNonNegative(safe.left - slot.x);
+  const baseRight = clampNonNegative(safe.right - (input.window.width - slotRight));
+  const topBar = input.topBar;
+  const rail = input.rail;
+  return {
+    top: Math.max(
+      CHOOSER_HEADER_GAP,
+      baseTop,
+      topBar === null ? 0 : topBar.y + topBar.height + CHOOSER_HEADER_GAP - slot.y,
+    ),
+    right: Math.max(baseRight, rail !== null && rail.x < slotRight ? slotRight - rail.x : 0),
+    bottom: input.bottom,
+    left: baseLeft,
+  };
+}
+
 /**
  * The chrome input at rest: the IME, the key accessory and a notice are
  * temporary bands that come and go, so they are never part of the size a

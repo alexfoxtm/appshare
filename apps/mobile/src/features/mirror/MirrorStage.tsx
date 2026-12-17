@@ -85,6 +85,7 @@ import {
   type MirrorRect,
 } from "./mirrorLayout.ts";
 import {
+  deriveChooserPadding,
   deriveMatchRequestRect,
   deriveMirrorChrome,
   duoRailSlots,
@@ -2451,15 +2452,17 @@ export function MirrorStage(props: {
             disconnecting={session.disconnecting}
             restarting={session.restarting}
             onRestart={session.restartWindow}
-            padding={{
-              top: insets.top + 12,
+            padding={deriveChooserPadding({
+              window: { width, height },
+              safeArea: insets,
+              slot: pageRect,
+              topBar: railChrome.topBar,
+              rail: railChrome.duoRail,
               bottom:
                 layout.capsule.mode === "floating"
                   ? layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12
                   : 12,
-              left: insets.left,
-              right: insets.right,
-            }}
+            })}
             width={width}
             fontScale={fontScale}
             onChoose={(choiceId) => void session.chooseWindow(choiceId)}

@@ -8,6 +8,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
+  deriveChooserPadding,
   deriveMatchRequestRect,
   deriveMirrorChrome,
   duoRailSlots,
@@ -1065,4 +1066,73 @@ describe("Match request slot (the virtual display ignores temporary bands)", () 
       expect(matchRequestSize(bad)).toBeNull();
     }
   });
+});
+
+test("the chooser header clears the top bar and the Duo rail on every form", () => {
+  const forms = [
+    {
+      name: "folded phone",
+      input: base({
+        platform: "android",
+        window: { width: 390, height: 844 },
+        safeArea: { top: 24, bottom: 16, left: 0, right: 0 },
+      }),
+      fullWindow: true,
+    },
+    {
+      name: "unfolded phone",
+      input: base({
+        platform: "ios",
+        duo: true,
+        window: { width: 1350, height: 900 },
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(671, 900),
+      }),
+      fullWindow: true,
+    },
+    {
+      name: "iPhone",
+      input: base({
+        platform: "ios",
+        iphone: true,
+        window: { width: 393, height: 852 },
+        safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      }),
+      fullWindow: false,
+    },
+    {
+      name: "iPad",
+      input: base({
+        platform: "ios",
+        window: { width: 1180, height: 820 },
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      }),
+      fullWindow: false,
+    },
+  ];
+  for (const form of forms) {
+    const chrome = deriveMirrorChrome(form.input);
+    // The chooser fills the picture slot, or the window when the overlay and
+    // the floating Duo toolbar take it over.
+    const slot: MirrorRect = form.fullWindow
+      ? { x: 0, y: 0, width: form.input.window.width, height: form.input.window.height }
+      : chrome.content;
+    const padding = deriveChooserPadding({
+      window: form.input.window,
+      safeArea: form.input.safeArea,
+      slot,
+      topBar: chrome.topBar,
+      rail: chrome.duoRail,
+      bottom: 0,
+    });
+    // The header row's box: px-4 inside the resolved padding, one 48 pt row.
+    const header: MirrorRect = {
+      x: slot.x + padding.left + 16,
+      y: slot.y + padding.top,
+      width: Math.max(0, slot.width - padding.left - padding.right - 32),
+      height: 48,
+    };
+    if (chrome.topBar !== null) expect(overlap(header, chrome.topBar), form.name).toBe(false);
+    if (chrome.duoRail !== null) expect(overlap(header, chrome.duoRail), form.name).toBe(false);
+  }
 });
