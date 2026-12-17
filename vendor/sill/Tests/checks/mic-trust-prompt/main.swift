@@ -1,6 +1,7 @@
 // mic-trust-prompt: MicrophoneTrustPrompt against a fake save. One question per pairing: Allow
 // saves the grant once, a second Allow does not ask again, and Don't Allow saves nothing and
 // leaves the pairing as it was.
+import AppKit
 import Foundation
 
 var failures = 0
@@ -42,6 +43,26 @@ let failing = MicrophoneTrustPrompt(phone: "iPad", fingerprint: "pairing-c") {
 }
 check(failing.allow() != nil && !failing.isAnswered, "a failed save takes no answer")
 check(failing.allow() == nil && failing.isAnswered && tries == 2, "the next Allow saves it")
+
+// MARK: The question as the Mac shows it
+
+// main.swift runs on the main thread: read the alert there, without presenting it.
+let alert = MainActor.assumeIsolated {
+    MicrophoneTrustPrompt(phone: "iPad", fingerprint: "pairing-d") { nil }.alert
+}
+check(alert.messageText == "Allow this Mac to use iPad’s microphone?",
+      "the message asks to use that phone’s microphone")
+check(alert.informativeText.contains("iPad sends what its microphone hears")
+      && alert.informativeText.contains("while it is connected"),
+      "the informative text says the phone sends what its microphone hears while connected")
+check(alert.informativeText.contains("AppShare asks once for this phone"),
+      "and that AppShare asks once for this phone")
+check(alert.buttons.map(\.title) == ["Allow", "Don’t Allow"],
+      "Allow is the first button and Don’t Allow the second")
+check(alert.buttons[0].keyEquivalent == "",
+      "Return never allows the microphone")
+check(alert.buttons[1].keyEquivalent == "\r",
+      "Return is Don’t Allow")
 
 // MARK: The live wiring, read as text
 
