@@ -17,9 +17,7 @@ const SCAN_RETICLE_RADIUS = 28;
  * The idle scan surface, extracted from T3 Code (MIT),
  * `apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx` at
  * 7baf3b25d018ec8a719c81a55898346d978486e3:302-305, 315-334, 354-386.
- * The camera, its callbacks, the route caption and the surrounding form stay
- * out: AppShare opens its own native scanner, so this card is only the press
- * target. `disabled` replaces the upstream `cameraActive` state.
+ * AppShare opens its own native scanner, so this card is only the press target.
  */
 export function PairingScanCard(props: {
   readonly disabled: boolean;
@@ -32,13 +30,10 @@ export function PairingScanCard(props: {
   return (
     <Pressable
       ref={props.ref}
-      accessibilityRole={props.disabled ? undefined : "button"}
-      accessibilityLabel={props.disabled ? undefined : gt`Scan to connect`}
-      accessibilityHint={
-        props.disabled
-          ? undefined
-          : gt`Opens the scanner and connects to the Mac that shows the code.`
-      }
+      accessibilityRole="button"
+      accessibilityLabel={gt`Scan to connect`}
+      accessibilityHint={gt`Opens the scanner and connects to the Mac that shows the code.`}
+      accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onScanPress}
       className={cn(

@@ -177,12 +177,7 @@ export function HomeDiscoverySection({
         {status}
       </Text>
       {snapshot.phase === "failed" ? (
-        <Button
-          label={gt`Try again`}
-          onPress={() => retryDiscovery.current()}
-          size="compact"
-          tone="secondary"
-        />
+        <Button label={gt`Try again`} onPress={() => retryDiscovery.current()} tone="secondary" />
       ) : null}
       {names.length > 0 ? (
         <View className="flex-row flex-wrap gap-2">

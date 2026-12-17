@@ -91,7 +91,7 @@ it("says Scan to connect and that it connects to the Mac showing the code", () =
   expect(card.container.textContent).toContain("Connects to the Mac showing the code.");
 });
 
-it("presses while enabled and stays a plain card while disabled", () => {
+it("presses while enabled and keeps its name and disabled state while busy", () => {
   const press = vi.fn();
   using enabled = render({ disabled: false, onScanPress: press });
   act(() => enabled.container.querySelector("button")!.click());
@@ -99,7 +99,11 @@ it("presses while enabled and stays a plain card while disabled", () => {
 
   using disabled = render({ disabled: true, onScanPress: press });
   const button = disabled.container.querySelector("button")!;
-  expect(button.getAttribute("aria-label")).toBeNull();
-  expect(button.getAttribute("data-hint")).toBeNull();
-  expect(button.getAttribute("data-role")).toBeNull();
+  // A running scan still leaves a named, dimmed control, not an unnamed card.
+  expect(button.getAttribute("aria-label")).toBe("Scan to connect");
+  expect(button.getAttribute("data-hint")).toBe(
+    "Opens the scanner and connects to the Mac that shows the code.",
+  );
+  expect(button.getAttribute("data-role")).toBe("button");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
 });
