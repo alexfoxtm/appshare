@@ -1146,6 +1146,7 @@ final class MirrorSession {
     }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
+        refreshWindowShareMetadata()
         if let windowList {
           publishWindowSources(windowList)
           if sources.deniedPermission == "screenRecording" {
@@ -1352,6 +1353,15 @@ final class MirrorSession {
     audioPresentationCurrent(source) && source.focus.isActive && isCurrent(owner: source.picture.owner)
   }
 
+  /// The sound is playback, not input: a brief loss of the presentation (a
+  /// screenshot, the notification shade, Control Center) keeps it while the exact
+  /// picture, focus and owner are current. A real end, lock, Stop or background
+  /// retires the audio object itself (`retireAudio`), so this never outlives them.
+  func audioSoundCurrent(_ source: MirrorAudio) -> Bool {
+    audio === source && source.picture == runningPicture && pendingShare == nil
+      && source.focus.isActive && isCurrent(owner: source.picture.owner)
+  }
+
   func setMirrorAudio(
     owner: String, focus: MirrorRouteFocus, revision: String, feature: String, enabled: Bool,
     isAppActive: @escaping @MainActor () -> Bool
@@ -1474,6 +1484,19 @@ final class MirrorSession {
     {
       onControlChanged?()
     }
+  }
+
+  /// The Mac's list is the live identity of the one granted window. Its app
+  /// or title can change while the grant and picture stay the same, so
+  /// refresh the published presentation in place: no re-grant, no picture
+  /// reset, no new frame id.
+  private func refreshWindowShareMetadata() {
+    guard case let .sharingWindow(_, _, picture) = share,
+      let id = runningPicture?.windowId,
+      let window = windowList?.windows.first, window.id == id
+    else { return }
+    let refreshed = Share.sharingWindow(app: window.appName, title: window.title, picture: picture)
+    if share != refreshed { share = refreshed }
   }
 
   private func applyWindowState(_ list: MirrorWindowList?, owner: Int) -> Bool {
@@ -2261,11 +2284,13 @@ final class MirrorSession {
       publishControlChange()
     } else if let last = lastFrame, let pictureSequence, sequence > pictureSequence {
       self.pictureSequence = sequence
-      // A display switch with identical dimensions is still a new share.
-      guard last.size != size || share != confirmed else { return true }
-      lastFrame = (last.id, size, last.target)
-      share = confirmed
-      if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
+      let resized = last.size != size
+      if resized { lastFrame = (last.id, size, last.target) }
+      // A display switch with identical dimensions is still a new share, and
+      // a granted window can change its app or title without a resize:
+      // refresh the presentation in place, never the grant or the picture.
+      if share != confirmed { share = confirmed }
+      if resized, pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
     }
     return true
   }

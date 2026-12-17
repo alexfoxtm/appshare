@@ -130,7 +130,7 @@ canonical_probe() {
 
 is_session_probe() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe) return 0 ;;
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe) return 0 ;;
   esac
   return 1
 }
@@ -253,7 +253,7 @@ probe_sources() {
     MirrorTouchFeedbackProbe)
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
       ;;
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe)
       session_sources
       ;;
     *)
