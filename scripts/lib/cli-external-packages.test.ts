@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -28,6 +29,8 @@ const PackageManifest = Schema.Struct({
 type PackageManifest = typeof PackageManifest.Type;
 
 const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(PackageManifest));
+
+const serverPackageJsonUrl = new URL("../../apps/server/package.json", import.meta.url);
 
 describe("shouldBundleCliDependency", () => {
   it("leaves native addons and their dlopen wrappers external", () => {
@@ -125,7 +128,9 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
   );
 
   // The stage installs only externals the server lists, so a required peer must be reachable from them.
-  it.effect("stages a provider for every required peer of a staged external", () =>
+  it.effect.skipIf(!NodeFS.existsSync(serverPackageJsonUrl))(
+    "stages a provider for every required peer of a staged external",
+    () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
