@@ -1353,6 +1353,15 @@ final class MirrorSession {
     audioPresentationCurrent(source) && source.focus.isActive && isCurrent(owner: source.picture.owner)
   }
 
+  /// The sound is playback, not input: a brief loss of the presentation (a
+  /// screenshot, the notification shade, Control Center) keeps it while the exact
+  /// picture, focus and owner are current. A real end, lock, Stop or background
+  /// retires the audio object itself (`retireAudio`), so this never outlives them.
+  func audioSoundCurrent(_ source: MirrorAudio) -> Bool {
+    audio === source && source.picture == runningPicture && pendingShare == nil
+      && source.focus.isActive && isCurrent(owner: source.picture.owner)
+  }
+
   func setMirrorAudio(
     owner: String, focus: MirrorRouteFocus, revision: String, feature: String, enabled: Bool,
     isAppActive: @escaping @MainActor () -> Bool
