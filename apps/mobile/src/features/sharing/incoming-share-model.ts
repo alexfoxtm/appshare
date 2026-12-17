@@ -514,3 +514,38 @@ export async function buildIncomingShareDraft(input: {
 export function hasIncomingShareContent(draft: IncomingShareDraft): boolean {
   return draft.text.trim().length > 0 || draft.attachments.length > 0;
 }
+
+/** The shares the app is still holding while it imports them one at a time. */
+export interface IncomingShareSession {
+  readonly shares: ReadonlyArray<IncomingShareDraft>;
+}
+
+export interface IncomingShareReceipt {
+  readonly session: IncomingShareSession;
+  /** Why the share was refused, or null when it joined the session. */
+  readonly refusalReason: string | null;
+}
+
+/**
+ * Joins a share to the session, or refuses it with the reason and the session
+ * exactly as it was, so a refused share never displaces the previous one.
+ */
+export function receiveIncomingShare(
+  session: IncomingShareSession,
+  share: IncomingShareDraft,
+): IncomingShareReceipt {
+  if (!hasIncomingShareContent(share)) {
+    return {
+      session,
+      refusalReason:
+        share.warnings[0] ?? m(msg("The shared content is not supported by the composer.")),
+    };
+  }
+  return {
+    session: {
+      // A retried share keeps its id, so it replaces its earlier copy instead of doubling it.
+      shares: [share, ...session.shares.filter((saved) => saved.id !== share.id)],
+    },
+    refusalReason: null,
+  };
+}
