@@ -45,6 +45,19 @@ export const TERMINAL_NATIVE_EDGE_INSET = 8;
  */
 export const TERMINAL_MINIMUM_ROWS = 2;
 
+/**
+ * The Galaxy shell reuses T3 Mobile's Terminal chrome: a rounded black
+ * viewport inset in the app chrome with a 56 dp bottom bar. The edge inset is
+ * the chrome column beside the viewport; the corner radius is the black ring
+ * drawn outside the native grid, so the rounding never covers a cell.
+ */
+export const TERMINAL_SHELL_EDGE_INSET = 12;
+export const TERMINAL_SHELL_CORNER_RADIUS = 8;
+export const TERMINAL_SHELL_BOTTOM_BAR_HEIGHT = 56;
+
+/** The vertical band the shell's viewport rounding takes from the grid. */
+export const TERMINAL_SHELL_VERTICAL_INSET = TERMINAL_SHELL_CORNER_RADIUS * 2;
+
 export interface TerminalChromePlan {
   /** The header keeps its controls but gives up its spare vertical band. */
   readonly compactHeader: boolean;

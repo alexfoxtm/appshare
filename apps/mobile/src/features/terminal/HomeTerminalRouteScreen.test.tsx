@@ -276,8 +276,12 @@ vi.mock("../../components/ui/Dialog", () => ({
 vi.mock("../../components/ui/AppText", async () => {
   const { createElement } = await import("react");
   return {
-    AppText: (props: { children?: unknown }) =>
-      createElement("span", null, props.children as never),
+    AppText: (props: { children?: unknown; testID?: string; className?: string }) =>
+      createElement(
+        "span",
+        { "data-testid": props.testID, "data-class": props.className },
+        props.children as never,
+      ),
   };
 });
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -289,15 +293,24 @@ const fontMenu = vi.hoisted(() => ({ withItems: false }));
 // The appearance preference the route reads; layout tests set the font size.
 const appearance = vi.hoisted(() => ({ terminalFontSize: 12 }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: (props: { accessibilityLabel?: string; children?: unknown }) => (
-    <button aria-label={props.accessibilityLabel} data-menu="true">
+  Menu: (props: {
+    accessibilityLabel?: string;
+    actions?: ReadonlyArray<{ title?: string }>;
+    children?: unknown;
+  }) => (
+    <button
+      aria-label={props.accessibilityLabel}
+      data-menu="true"
+      data-actions={(props.actions ?? []).map((action) => action.title).join("|")}
+    >
       {props.children as never}
     </button>
   ),
 }));
 vi.mock("../../components/ui/menuActionItems", () => ({
   findAppBarMenuItem: () => undefined,
-  menuActionsFromAppBarItems: () => [],
+  menuActionsFromAppBarItems: (items: ReadonlyArray<{ id: string; title: string }>) =>
+    items.map((item) => ({ id: item.id, title: item.title })),
 }));
 vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: (props: { children?: unknown }) => props.children,
@@ -345,6 +358,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     appearance: { terminalFontSize: appearance.terminalFontSize },
     themeAppearance: "dark",
     themeId: "default",
+    themeVariables: { "--color-card-alt": "#111111" },
     setTerminalFontSize: () => {},
   }),
 }));
@@ -442,7 +456,7 @@ function setup() {
   const route = {
     key: "route-1",
     name: "HomeTerminal",
-    params: { selection: mocks.selection },
+    params: { selection: mocks.selection, macName: "Alex's MacBook" },
   };
   // The app root: the native Terminal host below the navigator, the route above.
   const render = (next = route) =>
@@ -503,7 +517,11 @@ function setup() {
       await settle();
     },
     /** Replaces the route params, as navigate() does for an existing route. */
-    async rerender(next: { key: string; name: string; params?: { selection: unknown } }) {
+    async rerender(next: {
+      key: string;
+      name: string;
+      params?: { selection: unknown; macName?: string };
+    }) {
       if (next.params) mocks.top.selection = next.params.selection;
       render(next as never);
       await settle();
@@ -1575,11 +1593,7 @@ it("keeps two complete rows and one Dismiss above the IME on a short Galaxy wind
     // the Hide target.
     expect(screen.container.querySelector('[aria-label="Dismiss keyboard"]')).not.toBeNull();
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    for (const label of [
-      "Back",
-      ...(isAndroid ? ["Smaller text", "Larger text"] : ["Terminal options"]),
-      "End terminal",
-    ]) {
+    for (const label of ["Back", "Terminal options", "End terminal"]) {
       expect(screen.container.querySelectorAll(`[aria-label="${label}"]`), label).toHaveLength(1);
     }
     // One native attachment, still admitted, and no second reservation.
@@ -1921,9 +1935,9 @@ it("keeps the keyboard trigger and the grid stable when the corner row cannot fi
 });
 
 it("fills the screen edge to edge on a folded and an unfolded phone", async () => {
-  // The cover and the inner display differ only in width: the grid still owns
-  // the whole safe column, and the corner key row below it is Terminal-colored
-  // chrome rather than a gray band over the screen background.
+  // The grid still owns the whole safe column. The Galaxy shell's bottom bar
+  // is T3 Mobile's 56 dp in the raised card; the older grammar keeps its
+  // 48 dp Terminal-colored corner row.
   for (const width of [412, 800]) {
     reset();
     mocks.window.width = width;
@@ -1938,13 +1952,112 @@ it("fills the screen edge to edge on a folded and an unfolded phone", async () =
       expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
       const row = screen.container.querySelector('[aria-label="Show keyboard"]')
         ?.parentElement as HTMLElement | null;
-      expect(row?.style.minHeight, `${width} dp key row`).toBe("48px");
+      expect(row?.style.minHeight, `${width} dp key row`).toBe(isAndroid ? "56px" : "48px");
       // react-dom normalizes the hex color; either form is the same fill.
-      expect(["#000000", "rgb(0, 0, 0)"], `${width} dp key row fill`).toContain(
-        row?.style.backgroundColor,
-      );
+      expect(
+        isAndroid ? ["#111111", "rgb(17, 17, 17)"] : ["#000000", "rgb(0, 0, 0)"],
+        `${width} dp key row fill`,
+      ).toContain(row?.style.backgroundColor);
     } finally {
       await screen.dispose();
     }
+  }
+});
+
+it.skipIf(!isAndroid)(
+  "draws the T3 Mobile Galaxy shell: header, named subtitle, rounded viewport and bottom bar",
+  async () => {
+    reset();
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+
+      // A header with the back arrow, the Terminal title and the connected
+      // Mac's name - never T3's project placeholder.
+      const header = screen.container.querySelector('[data-testid="terminal-header"]')!;
+      expect(header).not.toBeNull();
+      expect(header.querySelector('[aria-label="Back"]')).not.toBeNull();
+      expect(header.textContent).toContain("Terminal");
+      expect(header.textContent).toContain("Alex's MacBook");
+      expect(header.querySelector('[data-testid="terminal-subtitle"]')?.textContent).toBe(
+        "Alex's MacBook",
+      );
+      expect(screen.container.textContent).not.toContain("No project");
+      // Trash/actions stay at the top right.
+      expect(header.querySelector('[aria-label="End terminal"]')).not.toBeNull();
+
+      // The viewport is inset: a chrome column beside the rounded card.
+      const chrome = screen.container.querySelectorAll('[data-testid="terminal-shell-chrome"]');
+      expect(chrome).toHaveLength(2);
+      for (const column of chrome) {
+        expect((column as HTMLElement).style.width).toBe("12px");
+        expect(["#111111", "rgb(17, 17, 17)"]).toContain(
+          (column as HTMLElement).style.backgroundColor,
+        );
+      }
+      const viewport = screen.container.querySelector(
+        '[data-testid="terminal-viewport"]',
+      ) as HTMLElement;
+      expect(viewport.style.borderWidth).toBe("8px");
+      expect(viewport.style.borderRadius).toBe("8px");
+      expect(["#000000", "rgb(0, 0, 0)"]).toContain(viewport.style.borderColor);
+
+      // The bottom bar carries the keyboard toggle at its right end; T3's
+      // Attach output has no AppShare capture step to attach to.
+      const bar = screen.container.querySelector(
+        '[data-testid="terminal-bottom-bar"]',
+      ) as HTMLElement;
+      expect(bar).not.toBeNull();
+      expect(bar.style.justifyContent).toBe("flex-end");
+      expect(bar.querySelector('[aria-label="Show keyboard"]')).not.toBeNull();
+      expect(screen.container.textContent).not.toContain("Attach output");
+
+      // Asking for keys swaps the bar for the shared pill accessory.
+      await screen.press("Show keyboard");
+      expect(screen.container.querySelector('[data-testid="terminal-bottom-bar"]')).toBeNull();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it.skipIf(!isAndroid)(
+  "names the Mac the session is attached to, and follows a new route selection",
+  async () => {
+    reset();
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+      const subtitle = () =>
+        screen.container.querySelector('[data-testid="terminal-subtitle"]')?.textContent;
+      expect(subtitle()).toBe("Alex's MacBook");
+      await screen.rerender({
+        key: "route-1",
+        name: "HomeTerminal",
+        params: { selection: mocks.selection, macName: "Studio Mac mini" },
+      });
+      expect(subtitle()).toBe("Studio Mac mini");
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it.skipIf(!isAndroid)("keeps A-/A+ reachable in the Galaxy header's options menu", async () => {
+  reset();
+  fontMenu.withItems = true;
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const menu = screen.container.querySelector('[data-menu="true"]');
+    expect(menu?.getAttribute("aria-label")).toBe("Terminal options");
+    expect(menu?.getAttribute("data-actions")).toContain("Smaller text");
+    expect(menu?.getAttribute("data-actions")).toContain("Larger text");
+  } finally {
+    await screen.dispose();
+    fontMenu.withItems = false;
   }
 });

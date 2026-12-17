@@ -56,6 +56,7 @@ function row(overrides: Partial<Row> = {}): Row {
     state: "saved",
     source: "wifi",
     macId: "MACMACMACMACMAC1",
+    name: "Alex's MacBook",
     revision: "rev-1",
     ...overrides,
   } as Row;
@@ -110,6 +111,9 @@ it("binds one press to the first destination route and admits it once", async ()
     "HomeTerminal",
     expect.objectContaining({
       selection: expect.objectContaining({ macId: "MACMACMACMACMAC1", revision: "rev-1" }),
+      // The Terminal header names the Mac it is attached to, so the press
+      // carries the saved row's own name.
+      macName: "Alex's MacBook",
     }),
   );
   const selection = navigation.navigate.mock.calls[0]?.[1]?.selection;
