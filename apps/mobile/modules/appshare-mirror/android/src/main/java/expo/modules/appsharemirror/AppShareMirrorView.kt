@@ -196,6 +196,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
     }
   }
+  /** The zoom command's frame sequence; null when no command is moving. */
+  private var zoomAnimation: MirrorZoomAnimation? = null
+  private var zoomAnimationStartNanos = 0L
+  private val zoomAnimationFrame = Choreographer.FrameCallback { frameTimeNanos ->
+    stepZoomAnimation(frameTimeNanos)
+  }
   /** The one keyframe ask after a pinch settles sharper than fit. */
   private val liftAsk = MirrorLiftAsk()
   private val liftAskRunnable = Runnable { runLiftAsk() }
@@ -352,6 +358,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // target a detached view. The next attach starts clean.
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelZoomAnimation()
     cancelLiftAsk()
     pinch = null
     twoFinger = null
@@ -619,6 +626,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelZoomAnimation()
     cancelLiftAsk()
     feedback.clear()
     pinch = null
@@ -669,6 +677,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!MirrorGeometry.isDrawable(pane, size) || !MirrorGeometry.sameShape(current, size)) {
       if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     }
+    cancelZoomAnimation()
     doubleTap.cancel()
     discardTrackpad()
     picture = size
@@ -716,6 +725,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelHold()
     cancelTrailingDelivery()
     cancelScheduledTransform()
+    cancelZoomAnimation()
     cancelLiftAsk()
     surfaceController?.requestHighRefresh(false)
     post { sendViewportChange() }
@@ -825,6 +835,47 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /**
+   * One frame of a zoom command. The frame already runs on the display
+   * clock, so the matrix applies directly instead of through the coalescer.
+   * Intermediate viewports keep the pinch cadence; the last frame emits once
+   * in full and drops any trailing delivery it supersedes.
+   */
+  private fun stepZoomAnimation(frameTimeNanos: Long) {
+    val animation = zoomAnimation ?: return
+    val elapsedMs = (frameTimeNanos - zoomAnimationStartNanos) / 1_000_000L
+    val finished = animation.isFinished(elapsedMs)
+    val frame = animation.frameAt(elapsedMs)
+    zoom = frame.zoom
+    pan = frame.pan
+    applyTransform()
+    if (finished) {
+      zoomAnimation = null
+      cancelTrailingDelivery()
+      emitViewportChange()
+      return
+    }
+    emitViewportThrottled()
+    Choreographer.getInstance().postFrameCallback(zoomAnimationFrame)
+  }
+
+  private fun startZoomAnimation(animation: MirrorZoomAnimation) {
+    cancelZoomAnimation()
+    zoomAnimation = animation
+    zoomAnimationStartNanos = System.nanoTime()
+    Choreographer.getInstance().postFrameCallback(zoomAnimationFrame)
+  }
+
+  /**
+   * A new command, a touch or a geometry change owns the drawing: the motion
+   * stops where it is, leaving the shown state as the new start.
+   */
+  private fun cancelZoomAnimation() {
+    if (zoomAnimation == null) return
+    zoomAnimation = null
+    Choreographer.getInstance().removeFrameCallback(zoomAnimationFrame)
+  }
+
+  /**
    * Intermediate pinch and pan moves: the model takes every sample and the
    * native matrix follows once per display frame, so the surface shows the
    * newest state on that frame. Only the JavaScript viewport event goes out
@@ -874,16 +925,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   // MARK: - Commands
 
-  fun fit(): Map<String, Any> {
+  fun fit(animated: Boolean = true): Map<String, Any> {
     val picture = picture ?: return currentViewport()
     if (strokeMode != StrokeMode.NONE || !MirrorGeometry.isDrawable(pane, picture) ||
       !picturePresented()
     ) return currentViewport()
+    cancelZoomAnimation()
     base = MirrorBaseScale.FIT
-    zoom = MirrorGeometry.MIN_ZOOM
-    pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
-    sendViewportChange()
+    moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
     return currentViewport()
   }
 
@@ -896,28 +946,65 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return picture
   }
 
-  fun setZoom(zoom: Double, anchor: MirrorGeometry.Point?): Map<String, Any> {
+  fun setZoom(
+    zoom: Double,
+    anchor: MirrorGeometry.Point?,
+    animated: Boolean = true,
+  ): Map<String, Any> {
     val picture = requirePresentedPicture()
     // The rollback snapshot is live even before classification and during scroll.
     if (strokeMode != StrokeMode.NONE) return currentViewport()
+    cancelZoomAnimation()
     val ceiling = MirrorGeometry.maxZoom(coverZoom)
     // The base is the floor: from Fill a command cannot go under the cover.
     val next = maxOf(MirrorGeometry.clampZoom(zoom, ceiling), baseFloor)
-    if (next == MirrorGeometry.MIN_ZOOM) {
-      this.zoom = next
-      pan = MirrorGeometry.Point.ZERO
-    } else {
-      val fitted = MirrorGeometry.fittedSize(pane, picture)
-      val at = anchor ?: MirrorGeometry.Point(pane.width / 2, pane.height / 2)
-      // A set about an anchor is a pinch whose midpoint never moved (§5.4).
-      val step = MirrorGeometry.pinchStep(
-        this.zoom, pan, pane, fitted, ceiling, from = at, to = at, factor = next / this.zoom,
-      )
-      this.zoom = next
-      pan = step.pan
-    }
-    sendViewportChange()
+    moveZoomTo(picture, ceiling, anchor, next, animated)
     return currentViewport()
+  }
+
+  /**
+   * The one target path for a command: applied in a single step when
+   * [animated] is false or the target is already the drawing, otherwise
+   * handed to the frame sequence. The anchor defaults to the pane centre.
+   */
+  private fun moveZoomTo(
+    picture: MirrorGeometry.Size,
+    ceiling: Double,
+    anchor: MirrorGeometry.Point?,
+    target: Double,
+    animated: Boolean,
+  ) {
+    val at = anchor ?: MirrorGeometry.Point(pane.width / 2, pane.height / 2)
+    if (animated) {
+      val animation = MirrorZoomAnimation(pane, picture, ceiling, at, zoom, pan, target)
+      if (!animation.isStill) {
+        startZoomAnimation(animation)
+        return
+      }
+    }
+    applyZoom(picture, ceiling, at, target)
+    sendViewportChange()
+  }
+
+  /** The target applied once: the pinch step about [at], or a recentre at fit. */
+  private fun applyZoom(
+    picture: MirrorGeometry.Size,
+    ceiling: Double,
+    at: MirrorGeometry.Point,
+    target: Double,
+  ) {
+    if (target == MirrorGeometry.MIN_ZOOM) {
+      zoom = target
+      pan = MirrorGeometry.Point.ZERO
+      return
+    }
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    // A set about an anchor is a pinch whose midpoint never moved (§5.4).
+    val step = MirrorGeometry.pinchStep(
+      zoom, pan, pane, fitted, ceiling, from = at, to = at, factor = target / zoom,
+    )
+    zoom = target
+    pan = step.pan
   }
 
   /**
@@ -929,18 +1016,24 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * base change establishes a new reference, it does not recentre — the pan
    * stays anchored at the pane centre, as on iOS.
    */
-  fun fill(): Map<String, Any> {
+  fun fill(animated: Boolean = true): Map<String, Any> {
     val picture = requirePresentedPicture()
     // The rollback snapshot is live even before classification and during scroll.
     if (strokeMode != StrokeMode.NONE) return currentViewport()
+    cancelZoomAnimation()
     base = MirrorBaseScale.FILL
     val cover = MirrorGeometry.coverZoom(pane, picture)
-    return setZoom(cover, null)
+    moveZoomTo(picture, MirrorGeometry.maxZoom(cover), null, cover, animated)
+    return currentViewport()
   }
 
-  fun zoomBy(factor: Double, anchor: MirrorGeometry.Point?): Map<String, Any> {
+  fun zoomBy(
+    factor: Double,
+    anchor: MirrorGeometry.Point?,
+    animated: Boolean = true,
+  ): Map<String, Any> {
     if (picture == null) throw MirrorModuleError("noPicture", "There is no picture to zoom.")
-    return setZoom(zoom * factor, anchor)
+    return setZoom(zoom * factor, anchor, animated)
   }
 
   // MARK: - Layout (§5.5)
@@ -1018,6 +1111,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** §5.5 state update without emission: the layout pass emits exactly once below. */
   private fun updatePane(next: MirrorGeometry.Size) {
+    // The animation froze the old pane; a resize supersedes it.
+    cancelZoomAnimation()
     val picture = picture
     val oldPane = pane
     val oldCover = if (picture != null && MirrorGeometry.isDrawable(oldPane, picture)) {
@@ -1153,6 +1248,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       return true
     }
+    // A contact owns the drawing: a zoom command still moving stops here.
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelZoomAnimation()
     when (event.actionMasked) {
       // This view owns the whole stream, multi-touch included: an ancestor
       // must not steal a pinch halfway (its ACTION_CANCEL would end it).
@@ -1641,9 +1738,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!doubleTap.tap(x, y, SystemClock.uptimeMillis())) return
     val picture = picture
     if (base == MirrorBaseScale.FILL) {
-      if (picture != null && MirrorGeometry.isDrawable(pane, picture) && picturePresented()) fill()
+      if (picture != null && MirrorGeometry.isDrawable(pane, picture) && picturePresented()) {
+        fill(animated = false)
+      }
     } else if (zoom > MirrorGeometry.MIN_ZOOM) {
-      fit()
+      fit(animated = false)
     }
   }
 

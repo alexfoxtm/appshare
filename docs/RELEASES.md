@@ -15,4 +15,4 @@ Shipped as [v0.7.0-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7
 
 ## 0.7.1
 
-A few hours of work. Fix Send Files when the app returns to the foreground. Design the installed-app row, then offer installed apps in the window chooser.
+A few hours of work. Fix Send Files when the app returns to the foreground. Design the installed-app row, then offer installed apps in the window chooser. Animate zoom commands on Android (#49) and iOS (#50) when motion is allowed. The microphone check names the alert it builds (#51).
