@@ -1338,6 +1338,7 @@ class MirrorSession internal constructor(
           return
         }
         windowList = list
+        refreshWindowShareLocked()
         if (modes?.deniedPermission == "screenRecording") {
           publishSourcesLocked()
           share = Share.None
@@ -4367,6 +4368,20 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * The Mac's list is the live identity of the one granted window. Its app or
+   * title can change while the grant and picture stay the same, so refresh
+   * the published presentation in place: no re-grant, no picture reset, no
+   * new frame id.
+   */
+  private fun refreshWindowShareLocked() {
+    val current = share as? Share.SharingWindow ?: return
+    val windowId = runningPicture?.window?.windowId ?: return
+    val window = windowList?.windows?.singleOrNull()?.takeIf { it.id == windowId } ?: return
+    val next = current.copy(app = window.appName, title = window.title)
+    if (next != current) share = next
+  }
+
   private fun publishPictureLocked(settlingFrameOnMain: Boolean = false) {
     val ingress = pictureGrantLocked(connectEpoch, checkDeadline = false)
     // Settlement removes the deadline without retiring admissions for the same grant.
@@ -4526,6 +4541,18 @@ class MirrorSession internal constructor(
   suspend fun surfaceAccepted(grant: PictureGrant, sequence: Long, size: MirrorGeometry.Size) =
     surfaceAccepted(grant, sequence, size, null, 0, currentReadiness()) { true }
 
+  /**
+   * The presentation [grant]'s picture has at [size], carrying the Mac's
+   * current app and title for the one approved window. Null keeps the
+   * previous presentation when the list does not name that window.
+   */
+  private fun confirmedShareLocked(grant: PictureGrant, size: MirrorGeometry.Size): Share? {
+    val windowId = grant.window?.windowId
+      ?: return Share.SharingScreen((share as? Share.SharingScreen)?.displayId, size)
+    val window = windowList?.windows?.singleOrNull()?.takeIf { it.id == windowId } ?: return null
+    return Share.SharingWindow(window.appName, window.title, size)
+  }
+
   private suspend fun surfaceAccepted(
     grant: PictureGrant,
     sequence: Long,
@@ -4631,13 +4658,20 @@ class MirrorSession internal constructor(
           publishDesktopLeaseLocked(armed)
         }
         armWindowLeaseLocked(grant, presentation, renderedReadiness)
+        val confirmed = confirmedShareLocked(grant, size)
         if (last.second != size) {
           lastFrame = Triple(last.first, size, last.third)
-          share = (share as? Share.SharingWindow)?.copy(picture = size)
+          share = confirmed
+            ?: (share as? Share.SharingWindow)?.copy(picture = size)
             ?: Share.SharingScreen((share as? Share.SharingScreen)?.displayId, size)
-        } else if (!rehost) {
-          if (publishedLease !== previousLease) publishControlSourcesLocked()
-          return
+        } else {
+          // The granted window can change its app or title without a resize:
+          // refresh the presentation in place, never the grant or the picture.
+          if (confirmed != null && confirmed != share) share = confirmed
+          if (!rehost) {
+            if (publishedLease !== previousLease) publishControlSourcesLocked()
+            return
+          }
         }
         val kind = if (rehost) MirrorPictureNotice.Kind.REHOST else MirrorPictureNotice.Kind.RESIZE
         deliverPictureLocked(grant, presentation, last.first, kind, size, last.third, renderedReadiness)

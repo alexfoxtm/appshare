@@ -14,9 +14,24 @@ dependencies {
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.json:json:20231013'
   testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3'
 }
 
 def moduleRoot = file('../..')
+
+// The platform jar is the compile-time Android surface only: no device, no
+// emulator and no Android Gradle plugin. Without it the session sources are
+// left out and the pure suite still runs.
+def androidJar = [
+  System.getenv('ANDROID_HOME'), System.getenv('ANDROID_SDK_ROOT'),
+  "${System.getProperty('user.home')}/Library/Android/sdk",
+].findAll { it }.collect { file("$it/platforms") }.find { it.isDirectory() }
+  ?.listFiles()
+  ?.findAll { it.name ==~ /android-\d+/ }
+  ?.sort { (it.name - 'android-') as int }
+  ?.reverse()
+  ?.collect { file("$it/android.jar") }
+  ?.find { it.isFile() }
 
 // Only the pure Kotlin sources: the view itself needs Android and Expo and is
 // covered by the source-shape audit instead.
@@ -53,12 +68,33 @@ def sources = files(
   file("${moduleRoot}/tests/MirrorPinchAllocationTest.kt"),
 )
 
+if (androidJar != null) {
+  dependencies {
+    testCompileOnly files(androidJar)
+  }
+  sources += files(
+    fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
+      include '**/*.kt'
+      // These reach ExpoModulesCore or the Terminal view; the session
+      // reaches them only through the doubles below.
+      exclude 'AppShareMirrorModule.kt', 'AppShareMirrorView.kt', 'HomeTerminalView.kt',
+        'MirrorControlInputConnection.kt'
+    },
+    file('stub/ExpoStubs.kt'),
+    file('stub/ViewStubs.kt'),
+    file("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror/MirrorWindowShareMetadataTest.kt"),
+  )
+}
+
 tasks.register('compileRegression', JavaExec) {
   classpath = configurations.compiler
   mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
   inputs.files sources, configurations.testCompileClasspath
   outputs.dir layout.buildDirectory.dir('regression')
   doFirst {
+    if (androidJar == null) {
+      logger.lifecycle('appshare-mirror: no Android SDK platform jar found; session tests are skipped')
+    }
     args = [
       '-no-stdlib', '-no-reflect', '-jvm-target', '17',
       '-classpath', configurations.testCompileClasspath.asPath,
