@@ -161,6 +161,7 @@ session_sources() {
     MirrorAudioEngine.swift \
     MirrorHostSettings.swift \
     MirrorSession.swift \
+    MirrorPinch.swift \
     MirrorInputMode.swift \
     MirrorSpaces.swift \
     MirrorFocusPolicy.swift \
