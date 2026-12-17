@@ -297,18 +297,26 @@ private struct MirrorBaseScaleProbe {
   private static func theViewReportsTheModeNotAnEqualityOfNumbers() {
     let viewport = memberBody(source("ios/AppShareMirrorView.swift"), "func currentViewport()")
     expect(
-      viewport.contains("\"isCover\": base == MirrorBaseScale.fill"),
-      "isCover must read the base: a Fit pinch past the cover still reads Fit")
+      viewport.contains("\"isCover\": covering"),
+      "isCover must report the mode: a Fit pinch past the cover still reads Fit")
   }
 
   /// Fill draws through the cover rule and the surface follows the pane: a
   /// Fill rect is never applied to a stale, differently sized drawing area.
   private static func theViewDrawsFillThroughTheCoverRule() {
     let view = source("ios/AppShareMirrorView.swift")
+    let drawing = memberBody(view, "private func pictureDrawing(")
     expect(
-      memberBody(view, "private func pictureDrawing(")
-        .contains("cover: base == MirrorBaseScale.fill"),
+      drawing.contains("cover: covering"),
       "pictureDrawing must hold a Fill rect to the pane (aspect-fill)")
+    // The covering flag is the base AND the cover: dropping either one would
+    // draw Fill from a Fit pinch past the cover or grow an animated Fill early.
+    expect(
+      drawing.contains("base == MirrorBaseScale.fill"),
+      "covering must still require the Fill base, or a Fit pinch past the cover would draw Fill")
+    expect(
+      drawing.contains("MirrorGeometry.covers("),
+      "covering must still require the cover, or an animated Fill would grow early")
     expect(
       memberBody(view, "func syncLivePictureGeometry()").contains("liveSurface.frame = bounds"),
       "the surface must follow the pane exactly, or the rect lands in a stale surface")
