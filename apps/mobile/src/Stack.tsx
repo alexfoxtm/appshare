@@ -9,7 +9,6 @@ import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteSc
 import type { HomeSelection } from "./features/connection/savedMacs";
 import type { TerminalSelection } from "./features/connection/terminalSelection";
 import { FilesRouteScreen } from "./features/files/FilesRouteScreen";
-import { SendFilesFilesLayout } from "./features/files/SendFilesFilesLayout";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
 import { SendFilesRouteScreen } from "./features/send-files/SendFilesRouteScreen";
 import type { SendSelection } from "./features/send-files/sendFilesSelection";
@@ -140,7 +139,6 @@ export function RootStack({
       <Stack.Screen
         name="SendFiles"
         component={SendFilesRouteScreen}
-        layout={SendFilesFilesLayout}
         // The route holds Back, the native swipe and the platform dismissal
         // through usePreventRemove while a send is running.
       />
