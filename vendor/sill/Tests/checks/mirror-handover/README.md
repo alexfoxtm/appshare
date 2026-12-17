@@ -13,8 +13,12 @@ normal grant, its exact list, no Stop on its device and a second since it last t
 Two live devices run against the real session, publication and policy: a minute of idle lists
 moves nothing, a touch moves control once, the old scope is refused, the other device keeps its
 picture, a Stop is named to its device, a reconnect of it stays stopped with no offer and no
-ask, its touch takes nothing, and Allow Control works. What needs a real injector (held and
-repeating keys, the open drag) is the coordinator's order, read as text.
+ask, its touch takes nothing, and Allow Control works. A stopped device is offered Mirror only:
+its open App Windows or Terminal closes with the usual note, its held keys go up, and its
+connection stays so Allow brings the offers back. The Stop is saved by pairing key, so a quit
+or restart keeps it, and a stopped device that is connected without a picture still has its
+Allow Control row. What needs a real injector (held and repeating keys, the open drag) is the
+coordinator's order, read as text.
 
 Stop during an approved Space switch is read the same way: a promoted viewer's Stop is routed
 to the owner's path, whose running-switch check comes before the suspended scope, and a Stop
@@ -29,6 +33,7 @@ with `offersSpaceSwitch` false, no marker is sent and no switch request is accep
 mirroring ignored, pairing ignored, unpaired / consentless / automatic / stopped spectators
 promoted, oldest ask wins, the departing owner promoted) and requires the check to fail for
 each. The takeover's mutants do the same for its policy, the session, the wire and the
-coordinator's order, including the Stop kept by pairing key, the double-failure recovery, the
-promoted viewer's Stop during a switch, the running switch before the scope, and the switching
-row's consent request.
+coordinator's order, including the Stop kept by pairing key, a stopped device offered App
+Windows, its held keys and Terminal left open, the Stop not saved, the owner-without-a-picture
+departure, the double-failure recovery, the promoted viewer's Stop during a switch, the running
+switch before the scope, and the switching row's consent request.

@@ -17,8 +17,9 @@ Allow is refused, and only Allow on that same connection clears it, after which 
 available again. A retirement that is not a Stop never marks the connection. The Stop outlives
 the connection when the device has a pairing key: it is kept by that key in the coordinator
 (`MirrorControlPolicy.StopHolds`), so a reconnect is still stopped, another device is never
-affected, Allow clears only that device, removing the pairing starts it clean, and it is in
-memory only.
+affected, Allow clears only that device, removing the pairing starts it clean, and it is saved
+beside the app's per-device state: a quit, an update or a Mac restart keeps it. A saved list
+that cannot be read is never taken as empty: every paired device starts stopped instead.
 
 **Compiles:** the real `Switcher.swift` (the consent wire types live beside the Mirror state they
 extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDivider.swift`,
@@ -28,4 +29,5 @@ extend), `Compatibility.swift`, `MacTerminal.swift`, `Gesture.swift`, `ScopedDiv
 `run.sh --mutants` changes one decision at a time (the mark not set, not cleared by Allow, set by
 a Space change's retirement, cleared by a display change, Allow acting on another connection, a
 stopped ask admitted, the device's Stop not kept, not cleared by Allow, kept after its pairing is
-removed, or read for the wrong device) and requires the check to fail for each.
+removed, read for the wrong device, a saved Stop lost on reload, or an unreadable saved list
+allowing every device) and requires the check to fail for each.

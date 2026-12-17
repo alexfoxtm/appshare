@@ -297,6 +297,31 @@ stops.stop(kA)
 stops.pairingRemoved(kA)
 check(!stops.holds(kA), "removing the pairing starts that device clean")
 
+// A Stop survives a quit, an update and a Mac restart: saved by pairing key.
+stops.stop(kA)
+stops.stop(kB)
+let savedStops = stops.encodedSnapshot()
+var reloaded = MirrorControlPolicy.StopHolds()
+check(reloaded.restore(savedStops, pairedKeys: [kA, kB]), "a saved Stop comes back after a restart")
+check(reloaded.holds(kA) && reloaded.holds(kB), "both stopped devices are still stopped")
+var onePairing = MirrorControlPolicy.StopHolds()
+_ = onePairing.restore(savedStops, pairedKeys: [kA])
+check(onePairing.holds(kA) && !onePairing.holds(kB), "a removed pairing's saved Stop is dropped")
+var corrupt = MirrorControlPolicy.StopHolds()
+check(corrupt.restore(Data("not json".utf8), pairedKeys: [kA, kB]), "an unreadable saved list changes the holds")
+check(corrupt.holds(kA) && corrupt.holds(kB),
+      "an unreadable saved list stops every paired device instead of silently allowing one")
+corrupt.allow(kA)
+check(!corrupt.holds(kA) && corrupt.holds(kB), "Allow Control still releases one device")
+var halfReadable = MirrorControlPolicy.StopHolds()
+let badEntry = try! JSONEncoder().encode(MirrorControlPolicy.StopHolds.Saved(stopped: ["not a key"]))
+check(halfReadable.restore(badEntry, pairedKeys: [kA, kB]), "a saved list with an unreadable key changes the holds")
+check(halfReadable.holds(kA) && halfReadable.holds(kB),
+      "a saved list with an unreadable key stops every paired device")
+var firstRun = MirrorControlPolicy.StopHolds()
+check(!firstRun.restore(nil, pairedKeys: [kA]), "nothing saved changes nothing")
+check(!firstRun.holds(kA), "a first run starts with no Stop")
+
 // A retirement that is not a Stop never marks the connection: pause, Space, loss and prompts
 // all let control come back by itself.
 let retired = HostViewerModeSession(mirrorControlConsent: true)

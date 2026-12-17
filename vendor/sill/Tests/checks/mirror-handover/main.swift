@@ -418,6 +418,28 @@ check(ordered(body("private func retireMirrorControl("),
 check(ordered(body("private func requestViewerMode("),
               ["request.mirrorControlConsent != nil, viewerModeOwner != id,", "takeMirrorControl(", "askMirrorControl("]),
       "a watching device's marked ask is a claim, never an ordinary ask")
+
+// MARK: A stopped device keeps only Mirror, and the Stop is saved and undoable
+
+check(body("private func offeredViewerModes(").contains("if mirrorControlStopped(id) { return [.mirror] }"),
+      "a stopped device is offered Mirror only, never App Windows or Terminal")
+check(ordered(body("private func closeModesBeneathStop("),
+              ["injector.stopRepeating()", "injector.releaseKeys(of: other, revoked: true)",
+               "macTerminal.disconnect(other)",
+               "resetViewerMode(other, note: HostViewerModeSession.viewGoneNote", "keepingConnection: true"]),
+      "a stopped device's other views close, its held keys go up, and its connection stays")
+check(body("private func handOverOnDeparture(").contains("mirrorCapture == nil || mirrorCapture?.recipient == id"),
+      "an owner that left without a picture still hands the slot to a waiting Mirror")
+check(ordered(body("package func stopMirrorControl("),
+              ["mirrorStopHolds.stop(key)", "persistMirrorControlStops()", "closeModesBeneathStop(ofDevice: mirror.recipient)"]),
+      "Stop is saved and closes the device's other views")
+check(ordered(body("package func allowMirrorControl("),
+              ["mirrorControlStopped(id)", "mirrorStopHolds.allow(key)", "persistMirrorControlStops()"]),
+      "Allow rechecks that the device is still stopped, clears the Stop and saves")
+check(body("package var stoppedMirrorDevices").contains("mirrorControlStopped(id)"),
+      "a stopped device's row is drawn from the device's Stop, not a connection's mark")
+check(body("package var stoppedMirrorDevices").contains("session.identity != shown"),
+      "the device the main control row shows is not repeated")
 check(body("private func takeMirrorControl(").contains("mirrorControlStopped(id)"),
       "a takeover reads the device's Stop, not one connection's")
 check(ordered(body("private func takeMirrorControl("),

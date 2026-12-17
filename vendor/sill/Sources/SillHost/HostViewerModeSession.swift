@@ -139,11 +139,12 @@ final class HostViewerModeSession: @unchecked Sendable {
     /// `offered` is the coordinator's to add: it alone knows the display, pause and Accessibility.
     private var mirrorControl: MirrorControlConsent?
     /// The person at the Mac pressed Stop Control for this connection: no control is offered,
-    /// granted or hinted at until Allow Control, while the picture, audio and Terminal go on.
-    /// Only Stop Control sets it; a pause, Space, prompt, lock, permission or display loss is
-    /// not a person's no. It survives every other change and dies with the session. A paired
-    /// device's Stop is kept by its pairing identity in the coordinator, so a reconnect stays
-    /// stopped; this mark is what a connection with no pairing key has.
+    /// granted or hinted at until Allow Control, and no other view (App Windows, Terminal) is
+    /// offered either: only Mirror, to watch. Only Stop Control sets it; a pause, Space, prompt,
+    /// lock, permission or display loss is not a person's no. It survives every other change and
+    /// dies with the session. A paired device's Stop is kept by its pairing identity in the
+    /// coordinator, saved across restarts, so a reconnect stays stopped; this mark is what a
+    /// connection with no pairing key has.
     private var mirrorControlStopped = false
     /// The request of the approved Space switch running now: while it runs the grant is published
     /// as a pending consent with the same request and no scope, and only the switch's own success
@@ -790,9 +791,12 @@ final class HostViewerModeSession: @unchecked Sendable {
                 if mirrorControl?.phase == .pending { clearMirrorControlLocked() }
             }
             if window != nil || terminal != nil { return }
-            note = "The Mac’s available views changed. Choose again."
+            note = Self.viewGoneNote
         }
     }
+
+    /// The one note a device gets when a view it asked for is no longer offered.
+    static let viewGoneNote = "The Mac’s available views changed. Choose again."
 
     func begin(_ request: ViewerModeRequest, at revision: UInt64) -> Selection? {
         lock.withLock {

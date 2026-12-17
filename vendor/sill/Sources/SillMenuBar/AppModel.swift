@@ -294,6 +294,13 @@ final class AppModel {
             c.onLastSharedAppsChanged = { [settings] data in
                 settings.saveLastSharedAppsData(data)
             }
+            // The person's Stop Control is per device, not per run: it must outlive a quit, an
+            // update and a Mac restart. The save first, so a restore that rewrites the list
+            // (a removed pairing, an unreadable file) is kept.
+            c.onMirrorControlStopsChanged = { [settings] data in
+                settings.saveMirrorControlStopsData(data)
+            }
+            c.restoreMirrorControlStops(settings.mirrorControlStopsData())
             if ipadRefresh.enabled {
                 c.stagedAppleUpdates = { [weak ipadRefresh] in
                     guard let ipadRefresh, let page = ipadRefresh.page, page.on, page.identity.valid,
