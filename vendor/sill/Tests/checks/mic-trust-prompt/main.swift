@@ -52,11 +52,8 @@ let alert = MainActor.assumeIsolated {
 }
 check(alert.messageText == "Allow this Mac to use iPad’s microphone?",
       "the message asks to use that phone’s microphone")
-check(alert.informativeText.contains("iPad sends what its microphone hears")
-      && alert.informativeText.contains("while it is connected"),
-      "the informative text says the phone sends what its microphone hears while connected")
-check(alert.informativeText.contains("AppShare asks once for this phone"),
-      "and that AppShare asks once for this phone")
+check(alert.informativeText == "iPad sends what its microphone hears to this Mac while it is connected. AppShare asks once for this phone.",
+      "the informative text says the phone sends what its microphone hears while connected, and that AppShare asks once")
 check(alert.buttons.map(\.title) == ["Allow", "Don’t Allow"],
       "Allow is the first button and Don’t Allow the second")
 check(alert.buttons[0].keyEquivalent == "",
@@ -140,7 +137,7 @@ check(!pairing.contains("cableDevice") && !pairing.contains("serial") && !pairin
 
 if failures == 0 {
     print("mic-trust-prompt: one question per pairing; Allow saved once; Don’t Allow saved nothing; "
-          + "the live needs-trust schedules it on the run loop.")
+          + "the alert names the phone and Return is Don’t Allow; the live needs-trust schedules it on the run loop.")
 } else {
     exit(1)
 }

@@ -5,6 +5,8 @@
 # AppShare asks once, and leaves Return on Don't Allow. Also reads the wiring as text: needs-trust
 # schedules it on the run loop, one per pairing, and Allow saves through the grant's own path.
 #   Tests/checks/mic-trust-prompt/run.sh             compile and run the check
+#   Tests/checks/mic-trust-prompt/run.sh --mutants   one-line mutants of MicrophoneTrustPrompt.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 python3 "$here/../module.py" "$name" "$root" "$out/check"
