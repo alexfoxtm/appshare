@@ -29,6 +29,10 @@ final class AppModel {
     /// as with the CLI's flag. No onboarding in this mode.
     let synthetic = CommandLine.arguments.contains("--synthetic")
     private(set) var coordinator: StreamCoordinator?
+    /// The menu bar's own key for a phone connection: PhoneMicrophoneIndicator counts sessions as
+    /// Int, while the host names a connection by ObjectIdentifier. Minted only while it shows one.
+    private var phoneMicrophoneKeys: [ObjectIdentifier: Int] = [:]
+    private var nextPhoneMicrophoneKey = 1
     /// The coordinator could not be created (the listener refused its parameters). Shown in the
     /// menu; the app keeps running so the user can read it and quit.
     private(set) var startupError: String?
@@ -280,6 +284,26 @@ final class AppModel {
         }
         coordinator = c
         permissions.coordinator = c
+        let indicator = PhoneMicrophoneIndicator.shared
+        indicator.stopFeed = { [weak c] in c?.phoneMicrophoneStop() }
+        c.onPhoneMicrophoneControl = { [weak self, weak c] control, session in
+            guard let self, let c, self.coordinator === c else { return }
+            switch control {
+            case PhoneMicrophoneControl.armed.rawValue:
+                self.showPhoneMicrophone(session, name: c.phoneMicrophoneName(for: session))
+            case PhoneMicrophoneControl.replaced.rawValue, PhoneMicrophoneControl.stopped.rawValue:
+                // The replaced phone's name goes at once; the new phone's arm follows.
+                self.hidePhoneMicrophone()
+            default:
+                // needs-trust and denied are the Mac's answers: no prompt opens here.
+                break
+            }
+        }
+        c.onPhoneMicrophoneSourceChange = { [weak self, weak c] session in
+            guard let self, let c, self.coordinator === c else { return }
+            guard let session else { return self.hidePhoneMicrophone() }
+            self.showPhoneMicrophone(session, name: c.phoneMicrophoneName(for: session))
+        }
         if c.scopedWindowMode {
             c.presentSingleWindow = { [weak c] recipient, decide in
                 guard let c else { decide(nil); return {} }
@@ -351,6 +375,25 @@ final class AppModel {
         await c.start(preselect: nil, promptForPermissions: false)
         ApprovalRelay.shared.start()
         return c
+    }
+
+    /// Shows the menu-bar microphone item for the feeding phone, named by its paired device.
+    private func showPhoneMicrophone(_ session: ObjectIdentifier, name: String) {
+        let key: Int
+        if let known = phoneMicrophoneKeys[session] {
+            key = known
+        } else {
+            key = nextPhoneMicrophoneKey
+            nextPhoneMicrophoneKey += 1
+            phoneMicrophoneKeys[session] = key
+        }
+        PhoneMicrophoneIndicator.shared.arm(PhoneMicrophoneSource(session: key, name: name))
+    }
+
+    /// Hides the item. A hide that follows the Mac's own stop never stops the feed again.
+    private func hidePhoneMicrophone() {
+        phoneMicrophoneKeys.removeAll()
+        PhoneMicrophoneIndicator.shared.hide()
     }
 
     private func recoverIdentity(_ store: KeychainIdentityStore, initial: HostIdentityStartup.IdentityLoad,

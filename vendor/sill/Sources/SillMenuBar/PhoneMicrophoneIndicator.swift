@@ -176,6 +176,14 @@ package final class PhoneMicrophoneIndicator: NSObject {
         refresh()
     }
 
+    /// The source is gone (its mic went off, its session ended, a route failed, or the Mac
+    /// stopped it): hide the item without running Stop again. Stop's phone half already ran.
+    package func hide() {
+        if let session = arbiter.source?.session { arbiter.disarm(session: session) }
+        readers = []
+        refresh()
+    }
+
     /// The apps reading AppShare Microphone now, as the menu names them (none: the row is hidden).
     package func show(readers: [String]) {
         self.readers = readers

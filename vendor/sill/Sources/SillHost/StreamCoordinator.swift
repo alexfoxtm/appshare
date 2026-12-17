@@ -1263,11 +1263,15 @@ package final class StreamCoordinator {
     /// The phone session feeding the Mac's microphone, and how a control reaches it.
     private var phoneMicrophoneSession: ObjectIdentifier?
     private var phoneMicrophoneControl: ((String, ObjectIdentifier) -> Void)?
-    /// The indicator's way to send a phone a microphone control (design v2.1). Set by the app.
+    /// The indicator's way to hear a phone microphone control (design v2.1). Set by the app.
     package var onPhoneMicrophoneControl: ((String, ObjectIdentifier) -> Void)? {
         get { phoneMicrophoneControl }
         set { phoneMicrophoneControl = newValue }
     }
+    /// The menu bar's view of the feeding phone: its session, or nil when none feeds. The item
+    /// shows while it is not nil; its name is asked separately (`phoneMicrophoneName(for:)`),
+    /// because a control carries no name. Set by the app, called on the main actor.
+    package var onPhoneMicrophoneSourceChange: ((ObjectIdentifier?) -> Void)?
     /// The driver's output, kept so a takeover can overwrite the replaced phone's queued samples.
     private var halMicrophone: HALMicrophoneOutput?
     /// A restore that failed is tried again without waiting for the next launch.
@@ -9724,6 +9728,7 @@ extension StreamCoordinator {
         microphoneOwnership.bindShare(.none)
         phoneMicrophoneSession = nil
         applyMicrophoneBinding()
+        publishPhoneMicrophoneSource()
         guard let route = microphoneRoute else { return }
         onMicrophoneRoute(route, { route -> MicrophoneRoute.EndResult in
             // The button's hold goes before the share's record: both are gone, so the restore runs.
@@ -20049,9 +20054,11 @@ extension StreamCoordinator {
             break
         case .needsTrust:
             phoneMicrophoneControl?("microphone.needs-trust", session)
+            publishPhoneMicrophoneSource()
             return false
         case .notPaired:
             phoneMicrophoneControl?("microphone.denied", session)
+            publishPhoneMicrophoneSource()
             return false
         }
         if let previous = phoneMicrophoneSession, previous != session {
@@ -20066,6 +20073,7 @@ extension StreamCoordinator {
                 case .armed, .kept, .pendingVerification:
                     self.phoneMicrophoneControl?("microphone.armed", session)
                     self.mirrorAudio?.mic = .on
+                    self.publishPhoneMicrophoneSource()
                 case .unavailable, .failed:
                     self.phoneMicrophoneSession = nil
                     self.mirrorAudio?.mic = .denied
@@ -20074,14 +20082,31 @@ extension StreamCoordinator {
                                                           generation: mirror.generation, epoch: mirror.epoch)
                     }
                     self.phoneMicrophoneControl?("microphone.denied", session)
+                    self.publishPhoneMicrophoneSource()
                 }
             }
         } else {
             _ = microphoneOwnership.armSession()
             phoneMicrophoneControl?("microphone.armed", session)
+            publishPhoneMicrophoneSource()
         }
         applyMicrophoneBinding(mirrorRequest: mirrorRequest)
         return true
+    }
+
+    /// The feeding phone as the menu bar names it: its paired device's cleaned display name
+    /// (`PairedDevice.displayName`), never a serial, account or fingerprint. "a device" when the
+    /// pairing is not readable.
+    package func phoneMicrophoneName(for session: ObjectIdentifier) -> String {
+        guard let fingerprint = routes[session]?.fingerprint,
+              let device = remote?.pairedDevice(for: fingerprint) else { return "a device" }
+        return device.displayName
+    }
+
+    /// The feeding phone changed (nil: none): the menu-bar item shows or hides. The name is asked
+    /// separately (`phoneMicrophoneName(for:)`), because a control carries no name.
+    private func publishPhoneMicrophoneSource() {
+        onPhoneMicrophoneSourceChange?(phoneMicrophoneSession)
     }
 
     /// The phone's button went off: the share's own binding applies again, or `.none`, and the route
@@ -20092,6 +20117,7 @@ extension StreamCoordinator {
         endSessionMicrophoneRoute()
         applyMicrophoneBinding()
         mirrorAudio?.mic = .off
+        publishPhoneMicrophoneSource()
     }
 
     /// The Mac's Stop: the phone is told, the feed is fenced, and the input comes back.
@@ -20103,6 +20129,7 @@ extension StreamCoordinator {
         microphone?.fence()
         phoneMicrophoneControl?("microphone.stopped", session)
         mirrorAudio?.mic = .off
+        publishPhoneMicrophoneSource()
     }
 
     /// A system move of the default away from AppShare Microphone while the button is on: the phone
@@ -20114,6 +20141,7 @@ extension StreamCoordinator {
         applyMicrophoneBinding()
         phoneMicrophoneControl?("microphone.stopped", session)
         mirrorAudio?.mic = .off
+        publishPhoneMicrophoneSource()
     }
 
     /// The feeding phone's session ended or was cut off: its own stop, with nothing sent back.
@@ -20123,6 +20151,7 @@ extension StreamCoordinator {
         endSessionMicrophoneRoute()
         applyMicrophoneBinding()
         mirrorAudio?.mic = .off
+        publishPhoneMicrophoneSource()
     }
 
     private func clearMirrorMic(_ id: ObjectIdentifier) {
