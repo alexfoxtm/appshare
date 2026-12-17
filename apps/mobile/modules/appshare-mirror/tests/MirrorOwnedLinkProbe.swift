@@ -1613,7 +1613,7 @@ struct MirrorOwnedLinkProbe {
       check(keeping.accepted[0].offerId == offer && keeping.accepted[0].kind == "icon", "Artwork: exact ids")
       check(keeping.accepted[0].uri.hasPrefix("data:image/png;base64,"), "Artwork: a drawable data URI")
       let encoded = String(keeping.accepted[0].uri.dropFirst("data:image/png;base64,".count))
-      check(Data(base64Encoded: encoded) == icon.png, "Artwork: the URI carries the exact PNG")
+      check(Data(base64Encoded: encoded) == icon.image, "Artwork: the URI carries the exact PNG")
     } else {
       check(false, "Artwork: a committed icon reserves")
     }
@@ -1629,13 +1629,100 @@ struct MirrorOwnedLinkProbe {
 
     // A real 96 by 96 PNG decodes; another size and a fake do not.
     if let exact = Self.png(96, 96), let wrong = Self.png(95, 96) {
-      check(decodesWindowArtwork(exact), "Artwork: a 96 by 96 PNG decodes")
-      check(!decodesWindowArtwork(wrong), "Artwork: another size is refused")
-      check(!decodesWindowArtwork(exact.prefix(exact.count / 2)), "Artwork: a cut-off PNG is refused")
+      check(decodesWindowArtwork(exact, kind: "icon"), "Artwork: a 96 by 96 PNG decodes")
+      check(!decodesWindowArtwork(wrong, kind: "icon"), "Artwork: another size is refused")
+      check(
+        !decodesWindowArtwork(Data(exact.prefix(exact.count / 2)), kind: "icon"),
+        "Artwork: a cut-off PNG is refused")
     } else {
       check(false, "Artwork: could not make a PNG fixture")
     }
-    check(!decodesWindowArtwork(signature + Data(repeating: 0, count: 64)), "Artwork: a fake PNG is refused")
+    check(
+      !decodesWindowArtwork(signature + Data(repeating: 0, count: 64), kind: "icon"),
+      "Artwork: a fake PNG is refused")
+
+    // A still ask names its row: exactly five keys, once per row, never for an
+    // unknown row, and a new list starts over.
+    var stillAsking = MirrorWindowArtworkStore()
+    check(stillAsking.begin(offer: offer, generation: generation, choices: [choice]), "Still: a new list")
+    if let stillAsk = stillAsking.askStill(choice) {
+      let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(stillAsk)) as? NSDictionary
+      check(
+        encoded
+          == [
+            "action": "artwork", "kind": "still", "offer": offer, "generation": generation,
+            "choice": choice,
+          ],
+        "Still: the ask's exact five keys")
+    } else {
+      check(false, "Still: one ask per row")
+    }
+    check(stillAsking.askStill(choice) == nil, "Still: no second ask for the same row")
+    check(stillAsking.askStill(other) == nil, "Still: an unknown row asks nothing")
+    check(
+      MirrorWindowArtworkRequest.makeStill(offer: offer, generation: generation, choice: offer) == nil,
+      "Still: the choice is never the offer")
+    check(
+      MirrorWindowArtworkRequest.makeStill(offer: offer, generation: generation, choice: generation)
+        == nil,
+      "Still: the choice is never the generation")
+    check(
+      MirrorWindowArtworkRequest.makeStill(
+        offer: offer, generation: generation, choice: MirrorMirrorGrant.zeroUUID) == nil,
+      "Still: no zero id")
+    stillAsking.begin(offer: other, generation: generation, choices: [choice])
+    check(stillAsking.askStill(choice) != nil, "Still: a new list starts over")
+
+    // A JPEG reserves as a still beside the row's icon; repeats, wrong magic
+    // and oversize bodies reserve nothing.
+    let jpegSignature = MirrorWindowArtworkStore.jpegSignature
+    func jpeg(_ extra: Int = 64) -> Data { jpegSignature + Data(repeating: 0x5A, count: extra) }
+    var stills = MirrorWindowArtworkStore()
+    stills.begin(offer: offer, generation: generation, choices: [choice])
+    let reservedStill = stills.reserve(body(image: jpeg()))
+    let reservedIcon = stills.reserve(body(image: png()))
+    check(
+      reservedStill?.kind == "still" && reservedIcon?.kind == "icon",
+      "Still: a still and an icon reserve for one row")
+    if let reservedStill, let reservedIcon {
+      stills.commit(reservedStill)
+      stills.commit(reservedIcon)
+      check(
+        stills.accepted.map(\.kind).sorted() == ["icon", "still"],
+        "Still: both cross for one row")
+      let stillUri = stills.accepted.first(where: { $0.kind == "still" })!.uri
+      check(stillUri.hasPrefix("data:image/jpeg;base64,"), "Still: a drawable JPEG data URI")
+      let encodedStill = String(stillUri.dropFirst("data:image/jpeg;base64,".count))
+      check(
+        Data(base64Encoded: encodedStill) == reservedStill.image,
+        "Still: the URI carries the exact JPEG")
+    } else {
+      check(false, "Still: a still and an icon reserve for one row")
+    }
+    check(stills.reserve(body(image: jpeg())) == nil, "Still: at most one still per choice")
+    check(
+      stills.reserve(body(image: Data(repeating: 0, count: 64))) == nil,
+      "Still: a body with no picture magic is refused")
+    check(
+      stills.reserve(
+        body(image: jpegSignature + Data(repeating: 0x5A, count: MirrorWindowArtworkStore.maxImage))
+      ) == nil,
+      "Still: over one image is refused")
+
+    // A real JPEG inside the 208 by 132 box decodes; a wider one does not, and
+    // neither magic decodes as the other kind.
+    if let boxed = Self.jpeg(208, 132), let wide = Self.jpeg(209, 132) {
+      check(decodesWindowArtwork(boxed, kind: "still"), "Still: a boxed JPEG decodes")
+      check(!decodesWindowArtwork(wide, kind: "still"), "Still: a wider JPEG is refused")
+      check(
+        !decodesWindowArtwork(Data(boxed.prefix(boxed.count / 2)), kind: "still"),
+        "Still: a cut-off JPEG is refused")
+      check(
+        !decodesWindowArtwork(boxed, kind: "icon"), "Still: a JPEG never decodes as an icon")
+    } else {
+      check(false, "Still: could not make a JPEG fixture")
+    }
+    check(!decodesWindowArtwork(jpeg(), kind: "still"), "Still: a fake JPEG is refused")
   }
 
   /// The live path: one ask per published choices list, a bounded icon from the
@@ -1701,8 +1788,40 @@ struct MirrorOwnedLinkProbe {
       MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(choice: other, image: iconPNG)))
     check(session.windowArtwork.count == 1, "Artwork flow: an unknown choice is dropped at once")
 
+    // One drawn row asks for its still: the ask names the row in five keys.
+    let stillAsked = Signal()
+    link.didWrite = { kind in if kind == .windowPicker { stillAsked.fire() } }
+    session.requestWindowStill(offerId: offer, choiceId: choice)
+    await stillAsked.wait()
+    let stillAsk = try JSONSerialization.jsonObject(with: link.writes.last!.1!) as? NSDictionary
+    check(
+      stillAsk
+        == [
+          "action": "artwork", "kind": "still", "offer": offer, "generation": generation,
+          "choice": choice,
+        ],
+      "Artwork flow: the still ask names its row in five keys")
+
+    // The row's still crosses beside its icon.
+    func still(
+      offer: String = "11111111-1111-4111-8111-111111111112",
+      choice: String = "33333333-3333-4333-8333-333333333334", image: Data
+    ) -> Data {
+      Data(offer.utf8) + Data(choice.utf8) + image
+    }
+    let stillJPEG = Self.jpeg(208, 132)!
+    let stillArrived = Signal()
+    session.onWindowArtwork = { _ in stillArrived.fire() }
+    link.receive(
+      MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: still(image: stillJPEG)))
+    await stillArrived.wait()
+    check(
+      session.windowArtwork.count == 2
+        && session.windowArtwork.contains(where: { $0.kind == "still" && $0.choiceId == choice }),
+      "Artwork flow: a still crosses beside its icon")
+
     session.retireRouteFocus(MirrorRouteFocus(macId: "A"))
-    check(session.windowArtwork.count == 1, "Artwork flow: an old screen leaving keeps the live icons")
+    check(session.windowArtwork.count == 2, "Artwork flow: an old screen leaving keeps the live pictures")
 
     let choose = Task {
       try await session.shareWindow(
@@ -1712,6 +1831,8 @@ struct MirrorOwnedLinkProbe {
     check(session.windowArtwork.isEmpty, "Artwork flow: choose clears the cache")
     link.receive(MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: icon(image: iconPNG)))
     check(session.windowArtwork.isEmpty, "Artwork flow: a late icon after choose is dropped")
+    link.receive(MirrorInbound(owner: link.owner, kind: .windowArtwork, payload: still(image: stillJPEG)))
+    check(session.windowArtwork.isEmpty, "Artwork flow: a late still after choose is dropped")
 
     await session.disconnect(expectedEpoch: link.owner)
     _ = try? await started.value
@@ -1728,6 +1849,23 @@ struct MirrorOwnedLinkProbe {
     else { return nil }
     let data = NSMutableData()
     guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return data as Data
+  }
+
+  /// A real RGB JPEG of one exact size, for the bounded still-decode cases.
+  private static func jpeg(_ width: Int, _ height: Int) -> Data? {
+    let space = CGColorSpaceCreateDeviceRGB()
+    guard
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let image = context.makeImage()
+    else { return nil }
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
     else { return nil }
     CGImageDestinationAddImage(destination, image, nil)
     guard CGImageDestinationFinalize(destination) else { return nil }

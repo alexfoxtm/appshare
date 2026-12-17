@@ -6,14 +6,16 @@
 
 import { Image } from "expo-image";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 // oxlint-disable-next-line eslint/no-restricted-imports -- this fork pruned the shared ui/RefreshControl wrapper; the chooser is a full-screen stage, not a bottom sheet, so the pull cannot fight a sheet.
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, View } from "react-native";
 
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
+  getAppShareMirror,
   windowArtworkUri,
+  windowStillUri,
   type ConnectionState,
   type WindowChoice,
 } from "../../../modules/appshare-mirror/src/index.ts";
@@ -43,22 +45,53 @@ function rowLabel(choice: WindowChoice, title: string): string {
 }
 
 /**
- * A row's fixed 40 pt slot: the Mac's app icon, or the window symbol until one
- * paints. Both share the slot while the icon decodes, so it is never blank.
+ * A row's fixed 40 pt slot: the Mac's app icon with its window still drawn
+ * aspect-fit over it, or the window symbol until one paints. Both share the
+ * slot while they decode, so it is never blank. The slot asks once for its
+ * own still while it is drawn; a still another row arrives with never touches
+ * this one.
  */
 function WindowIconSlot(props: {
   readonly artwork: WindowArtworkStore;
   readonly choices: readonly WindowChoice[];
   readonly choice: WindowChoice;
+  /** The live list's request, which the still ask must name; null asks nothing. */
+  readonly offerId: string | null;
 }) {
-  const { artwork, choices, choice } = props;
-  const uri = useSyncExternalStore(artwork.subscribe, () =>
-    windowArtworkUri(artwork.icons(), choices, choice),
+  const { artwork, choices, choice, offerId } = props;
+  const snapshot = useSyncExternalStore(artwork.subscribe, () => {
+    const held = artwork.pictures();
+    return `${windowArtworkUri(held, choices, choice) ?? ""}\n${windowStillUri(held, choice) ?? ""}`;
+  });
+  const [iconUri, stillUri] = snapshot.split("\n");
+  const icon = iconUri === "" ? undefined : iconUri;
+  const still = stillUri === "" ? undefined : stillUri;
+  const [paintedIconUri, setPaintedIconUri] = useState(() =>
+    icon !== undefined && artwork.painted.has(icon) ? icon : undefined,
   );
-  const [paintedUri, setPaintedUri] = useState(() =>
-    uri !== undefined && artwork.painted.has(uri) ? uri : undefined,
+  const [paintedStillUri, setPaintedStillUri] = useState(() =>
+    still !== undefined && artwork.painted.has(still) ? still : undefined,
   );
-  const painted = uri !== undefined && paintedUri === uri;
+  // The one still that failed, by URI: a newer picture is not it, so no reset.
+  const [failedStillUri, setFailedStillUri] = useState<string | null>(null);
+  const iconPainted = icon !== undefined && paintedIconUri === icon;
+  const stillFailed = still !== undefined && failedStillUri === still;
+  const stillPainted = still !== undefined && !stillFailed && paintedStillUri === still;
+  const painted = iconPainted || stillPainted;
+  // One still ask for the row this slot draws: the native side re-checks the
+  // live offer and ignores a repeat, and an older build has no such call.
+  const askedRef = useRef<string | null>(null);
+  const choiceId = choice.id;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the Mac once for the drawn row's still while the row is drawn
+  useEffect(() => {
+    if (offerId === null) return;
+    const key = `${offerId}/${choiceId}`;
+    if (askedRef.current === key) return;
+    askedRef.current = key;
+    void getAppShareMirror()
+      .requestWindowStill?.({ offerId, choiceId })
+      ?.catch(() => {});
+  }, [offerId, choiceId]);
   return (
     <View
       accessibilityElementsHidden
@@ -72,16 +105,31 @@ function WindowIconSlot(props: {
       {painted ? null : (
         <SymbolView name="macwindow" size={22} tintColorClassName="accent-secondary-foreground" />
       )}
-      {uri !== undefined ? (
+      {icon !== undefined ? (
         <Image
           accessibilityIgnoresInvertColors
-          // Window icons stay in memory for the live list only: the default writes to disk.
+          // Window pictures stay in memory for the live list only: the default writes to disk.
           cachePolicy="none"
           onDisplay={() => {
-            artwork.painted.add(uri);
-            setPaintedUri(uri);
+            artwork.painted.add(icon);
+            setPaintedIconUri(icon);
           }}
-          source={{ uri }}
+          source={{ uri: icon }}
+          style={{ position: "absolute", width: 40, height: 40 }}
+        />
+      ) : null}
+      {still !== undefined && !stillFailed ? (
+        <Image
+          accessibilityIgnoresInvertColors
+          // Window pictures stay in memory for the live list only: the default writes to disk.
+          cachePolicy="none"
+          contentFit="contain"
+          onDisplay={() => {
+            artwork.painted.add(still);
+            setPaintedStillUri(still);
+          }}
+          onError={() => setFailedStillUri(still)}
+          source={{ uri: still }}
           style={{ position: "absolute", width: 40, height: 40 }}
         />
       ) : null}
@@ -408,7 +456,12 @@ export function MirrorWindowChooser(props: {
                       : "flex-row items-center gap-3 rounded-2xl bg-secondary px-3 py-2.5 active:opacity-70"
                   }
                 >
-                  <WindowIconSlot artwork={artwork} choices={choices} choice={row.choice} />
+                  <WindowIconSlot
+                    artwork={artwork}
+                    choices={choices}
+                    choice={row.choice}
+                    offerId={props.artworkOfferId}
+                  />
                   <View className={stacked ? "gap-0.5" : "flex-1 gap-0.5"}>
                     <AppText
                       numberOfLines={stacked ? 3 : 2}

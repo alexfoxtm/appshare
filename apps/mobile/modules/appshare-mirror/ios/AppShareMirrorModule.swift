@@ -212,6 +212,22 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // One drawn row's still ask. The session re-checks the live offer and
+    // resolves without sending on any doubt; an absent or stale list is
+    // silence, never a rejection.
+    AsyncFunction("requestWindowStill") { (options: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        guard let offerId = options["offerId"] as? String,
+          let choiceId = options["choiceId"] as? String
+        else {
+          promise.resolve()
+          return
+        }
+        self.session.requestWindowStill(offerId: offerId, choiceId: choiceId)
+        promise.resolve()
+      }
+    }
+
     // Navigation events run these synchronously. A delayed Expo share call can
     // only pick up the exact ticket it was given, even after focus returns.
     Function("beginRouteFocus") { (macId: String) -> String in
