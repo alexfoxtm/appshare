@@ -114,6 +114,7 @@ private final class Probe {
     fieldHintEntryNeedsTheLatestCommittedTap()
     onlyTheLatestTapCanEnter()
     hideShowAndBlurForgetTheTap()
+    fieldHintWithoutGrantNeverOpens()
     stopRetiresTheMountedKeyboardAndFreshApprovalEntersOnOneTap()
     print("FOCUS KEYBOARD PROBE: \(checks) assertions passed")
   }
@@ -330,6 +331,7 @@ private final class Probe {
     let harness = Harness(engaged: false)
     check(harness.send(1, 1) == .none)
     check(!harness.keyboard.keyboardVisible)
+    check(harness.keyboard.prepareTap() == nil, "a disengaged keyboard mints no tap")
     harness.keyboard.recordManualHide()
     check(!harness.keyboard.suppressed)
     harness.engage()
@@ -480,6 +482,31 @@ private final class Probe {
     blurred.keyboard.receiveFieldHint(
       fieldHint("text", seq: 1, tap: blurredTap), controlScope: "control-1")
     check(blurred.intents.isEmpty, "blur forgets the tap")
+  }
+
+  /// A kind-207 text hint can never open the IME without the grant: the
+  /// permission is read before the hint reaches the policy (a view-only or
+  /// revoked presentation permits nothing), and the denied sequence is
+  /// watermarked, so it cannot replay after the grant returns. The tap that
+  /// asked is spent either way; entry after restoration needs a fresh tap.
+  private func fieldHintWithoutGrantNeverOpens() {
+    let harness = Harness()
+    let keyboard = harness.keyboard
+    let tap = keyboard.prepareTap()!
+    keyboard.commitTap(tap)
+    harness.permitted = false
+    keyboard.receiveFieldHint(fieldHint("text", seq: 1, tap: tap), controlScope: "control-1")
+    check(harness.intents.isEmpty, "a text hint without the grant opens nothing")
+    check(!keyboard.keyboardVisible)
+    harness.permitted = true
+    keyboard.receiveFieldHint(fieldHint("text", seq: 1, tap: tap), controlScope: "control-1")
+    check(harness.intents.isEmpty, "the denied sequence is watermarked")
+    keyboard.receiveFieldHint(fieldHint("text", seq: 2, tap: tap), controlScope: "control-1")
+    check(harness.intents.isEmpty, "the denied hint spent its tap")
+    let fresh = keyboard.prepareTap()!
+    keyboard.commitTap(fresh)
+    keyboard.receiveFieldHint(fieldHint("text", seq: 3, tap: fresh), controlScope: "control-1")
+    check(harness.intents == [.showKeyboard], "a fresh committed tap enters after the grant returns")
   }
 
   /// Stop retires the mounted keyboard and its tap; a fresh approval is a new
