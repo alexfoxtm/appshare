@@ -21,14 +21,19 @@ const native = vi.hoisted(() => ({
 const motion = vi.hoisted(() => {
   const listeners = new Map<string, (enabled: boolean) => void>();
   const state = { enabled: false };
+  const announced: string[] = [];
   return {
     listeners,
     state,
+    announced,
     accessibility: {
       isReduceMotionEnabled: async () => state.enabled,
       addEventListener(event: string, listener: (enabled: boolean) => void) {
         listeners.set(event, listener);
         return { remove: () => listeners.delete(event) };
+      },
+      announceForAccessibility: (text: string) => {
+        announced.push(text);
       },
     },
   };
@@ -311,6 +316,13 @@ import {
   MIRROR_CHROME_TITLE,
 } from "./mirrorChromeTokens";
 import { resolveDuoRail } from "../../lib/duoRail";
+import {
+  MICROPHONE_ARM,
+  MICROPHONE_IDLE,
+  microphoneAnswered,
+  microphoneSent,
+  microphoneSession,
+} from "./MicrophoneControl";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -367,6 +379,7 @@ function setup() {
   native.OS = platform;
   motion.state.enabled = false;
   motion.listeners.clear();
+  motion.announced.length = 0;
   press.configs.length = 0;
   press.timing.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -1332,6 +1345,57 @@ test("a short window keeps every root row reachable in a bounded scroll with Bac
       const row = screen.button(title);
       expect(scroller!.contains(row)).toBe(true);
     }
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the session microphone keeps one icon at any phone width and announces each fallback notice once", async () => {
+  const screen = setup();
+  const onPress = vi.fn();
+  try {
+    let state = microphoneAnswered(
+      microphoneSent(microphoneSession(MICROPHONE_IDLE, true), MICROPHONE_ARM),
+      "microphone.armed",
+    );
+    const mountAt = (width: number) =>
+      screen.mount(
+        <MirrorTopBar
+          {...actions}
+          rect={{ x: 0, y: 28, width, height: 56 }}
+          keyboard={null}
+          microphone={{ state, onPress }}
+        />,
+      );
+    // The same control, not a device variant: one icon, no text, at 320 and 1024.
+    await mountAt(320);
+    const narrow = screen.button("Microphone on");
+    expect(narrow.textContent).toBe("");
+    expect(narrow.querySelectorAll("[data-symbol]").length).toBe(1);
+    const narrowHtml = narrow.outerHTML;
+    await mountAt(1024);
+    expect(screen.button("Microphone on").outerHTML).toBe(narrowHtml);
+    expect(motion.announced).toEqual([]);
+
+    // Each Mac fallback is announced once, and a held notice is not repeated.
+    const notices = [
+      ["needsTrust", "Allow microphone access on the Mac"],
+      ["denied", "Microphone access was denied"],
+      ["stopped", "Phone microphone stopped"],
+      ["replaced", "Another phone took the microphone"],
+    ] as const;
+    for (const [notice, copy] of notices) {
+      state = { ...state, phase: "off", notice };
+      await mountAt(390);
+      expect(motion.announced.at(-1)).toBe(copy);
+      const count = motion.announced.length;
+      await mountAt(390);
+      expect(motion.announced.length).toBe(count);
+    }
+
+    // The press is the stage's command, never a state the button invents.
+    await act(async () => (screen.button("Microphone") as HTMLElement).click());
+    expect(onPress).toHaveBeenCalledOnce();
   } finally {
     await screen.dispose();
   }

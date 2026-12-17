@@ -522,7 +522,12 @@ export function duoRailTargetCenter(layout: Pick<DuoRailLayout, "first">): numbe
  */
 export function duoRailSlots(
   layout: Pick<DuoRailLayout, "first" | "footer" | "scroller">,
-  options: { readonly inputMode: boolean; readonly help: boolean; readonly keyboard: boolean },
+  options: {
+    readonly inputMode: boolean;
+    readonly help: boolean;
+    readonly keyboard: boolean;
+    readonly microphone?: boolean;
+  },
   scroll = 0,
 ): MirrorDuoRailSlots {
   const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
@@ -544,6 +549,8 @@ export function duoRailSlots(
   let y = layout.first.y + groupStep;
   const display = slot(y);
   y += step;
+  // The microphone sits right after Display and owns no anchored surface.
+  if (options.microphone === true) y += step;
   const inputMode = options.inputMode ? slot(y) : null;
   if (inputMode !== null) y += step;
   const help = options.help ? slot(y) : null;
@@ -558,9 +565,11 @@ export function duoRailStackHeight(options: {
   readonly inputMode: boolean;
   readonly help: boolean;
   readonly keyboard: boolean;
+  readonly microphone?: boolean;
 }): number {
   // One button per item; the divider overlays a gap and consumes no height.
-  const buttons = 3 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
+  const buttons =
+    3 + (options.microphone ? 1 : 0) + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
   const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP;
   return options.keyboard ? top + DUO_RAIL_GAP + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE : top;
 }

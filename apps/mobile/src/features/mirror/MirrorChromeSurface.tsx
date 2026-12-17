@@ -7,7 +7,15 @@
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Platform, Pressable, ScrollView, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -26,6 +34,8 @@ import type { MirrorRect } from "./mirrorLayout.ts";
 import { useReduceMotion } from "./mirrorReduceMotion.ts";
 import { MirrorCommandStrip } from "./MirrorCommandStrip";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
+import { MirrorMicButton } from "./MirrorMicButton";
+import type { MicrophoneNotice, MicrophoneState } from "./MicrophoneControl.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
@@ -154,6 +164,18 @@ export type MirrorChromeActions = {
   readonly displayOpen?: boolean;
   readonly helpOpen?: boolean;
   readonly overflowOpen?: boolean;
+  /**
+   * The session microphone, in the same place in every grammar. Absent while
+   * the session offers no microphone; the button itself decides its enabled
+   * and on state from the Mac's answers.
+   */
+  readonly microphone?: MirrorMicrophoneControl | null;
+};
+
+/** The stage owns the state and the wire command; the chrome only mounts it. */
+export type MirrorMicrophoneControl = {
+  readonly state: MicrophoneState;
+  readonly onPress: () => void;
 };
 
 export type MirrorKeyboardControl = {
@@ -170,6 +192,33 @@ export type MirrorInputModeToggle = {
   readonly disabled: boolean;
   readonly onSelect: (mode: MirrorInputMode) => void;
 };
+
+/**
+ * The mounted microphone button. Its label already carries off/on, so a
+ * fallback notice - trust, refusal, stop, replacement - is announced to the
+ * screen reader when it changes instead of being drawn as chrome text.
+ */
+function SessionMicControl(props: { readonly control: MirrorMicrophoneControl }) {
+  const gt = useGT();
+  const notice = props.control.state.notice;
+  const announced = useRef<MicrophoneNotice>(null);
+  // Announcing to the OS accessibility service is an external sync, not state.
+  useEffect(() => {
+    if (notice === announced.current) return;
+    announced.current = notice;
+    if (notice === null) return;
+    AccessibilityInfo.announceForAccessibility(
+      notice === "needsTrust"
+        ? gt`Allow microphone access on the Mac`
+        : notice === "denied"
+          ? gt`Microphone access was denied`
+          : notice === "stopped"
+            ? gt`Phone microphone stopped`
+            : gt`Another phone took the microphone`,
+    );
+  }, [notice, gt]);
+  return <MirrorMicButton state={props.control.state} onPress={props.control.onPress} />;
+}
 
 function InputModeButton(props: {
   readonly control: MirrorInputModeToggle;
@@ -348,11 +397,16 @@ export function MirrorTopBar(
 ) {
   const gt = useGT();
   const slots =
-    3 + (props.inputMode ? 1 : 0) + (props.helpVisible ? 1 : 0) + (props.keyboard ? 1 : 0);
+    3 +
+    (props.microphone ? 1 : 0) +
+    (props.inputMode ? 1 : 0) +
+    (props.helpVisible ? 1 : 0) +
+    (props.keyboard ? 1 : 0);
   const scroll = Platform.OS === "android" && galaxyTopBarSlots(props.rect.width) < slots;
-  // The round targets sharing the row: Disconnect, the optional three and More.
+  // The round targets sharing the row: Disconnect, the optional four and More.
   const roundTargets =
     1 +
+    (props.microphone ? 1 : 0) +
     (props.inputMode ? 1 : 0) +
     (props.keyboard !== null ? 1 : 0) +
     (props.helpVisible ? 1 : 0) +
@@ -376,6 +430,7 @@ export function MirrorTopBar(
       />
       <DisplayButton {...props} iconOnly={Platform.OS === "android"} nameVisible={nameVisible} />
       <View pointerEvents="none" className="flex-1" />
+      {props.microphone ? <SessionMicControl control={props.microphone} /> : null}
       {props.inputMode ? <InputModeButton control={props.inputMode} /> : null}
       {props.keyboard !== null ? (
         <RoundButton
@@ -441,10 +496,15 @@ export function floatingDuoWidth(options: {
   readonly inputMode: boolean;
   readonly help: boolean;
   readonly keyboard: boolean;
+  readonly microphone?: boolean;
   readonly handle?: boolean;
 }) {
   const middleCount =
-    2 + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0) + (options.handle ? 1 : 0);
+    2 +
+    (options.microphone ? 1 : 0) +
+    (options.inputMode ? 1 : 0) +
+    (options.help ? 1 : 0) +
+    (options.handle ? 1 : 0);
   const middleWidth = middleCount * (DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP) + DUO_RAIL_GAP;
   return middleWidth + (options.keyboard ? 2 : 1) * (FLOATING_GROUP_HEIGHT + FLOATING_GROUP_GAP);
 }
@@ -619,6 +679,7 @@ export function MirrorDuoRail(
   const middleButtons = (
     <>
       <DisplayButton {...props} iconOnly />
+      {props.microphone ? <SessionMicControl control={props.microphone} /> : null}
       {props.inputMode ? <InputModeButton control={props.inputMode} floating={floating} /> : null}
       {props.helpVisible ? (
         <RoundButton
