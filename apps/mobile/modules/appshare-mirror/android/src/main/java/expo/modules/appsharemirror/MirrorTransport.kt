@@ -130,6 +130,8 @@ data class MirrorWindowList(
   val scopedWindow: Boolean?,
   val isPreOfferWaitingList: Boolean = false,
   val singleWindow: MirrorSingleWindow? = null,
+  /** The installed-app section, when this catalog carries one; never part of [singleWindow]. */
+  val installedApps: MirrorInstalledCatalog? = null,
   val launchID: String? = null,
   /** Null when absent or not one exact known shape: control then never admits it. */
   val active: MirrorActiveSource? = null,
@@ -160,6 +162,20 @@ sealed interface MirrorSingleWindow {
 
 /** One exact version 2 window choice, valid only inside its offer. */
 data class MirrorWindowChoice(val id: String, val app: String, val title: String)
+
+/**
+ * One installed app the Mac offers for opening beside the exact windows. The
+ * id is the Mac's per-offer opaque UUID; no bundle id, path or pid is kept.
+ * [iconPNG] is the catalog's base64 icon when it fits the Mac's own bound.
+ */
+data class MirrorInstalledApp(val id: String, val app: String, val iconPNG: String? = null)
+
+/**
+ * The installed-app section of one exact catalog, read from the ordinary
+ * picker's `windowPicker` object while its catalog is "installed". It stays
+ * apart from [MirrorWindowChoice], which is exactly id, app and title.
+ */
+data class MirrorInstalledCatalog(val offer: String?, val apps: List<MirrorInstalledApp>)
 
 /** The Mac's frozen version 2 window choices, published while they are available. */
 data class MirrorWindowOffer(val offerId: String, val choices: List<MirrorWindowChoice>)
@@ -274,6 +290,7 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
     windows = parseMirrorWindows(root.getJSONArray("windows")),
     viewerModes = state,
     singleWindow = single,
+    installedApps = parseInstalledCatalog(root),
     launchID = if (single != null && root.has("launchID")) root.uuid("launchID") else null,
     locked = root.strictBooleanOrNull("locked"),
     offConsole = root.strictBooleanOrNull("offConsole"),
@@ -327,6 +344,12 @@ private const val MAX_WINDOW_JSON_DEPTH = 6
 private const val MAX_WINDOW_CHOICES = 64
 private const val MAX_WINDOW_APP_BYTES = 128
 private const val MAX_WINDOW_TITLE_BYTES = 256
+
+/** The picker's installed catalog: 48 choices on each of at most 10 pages. */
+private const val MAX_INSTALLED_APPS = 48 * 10
+
+/** The Mac's own icon bound: a 56 px PNG of at most 13 KiB, base64 encoded. */
+private const val MAX_INSTALLED_ICON_BYTES = ((13 * 1024 + 2) / 3) * 4
 
 internal fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
   var offset = 0
@@ -383,7 +406,7 @@ internal fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
 
 private val singleWindowFields = setOf(
   "macName", "windows", "active", "scopedWindow", "viewerModes", "locked", "offConsole",
-  "launchID", "hostVersion", "protocol",
+  "launchID", "hostVersion", "protocol", "windowPicker",
 )
 
 private fun JSONObject.uuid(key: String) = strictString(key).also { require(MirrorMirrorGrant.isDisplayID(it)) }
@@ -501,6 +524,48 @@ private fun parseWindowChoices(
     require(title.toByteArray(Charsets.UTF_8).size <= MAX_WINDOW_TITLE_BYTES)
     MirrorWindowChoice(id, app, title)
   }
+}
+
+/** The picker's installed rows, or null when this catalog is not the installed one. */
+private fun parseInstalledCatalog(root: JSONObject): MirrorInstalledCatalog? {
+  val picker = root.optJSONObject("windowPicker") ?: return null
+  if (picker.opt("catalog") != "installed") return null
+  val offer = (picker.opt("offer") as? String)?.takeIf { MirrorMirrorGrant.isDisplayID(it) }
+  if (!picker.has("choices") || picker.isNull("choices")) {
+    return MirrorInstalledCatalog(offer, emptyList())
+  }
+  val choices = picker.optJSONArray("choices") ?: return null
+  if (choices.length() > MAX_INSTALLED_APPS) return null
+  val ids = mutableSetOf<String>()
+  val apps = ArrayList<MirrorInstalledApp>(choices.length())
+  for (index in 0 until choices.length()) {
+    val choice = choices.opt(index) as? JSONObject ?: return null
+    val id = choice.opt("id") as? String ?: return null
+    if (!MirrorMirrorGrant.isDisplayID(id) || !ids.add(id)) return null
+    val app = choice.opt("app") as? String ?: return null
+    if (app.toByteArray(Charsets.UTF_8).size !in 1..MAX_WINDOW_APP_BYTES) return null
+    val icon = (choice.opt("iconPNG") as? String)?.takeIf {
+      it.toByteArray(Charsets.UTF_8).size <= MAX_INSTALLED_ICON_BYTES
+    }
+    apps += MirrorInstalledApp(id, app, icon)
+  }
+  return MirrorInstalledCatalog(offer, apps)
+}
+
+/**
+ * Kind 202 `open`: exactly the three string keys `action`, `offer` and `id`,
+ * with action "open". Both ids are canonical nonzero lowercase UUIDs and
+ * differ; anything else composes nothing, so no ask is sent at all.
+ */
+fun mirrorInstalledOpenAsk(offer: String, id: String): ByteArray? {
+  if (!MirrorMirrorGrant.isDisplayID(offer) || !MirrorMirrorGrant.isDisplayID(id)) return null
+  if (offer == id) return null
+  return JSONObject()
+    .put("action", "open")
+    .put("offer", offer)
+    .put("id", id)
+    .toString()
+    .toByteArray(Charsets.UTF_8)
 }
 
 private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =
