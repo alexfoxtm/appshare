@@ -293,6 +293,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private val baseFloor: Double get() =
     if (base == MirrorBaseScale.FILL) coverZoom else MirrorGeometry.MIN_ZOOM
 
+  init {
+    // The JavaScript chrome replaces this with its translated label when it
+    // mounts; the native fallback keeps the picture from being an unnamed stop.
+    contentDescription = MirrorControl.PICTURE.contentDescription
+  }
+
   // MARK: - Attach
 
   fun attach() {

@@ -200,6 +200,9 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     // before JavaScript re-renders, and it swallows touches while suspended.
     cover.setBackgroundColor(Color.BLACK)
     cover.isClickable = true
+    // It swallows touches while the Terminal is suspended; it is not a control
+    // and must never be an unnamed TalkBack stop.
+    cover.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     cover.visibility = View.GONE
     addView(cover, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
