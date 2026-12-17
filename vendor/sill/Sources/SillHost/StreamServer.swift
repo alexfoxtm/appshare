@@ -1955,8 +1955,11 @@ final class StreamServer {
                                                        || (exactPairedMirror
                                                            && client.route.admitsNewViewerProfile)) {
             // A mixed legacy Hello cannot silently turn a view-only request into a picker,
-            // automatic control, terminal, file or sign-in session.
-            let mixed = hello.scopedSiblingFollow == 1 || hello.scopedWindowSwitch == 1
+            // automatic control, terminal, file or sign-in session. The Mirror focus
+            // quartet is part of the exact marked shape above, not a mixed feature.
+            let focusExtension = exactPairedMirror && hello.mirrorFieldFocus == 1
+            let mixed = hello.scopedSiblingFollow == 1
+                || (hello.scopedWindowSwitch == 1 && !focusExtension)
                 || hello.mirrorAutomaticControl == 1 || hello.fileSend == 1 || hello.fileReceive == 1
                 || hello.macTerminal == 1 || hello.virtualDesktop == 1 || hello.approval == 1
                 || hello.screenSignIn == 1 || hello.scopedAudio == 1

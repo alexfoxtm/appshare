@@ -114,6 +114,47 @@ check(Wire.decode(Hello.self, from: Data(#"{"appVersion":"1.2","protocol":1,"ext
       "unknown keys are skipped")
 check(Wire.decode(Hello.self, from: Data(#"{"appVersion":12}"#.utf8)) == nil, "a number as the version does not decode")
 check(Wire.decode(Hello.self, from: Data("[]".utf8)) == nil, "not an object")
+// The marked Mirror-control Home Hello: the seven keys a marked host reads, and the one extension
+// a device with Mirror field focus adds. TerminalHello.judge reads the raw bytes and
+// Hello.isExactMirrorControlHome the typed fields; both admit exactly the same shapes, and a focus
+// marker with any other value is refused, never admitted as a wildcard.
+let focusMarkers: [(String, Int)] = [("scopedWindowSwitch", ScopedWindowSwitch.generation),
+                                    ("scopedFieldFocus", ScopedFieldFocus.generation),
+                                    ("mirrorFieldFocus", 1),
+                                    ("mirrorFieldTap", ScopedFieldTap.mirrorGeneration)]
+check(focusMarkers.map(\.1) == [1, 2, 1, 1], "the quartet's wire values are 1/2/1/1: \(focusMarkers)")
+func markedHello(_ focus: [(String, Int)], singleWindow: Int = 1, extra: String = "") -> String {
+    let base = #"{"appVersion":"0.7.0","build":"42","protocol":1,"device":"iPad","viewerModes":1,"singleWindow":\#(singleWindow),"mirrorControlConsent":1"#
+    return base + focus.map { #","\#($0.0)":\#($0.1)"# }.joined() + extra + "}"
+}
+func markedHome(_ text: String) -> Hello? { Wire.decode(Hello.self, from: Data(text.utf8)) }
+let sevenKey = markedHello([])
+check(TerminalHello.judge(Data(sevenKey.utf8)) == .absent, "the seven-key marked Hello is the Home shape")
+check(markedHome(sevenKey)?.isExactMirrorControlHome == true, "the seven-key marked Hello is exact")
+let extended = markedHello(focusMarkers)
+check(TerminalHello.judge(Data(extended.utf8)) == .absent, "the Mirror focus quartet rides the marked Hello")
+check(markedHome(extended)?.isExactMirrorControlHome == true, "the quartet keeps the marked Hello exact")
+let extendedV2 = markedHello(focusMarkers, singleWindow: 2)
+check(TerminalHello.judge(Data(extendedV2.utf8)) == .absent, "the quartet rides the v2 marked Hello")
+check(markedHome(extendedV2)?.isExactMirrorControlHomeV2 == true && markedHome(extendedV2)?.isExactMirrorControlHome == false,
+      "the quartet with singleWindow 2 is exact v2 only")
+let partial = markedHello(Array(focusMarkers.prefix(3)))
+check(TerminalHello.judge(Data(partial.utf8)) == .invalid && markedHome(partial)?.isExactMirrorControlHome == false,
+      "a partial quartet is refused, not read as the seven keys")
+for (index, marker) in focusMarkers.enumerated() {
+    let wrong = focusMarkers.enumerated().map { $0.offset == index ? ($0.element.0, $0.element.1 + 1) : $0.element }
+    check(TerminalHello.judge(Data(markedHello(wrong).utf8)) == .invalid
+          && markedHome(markedHello(wrong))?.isExactMirrorControlHome == false,
+          "\(marker.0) at \(marker.1 + 1) is refused")
+}
+let unknownBeside = markedHello(focusMarkers, extra: #","matchDisplay":1"#)
+check(TerminalHello.judge(Data(unknownBeside.utf8)) == .invalid,
+      "an unknown key beside the quartet is still a mixed Hello (the raw judge sees it; the typed Hello drops it)")
+check(TerminalHello.judge(Data(markedHello(focusMarkers, extra: #","mirrorFieldFocus":1"#).utf8)) == .invalid,
+      "a repeated focus marker is refused")
+let terminalWithFocus = #"{"appVersion":"0.7.0","build":"42","protocol":1,"device":"iPad","viewerModes":1,"terminalConsent":1"#
+    + focusMarkers.map { #","\#($0.0)":\#($0.1)"# }.joined() + "}"
+check(TerminalHello.judge(Data(terminalWithFocus.utf8)) == .invalid, "the quartet is not admitted on the Terminal marker")
 // The five goodbyes this branch sends, byte for byte, through the host's own encoder (Wire).
 for reason in [Goodbye.quit, Goodbye.removed, Goodbye.remoteOff, Goodbye.internetOff, Goodbye.busy] {
     let bytes = String(decoding: Wire.encode(Goodbye(reason: reason)), as: UTF8.self)
