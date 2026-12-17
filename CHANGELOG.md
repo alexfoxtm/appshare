@@ -4,11 +4,24 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.7.1, build 374
+
+Prerelease [v0.7.1-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.1-rc.1). The Mac tag is `mac-v0.7.1-rc.1`. Desktop switching stays off.
 
 ### Security
 
 - Pairing with the six-digit code now runs a password-authenticated exchange (`PairingPAKE`, CPace-style over X25519) instead of a PBKDF2-derived HMAC, on the Mac, the iPhone, the iPad and the Galaxy. The code picks a generator that is mapped onto Curve25519 with Elligator2, so the Mac’s answer never tells a curve point from a twist point, and an intercepted transcript can no longer be ground offline against the 10⁶ codes: each guess is an online attempt against the Mac’s five-try window, and the six-digit comparison stays as a second guard. Each started exchange spends one of those tries, even if it is dropped. The QR path is unchanged. A device that has not updated cannot pair with the code.
+
+### Added
+
+- A paired phone can be the Mac's microphone. AppShare asks once, shows that phone in the menu bar, and Stop returns the previous input (`67aa8825`, `dad84fb0`, `76331d3d`).
+- The window chooser lists installed apps and can open one without activating it or switching desktops (`6ada9752`, `e0ffd274`, `5d60fd8d`).
+
+### Fixed
+
+- If AppShare is killed while a phone is the microphone, the next launch restores the previous input (`174fa2cf`). A failed restore is tried again without another launch (`a61dd446`).
+- The first phone is told when another phone takes the microphone (`09af3bb9`).
+- Installing the Mac app starts it again (`f7f96144`).
 
 ## 0.7.0, build 372
 
