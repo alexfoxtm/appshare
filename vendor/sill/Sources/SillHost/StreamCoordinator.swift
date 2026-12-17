@@ -1262,6 +1262,9 @@ package final class StreamCoordinator {
     private var microphoneOwnership = MicrophoneOwnership()
     /// The phone session feeding the Mac's microphone, and how a control reaches it.
     private var phoneMicrophoneSession: ObjectIdentifier?
+    /// The one-shot replaced notice a takeover owes the phone whose microphone it ended: that
+    /// phone's own picture scope, published once before the next phone's mic goes on.
+    private var mirrorAudioReplaced: (session: ObjectIdentifier, scope: String)?
     private var phoneMicrophoneControl: ((String, ObjectIdentifier) -> Void)?
     /// The indicator's way to hear a phone microphone control (design v2.1). Set by the app.
     package var onPhoneMicrophoneControl: ((String, ObjectIdentifier) -> Void)? {
@@ -10980,6 +10983,14 @@ extension StreamCoordinator {
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision,
                                              mirror: mirror, allowSingleWindow: false,
                                              accessibilityMissing: accessibilityMissing)
+            // A takeover ended the previous phone's microphone: its one-shot notice reaches its
+            // list even though the Mirror grant now names the new phone.
+            if let replaced = mirrorAudioReplaced, replaced.session == id {
+                var notice = MirrorAudioState(scope: replaced.scope)
+                notice.mic = .off
+                notice.micNotice = .replaced
+                list.mirrorAudio = notice
+            }
             if let mirror {
                 list.active = .desktop
                 if mirror.controlScope != nil { list.keyRepeat = KeyRepeat.generation }
@@ -13472,6 +13483,11 @@ extension StreamCoordinator {
     @discardableResult
     package func moveMirrorOwnership(from previous: ObjectIdentifier, to next: ObjectIdentifier) -> Bool {
         guard previous != next, viewerModeOwner == previous else { return false }
+        if let mirror = mirrorCapture, mirror.recipient == previous, phoneMicrophoneSession == previous {
+            // The takeover ends this phone's microphone (stopMirror clears the session below):
+            // keep its own picture scope for the one-shot notice the next arm publishes.
+            mirrorAudioReplaced = (previous, mirror.generation.uuidString.lowercased())
+        }
         if let mirror = mirrorCapture, mirror.recipient == previous {
             retireMirrorControl(capture: mirror)
         } else {
@@ -20085,14 +20101,14 @@ extension StreamCoordinator {
             publishPhoneMicrophoneSource()
             return false
         }
+        // A takeover ended the previous phone's microphone: its one-shot notice goes out now,
+        // before this phone's mic goes on.
+        if let replaced = mirrorAudioReplaced {
+            publishPicker(replaced.session)
+            mirrorAudioReplaced = nil
+        }
         if let previous = phoneMicrophoneSession, previous != session {
             if let hal = halMicrophone { hal.queue.async { hal.replace() } }
-            if mirrorAudio != nil {
-                mirrorAudio?.mic = .off
-                mirrorAudio?.micNotice = .replaced
-                publishPicker(previous)
-                mirrorAudio?.micNotice = nil
-            }
             phoneMicrophoneControl?("microphone.replaced", previous)
         }
         phoneMicrophoneSession = session

@@ -83,21 +83,51 @@ check(arm.contains("case .unavailable, .failed: self.phoneMicrophoneSession = ni
 check(arm.contains("self.phoneMicrophoneControl?(\"microphone.denied\", session) self.publishPhoneMicrophoneSource()"),
       "and hides the item")
 check(occurrences(of: "\"microphone.replaced\"", in: arm) == 1, "the replaced phone is named once")
-let replacedOff = arm.range(of: "mirrorAudio?.mic = .off")
-let replacedNotice = arm.range(of: "mirrorAudio?.micNotice = .replaced")
-let replacedPublished = arm.range(of: "publishPicker(previous)")
-let newOn = arm.range(of: "mirrorAudio?.mic = .on")
-let noticeCleared = arm.range(of: "mirrorAudio?.micNotice = nil")
-check(replacedOff != nil && replacedNotice != nil && replacedPublished != nil,
-      "the previous phone's audio is set off with the notice and published")
-if let replacedOff, let replacedNotice, let replacedPublished, let newOn {
-    check(replacedOff.lowerBound < replacedNotice.lowerBound
-          && replacedNotice.lowerBound < replacedPublished.lowerBound
-          && replacedPublished.lowerBound < newOn.lowerBound,
-          "the previous phone is published before the new arm goes on")
+
+// The notice is recorded where the microphone is actually lost: the takeover, before stopMirror
+// clears the session that carried it.
+let move = body(coordinator, "package func moveMirrorOwnership(")
+check(move.contains("mirrorCapture, mirror.recipient == previous, phoneMicrophoneSession == previous"),
+      "the takeover records it for the phone whose microphone it ends")
+check(move.contains("mirrorAudioReplaced = (previous, mirror.generation.uuidString.lowercased())"),
+      "with that phone's own picture scope")
+if let recorded = move.range(of: "mirrorAudioReplaced = ("), let stopped = move.range(of: "stopMirror(for: previous)") {
+    check(recorded.lowerBound < stopped.lowerBound, "recorded before the takeover clears the session")
+} else {
+    check(false, "the takeover records the notice before clearing the session")
 }
-check(noticeCleared != nil && newOn.map({ noticeCleared!.lowerBound < $0.lowerBound }) == true,
-      "the new session does not carry the notice")
+
+// The old phone's list carries it although the Mirror grant now names the new phone.
+let list = body(coordinator, "private func scopedList(")
+let recipientGate = list.range(of: "grant.recipient == id")
+let noticeBranch = list.range(of: "if let replaced = mirrorAudioReplaced, replaced.session == id")
+let mirrorGate = list.range(of: "if let mirror {")
+check(recipientGate != nil, "the list still reads the Mirror grant's recipient")
+check(noticeBranch != nil, "the one-shot notice is attached for the old phone")
+if let noticeBranch, let recipientGate, let mirrorGate {
+    check(noticeBranch.lowerBound < mirrorGate.lowerBound && noticeBranch.lowerBound < recipientGate.lowerBound,
+          "outside both the picture and the recipient gates")
+} else {
+    check(false, "the notice is outside both the picture and the recipient gates")
+}
+check(list.contains("notice.mic = .off") && list.contains("notice.micNotice = .replaced"),
+      "the old phone's list carries mic off and the replaced notice")
+check(list.contains("list.mirrorAudio = notice"), "as its mirror audio")
+check(noticeBranch != nil && list.contains("replaced.session == id"),
+      "only the phone that lost it, never the new one")
+
+// The arm publishes it before clearing it, and before the new microphone goes on.
+let replacedPublished = arm.range(of: "publishPicker(replaced.session)")
+let noticeCleared = arm.range(of: "mirrorAudioReplaced = nil")
+let newOn = arm.range(of: "mirrorAudio?.mic = .on")
+check(replacedPublished != nil && noticeCleared != nil, "the pending notice is published and cleared")
+if let replacedPublished, let noticeCleared, let newOn {
+    check(replacedPublished.lowerBound < noticeCleared.lowerBound,
+          "cleared only after the old phone is published")
+    check(noticeCleared.lowerBound < newOn.lowerBound, "and before the new arm's mic goes on")
+} else {
+    check(false, "published before cleared, and cleared before the new arm's mic goes on")
+}
 
 let disarm = body(coordinator, "package func phoneMicrophoneDisarm(")
 check(disarm.contains("phoneMicrophoneSession = nil") && disarm.contains("publishPhoneMicrophoneSource()"),
