@@ -59,14 +59,20 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     accessibilityRole,
+    accessibilityLabel,
     onLayout,
   }: {
     children?: ReactNode;
     accessibilityRole?: string;
+    accessibilityLabel?: string;
     onLayout?: LayoutHandler;
   }) => {
     if (onLayout) layout.group = onLayout;
-    return <div role={accessibilityRole}>{children}</div>;
+    return (
+      <div role={accessibilityRole} aria-label={accessibilityLabel}>
+        {children}
+      </div>
+    );
   },
 }));
 
@@ -143,6 +149,9 @@ it("offers System, Light and Dark as the color-scheme radios", async () => {
       "Light appearance",
       "Dark appearance",
     ]);
+    expect(screen.container.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(
+      "Color scheme",
+    );
   } finally {
     await screen.dispose();
   }
