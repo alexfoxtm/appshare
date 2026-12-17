@@ -245,15 +245,18 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       metrics: stageMetrics,
       insets: stageMetrics?.safeArea ?? safe,
       owner: { width: w, height: h },
+      // The column follows the system's reported bar edge, left or right.
+      edge: verticalBarEdge === "left" ? "left" : "right",
       ...(keyboard > 0 ? { keyboardTop: h - keyboard } : {}),
       targetSize: DUO_RAIL_BUTTON_SIZE,
       ...(input.footerSize !== undefined ? { footerSize: input.footerSize } : {}),
       gap: DUO_RAIL_GAP,
     });
-    // Everything left of the rail is the picture's: no top bar, no corner
+    // Everything beside the rail is the picture's: no top bar, no corner
     // buttons and no half-screen fit around the crease. The panel draws its
     // own hairline, so the picture runs right up to it.
-    const contentRight = rail.contentRight;
+    const contentLeft = Math.max(rail.contentLeft, safe.left);
+    const contentRight = Math.min(rail.contentRight, w - safe.right);
     // A horizontal crease is the laptop posture on the Duo too: the picture
     // keeps to the upper pane, exactly like the horizontal grammar. The stage
     // passes the hinge only while the split is on (or the crease is bent), so
@@ -279,9 +282,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       const stripY = keyboardTop - keyStripHeight;
       if (stripY >= safe.top) {
         keysStrip = {
-          x: safe.left,
+          x: contentLeft,
           y: stripY,
-          width: Math.max(0, contentRight - safe.left),
+          width: Math.max(0, contentRight - contentLeft),
           height: keyStripHeight,
         };
         contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
@@ -289,9 +292,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     } else if (input.keysOpen === true) {
       const stripY = h - Math.max(safe.bottom, 8) - keyStripHeight;
       keysStrip = {
-        x: safe.left,
+        x: contentLeft,
         y: stripY,
-        width: Math.max(0, contentRight - safe.left),
+        width: Math.max(0, contentRight - contentLeft),
         height: keyStripHeight,
       };
       contentBottom = Math.min(contentBottom, stripY - CHROME_GAP);
@@ -313,9 +316,9 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       duoRailItems: rail.viewport,
       duoRailLayout: rail,
       content: {
-        x: safe.left,
+        x: contentLeft,
         y: contentTop,
-        width: Math.max(0, contentRight - safe.left),
+        width: Math.max(0, contentRight - contentLeft),
         height: Math.max(0, contentBottom - contentTop),
       },
     };

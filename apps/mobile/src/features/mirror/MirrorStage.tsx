@@ -37,7 +37,7 @@ import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObser
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
-import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP } from "../../lib/duoRail";
+import { DUO_RAIL_BUTTON_SIZE } from "../../lib/duoRail";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -92,11 +92,9 @@ import {
   duoRailStackHeight,
   matchRequestSize,
   restingChromeInput,
-  type MirrorChrome,
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import {
-  floatingDuoWidth,
   MirrorCornerButtons,
   MirrorDismissLayer,
   MirrorDuoRail,
@@ -211,25 +209,6 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   } catch {
     return null;
   }
-}
-
-function floatingDuoAnchors(
-  panel: MirrorRect,
-  options: { readonly inputMode: boolean; readonly microphone: boolean },
-  side: boolean,
-) {
-  const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
-  const button = (index: number) => {
-    const offset = DUO_RAIL_BUTTON_SIZE + 5 * DUO_RAIL_GAP + index * step;
-    return {
-      x: panel.x + (side ? DUO_RAIL_GAP : offset),
-      y: panel.y + (side ? offset : DUO_RAIL_GAP),
-      width: DUO_RAIL_BUTTON_SIZE,
-      height: DUO_RAIL_BUTTON_SIZE,
-    };
-  };
-  const helpIndex = (options.inputMode ? 2 : 1) + (options.microphone ? 1 : 0);
-  return { display: button(0), help: button(helpIndex), overflow: button(helpIndex + 1) };
 }
 
 /** What the Mac published about the phone microphone. */
@@ -716,108 +695,9 @@ export function MirrorStage(props: {
     keyboard: capsuleSlotFree,
     microphone: microphone !== null,
   };
-  // The unfolded landscape window can still report a compact size class.
-  // Keep the reserved rail until the whole toolbar and its menus have a clear pane.
-  const [dockRight, setDockRight] = useState(false);
-  const toolbarHeight = DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP;
-  const dockLength = floatingDuoWidth({ ...duoButtons, handle: true });
-  const toolbarY =
-    height - Math.max(insets.bottom + 8, metrics?.bottomBarInset ?? 0) - toolbarHeight;
-  /**
-   * The Duo's floating toolbar for one chrome reading and one moment: the
-   * rail's confirmed hit lane decides the side panel, the picture's free room
-   * the bottom one. The resting Match request asks the slot this share will
-   * have, so it reads the same conditions with the IME and the key row gone.
-   */
-  const floatingRailAt = (
-    chrome: MirrorChrome,
-    moment: {
-      readonly keyboard: number;
-      readonly ime: boolean;
-      readonly keys: boolean;
-      readonly sharing: boolean;
-    },
-  ) => {
-    const lane = chrome.duoRailLayout;
-    // Use the same confirmed hit lane as the edge rail, without reserving its
-    // column in the picture. An obstructed right edge leaves the bottom usable.
-    const side =
-      lane !== null &&
-      !lane.fallback &&
-      lane.first.height > 0 &&
-      lane.viewport.height >= dockLength + 16 &&
-      width - insets.left - insets.right >= dockLength + 24
-        ? {
-            x: lane.centerX - toolbarHeight / 2,
-            y: lane.viewport.y + 8,
-            width: toolbarHeight,
-            height: dockLength,
-          }
-        : null;
-    const barWidth = side !== null ? dockLength : floatingDuoWidth(duoButtons);
-    // The floating toolbar is the side bar's movable form: with the controls
-    // in the top strip it would be a second control set over the picture.
-    const bottom =
-      duoPhone &&
-      chrome.duoRailLayout !== null &&
-      moment.sharing &&
-      MirrorView !== null &&
-      Math.min(width, height) >= 600 &&
-      Math.abs(metrics.width - width) <= 0.5 &&
-      Math.abs(metrics.height - height) <= 0.5 &&
-      pictureHinge === null &&
-      trackpadDeck === null &&
-      moment.keyboard === 0 &&
-      !moment.ime &&
-      !moment.keys &&
-      width - insets.left - insets.right >= barWidth + 24 &&
-      toolbarY - chrome.content.y >= 256 &&
-      !metrics.reservedRegions.some(
-        (region) =>
-          region.kind === "occlusion" &&
-          region.x < width - insets.right &&
-          region.x + region.width > insets.left &&
-          region.y < height - insets.bottom &&
-          region.y + region.height > insets.top,
-      )
-        ? {
-            x: Math.max(
-              insets.left + 12,
-              Math.min((width - barWidth) / 2, width - insets.right - 12 - barWidth),
-            ),
-            y: toolbarY,
-            width: barWidth,
-            height: toolbarHeight,
-          }
-        : null;
-    return { side, bottom };
-  };
-  const liveRail = floatingRailAt(reservedChrome, {
-    keyboard: keyboardReservedHeight,
-    ime: keyboardVisible,
-    keys: keysOpen,
-    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
-  });
-  const sidePanel = liveRail.side;
-  const bottomPanel = liveRail.bottom;
-  const restFloating = floatingRailAt(restChrome, {
-    keyboard: 0,
-    ime: false,
-    keys: false,
-    sharing: showPicture && mountPicture && MirrorView !== null && !waitingForWindow,
-  });
-  const floatingSide = bottomPanel !== null && dockRight && sidePanel !== null;
-  const floatingPanel = floatingSide ? sidePanel : bottomPanel;
-  const railChrome =
-    floatingPanel !== null && reservedChrome.duoRailLayout !== null
-      ? {
-          ...reservedChrome,
-          duoRail: floatingSide ? sidePanel : null,
-          duoRailItems: null,
-          duoRailLayout: { ...reservedChrome.duoRailLayout, panel: floatingPanel },
-          content: { x: 0, y: 0, width, height },
-        }
-      : reservedChrome;
+  // The Duo's one control set is its column: the reported side bar decides
+  // where it sits, and it is never replaced by a floating toolbar.
+  const railChrome = reservedChrome;
   const duoItems = railChrome.duoRailItems;
   const helpButtonVisible =
     duoItems !== null ? duoItems.height >= duoRailStackHeight(duoButtons) : railChrome.topBarHelp;
@@ -862,19 +742,13 @@ export function MirrorStage(props: {
   // control is drawn now, kept inside the shared scroller.
   const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
-    floatingPanel !== null
-      ? floatingDuoAnchors(
-          floatingPanel,
-          { inputMode: duoButtons.inputMode, microphone: duoButtons.microphone },
-          floatingSide,
+    railChrome.duoRailLayout !== null
+      ? duoRailSlots(
+          railChrome.duoRailLayout,
+          { ...duoButtons, help: helpButtonVisible },
+          railScroll,
         )
-      : railChrome.duoRailLayout !== null
-        ? duoRailSlots(
-            railChrome.duoRailLayout,
-            { ...duoButtons, help: helpButtonVisible },
-            railScroll,
-          )
-        : null;
+      : null;
   // The top bar draws its trailing round targets at the platform's round
   // size, with the bar's own gap and edge inset. The anchors read that same
   // geometry instead of guessing from the bar's right edge: index 0 is More,
@@ -921,12 +795,16 @@ export function MirrorStage(props: {
       : !helpButtonVisible
         ? overflowAnchor
         : (topBarTrailing(1) ?? { x: insets.left, y: insets.top, width: 0, height: 0 });
-  // The rail's own edge is the one exclusion for menus too: with a wider
-  // native band than the safe inset, the right bound is the panel's left
-  // edge; off the Duo it stays the safe inset. Counted once.
-  const railEdge = floatingSide
-    ? Math.min(sidePanel.x, width - insets.right)
-    : (railChrome.duoRail?.x ?? width - insets.right);
+  // The rail's inward edge is the one exclusion for menus too: with a wider
+  // native band than the safe inset, the bound is the panel's inner edge;
+  // off the Duo it stays the safe inset. Counted once.
+  const railSide = railChrome.duoRailLayout?.edge ?? "right";
+  const railEdge =
+    railChrome.duoRail !== null
+      ? railSide === "left"
+        ? railChrome.duoRail.x + railChrome.duoRail.width
+        : railChrome.duoRail.x
+      : width - insets.right;
   const railViewport = railChrome.duoRailItems;
   // A rail-anchored menu stays on the rail's side of a vertical crease; the
   // layout's own popover area wins everywhere else (book half, tabletop deck).
@@ -936,16 +814,26 @@ export function MirrorStage(props: {
       ? hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE
       : null;
   const menuRegion =
-    creaseRight !== null && railEdge > creaseRight
-      ? { ...menuBounds, x: creaseRight, width: railEdge - creaseRight }
-      : menuBounds;
-  const menuLeft = Math.max(insets.left, menuRegion.x) + 12;
-  const menuRight = Math.min(railEdge, menuRegion.x + menuRegion.width) - 12;
+    creaseRight === null
+      ? menuBounds
+      : railSide === "left"
+        ? railEdge < creaseRight
+          ? { ...menuBounds, x: railEdge, width: creaseRight - railEdge }
+          : menuBounds
+        : railEdge > creaseRight
+          ? { ...menuBounds, x: creaseRight, width: railEdge - creaseRight }
+          : menuBounds;
+  const menuLeft = Math.max(railSide === "left" ? railEdge : insets.left, menuRegion.x) + 12;
+  const menuRight =
+    Math.min(
+      railSide === "left" ? width - insets.right : railEdge,
+      menuRegion.x + menuRegion.width,
+    ) - 12;
   const menuWidth = Math.min(432, Math.max(0, menuRight - menuLeft));
   // Anchored menus never extend behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
-    floatingSide ? height : (bottomPanel?.y ?? height),
+    height,
     railViewport !== null ? railViewport.y + railViewport.height : height - insets.bottom,
     railChrome.keysStrip !== null
       ? railChrome.keysStrip.y - 8
@@ -971,8 +859,10 @@ export function MirrorStage(props: {
   // The Duo menu is planned inward of its rail and inside that free area, so
   // its height is the room on the side it actually uses. Every other grammar
   // keeps the anchored top-bar card below.
+  // `deriveMirrorMenuRect` plans inward of a right rail. A left rail keeps the
+  // general anchored card, which is clamped between the rail and the safe edge.
   const duoMenu =
-    railChrome.duoRail !== null
+    railChrome.duoRail !== null && railSide === "right"
       ? deriveMirrorMenuRect({
           safeArea: insets,
           anchor: overflowAnchor,
@@ -984,7 +874,7 @@ export function MirrorStage(props: {
         })
       : null;
   const foldMenu =
-    duoMenu === null && foldPane !== undefined
+    duoMenu === null && railChrome.duoRail === null && foldPane !== undefined
       ? deriveMirrorMenuRect({
           safeArea: insets,
           anchor: overflowAnchor,
@@ -1017,25 +907,13 @@ export function MirrorStage(props: {
   );
   const overflowRect: MirrorRect & { readonly bottom?: number } =
     duoMenu !== null
-      ? floatingSide
-        ? {
-            ...duoMenu.rect,
-            y: Math.max(
-              chromeTop + 8,
-              Math.min(
-                sidePanel.y + (sidePanel.height - duoMenu.rect.height) / 2,
-                chromeBottom - duoMenu.rect.height,
-              ),
-            ),
-          }
-        : duoMenu.rect
+      ? duoMenu.rect
       : foldMenu !== null
         ? foldMenu.rect
         : iphone && railChrome.topBar !== null
           ? { x: menuX, y: iphoneMenuTop, width: menuWidth, height: iphoneMenuHeight }
           : {
               x: menuX,
-              ...(floatingPanel !== null ? { bottom: height - floatingPanel.y + 8 } : {}),
               y: menuBelowFirst
                 ? menuBelow
                 : Math.max(chromeTop + 8, overflowAnchor.y - 8 - menuHeight),
@@ -1203,16 +1081,13 @@ export function MirrorStage(props: {
         : pictureRect
       : inactiveSlot;
   // The Match request asks for the picture slot as it will rest: the IME, the
-  // key row gone, and the full-window overrides (the floating Duo
-  // toolbar, the Android overlay grammar) read at rest too. Input keeps the
-  // live pageRect above; only the virtual display is sized from this.
+  // key row gone, and the Android overlay grammar read at rest too. Input keeps
+  // the live pageRect above; only the virtual display is sized from this.
   const matchSize = matchRequestSize(
     deriveMatchRequestRect(
       restChrome,
       { width, height },
       {
-        // The rail draws only with a layout; the picture goes full window exactly then.
-        floating: restFloating.bottom !== null && restChrome.duoRailLayout !== null,
         overlay: overlayGalaxyAt({ ime: false, keyboard: 0, keys: false }),
       },
     ),
@@ -1224,14 +1099,14 @@ export function MirrorStage(props: {
   useMirrorImmersiveStatusBar(mountPicture && props.active && props.foreground);
   const controlsColumn = railChrome.vertical;
   // The chip rides the picture slot's first free corner: the slot already
-  // clears the rail, bars and key row, and the planner adds the deck, fold and floating toolbar.
+  // clears the rail, bars and key row, and the planner adds the deck and fold.
   const zoomChipRect =
     // Below 1.05 it would read 1.0× while offering to fit.
     showPicture && !waitingForWindow && !dropdownOpen && zoom.scale >= 1.05
       ? deriveZoomChipRect({
           picture: pictureRect,
           hinge,
-          avoid: [trackpadDeck, floatingPanel].filter((rect) => rect !== null),
+          avoid: trackpadDeck !== null ? [trackpadDeck] : [],
         })
       : null;
 
@@ -1891,17 +1766,6 @@ export function MirrorStage(props: {
       const left = Math.max(slot.x + margin, Math.min(start, slot.x + slot.width - margin - width));
       return { left, width };
     };
-    if (floatingSide) {
-      const top = Math.max(chromeTop + 8, Math.min(pickerAnchor.y, chromeBottom - 272));
-      const cardWidth = Math.min(360, menuWidth);
-      return {
-        position: "absolute",
-        top,
-        left: railEdge - 8 - cardWidth,
-        width: cardWidth,
-        maxHeight: chromeBottom - top - 8,
-      };
-    }
     if (deckDocked && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the rail when
       // the deck holds it, beside the rail on a wide short deck, or in
@@ -1957,20 +1821,7 @@ export function MirrorStage(props: {
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [
-    layout,
-    deckDocked,
-    height,
-    popoverSlot,
-    picker,
-    pickerAnchor,
-    barInset,
-    floatingSide,
-    chromeBottom,
-    railEdge,
-    menuWidth,
-    chromeTop,
-  ]);
+  }, [layout, deckDocked, height, popoverSlot, picker, pickerAnchor, barInset]);
 
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const onSelectSpace = props.onSelectSpace ?? session.control.spaces?.select;
@@ -2088,11 +1939,6 @@ export function MirrorStage(props: {
             railChrome.vertical && railChrome.duoRailLayout !== null ? (
               <MirrorDuoRail
                 layout={railChrome.duoRailLayout}
-                floating={floatingPanel !== null}
-                floatingSide={floatingSide}
-                {...(floatingPanel !== null && sidePanel !== null
-                  ? { onDockChange: setDockRight }
-                  : {})}
                 displayButtonRef={displayRef}
                 helpButtonRef={helpRef}
                 overflowButtonRef={overflowRef}
@@ -2178,7 +2024,7 @@ export function MirrorStage(props: {
             anchor={helpAnchor}
             mode={inputModeControl?.mode ?? "directTouch"}
             window={{ width, height }}
-            safeArea={floatingSide ? { ...insets, right: width - railEdge } : insets}
+            safeArea={insets}
             bottomBound={chromeBottom}
             imeVisible={keyboardVisible}
             onDismissIme={dismissIme}
@@ -2352,10 +2198,10 @@ export function MirrorStage(props: {
               slot: pictureRect,
               hinge,
               inputDeck: trackpadDeck,
-              rail: floatingSide ? floatingPanel : null,
+              rail: null,
             })}
             zoom={zoomChipRect}
-            bottom={floatingPanel && !floatingSide ? floatingPanel.y : height}
+            bottom={height}
           />
         ) : null}
 
