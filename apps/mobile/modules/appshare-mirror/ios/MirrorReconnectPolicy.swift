@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the OS has told us about the cost of the overlay path; none is wired yet.
+/// What the OS has told us about the cost of the overlay path.
 enum MirrorOverlayCost {
   case unknown, unmetered, metered
 }
@@ -19,7 +19,8 @@ struct MirrorReconnectPolicy {
     .milliseconds(MirrorReconnectPolicy.delayMillis(attempt: attempt, jitter: Double.random(in: -1...1)))
   }
   var overlayCost: () -> MirrorOverlayCost = { .unknown }
-  /// No OS metered source is wired yet; the default only denies a known metered path.
+  /// The session fills `overlayCost` from the path monitor; by default only a
+  /// known metered path is denied.
   var allowsOverlayRetry: (MirrorOverlayCost) -> Bool = { $0 != .metered }
 
   /// The wait before retry `attempt`. A link that stayed up for `stableAfter`

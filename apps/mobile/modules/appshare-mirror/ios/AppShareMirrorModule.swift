@@ -54,8 +54,16 @@ public final class AppShareMirrorModule: Module {
         return last != nil && last != summary
       }
       // Dialing with no network would spend one of the few attempts.
-      guard changed, path.status == .satisfied else { return }
-      Task { @MainActor in MirrorSessionStore.shared.session.networkPathChanged() }
+      guard path.status == .satisfied else { return }
+      // An expensive or constrained path is metered: the session refuses the
+      // overlay retry on it. The first snapshot still reports its cost.
+      let metered = path.isExpensive || path.isConstrained
+      Task { @MainActor in
+        let session = MirrorSessionStore.shared.session
+        session.networkPathCostChanged(metered: metered)
+        guard changed else { return }
+        session.networkPathChanged()
+      }
     }
     monitor.start(queue: DispatchQueue(label: "appshare.mirror.path"))
     pathMonitor = monitor

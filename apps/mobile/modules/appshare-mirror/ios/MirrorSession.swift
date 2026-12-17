@@ -969,6 +969,12 @@ final class MirrorSession {
     }
   }
 
+  /// The cost of the current path, from the module's one path monitor: a
+  /// metered path denies the overlay retry, an unmetered one allows it.
+  func networkPathCostChanged(metered: Bool) {
+    reconnect.overlayCost = { metered ? .metered : .unmetered }
+  }
+
   /// A network path change or a return to the app while a retry waits: dial at
   /// once. A path change is held to the policy's floor and fires once per
   /// change; a return has no floor because the OS coalesces it.
