@@ -1,0 +1,2 @@
+Sources/SillHost/InstalledAppOpen.swift
+flags: -package-name sill
