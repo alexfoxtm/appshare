@@ -1249,3 +1249,43 @@ test("the chooser header clears the top bar and the Duo rail on every form", () 
     if (chrome.duoRail !== null) expect(overlap(header, chrome.duoRail), form.name).toBe(false);
   }
 });
+
+test("a left rail reserves only its overlap, so the window list keeps its width", () => {
+  const window = { width: 951, height: 669 };
+  const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
+  const chrome = deriveMirrorChrome(
+    base({
+      platform: "ios",
+      duo: true,
+      window,
+      safeArea,
+      hinge: null,
+      metrics: {
+        ...window,
+        safeArea,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "left",
+      },
+    }),
+  );
+  // The card pane starts at the left rail's right edge.
+  expect(chrome.duoRail).not.toBeNull();
+  expect(chrome.duoRail!.x).toBe(0);
+  expect(chrome.content.x).toBe(chrome.duoRail!.width);
+
+  const padding = deriveChooserPadding({
+    window,
+    safeArea,
+    slot: chrome.content,
+    topBar: chrome.topBar,
+    rail: chrome.duoRail,
+    bottom: 0,
+  });
+  // The rail is behind the slot's left edge, never its right boundary: no
+  // right padding, so the list keeps its columns instead of collapsing.
+  expect(padding.right).toBe(0);
+  const listWidth = chrome.content.width - padding.left - padding.right - 32;
+  expect(listWidth).toBe(chrome.content.width - 32);
+  expect(listWidth).toBeGreaterThan(332);
+});
