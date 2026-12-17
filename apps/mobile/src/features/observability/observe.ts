@@ -33,6 +33,10 @@ if (Observe && !__DEV__) {
 }
 
 let latestConfiguration = 0;
+let reportsEnabled = false;
+
+/** The dispatch state Observe was last configured with, for the observability report. */
+export const crashReportsEnabled = () => reportsEnabled;
 
 // While sending is off, a dispatch pass drops what it finds, so one runs before turning it back on.
 // Best effort: Observe skips the pass while it is backing off from a failed send.
@@ -40,6 +44,7 @@ export async function setCrashReportsEnabled(enabled: boolean) {
   if (!Observe) return;
   const configuration = ++latestConfiguration;
   const dispatchingEnabled = crashReportingAvailable && enabled;
+  reportsEnabled = dispatchingEnabled;
   if (dispatchingEnabled) {
     await Observe.dispatchEvents();
     if (configuration !== latestConfiguration) return;

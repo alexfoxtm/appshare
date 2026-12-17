@@ -12,13 +12,15 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import Constants from "expo-constants";
 import { AsyncResult } from "effect/reactivity";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { environmentCatalog } from "../../connection/catalog";
 import { cn } from "../../lib/cn";
-import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { createAppObservabilityReportExport } from "../observability/appReportExport";
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;
 
@@ -64,6 +66,33 @@ export function ConnectionDiagnosisDetails(props: {
 }) {
   const gt = useGT();
   const { diagnosis } = props;
+  const diagnosticsText = connectionDiagnosisText(props.hostLabel, diagnosis);
+  const diagnosticsTextRef = useRef(diagnosticsText);
+  const [exportFailure, setExportFailure] = useState<string | null>(null);
+  const exporter = useMemo(
+    () =>
+      createAppObservabilityReportExport({
+        write: async (reportText) => {
+          const copied = await tryCopyTextWithHaptic(
+            `${diagnosticsTextRef.current}\n\n${reportText}`,
+            { target: "connection-diagnostics" },
+          );
+          if (!copied) throw new Error("Couldn't copy the observability report.");
+        },
+      }),
+    [],
+  );
+  const copyDiagnostics = useCallback(() => {
+    diagnosticsTextRef.current = diagnosticsText;
+    setExportFailure(null);
+    void exporter.exportReport().then((state) => {
+      setExportFailure(state.failure);
+      // A failed export still leaves the person the diagnostics they asked for.
+      if (state.failure !== null) {
+        copyTextWithHaptic(diagnosticsTextRef.current, { target: "connection-diagnostics" });
+      }
+    });
+  }, [diagnosticsText, exporter]);
   return (
     <View className="gap-3">
       <View className="gap-0.5">
@@ -96,15 +125,12 @@ export function ConnectionDiagnosisDetails(props: {
       <Text selectable className="font-mono text-xs text-foreground-muted">
         {diagnosis.facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
       </Text>
-      <Button
-        label={gt`Copy diagnostics`}
-        icon="doc.on.doc"
-        onPress={() => {
-          copyTextWithHaptic(connectionDiagnosisText(props.hostLabel, diagnosis), {
-            target: "connection-diagnostics",
-          });
-        }}
-      />
+      <Button label={gt`Copy diagnostics`} icon="doc.on.doc" onPress={copyDiagnostics} />
+      {exportFailure ? (
+        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+          {exportFailure}
+        </Text>
+      ) : null}
     </View>
   );
 }
