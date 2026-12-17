@@ -249,13 +249,14 @@ test("the rail keeps its exact item set and order per device grammar", async () 
           inputMode={fullInputMode}
         />
       ),
-      // X, Display, Direct Touch, Help, More, Keyboard (pinned at the foot).
+      // More under the status pill, then the foot capsule X, Display,
+      // Direct Touch, Help, and the Keyboard pinned below it.
       expected: [
+        "More options",
         "Disconnect",
         "Open display options",
         "Switch to Trackpad",
         "Gestures and help",
-        "More options",
         "Show keyboard",
       ],
     },

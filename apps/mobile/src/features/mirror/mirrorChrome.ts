@@ -254,9 +254,10 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     });
     // Everything beside the rail is the picture's: no top bar, no corner
     // buttons and no half-screen fit around the crease. The panel draws its
-    // own hairline, so the picture runs right up to it.
-    const contentLeft = Math.max(rail.contentLeft, safe.left);
-    const contentRight = Math.min(rail.contentRight, w - safe.right);
+    // own hairline and covers the whole inset to the hardware edge, so the
+    // picture runs right up to it with no bare strip between.
+    const contentLeft = rail.contentLeft;
+    const contentRight = rail.contentRight;
     // A horizontal crease is the laptop posture on the Duo too: the picture
     // keeps to the upper pane, exactly like the horizontal grammar. The stage
     // passes the hinge only while the split is on (or the crease is bent), so
@@ -594,10 +595,13 @@ export function duoRailTargetCenter(layout: Pick<DuoRailLayout, "first">): numbe
 }
 
 /**
- * The Duo rail's control rects as drawn: Display, Direct Touch, Help, More
- * under Disconnect, Keyboard pinned at the foot. Anchors come from the shared
- * resolution's confirmed frames (`first`, `footer`) and scroller, move with
- * the column's `scroll`, and stay inside its scroller.
+ * The Duo rail's control rects as drawn: More is the column's first item,
+ * directly under the status pill, and the primary actions are one capsule
+ * anchored at the foot (Help, Input mode, microphone, Display, Disconnect from
+ * the bottom up), with Keyboard on the pinned foot when the layout reserves
+ * one. Anchors come from the shared resolution's confirmed frames (`first`,
+ * `footer`) and scroller, move with the column's `scroll`, and stay inside its
+ * scroller.
  */
 export function duoRailSlots(
   layout: Pick<DuoRailLayout, "first" | "footer" | "scroller">,
@@ -610,32 +614,40 @@ export function duoRailSlots(
   scroll = 0,
 ): MirrorDuoRailSlots {
   const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
-  // Across the overlaid 1 pt divider: one gap on each side, no extra height.
-  const groupStep = step + DUO_RAIL_GAP;
   const offset = Math.max(0, Number.isFinite(scroll) ? scroll : 0);
   const top = layout.scroller.y + DUO_RAIL_HIT_SLOP;
   const bottom = Math.max(
     top,
     layout.scroller.y + layout.scroller.height - DUO_RAIL_HIT_SLOP - DUO_RAIL_BUTTON_SIZE,
   );
-  const slot = (y: number): MirrorRect => ({
+  const place = (y: number, scrolled: boolean): MirrorRect => ({
     x: duoRailTargetCenter(layout) - DUO_RAIL_BUTTON_SIZE / 2,
-    y: Math.max(top, Math.min(y - offset, bottom)),
+    y: Math.max(top, Math.min(scrolled ? y - offset : y, bottom)),
     width: DUO_RAIL_BUTTON_SIZE,
     height: DUO_RAIL_BUTTON_SIZE,
   });
-  // Disconnect is `first`; Display follows the divider, then 48 pt steps.
-  let y = layout.first.y + groupStep;
-  const display = slot(y);
-  y += step;
-  // The microphone sits right after Display and owns no anchored surface.
-  if (options.microphone === true) y += step;
-  const inputMode = options.inputMode ? slot(y) : null;
-  if (inputMode !== null) y += step;
+  const slot = (y: number): MirrorRect => place(y, true);
+  // More leads the column, on the axis the status pill shares, and never
+  // scrolls with the capsule under it.
+  const overflow = place(layout.first.y, false);
+  // The capsule's last item sits on the scroller's floor above its padding.
+  let y =
+    layout.scroller.y +
+    layout.scroller.height -
+    DUO_RAIL_HIT_SLOP -
+    DUO_RAIL_GAP -
+    DUO_RAIL_BUTTON_SIZE;
+  // The Keyboard is the pinned foot when the layout reserves it, so it stays
+  // one reach away under the IME; otherwise it joins the capsule's floor.
+  const pinnedKeyboard = options.keyboard ? layout.footer : null;
+  const keyboard = options.keyboard ? (pinnedKeyboard ?? slot(y)) : null;
+  if (pinnedKeyboard === null && keyboard !== null) y -= step;
   const help = options.help ? slot(y) : null;
-  if (help !== null) y += step;
-  const overflow = slot(y);
-  const keyboard = options.keyboard ? layout.footer : null;
+  if (help !== null) y -= step;
+  const inputMode = options.inputMode ? slot(y) : null;
+  if (inputMode !== null) y -= step;
+  if (options.microphone === true) y -= step;
+  const display = slot(y);
   return { display, inputMode, help, overflow, keyboard };
 }
 
@@ -646,9 +658,12 @@ export function duoRailStackHeight(options: {
   readonly keyboard: boolean;
   readonly microphone?: boolean;
 }): number {
-  // One button per item; the divider overlays a gap and consumes no height.
-  const buttons =
-    3 + (options.microphone ? 1 : 0) + (options.inputMode ? 1 : 0) + (options.help ? 1 : 0);
-  const top = buttons * DUO_RAIL_BUTTON_SIZE + buttons * DUO_RAIL_GAP;
-  return options.keyboard ? top + DUO_RAIL_GAP + DUO_RAIL_GAP + DUO_RAIL_BUTTON_SIZE : top;
+  // More, then one item per capsule row; the capsule pads both ends.
+  const items =
+    3 +
+    (options.microphone ? 1 : 0) +
+    (options.inputMode ? 1 : 0) +
+    (options.help ? 1 : 0) +
+    (options.keyboard ? 1 : 0);
+  return items * DUO_RAIL_BUTTON_SIZE + (items - 1) * DUO_RAIL_GAP + 2 * DUO_RAIL_GAP;
 }

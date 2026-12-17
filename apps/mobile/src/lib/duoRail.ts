@@ -143,9 +143,9 @@ export interface DuoRailLayout {
   readonly edge: DuoRailEdge;
   /** The band width R: `max(56, leading safe inset)`, bounded to the owner. */
   readonly width: number;
-  /** The flush band, or the relocated B-wide panel in the fallback posture. */
+  /** The edge-flush panel: the band, the relocated column and the inset beside them. */
   readonly panel: DuoRailRect;
-  /** The panel's horizontal axis; anchored surfaces (menus) center on it. */
+  /** The control column's horizontal midpoint; anchored surfaces center on it. */
   readonly axisX: number;
   /** The horizontal center targets, dividers and the pinned foot center on. */
   readonly centerX: number;
@@ -591,16 +591,27 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     : edge === "left"
       ? bandX + bandWidth
       : bandX;
-  const fallbackPanel: DuoRailRect = {
+  const column: DuoRailRect = resolved?.panel ?? {
     x: edge === "left" ? relocateX(usableInward) : relocateX(usableInward - relocateWidth),
     y: 0,
     width: relocateWidth,
     height,
   };
-  const panel: DuoRailRect = resolved?.panel ?? fallbackPanel;
+  // The drawn panel always covers the physical edge: the band, the relocated
+  // column and the safe-area inset beside either of them. Only the column
+  // inside it moves, so the system band is never left as a bare strip.
+  const panelLeft = edge === "left" ? 0 : Math.max(0, Math.min(bandX, column.x));
+  const panelRight =
+    edge === "left" ? Math.min(width, Math.max(bandX + bandWidth, column.x + column.width)) : width;
+  const panel: DuoRailRect = {
+    x: panelLeft,
+    y: 0,
+    width: Math.max(0, panelRight - panelLeft),
+    height,
+  };
   const center =
     resolved?.center ??
-    Math.min(Math.max(panel.x + panel.width / 2, hitLeft), Math.max(hitLeft, hitRight));
+    Math.min(Math.max(column.x + column.width / 2, hitLeft), Math.max(hitLeft, hitRight));
   const chosen = resolved?.attempt.chosen ?? null;
   const footerInScroll = resolved?.attempt.footerInScroll ?? hasFooter;
 
@@ -637,7 +648,7 @@ export function resolveDuoRail(input: DuoRailInput): DuoRailLayout {
     edge,
     width: bandWidth,
     panel,
-    axisX: panel.x + panel.width / 2,
+    axisX: column.x + column.width / 2,
     centerX: center,
     contentLeft: edge === "left" ? panel.x + panel.width : 0,
     contentRight: edge === "left" ? width : panel.x,

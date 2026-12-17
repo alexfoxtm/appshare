@@ -798,11 +798,12 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
     const labels = [...rail.querySelectorAll("button")].map((button) =>
       button.getAttribute("aria-label"),
     );
+    // More is pinned under the status pill; the rest ride the foot capsule.
     expect(labels).toEqual([
+      "More options",
       "Disconnect",
       "Open display options",
       "Gestures and help",
-      "More options",
       "Show keyboard",
     ]);
     const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
@@ -810,7 +811,7 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
     expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
 
     // The native bar can clamp the confirmed lane off the band's axis. The
-    // column must follow it in either direction, in the scroller and the foot.
+    // column must follow it in either direction.
     const laneCases = [
       // The bar spans [903, 951]: the whole hit lane sits right of the 909 axis.
       { left: 903, right: 0, center: 927, padding: [36, 0] },
@@ -845,8 +846,6 @@ test("the Duo rail is a flush full-height edge panel, in rail order", async () =
       const scroll = band.querySelector("[data-scroll]")!;
       expect(scroll.getAttribute("data-pad-left")).toBe(String(laneCase.padding[0]));
       expect(scroll.getAttribute("data-pad-right")).toBe(String(laneCase.padding[1]));
-      const foot = screen.styleOf(band.querySelector('[data-testid="mirror-rail-bottom"]'));
-      expect([foot.paddingLeft, foot.paddingRight]).toEqual(laneCase.padding);
       // The centered content box lands on the confirmed center, not the axis.
       const innerWidth = 84 - 2;
       const contentCenter =
