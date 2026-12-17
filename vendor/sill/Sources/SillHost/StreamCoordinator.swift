@@ -9509,11 +9509,10 @@ extension StreamCoordinator {
         hal.queue.async { hal.setMacSource(uid) }
     }
 
-    /// Begins the route for one owner. The first owner begins it; the second only keeps what runs.
-    /// `button` is the phone's session mic: it may switch over a live input, the share may not.
-    private func beginMicrophoneRoute(_ route: MicrophoneRoute, button: Bool,
+    /// Begins the route for the share. The button may already hold it: then nothing switches again.
+    private func beginMicrophoneRoute(_ route: MicrophoneRoute,
                                       then: @escaping @MainActor (MicrophoneRoute.BeginResult) -> Void) {
-        let mustBegin = button ? microphoneOwnership.armSession() : microphoneOwnership.beginShareRoute()
+        let mustBegin = microphoneOwnership.beginShareRoute()
         guard mustBegin else {
             then(.kept)
             return
@@ -9526,7 +9525,7 @@ extension StreamCoordinator {
             // The physical input is read on this queue, before the switch: after it the default
             // is AppShare Microphone itself.
             let physical = physicalMicrophoneInput(system)
-            let result = system?.withSwitchAllowed(button) { route.begin() } ?? route.begin()
+            let result = route.begin()
             if result == .routed {
                 print("Microphone: the Mac’s default input is AppShare Microphone while this window is shared.")
             }
@@ -9540,7 +9539,40 @@ extension StreamCoordinator {
                 // crossfades between it and the phone, and never lets the device hear itself.
                 self.forwardMacSource(physical)
             case .busy, .unavailable, .failed, .userChose:
-                if button { self.microphoneOwnership.cancelSession() } else { self.microphoneOwnership.cancelShareRoute() }
+                self.microphoneOwnership.cancelShareRoute()
+                self.applyMicrophoneBinding()
+                if !self.microphoneOwnership.routeHeld { self.retryMicrophoneRestore() }
+            }
+            then(result)
+        })
+    }
+
+    /// The phone's session button came on: AppShare Microphone becomes the Mac's default input, and
+    /// the route's own hold wins over a move of the default while it is on. Only a trusted phone
+    /// reaches this (phoneMicrophoneArm); a session switch may run over a live input.
+    private func armSessionMicrophoneRoute(_ route: MicrophoneRoute,
+                                           then: @escaping @MainActor (MicrophoneRoute.ArmResult) -> Void) {
+        _ = microphoneOwnership.armSession()
+        microphoneRouteRetry?.cancel()
+        microphoneRouteRetry = nil
+        microphoneRouteRetryCount = 0
+        let system = microphoneRouteSystem
+        onMicrophoneRoute(route, { route in
+            // The physical input is read on this queue, before the switch: after it the default
+            // is AppShare Microphone itself.
+            let physical = physicalMicrophoneInput(system)
+            let result = system?.withSwitchAllowed(true) { route.arm() } ?? route.arm()
+            // A failed arm leaves no session hold behind: the older route's rules apply again.
+            if result == .unavailable || result == .failed { _ = route.disarm() }
+            return (result, physical)
+        }, then: { [weak self] answer in
+            guard let self else { return }
+            let (result, physical) = answer
+            switch result {
+            case .armed, .kept, .pendingVerification:
+                self.forwardMacSource(physical)
+            case .unavailable, .failed:
+                self.microphoneOwnership.cancelSession()
                 self.applyMicrophoneBinding()
                 if !self.microphoneOwnership.routeHeld { self.retryMicrophoneRestore() }
             }
@@ -9565,7 +9597,7 @@ extension StreamCoordinator {
         // What the person asked for is recorded now, so a lagging answer cannot undo it.
         microphoneRouteAsked = true
         microphoneRouteFromPicker = pickedOnDevice
-        beginMicrophoneRoute(route, button: false) { [weak self] result in
+        beginMicrophoneRoute(route) { [weak self] result in
             guard let self else { return }
             switch result {
             case .routed, .kept:
@@ -9591,21 +9623,40 @@ extension StreamCoordinator {
         microphoneRouteLapse?.cancel()
         microphoneRouteLapse = nil
         microphoneRouteHold = nil
-        let shouldEnd = microphoneOwnership.endShareRoute()
+        _ = microphoneOwnership.endShareRoute()
         guard let route = microphoneRoute else { return }
-        guard shouldEnd else {
-            // The phone's button still holds the input: the share's end does not restore under it.
-            onEnd?(.nothing)
-            return
-        }
+        // Even while the phone's button holds the input, the share's record is ended: `end` hands its
+        // restore to the button instead of taking the default back under it.
         endMicrophoneRouteNow(route, onEnd: onEnd)
     }
 
-    private func endSessionMicrophoneRoute(onEnd: (@MainActor (MicrophoneRoute.EndResult) -> Void)? = nil) {
-        let shouldEnd = microphoneOwnership.disarmSession()
+    /// The phone's button went off, or its session ended: its hold is released, and the default comes
+    /// back when no share route still holds it.
+    private func endSessionMicrophoneRoute() {
+        _ = microphoneOwnership.disarmSession()
         guard let route = microphoneRoute else { return }
-        guard shouldEnd else { return }
-        endMicrophoneRouteNow(route, onEnd: onEnd)
+        onMicrophoneRoute(route, { route in
+            let result = route.disarm()
+            switch result {
+            case .restored(let uid): print("Microphone: restored the Mac’s default input (\(uid)).")
+            case .noTarget: print("Microphone: the previous input is gone; AppShare Microphone stays the default input until another is chosen.")
+            case .failed: print("Microphone: could not restore the Mac’s default input; it is being retried.")
+            case .nothing, .keptUserChoice, .keptForOlderRoute: break
+            }
+            return result
+        }, then: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failed, .noTarget:
+                self.retryMicrophoneRestore()
+            case .restored, .keptUserChoice, .nothing:
+                self.microphoneRouteRetry?.cancel()
+                self.microphoneRouteRetry = nil
+                if !self.microphoneOwnership.routeHeld { self.forwardMacSource(nil) }
+            case .keptForOlderRoute:
+                break   // the share route still holds the input, with its own physical source
+            }
+        })
     }
 
     private func endMicrophoneRouteNow(_ route: MicrophoneRoute,
@@ -9627,7 +9678,7 @@ extension StreamCoordinator {
             case .restored, .keptUserChoice, .nothing:
                 self.microphoneRouteRetry?.cancel()
                 self.microphoneRouteRetry = nil
-                self.forwardMacSource(nil)
+                if !self.microphoneOwnership.routeHeld { self.forwardMacSource(nil) }
             }
             onEnd?(result)
         })
@@ -9665,7 +9716,27 @@ extension StreamCoordinator {
         phoneMicrophoneSession = nil
         applyMicrophoneBinding()
         guard let route = microphoneRoute else { return }
-        endMicrophoneRouteNow(route)
+        onMicrophoneRoute(route, { route -> MicrophoneRoute.EndResult in
+            // The button's hold goes before the share's record: both are gone, so the restore runs.
+            let session = route.disarm()
+            let result = route.end()
+            switch session {
+            case .failed: return .failed
+            case .noTarget: return .noTarget
+            default: return result
+            }
+        }, then: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failed, .noTarget:
+                self.retryMicrophoneRestore()
+            case .restored, .keptUserChoice, .nothing:
+                self.microphoneRouteRetry?.cancel()
+                self.microphoneRouteRetry = nil
+                self.microphoneRouteRetryCount = 0
+                self.forwardMacSource(nil)
+            }
+        })
     }
 
     private func resumeScopedMicrophone(_ share: ScopedWindowShare) {
@@ -19820,10 +19891,18 @@ extension StreamCoordinator {
 
     /// The phone's session mic button came on. While it is on every app may hear the phone, and the
     /// Mac's default input is AppShare Microphone over any older share route. A second phone replaces
-    /// the first: the first is told, and its queued samples are overwritten, never played out.
+    /// the first: the first is told, and its queued samples are overwritten, never played out. Only a
+    /// pairing with a saved microphone grant may arm; no grant is asked once and changes nothing.
     package func phoneMicrophoneArm(_ connection: NWConnection, mirrorRequest: String? = nil) {
         let session = ObjectIdentifier(connection)
-        guard sessionPaired(session) else {
+        let grant = routes[session]?.fingerprint.flatMap { remote?.pairedDevice(for: $0)?.microphoneGrant }
+        switch PhoneMicrophoneTrust.decide(paired: sessionPaired(session), grant: grant) {
+        case .arm:
+            break
+        case .needsTrust:
+            phoneMicrophoneControl?("microphone.needs-trust", session)
+            return
+        case .notPaired:
             phoneMicrophoneControl?("microphone.denied", session)
             return
         }
@@ -19833,13 +19912,13 @@ extension StreamCoordinator {
         }
         phoneMicrophoneSession = session
         if let route = microphoneRoute {
-            beginMicrophoneRoute(route, button: true) { [weak self] result in
+            armSessionMicrophoneRoute(route) { [weak self] result in
                 guard let self else { return }
                 switch result {
-                case .routed, .kept, .pendingVerification:
+                case .armed, .kept, .pendingVerification:
                     self.phoneMicrophoneControl?("microphone.armed", session)
                     self.mirrorAudio?.mic = .on
-                case .busy, .unavailable, .failed, .userChose:
+                case .unavailable, .failed:
                     self.phoneMicrophoneSession = nil
                     self.phoneMicrophoneControl?("microphone.denied", session)
                 }
@@ -19877,11 +19956,10 @@ extension StreamCoordinator {
     private func phoneMicrophoneStopped() {
         guard let session = phoneMicrophoneSession else { return }
         phoneMicrophoneSession = nil
-        _ = microphoneOwnership.disarmSession()
+        endSessionMicrophoneRoute()
         applyMicrophoneBinding()
         phoneMicrophoneControl?("microphone.stopped", session)
         mirrorAudio?.mic = .off
-        if let route = microphoneRoute, !microphoneOwnership.routeHeld { endMicrophoneRouteNow(route) }
     }
 
     /// The feeding phone's session ended or was cut off: its own stop, with nothing sent back.

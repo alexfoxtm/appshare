@@ -87,6 +87,26 @@ enum MicrophoneReaders {
     }
 }
 
+/// What the phone's session mic button may do, from its pairing's saved microphone grant
+/// (`MicrophoneGrant.Trust`): only a saved grant takes the Mac's input. A pairing with no grant is
+/// answered with `microphone.needs-trust` and changes nothing else, so no reader is admitted and no
+/// default switched. Pure: the coordinator reads the grant and applies the decision.
+enum PhoneMicrophoneTrust {
+    enum Decision: Equatable, Sendable {
+        /// A saved grant: the button may arm the session.
+        case arm
+        /// Paired, no grant yet: ask the person once, and do not take the input.
+        case needsTrust
+        /// The key is not on this Mac's trust list: nothing to grant.
+        case notPaired
+    }
+
+    static func decide(paired: Bool, grant: Bool?) -> Decision {
+        guard paired else { return .notPaired }
+        return grant == true ? .arm : .needsTrust
+    }
+}
+
 /// The two owners of one microphone binding and one default-input route: a scoped share and the
 /// phone's session mic button (design v2.1). The coordinator applies it, so neither owner can end
 /// what the other still holds:

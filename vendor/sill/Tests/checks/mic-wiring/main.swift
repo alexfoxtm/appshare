@@ -35,6 +35,13 @@ check(MicrophoneReaders.authorized([R(500, "")], binding: .app(app), facts: fact
 check(MicrophoneReaders.authorized([R(500, "")], binding: .none, facts: facts, writer: 500) == [],
       "nothing bound: nobody, writer or not")
 
+// MARK: The trust gate
+
+check(PhoneMicrophoneTrust.decide(paired: true, grant: true) == .arm, "a saved grant is the only arm")
+check(PhoneMicrophoneTrust.decide(paired: true, grant: nil) == .needsTrust, "no grant asks once")
+check(PhoneMicrophoneTrust.decide(paired: true, grant: false) == .needsTrust, "a refused grant asks again")
+check(PhoneMicrophoneTrust.decide(paired: false, grant: true) == .notPaired, "an unpaired key trusts nothing")
+
 // MARK: Two owners of one binding and route
 
 var hold = MicrophoneOwnership()
