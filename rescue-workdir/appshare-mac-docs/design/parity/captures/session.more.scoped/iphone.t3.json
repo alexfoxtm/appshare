@@ -1,0 +1,735 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "_TtC7SwiftUIP33_ACC2C5639A7D76F611E170E831FCA49118SwiftUIApplication",
+        "subrole": "UIApplication",
+        "label": "AppShare",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 466,
+          "height": 678
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 11706,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Parity Notes, Release notes",
+        "rect": {
+          "x": 14.333333015441895,
+          "y": 7.833333492279053,
+          "width": 129.3333282470703,
+          "height": 40.33333206176758
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "text"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Parity Notes",
+        "rect": {
+          "x": 46,
+          "y": 7.833333333333336,
+          "width": 97.66666666666666,
+          "height": 20.333333333333332
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "text"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Window",
+        "identifier": "macwindow",
+        "rect": {
+          "x": 14.333333333333332,
+          "y": 20.333333333333332,
+          "width": 19.66666793823242,
+          "height": 15.333333969116207
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "image"
+      },
+      {
+        "index": 4,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Release notes",
+        "rect": {
+          "x": 46,
+          "y": 30.166666666666668,
+          "width": 96,
+          "height": 18.000000000000004
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "text"
+      },
+      {
+        "index": 5,
+        "parentIndex": 0,
+        "type": "Button",
+        "role": "AppShare.MacMenuTriggerButton",
+        "subrole": "UIButton",
+        "label": "Parity Notes menus",
+        "rect": {
+          "x": 226,
+          "y": 6,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "button"
+      },
+      {
+        "index": 6,
+        "parentIndex": 0,
+        "type": "Button",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Compose text for the selected field",
+        "identifier": "keyboard",
+        "rect": {
+          "x": 276,
+          "y": 6,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "button"
+      },
+      {
+        "index": 7,
+        "parentIndex": 0,
+        "type": "PopUpButton",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Session controls",
+        "rect": {
+          "x": 326,
+          "y": 6,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "popupbutton"
+      },
+      {
+        "index": 8,
+        "parentIndex": 7,
+        "type": "Button",
+        "role": "SwiftUI.HostingUIButton",
+        "subrole": "UIButton",
+        "rect": {
+          "x": 326,
+          "y": 6,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "button"
+      },
+      {
+        "index": 9,
+        "parentIndex": 8,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "More",
+        "identifier": "ellipsis.circle",
+        "rect": {
+          "x": 326,
+          "y": 6,
+          "width": 44,
+          "height": 44
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "image"
+      },
+      {
+        "index": 10,
+        "parentIndex": 0,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "File Menu With A Selection Highlight",
+        "identifier": "filemenu.and.selection",
+        "rect": {
+          "x": 238.33333333333331,
+          "y": 20.333333333333336,
+          "width": 19.666667938232422,
+          "height": 15.333333969116204
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e11",
+        "kind": "image"
+      },
+      {
+        "index": 11,
+        "parentIndex": 0,
+        "type": "TextView",
+        "role": "AppShare.InputOverlayView",
+        "subrole": "UIView",
+        "rect": {
+          "x": 0,
+          "y": 56,
+          "width": 382,
+          "height": 622
+        },
+        "enabled": true,
+        "depth": 1,
+        "password": false,
+        "editable": true,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "text-view"
+      },
+      {
+        "index": 12,
+        "parentIndex": 0,
+        "type": "CollectionView",
+        "role": "UICollectionView",
+        "rect": {
+          "x": 120,
+          "y": 24,
+          "width": 250,
+          "height": 654
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "collection"
+      },
+      {
+        "index": 13,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 34,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e14",
+        "kind": "cell"
+      },
+      {
+        "index": 14,
+        "parentIndex": 13,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Fit Window",
+        "rect": {
+          "x": 120,
+          "y": 34,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e15",
+        "kind": "button"
+      },
+      {
+        "index": 15,
+        "parentIndex": 14,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "enter full screen",
+        "identifier": "arrow.up.left.and.arrow.down.right",
+        "rect": {
+          "x": 150,
+          "y": 46,
+          "width": 20,
+          "height": 18.666666666666657
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e16",
+        "kind": "image"
+      },
+      {
+        "index": 16,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 76,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e17",
+        "kind": "cell"
+      },
+      {
+        "index": 17,
+        "parentIndex": 16,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Zoom In",
+        "rect": {
+          "x": 120,
+          "y": 76,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e18",
+        "kind": "button"
+      },
+      {
+        "index": 18,
+        "parentIndex": 17,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "zoom in",
+        "identifier": "plus.magnifyingglass",
+        "rect": {
+          "x": 150,
+          "y": 87.66666666666666,
+          "width": 20.333333333333343,
+          "height": 19.33333333333333
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e19",
+        "kind": "image"
+      },
+      {
+        "index": 19,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 118,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e20",
+        "kind": "cell"
+      },
+      {
+        "index": 20,
+        "parentIndex": 19,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Zoom Out",
+        "rect": {
+          "x": 120,
+          "y": 118,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e21",
+        "kind": "button"
+      },
+      {
+        "index": 21,
+        "parentIndex": 20,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "zoom out",
+        "identifier": "minus.magnifyingglass",
+        "rect": {
+          "x": 150,
+          "y": 129.66666666666666,
+          "width": 20.333333333333343,
+          "height": 19.333333333333343
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e22",
+        "kind": "image"
+      },
+      {
+        "index": 22,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 181,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e23",
+        "kind": "cell"
+      },
+      {
+        "index": 23,
+        "parentIndex": 22,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Show Trackpad",
+        "identifier": "rectangle.dashed",
+        "rect": {
+          "x": 120,
+          "y": 181,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e24",
+        "kind": "button"
+      },
+      {
+        "index": 24,
+        "parentIndex": 23,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "Rectangle with a dashed outline",
+        "identifier": "rectangle.dashed",
+        "rect": {
+          "x": 148.33333333333331,
+          "y": 193.33333333333331,
+          "width": 23.666666666666657,
+          "height": 18
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e25",
+        "kind": "image"
+      },
+      {
+        "index": 25,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 223,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e26",
+        "kind": "cell"
+      },
+      {
+        "index": 26,
+        "parentIndex": 25,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Settings",
+        "identifier": "gearshape",
+        "rect": {
+          "x": 120,
+          "y": 223,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e27",
+        "kind": "button"
+      },
+      {
+        "index": 27,
+        "parentIndex": 26,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "Gear shape",
+        "identifier": "gearshape",
+        "rect": {
+          "x": 149.66666666666666,
+          "y": 234,
+          "width": 20.666666666666657,
+          "height": 20.666666666666657
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e28",
+        "kind": "image"
+      },
+      {
+        "index": 28,
+        "parentIndex": 12,
+        "type": "Cell",
+        "role": "_UIContextMenuCell",
+        "rect": {
+          "x": 120,
+          "y": 265,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e29",
+        "kind": "cell"
+      },
+      {
+        "index": 29,
+        "parentIndex": 28,
+        "type": "Button",
+        "role": "_UIContextMenuCellContentView",
+        "label": "Disconnect",
+        "identifier": "xmark.circle",
+        "rect": {
+          "x": 120,
+          "y": 265,
+          "width": 250,
+          "height": 42
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e30",
+        "kind": "button"
+      },
+      {
+        "index": 30,
+        "parentIndex": 29,
+        "type": "Image",
+        "role": "UIImageView",
+        "label": "close",
+        "identifier": "xmark.circle",
+        "rect": {
+          "x": 150.33333333333331,
+          "y": 276.33333333333337,
+          "width": 19.666666666666657,
+          "height": 19.666666666666686
+        },
+        "enabled": true,
+        "depth": 4,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e31",
+        "kind": "image"
+      },
+      {
+        "index": 31,
+        "parentIndex": 12,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Vertical scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 337,
+          "y": 54,
+          "width": 30,
+          "height": 233
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e32",
+        "kind": "other"
+      },
+      {
+        "index": 32,
+        "parentIndex": 12,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Horizontal scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 120,
+          "y": 254,
+          "width": 250,
+          "height": 30
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e33",
+        "kind": "other"
+      },
+      {
+        "index": 33,
+        "parentIndex": 12,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Vertical scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 337,
+          "y": 54,
+          "width": 30,
+          "height": 233
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e34",
+        "kind": "other"
+      },
+      {
+        "index": 34,
+        "parentIndex": 12,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Horizontal scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 120,
+          "y": 254,
+          "width": 250,
+          "height": 30
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 11706,
+        "hittable": true,
+        "ref": "e35",
+        "kind": "other"
+      }
+    ],
+    "truncated": false,
+    "appName": "dev.appshare.ipad",
+    "appBundleId": "dev.appshare.ipad",
+    "visibility": {
+      "partial": true,
+      "visibleNodeCount": 35,
+      "totalNodeCount": 35,
+      "reasons": [
+        "scroll-hidden-below"
+      ]
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 466,
+      "height": 678
+    },
+    "presentedSurface": "absent",
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 1,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 62,
+        "p50Ms": 209,
+        "p95Ms": 309,
+        "maxMs": 993,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 20,
+          "apple-runner": 42
+        }
+      }
+    },
+    "refsGeneration": 113493
+  }
+}
