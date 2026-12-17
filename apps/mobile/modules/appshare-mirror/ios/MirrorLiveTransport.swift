@@ -36,6 +36,19 @@ final class MirrorAuthenticatedConnection: @unchecked Sendable {
   deinit { close() }
 }
 
+/// The Hello markers the Mac host reads before it registers Mirror field-focus
+/// metadata: `scopedWindowSwitch`, `scopedFieldFocus`, `mirrorFieldFocus` and
+/// `mirrorFieldTap`. They mirror the host's `ScopedWindowSwitch.generation`
+/// (1), `ScopedFieldFocus.generation` (2) and `ScopedFieldTap.mirrorGeneration`
+/// (1). Without them the host never sets `ViewerMirrorState.fieldTap`, so the
+/// phone never tags a Mirror release and no kind 207 hint is ever answered.
+enum MirrorFieldFocusHello {
+  static let scopedWindowSwitch = 1
+  static let scopedFieldFocus = 2
+  static let mirrorFieldFocus = 1
+  static let mirrorFieldTap = 1
+}
+
 struct MirrorNegotiatedHello: Encodable {
   var appVersion: String?
   var build: String?
@@ -51,6 +64,27 @@ struct MirrorNegotiatedHello: Encodable {
   enum CodingKeys: String, CodingKey {
     case appVersion, build, device, viewerModes, singleWindow, terminalConsent, mirrorControlConsent
     case protocolVersion = "protocol"
+    case scopedWindowSwitch, scopedFieldFocus, mirrorFieldFocus, mirrorFieldTap
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(appVersion, forKey: .appVersion)
+    try container.encodeIfPresent(build, forKey: .build)
+    try container.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
+    try container.encodeIfPresent(device, forKey: .device)
+    try container.encodeIfPresent(viewerModes, forKey: .viewerModes)
+    try container.encodeIfPresent(singleWindow, forKey: .singleWindow)
+    try container.encodeIfPresent(terminalConsent, forKey: .terminalConsent)
+    try container.encodeIfPresent(mirrorControlConsent, forKey: .mirrorControlConsent)
+    // Only the marked Mirror-control Hello may carry these; the host refuses
+    // them on any other shape. Consent is what makes the grant (and so the
+    // keyboard) possible, so the two are advertised together.
+    guard mirrorControlConsent != nil else { return }
+    try container.encode(MirrorFieldFocusHello.scopedWindowSwitch, forKey: .scopedWindowSwitch)
+    try container.encode(MirrorFieldFocusHello.scopedFieldFocus, forKey: .scopedFieldFocus)
+    try container.encode(MirrorFieldFocusHello.mirrorFieldFocus, forKey: .mirrorFieldFocus)
+    try container.encode(MirrorFieldFocusHello.mirrorFieldTap, forKey: .mirrorFieldTap)
   }
 }
 

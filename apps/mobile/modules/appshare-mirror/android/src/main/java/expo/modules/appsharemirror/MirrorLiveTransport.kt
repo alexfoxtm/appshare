@@ -68,6 +68,23 @@ internal class MirrorAuthenticatedSocket(
   }
 }
 
+/**
+ * The Hello markers the Mac host reads before it registers Mirror field-focus
+ * metadata (`StreamCoordinator.took`): `scopedWindowSwitch`, `scopedFieldFocus`,
+ * `mirrorFieldFocus` and `mirrorFieldTap`. They mirror the host's
+ * `ScopedWindowSwitch.generation` (1), `ScopedFieldFocus.generation` (2) and
+ * `ScopedFieldTap.mirrorGeneration` (1).
+ *
+ * Without them the host never sets `ViewerMirrorState.fieldTap`, so the phone
+ * never tags a Mirror release and no kind 207 hint is ever answered.
+ */
+internal object MirrorFieldFocusHello {
+  const val SCOPED_WINDOW_SWITCH = 1
+  const val SCOPED_FIELD_FOCUS = 2
+  const val MIRROR_FIELD_FOCUS = 1
+  const val MIRROR_FIELD_TAP = 1
+}
+
 internal data class MirrorNegotiatedHello(
   val appVersion: String? = null,
   val build: String? = null,
@@ -104,7 +121,16 @@ internal data class MirrorNegotiatedHello(
     put("device", device)
     put("viewerModes", 1)
     if (terminal) put("terminalConsent", 1) else put("singleWindow", singleWindow)
-    mirrorControlConsent?.let { put("mirrorControlConsent", it) }
+    mirrorControlConsent?.let {
+      put("mirrorControlConsent", it)
+      // Only the marked Mirror-control Hello may carry these; the host refuses
+      // them on any other shape. Consent is what makes the grant (and so the
+      // keyboard) possible, so the two are advertised together.
+      put("scopedWindowSwitch", MirrorFieldFocusHello.SCOPED_WINDOW_SWITCH)
+      put("scopedFieldFocus", MirrorFieldFocusHello.SCOPED_FIELD_FOCUS)
+      put("mirrorFieldFocus", MirrorFieldFocusHello.MIRROR_FIELD_FOCUS)
+      put("mirrorFieldTap", MirrorFieldFocusHello.MIRROR_FIELD_TAP)
+    }
   }.toString().toByteArray(Charsets.UTF_8)
 }
 

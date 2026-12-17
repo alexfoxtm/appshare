@@ -85,6 +85,8 @@ if (androidJar != null) {
     file('stub/ExpoStubs.kt'),
     file('stub/ViewStubs.kt'),
     file("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror/MirrorWindowShareMetadataTest.kt"),
+    file("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror/HomeFileWireTest.kt"),
+    file("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror/MirrorFocusKeyboardTest.kt"),
   )
 }
 

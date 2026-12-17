@@ -27,7 +27,15 @@ class HomeFileWireTest {
       put("device", "Pixel 8")
       put("viewerModes", 1)
       if (terminal) put("terminalConsent", 1) else put("singleWindow", single)
-      consent?.let { put("mirrorControlConsent", it) }
+      consent?.let {
+        put("mirrorControlConsent", it)
+        // The Mac's generations, written as literals on purpose: the Hello must
+        // match the host even if someone edits MirrorFieldFocusHello.
+        put("scopedWindowSwitch", 1)
+        put("scopedFieldFocus", 2)
+        put("mirrorFieldFocus", 1)
+        put("mirrorFieldTap", 1)
+      }
     }.toString().toByteArray(Charsets.UTF_8)
 
     for (single in listOf(1, 2)) {
@@ -44,6 +52,37 @@ class HomeFileWireTest {
         "0.7", "42", 1, "Pixel 8", mirrorControlConsent = MirrorControlConsent.VERSION, singleWindow = 2,
       ).payload(),
     )
+  }
+
+  /**
+   * The Mac registers Mirror field focus per connection from these Hello
+   * markers. A marked Hello carries the full set; an unmarked one carries none,
+   * because the Mac refuses any other shape.
+   */
+  @Test
+  fun onlyAMarkedMirrorHelloAdvertisesFieldFocus() {
+    val marked = JSONObject(
+      MirrorNegotiatedHello("0.7", "42", 1, "Pixel 8", mirrorControlConsent = MirrorControlConsent.VERSION)
+        .payload().toString(Charsets.UTF_8),
+    )
+    // Literals, not the constants: the Mac registers these exact generations,
+    // so changing a constant must fail here instead of staying green.
+    assertEquals(1, marked.getInt("scopedWindowSwitch"))
+    assertEquals(2, marked.getInt("scopedFieldFocus"))
+    assertEquals(1, marked.getInt("mirrorFieldFocus"))
+    assertEquals(1, marked.getInt("mirrorFieldTap"))
+    for (absent in listOf("scopedFieldTap", "scopedSlider")) {
+      assertFalse("$absent is not negotiated by this link", marked.has(absent))
+    }
+
+    val unmarked = JSONObject(
+      MirrorNegotiatedHello("0.7", "42", 1, "Pixel 8").payload().toString(Charsets.UTF_8),
+    )
+    for (absent in listOf(
+      "scopedWindowSwitch", "scopedFieldFocus", "mirrorFieldFocus", "mirrorFieldTap",
+    )) {
+      assertFalse("$absent must not ride an unmarked Hello", unmarked.has(absent))
+    }
   }
 
   @Test

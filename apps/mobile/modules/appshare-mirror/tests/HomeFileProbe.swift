@@ -282,7 +282,7 @@ private struct HomeFileProbe {
     try await closeDeletesOnlyOurCopies()
     print("PASS close deletes exactly our copies")
     try mirrorAndTerminalHellos()
-    print("PASS Mirror and Terminal Hellos byte-for-byte unchanged")
+    print("PASS Mirror and Terminal Hellos: unmarked unchanged, marked adds field focus")
     await keep("f01-stop-after-last-piece-unconfirmed", stopAfterLastPiece)
     await keep("f02-receipt-during-piece-write", receiptDuringPieceWrite)
     await keep("f03-send-remaining-redials", sendRemainingRedials)
@@ -1907,11 +1907,12 @@ private struct HomeFileProbe {
       let sorted = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
       return String(decoding: sorted, as: UTF8.self)
     }
-    // Captured from the base commit c19ba9f1 before any change in this lane.
+    // Captured from the base commit c19ba9f1 before any change in this lane;
+    // the marked Mirror-control Hello now also carries the field-focus quartet.
     let mirrorBase =
       #"{"protocol":1,"viewerModes":1,"singleWindow":1,"build":"364","appVersion":"0.7.0","device":"iPhone"}"#
     let mirrorV2Base =
-      #"{"viewerModes":1,"protocol":1,"build":"364","singleWindow":2,"appVersion":"0.7.0","device":"iPhone","mirrorControlConsent":1}"#
+      #"{"viewerModes":1,"protocol":1,"build":"364","singleWindow":2,"appVersion":"0.7.0","device":"iPhone","mirrorControlConsent":1,"scopedWindowSwitch":1,"scopedFieldFocus":2,"mirrorFieldFocus":1,"mirrorFieldTap":1}"#
     let terminalBase =
       #"{"terminalConsent":1,"protocol":1,"viewerModes":1,"build":"364","appVersion":"0.7.0","device":"iPhone"}"#
     let mirror = try JSONEncoder().encode(
@@ -1922,11 +1923,39 @@ private struct HomeFileProbe {
         singleWindow: 2, mirrorControlConsent: 1))
     let terminal = try JSONEncoder().encode(
       HomeTerminalHello(appVersion: "0.7.0", build: "364", device: "iPhone"))
+    // The dedicated Terminal link builds the Mirror Hello with singleWindow
+    // nilled and terminalConsent set; it must never carry field focus.
+    var mirrorTerminal = MirrorNegotiatedHello(
+      appVersion: "0.7.0", build: "364", protocolVersion: 1, device: "iPhone")
+    mirrorTerminal.singleWindow = nil
+    mirrorTerminal.terminalConsent = 1
+    let terminalShape = try JSONEncoder().encode(mirrorTerminal)
     let mirrorNow = try canonical(mirror), mirrorWas = try canonical(Data(mirrorBase.utf8))
     let mirrorV2Now = try canonical(mirrorV2), mirrorV2Was = try canonical(Data(mirrorV2Base.utf8))
     let terminalNow = try canonical(terminal), terminalWas = try canonical(Data(terminalBase.utf8))
     precondition(mirrorNow == mirrorWas)
     precondition(mirrorV2Now == mirrorV2Was)
     precondition(terminalNow == terminalWas)
+    let terminalShapeNow = try canonical(terminalShape)
+    precondition(
+      terminalShapeNow == terminalWas,
+      "the Terminal link's Mirror Hello keeps the old shape")
+    // Literals, not MirrorFieldFocusHello: the Mac registers these exact
+    // generations, so changing a constant must fail here instead of staying
+    // green. Only the marked Mirror-control Hello advertises field focus.
+    let marked = try JSONSerialization.jsonObject(with: mirrorV2) as! NSDictionary
+    precondition(marked["scopedWindowSwitch"] as? Int == 1)
+    precondition(marked["scopedFieldFocus"] as? Int == 2)
+    precondition(marked["mirrorFieldFocus"] as? Int == 1)
+    precondition(marked["mirrorFieldTap"] as? Int == 1)
+    for absent in ["scopedFieldTap", "scopedSlider"] {
+      precondition(marked[absent] == nil, "\(absent) is not negotiated by this link")
+    }
+    for (name, hello) in [("unmarked", mirror), ("terminal", terminalShape)] {
+      let fields = try JSONSerialization.jsonObject(with: hello) as! NSDictionary
+      for absent in ["scopedWindowSwitch", "scopedFieldFocus", "mirrorFieldFocus", "mirrorFieldTap"] {
+        precondition(fields[absent] == nil, "\(absent) must not ride a \(name) Hello")
+      }
+    }
   }
 }
