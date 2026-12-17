@@ -139,7 +139,7 @@ is_session_probe() {
 needs_catalyst() {
   is_session_probe "$1" && return 0
   case "$1" in
-    MirrorSnapshotCoverProbe) return 0 ;;
+    MirrorSnapshotCoverProbe|MirrorTextSelectionProbe) return 0 ;;
   esac
   return 1
 }
@@ -172,6 +172,7 @@ session_sources() {
     MirrorRenderDriver.swift \
     MirrorHEVCDecoder.swift \
     MirrorSnapshotCover.swift \
+    MirrorTextSelection.swift \
     MirrorPictureSurface.swift \
     MirrorPictureSuspension.swift \
     MirrorOpeningHold.swift
@@ -239,6 +240,9 @@ probe_sources() {
       ;;
     MirrorSnapshotCoverProbe)
       printf '%s\n' MirrorSnapshotCover.swift
+      ;;
+    MirrorTextSelectionProbe)
+      printf '%s\n' MirrorTextSelection.swift
       ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift

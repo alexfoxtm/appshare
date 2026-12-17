@@ -27,6 +27,9 @@ final class AppShareMirrorView: ExpoView {
   let onPictureReady = EventDispatcher()
   let onTakeControl = EventDispatcher()
   let onNotice = EventDispatcher()
+  /// The Select text still opened or closed: true takes the key strip away
+  /// while nothing may reach the Mac.
+  let onTextSelectionChange = EventDispatcher()
 
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
@@ -193,6 +196,9 @@ final class AppShareMirrorView: ExpoView {
   private weak var liveSurface: MirrorPictureSurface?
   private weak var liveSession: MirrorSession?
   private var callbackRegistration: UUID?
+  /// The owner epoch the Select text still began under: a later control
+  /// change under another owner is an owner change, not a control change.
+  private var textSelectionOwner: Int?
   /// The last placement sent to the surface: a repeated sample is a no-op.
   private var placement = MirrorGeometry.PicturePlacement()
 
@@ -205,6 +211,11 @@ final class AppShareMirrorView: ExpoView {
     touchFeedback.clear()
     liveSurface = surface
     liveSession = session
+    // The surface ends the still on its own too (background, unhost): its
+    // end is what takes the key strip away in JavaScript.
+    surface.onTextSelectionEnd = { [weak self] in
+      self?.onTextSelectionChange(["selecting": false])
+    }
     attach()
   }
 
@@ -285,6 +296,7 @@ final class AppShareMirrorView: ExpoView {
       // balanced once; nothing new is sent.
       let registration = callbackRegistration
       let owned = registration != nil && session.viewCallbackOwner == registration
+      endTextSelection(.left)
       mayControlStroke = false
       discardGesture(balancePress: true)
       activeTouches.removeAll()
@@ -328,6 +340,8 @@ final class AppShareMirrorView: ExpoView {
 
   private func applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: ShareTarget) {
     MainActor.assumeIsolated {
+      // A new share is a new picture: a still of the old one ends now.
+      endTextSelection(target == .window ? .windowChanged : .displayChanged)
       // Discarded when the share ended or was replaced while this callback was
       // queued, or when the view is not attached: the session no longer holds
       // this frame, or nobody can see it.
@@ -365,6 +379,9 @@ final class AppShareMirrorView: ExpoView {
   /// the old rectangle and is invalidated.
   func applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
     MainActor.assumeIsolated {
+      // The picture the still froze no longer has this shape: it ends before
+      // the new geometry is applied.
+      endTextSelection(target == .window ? .windowChanged : .displayChanged)
       guard session.lastFrame?.id == id, appliedFrameId == id, let current = picture else { return }
       picture = size
       guard MirrorGeometry.isDrawable(pane: pane, picture: size) else {
@@ -388,6 +405,7 @@ final class AppShareMirrorView: ExpoView {
   private func clearPicture() {
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
+    endTextSelection(.shareEnded)
     discardGesture(balancePress: true)
     hideKeyboard()
     activeTouches.removeAll()
@@ -836,6 +854,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   @objc private func wheelChanged(_ recognizer: UIPanGestureRecognizer) {
+    guard liveSurface?.isSelectingText != true else { return }
     hardware.cancel()
     let delta = recognizer.translation(in: self)
     recognizer.setTranslation(.zero, in: self)
@@ -849,6 +868,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   @objc private func hoverChanged(_ recognizer: UIHoverGestureRecognizer) {
+    guard liveSurface?.isSelectingText != true else { return }
     hardware.cancel()
     guard recognizer.state == .began || recognizer.state == .changed,
           wheelLease == nil, secondaryTouch == nil else { return }
@@ -954,6 +974,14 @@ final class AppShareMirrorView: ExpoView {
   override var canBecomeFirstResponder: Bool { session.controlHold == .taken }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    // The still owns the keys while it is up: Escape only ends it, nothing
+    // reaches the Mac.
+    if liveSurface?.isSelectingText == true {
+      if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
+        endTextSelection(.left)
+      }
+      return
+    }
     // While the keyboard field owns the keys it has already noted these.
     let typed = keyboardBridge == nil && notePresses(presses, phase: .began)
     guard session.controlHold == .taken, typed else {
@@ -964,11 +992,13 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if liveSurface?.isSelectingText == true { return }
     notePresses(presses, phase: .ended)
     super.pressesEnded(presses, with: event)
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if liveSurface?.isSelectingText == true { return }
     // A cancel is not a lift: the key may still be held and repeat.
     notePresses(presses, phase: .cancelled)
     super.pressesCancelled(presses, with: event)
@@ -1742,6 +1772,10 @@ final class AppShareMirrorView: ExpoView {
   /// old lease and is dropped; an open press is released once (the host also
   /// releases on revocation).
   private func controlChanged() {
+    if let owner = textSelectionOwner {
+      textSelectionOwner = nil
+      liveSurface?.endTextSelection(session.ownerEpoch == owner ? .controlChanged : .ownerChanged)
+    }
     defer { listenForKeys() }
     guard !session.controlInputArmed else { return }
     cancelHardwareInput()
@@ -1764,6 +1798,7 @@ final class AppShareMirrorView: ExpoView {
 
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
+    endTextSelection(.controlChanged)
     cancelHardwareInput()
     hideAim(immediate: true)
     mayControlStroke = false
@@ -1781,6 +1816,30 @@ final class AppShareMirrorView: ExpoView {
     panAnchor = nil
     touchFeedback.clear()
     hideKeyboard()
+  }
+
+  /// Freezes the picture for Select text. Refused while a touch stroke is
+  /// live: the still owns the surface, and no half-sent gesture may cross it.
+  @discardableResult
+  func beginTextSelection() -> Bool {
+    guard activeTouches.isEmpty, textSelectionOwner == nil,
+      let surface = liveSurface, surface.isIntendedHost(self), !surface.isSelectingText
+    else { return false }
+    // The keyboard is a Mac input path: it is retired before the still takes
+    // the keys, never after.
+    hideKeyboard()
+    // Nothing of the old gesture may draw over the frozen frame.
+    hideAim(immediate: true)
+    touchFeedback.clear()
+    guard surface.beginTextSelection() else { return false }
+    textSelectionOwner = session.ownerEpoch
+    onTextSelectionChange(["selecting": true])
+    return true
+  }
+
+  private func endTextSelection(_ reason: MirrorTextSelectionEnd) {
+    textSelectionOwner = nil
+    liveSurface?.endTextSelection(reason)
   }
 
   /// The keyboard bridge: shown only for an armed control view, hidden and

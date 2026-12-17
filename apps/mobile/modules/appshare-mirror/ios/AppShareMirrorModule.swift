@@ -624,7 +624,7 @@ public final class AppShareMirrorModule: Module {
 
     View(AppShareMirrorView.self) {
       ViewName("Mirror")
-      Events("onViewportChange", "onPictureReady", "onTakeControl", "onNotice")
+      Events("onViewportChange", "onPictureReady", "onTakeControl", "onNotice", "onTextSelectionChange")
       Prop("startAt") { (view: AppShareMirrorView, value: String?) in
         view.startAt = value ?? "fit"
       }
@@ -690,6 +690,19 @@ public final class AppShareMirrorModule: Module {
       }
       OnViewDidUpdateProps { (view: AppShareMirrorView) in
         view.attach()
+      }
+    }
+
+    // MARK: - Select text
+
+    // The still is native-only: JavaScript asks whether this device can show
+    // it, then shows it on the live view. The frame itself never crosses.
+    Function("isTextSelectionSupported") { () -> Bool in MirrorTextSelectionView.isSupported }
+
+    AsyncFunction("beginTextSelection") { (promise: Promise) in
+      Task { @MainActor in
+        let host = MirrorSessionStore.shared.session.liveViewHost
+        promise.resolve(host?.beginTextSelection() ?? false)
       }
     }
 

@@ -172,6 +172,7 @@ function fullProps(
     quality: { settings, busy: false, disabled: false, note: null, onChange: vi.fn() },
     frameRate: { value: 60, disabled: false, onChange: vi.fn() },
     keys: { open: false, available: true, onToggle: vi.fn() },
+    selectText: { enabled: true, onSelect: vi.fn() },
     spaces: { value: "2 / 4", row: <span>Space rows</span> },
     split: { value: true, onChange: vi.fn() },
     help: vi.fn(),
@@ -292,6 +293,7 @@ it("draws every root row once, with Input, Scaling and Frame rate set in place",
       "Close",
       "Spaces",
       "Keys",
+      "Select text",
       "Gestures & help",
       "Reset zoom",
       "Split at fold",
@@ -549,6 +551,32 @@ it("disables a row that cannot act and ignores its press", async () => {
   }
 });
 
+it("offers Select text only where the native still is supported, and only while idle", async () => {
+  const ui = setup();
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  try {
+    // No native capability: the row is not drawn at all.
+    await ui.render({ selectText: null });
+    expect(ui.row("Select text")).toBeNull();
+
+    // A settled picture: the press dismisses the menu first, then opens the still.
+    await ui.render({ onClose, selectText: { enabled: true, onSelect } });
+    expect(ui.row("Select text")).not.toBeNull();
+    await act(async () => ui.row("Select text")!.click());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledOnce();
+
+    // Busy: the row stays, disabled, and sends nothing.
+    await ui.render({ selectText: { enabled: false, onSelect } });
+    expect(ui.row("Select text")!.disabled).toBe(true);
+    ui.row("Select text")!.click();
+    expect(onSelect).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("draws no row twice on any page and no entry to an empty page", async () => {
   const ui = setup();
   try {
@@ -566,6 +594,7 @@ it("draws no row twice on any page and no entry to an empty page", async () => {
       quality: null,
       frameRate: null,
       keys: null,
+      selectText: null,
       spaces: null,
       split: null,
       help: null,

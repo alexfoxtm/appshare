@@ -45,6 +45,10 @@ Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 
 **Auto** adapts the picture to your connection. If you see "Slow connection", the picture may lag behind the Mac. **Quality** in the ⋯ menu changes the Mac's own setting, so it affects every device; **Resolution** and **Frame rate** beside it limit this phone only.
 
+## Copy text from the picture
+
+On iPhone and iPad, **⋯ → Select text** freezes what the Mac is showing so you can select a link, an error or a line of code in it, then copy it like any other text. The Mac gets no touches or keys while the still is up; **Done** returns to the live picture. Android doesn't offer this row.
+
 ## Stop, forget, revoke
 
 - Mirroring stops when you disconnect or send the app to the background; a short interruption, like the notification shade, keeps control, and it reconnects quickly after a network change. The Mac keeps running.
