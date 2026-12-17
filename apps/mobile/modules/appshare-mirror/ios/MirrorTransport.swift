@@ -596,6 +596,109 @@ struct MirrorWindowPickerChoice: Encodable, Equatable {
   var id: String
 }
 
+/// Kind 202 `open`: one installed row the Mac listed for this offer, named
+/// only by its opaque id. Exactly the three string keys `action`, `offer` and
+/// `id`; no bundle id, path, pid, window number or wildcard ever travels.
+/// Both ids are canonical nonzero lowercase UUIDs and the row is never the
+/// offer itself.
+struct MirrorInstalledOpenRequest: Encodable, Equatable {
+  var action = "open"
+  var offer: String
+  var id: String
+
+  private init(offer: String, id: String) {
+    self.offer = offer
+    self.id = id
+  }
+
+  static func make(offer: String, id: String) -> MirrorInstalledOpenRequest? {
+    guard MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(id),
+      offer != id
+    else { return nil }
+    return MirrorInstalledOpenRequest(offer: offer, id: id)
+  }
+}
+
+/// Kind 202, in: the installed-app catalog for this offer, the ordinary window
+/// picker's catalog. It never joins the exact window choices, which stay
+/// exactly `{id, app, title}`: a list without this section still decodes, and a
+/// row here is never a window grant. Every row is an opaque per-offer id;
+/// bundle ids, paths and pids are not read.
+struct MirrorInstalledCatalog: Decodable, Equatable {
+  /// The Mac's bounds (`WindowPickerState` and `WindowPickerIcon`).
+  static let maxApps = 48 * 10
+  static let maxApp = 128
+  static let maxTitle = 256
+  static let maxDetail = 32
+  static let maxNote = 160
+  static let maxIconEncoded = ((13 * 1024 + 2) / 3) * 4
+
+  struct App: Decodable, Equatable {
+    let id: String
+    let app: String
+    let title: String
+    let kind: String?
+    let detail: String?
+    /// Base64 of one 56x56 PNG. A malformed or oversize icon is dropped, not
+    /// the row.
+    let iconPNG: String?
+
+    private struct Field: CodingKey {
+      let stringValue: String
+      var intValue: Int? { nil }
+      init(stringValue: String) { self.stringValue = stringValue }
+      init?(intValue: Int) { return nil }
+    }
+
+    init(from decoder: Decoder) throws {
+      let fields = try decoder.container(keyedBy: Field.self)
+      func key(_ name: String) -> Field { Field(stringValue: name) }
+      id = try fields.decode(String.self, forKey: key("id"))
+      app = try fields.decode(String.self, forKey: key("app"))
+      title = try fields.decode(String.self, forKey: key("title"))
+      guard MirrorMirrorGrant.isNonzeroUUID(id), (1...MirrorInstalledCatalog.maxApp).contains(app.utf8.count),
+        title.utf8.count <= MirrorInstalledCatalog.maxTitle
+      else {
+        throw DecodingError.dataCorruptedError(
+          forKey: key("id"), in: fields, debugDescription: "Invalid installed app")
+      }
+      let rawKind = try fields.decodeIfPresent(String.self, forKey: key("kind"))
+      kind = rawKind.flatMap { $0.utf8.count <= 16 ? $0 : nil }
+      let rawDetail = try fields.decodeIfPresent(String.self, forKey: key("detail"))
+      detail = rawDetail.flatMap { $0.utf8.count <= MirrorInstalledCatalog.maxDetail ? $0 : nil }
+      let encoded = try? fields.decode(String.self, forKey: key("iconPNG"))
+      iconPNG = encoded.flatMap { $0.utf8.count <= MirrorInstalledCatalog.maxIconEncoded ? $0 : nil }
+    }
+  }
+
+  let catalog: String?
+  let offer: String?
+  let choices: [App]
+  let note: String?
+
+  private enum CodingKeys: String, CodingKey { case catalog, offer, choices, note }
+
+  /// One bad row is dropped, not the whole section: this list is a convenience
+  /// beside the exact window choices, never a grant.
+  private struct Row: Decodable {
+    let app: App?
+    init(from decoder: Decoder) throws { app = try? App(from: decoder) }
+  }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    catalog = try fields.decodeIfPresent(String.self, forKey: .catalog)
+    let rawOffer = try fields.decodeIfPresent(String.self, forKey: .offer)
+    offer = rawOffer.flatMap { MirrorMirrorGrant.isNonzeroUUID($0) ? $0 : nil }
+    note = (try fields.decodeIfPresent(String.self, forKey: .note))
+      .map { String($0.prefix(Self.maxNote)) }
+    let rows = (try? fields.decode([Row].self, forKey: .choices)) ?? []
+    var seen: Set<String> = []
+    choices = Array(
+      rows.compactMap(\.app).filter { seen.insert($0.id).inserted }.prefix(Self.maxApps))
+  }
+}
+
 /// Kind 202 `artwork`: the ask for the app icons of a published choices list
 /// (exactly four string keys), or for one drawn row's window still (those
 /// plus the choice, exactly five). At most 512 bytes. No reply, no error and
