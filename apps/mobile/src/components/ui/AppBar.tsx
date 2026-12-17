@@ -260,7 +260,9 @@ export function AppBar(props: AppBarProps) {
             loading ? (
               <Toolbar.Custom key={action.accessibilityLabel}>
                 <View
+                  accessible
                   accessibilityLabel={action.accessibilityLabel}
+                  accessibilityState={{ busy: true }}
                   className="size-9 items-center justify-center"
                 >
                   <AppActivityIndicator color={action.tintColor} />
