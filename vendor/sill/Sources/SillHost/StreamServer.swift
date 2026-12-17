@@ -3227,7 +3227,8 @@ final class StreamServer {
                                         } else if modes.isSingleWindowV2 {
                                             permitted = modes.permitsPicker(.choose, under: selected)
                                                 && (WindowPickerMessage.parseExactChoice(payload) != nil
-                                                    || WindowPickerMessage.parseExactIcons(payload) != nil)
+                                                    || WindowPickerMessage.parseExactIcons(payload) != nil
+                                                    || WindowPickerMessage.parseExactStill(payload) != nil)
                                         } else {
                                             permitted = WindowPickerMessage.parse(payload)
                                                 .map { modes.permitsPicker($0.action, under: selected) } == true
@@ -4723,6 +4724,29 @@ final class StreamServer {
                 _ = lockGate.whileUnlocked(at: lock) {
                     session.writeIcon(png, choice: choice, to: id, at: lock.revision, revoked: client.revoked,
                                       foreground: foreground(), pendingBytes: client.pendingBytes) { data in
+                        handOff(data, to: client, isKeyframe: false, frameAt: nil, indivisible: false,
+                                now: Date().timeIntervalSince1970)
+                    }
+                }
+            })
+        }
+    }
+
+    /// The still's writer, beside the icon's: the same socket, session and lock checks, then the
+    /// session's own last check. JPEG, so the phone stores it as a still, not an icon.
+    func sendWindowStill(_ jpeg: Data, choice: String, to connection: NWConnection, pin: Data,
+                         session: HostViewerModeSession, lock: LockGate.Snapshot,
+                         foreground: @escaping @Sendable () -> Bool) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async(execute: DispatchWorkItem { [self] in
+                defer { done.resume() }
+                let id = ObjectIdentifier(connection)
+                guard let client = clients[id], client.viewerModes === session, !client.evicted,
+                      connection.state == .ready, client.route.encrypted, client.route.fingerprint == pin,
+                      client.route.pairedName != nil, client.route.admitsNewViewerProfile else { return }
+                _ = lockGate.whileUnlocked(at: lock) {
+                    session.writeStill(jpeg, choice: choice, to: id, at: lock.revision, revoked: client.revoked,
+                                       foreground: foreground(), pendingBytes: client.pendingBytes) { data in
                         handOff(data, to: client, isKeyframe: false, frameAt: nil, indivisible: false,
                                 now: Date().timeIntervalSince1970)
                     }

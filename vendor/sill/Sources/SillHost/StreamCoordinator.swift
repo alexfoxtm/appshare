@@ -76,6 +76,10 @@ package final class StreamCoordinator {
     private var singleWindowWatch: Task<Void, Never>?
     private var singleWindowStart: Task<Void, Never>?
     private var singleWindowIcons: Task<Void, Never>?
+    /// The one task serving the still queue of the pending list, and its run: a replaced task's end
+    /// must not clear a newer task's reference.
+    private var singleWindowStills: Task<Void, Never>?
+    private var singleWindowStillsRun = 0
     /// Generation 2's exact window list, by connection and selection: every opaque id as it was
     /// published, with the Mac window it names, retained until one choose or the session ends.
     /// Never replaced and never reused across owners or offers.
@@ -7964,8 +7968,10 @@ extension StreamCoordinator {
         case .revoked:
             print("Screen Recording: macOS no longer reports access; sharing stops until access is checked again.")
             if let id = viewerModeOwner, singleWindowIcons != nil {
-                viewerModes[id]?.invalidateIcons()
+                viewerModes[id]?.invalidateArtwork()
                 singleWindowIcons?.cancel()
+                singleWindowStills?.cancel()
+                singleWindowStills = nil
             }
             if scopedShare != nil || mirrorCapture != nil || !independentMirrors.isEmpty { publication.revokeCurrent() }
             return false
@@ -13120,6 +13126,8 @@ extension StreamCoordinator {
             singleWindowStart = nil
             singleWindowIcons?.cancel()
             singleWindowIcons = nil
+            singleWindowStills?.cancel()
+            singleWindowStills = nil
             singleWindowChoices[id] = nil
             if scopedShare?.publication.recipient == id {
                 stopScopedShare(reason: "singleWindow.ended", windowSwitch: false,
@@ -13754,7 +13762,7 @@ extension StreamCoordinator {
                 !Task.isCancelled && foreground() && self.lockGate.snapshot == lock &&
                     self.viewerModeOwner == id && self.viewerModes[id] === session &&
                     self.scopedRecipientIsCurrent(recipient) && self.captureAllowed() &&
-                    session.iconsDue
+                    session.artworkDue
             }
             for source in sources {
                 guard current() else { return }
@@ -13770,6 +13778,85 @@ extension StreamCoordinator {
                 try? await Task.sleep(for: .milliseconds(260))
             }
         }
+    }
+
+    /// One still ask: the session decides (live list, this viewer, one ask per choice), then the
+    /// list's one still task serves the queue. A refused ask is silent, never an error.
+    private func requestSingleWindowStill(_ ask: (offer: String, generation: String, choice: String),
+                                          to connection: NWConnection, session: HostViewerModeSession,
+                                          foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection), lock = lockGate.snapshot
+        guard lock.reading == .unlocked, viewerModeOwner == id,
+              let retained = singleWindowChoices[id], retained.selection == session.selected?.id,
+              retained.request == ask.offer, retained.recipient.connection === connection,
+              retained.choices[ask.choice] != nil, scopedRecipientIsCurrent(retained.recipient),
+              session.requestStill(offer: ask.offer, generation: ask.generation, choice: ask.choice,
+                                   viewer: id, at: lock.revision, foreground: foreground()) else { return }
+        serveSingleWindowStills(offer: ask.offer, generation: ask.generation, to: connection,
+                                session: session, foreground: foreground)
+    }
+
+    /// The still queue of the pending list, served by one task in ask order: each choice captured
+    /// once, after the six checks, and dropped on any doubt. It ends with the list, a choose, Stop,
+    /// a lock, a revoke or the 20 s deadline; a row that got nothing keeps its icon.
+    private func serveSingleWindowStills(offer: String, generation: String, to connection: NWConnection,
+                                         session: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool) {
+        guard singleWindowStills == nil else { return }
+        let id = ObjectIdentifier(connection), lock = lockGate.snapshot
+        guard lock.reading == .unlocked, viewerModeOwner == id,
+              let retained = singleWindowChoices[id], retained.selection == session.selected?.id,
+              retained.request == offer, retained.recipient.connection === connection,
+              scopedRecipientIsCurrent(retained.recipient) else { return }
+        let recipient = retained.recipient
+        singleWindowStillsRun += 1
+        let run = singleWindowStillsRun
+        singleWindowStills = Task(priority: .utility) { @MainActor [weak self] in
+            guard let self else { return }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && foreground() && self.lockGate.snapshot == lock &&
+                    self.viewerModeOwner == id && self.viewerModes[id] === session &&
+                    self.scopedRecipientIsCurrent(recipient) && self.captureAllowed() &&
+                    session.artworkDue
+            }
+            while current() {
+                if let choice = session.nextStill(offer: offer, generation: generation, viewer: id,
+                                                  at: lock.revision, foreground: foreground()),
+                   let source = retained.choices[choice] {
+                    let jpeg = await self.singleWindowStillJPEG(source, current: current)
+                    guard current() else { break }
+                    if let jpeg {
+                        await self.server.sendWindowStill(jpeg, choice: choice, to: connection,
+                                                          pin: recipient.fingerprint, session: session,
+                                                          lock: lock, foreground: foreground)
+                    }
+                    try? await Task.sleep(for: .milliseconds(260))
+                } else {
+                    // Nothing drawn yet: wait for the next ask, or for the list to end.
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            if self.singleWindowStillsRun == run { self.singleWindowStills = nil }
+        }
+    }
+
+    /// One still of the exact retained window, after the six checks, or nil on any doubt: the same
+    /// owner and launch, a shareable on-screen row, exactly this window in a fresh lookup, only that
+    /// window's filter, a nonblank picture, and still allowed after the capture. Never a display, a
+    /// crop, a sibling or the frontmost window.
+    private func singleWindowStillJPEG(_ choice: ScopedWindowChoice,
+                                       current: @escaping @MainActor () -> Bool) async -> Data? {
+        guard !IsSecureEventInputEnabled(),
+              let owner = NSRunningApplication(processIdentifier: choice.owner.processIdentifier),
+              !owner.isTerminated, !owner.isHidden, choice.launched.matches(owner) else { return nil }
+        let (content, _) = await lookupPickerContent(timeout: CaptureAccessGate.probeTimeout, wanted: current)
+        guard current(), let content,
+              let window = Self.exactPickerWindow(in: content.windows, id: choice.id,
+                                                  pid: choice.owner.processIdentifier, title: choice.info.title),
+              WindowCatalog.stillShareable(windowID: choice.id, pid: choice.owner.processIdentifier) else { return nil }
+        let jpeg = await WindowCatalog.thumbnailJPEG(for: window, rejectBlank: true,
+                                                    timeout: CaptureAccessGate.probeTimeout)
+        guard current() else { return nil }
+        return jpeg
     }
 
     /// Generation 2's one choose: the exact offer and opaque id the pending list published, from its
@@ -13792,6 +13879,8 @@ extension StreamCoordinator {
         // One list, one choose: the retained windows go with it, never to another owner.
         singleWindowIcons?.cancel()
         singleWindowIcons = nil
+        singleWindowStills?.cancel()
+        singleWindowStills = nil
         singleWindowChoices[id] = nil
         let lock = lockGate.snapshot
         let recipient = retained.recipient
@@ -16139,6 +16228,10 @@ extension StreamCoordinator {
             if let icons = WindowPickerMessage.parseExactIcons(message.payload), let foreground {
                 sendSingleWindowIcons(offer: icons.offer, generation: icons.generation, to: connection,
                                       session: modes, foreground: foreground)
+                return
+            }
+            if let still = WindowPickerMessage.parseExactStill(message.payload), let foreground {
+                requestSingleWindowStill(still, to: connection, session: modes, foreground: foreground)
                 return
             }
             handleSingleWindowChoice(message, from: connection, session: modes, foreground: foreground)

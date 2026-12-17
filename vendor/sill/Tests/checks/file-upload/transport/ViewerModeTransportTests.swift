@@ -145,7 +145,7 @@ extension FileUploadTransportTests {
                 send(.windowPicker, Data(#"{"action":"artwork","kind":"\#(kind)","offer":"\#(offer)","generation":"\#(generation)"}"#.utf8), on: viewer)
             }
             try pong(viewer)
-            XCTAssertEqual(arrivals, 1, "Any kind but icon is dropped without an answer")
+            XCTAssertEqual(arrivals, 1, "An artwork ask that is neither a complete icon nor still is dropped without an answer")
             let ask = try XCTUnwrap(asks.first), foreground = try XCTUnwrap(witness)
             XCTAssertEqual(modes.requestIcons(offer: ask.offer, generation: ask.generation, viewer: ObjectIdentifier(host),
                                               at: lock.revision, foreground: foreground()), choices)
@@ -176,6 +176,64 @@ extension FileUploadTransportTests {
             viewer.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, _ in late = data; end.fulfill() }
             wait(for: [end], timeout: 4)
             XCTAssertNil(late, "No icon follows the revocation")
+        }
+    }
+
+    func testExactStillReachesItsPairedSocketThroughTheFinalWriter() throws {
+        let server = try StreamServer(advertise: false)
+        server.scopedPublication = ScopedPublication()
+        var negotiated: HostViewerModeSession?
+        server.onClientHello = { _, _, modes in if let modes { negotiated = modes } }
+        server.onViewerMode = { request, modes, _, lock, _, _, done in
+            _ = modes.begin(request, at: lock.revision)
+            done()
+        }
+        var asks: [(offer: String, generation: String, choice: String)] = [], witness: (@Sendable () -> Bool)?
+        server.onScopedPicker = { message, _, _, _, foreground in
+            if let ask = WindowPickerMessage.parseExactStill(message.payload) { asks.append(ask); witness = foreground }
+        }
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+        try withPeer(reverseFiles: false, server: server, viewerModeVersion: 1, mirrorControlConsent: true,
+                     singleWindow: 2, credit: false) { _, host, viewer in
+            try pong(viewer)
+            let modes = try XCTUnwrap(negotiated), lock = server.lockGate.snapshot
+            func publish() throws -> ViewerModeState {
+                let state = modes.offer([.windows], at: lock.revision)
+                let list = try XCTUnwrap(HostViewerModeSession.singleWindowList(
+                    state, macName: "Fixture", launchID: UUID().uuidString, info: nil))
+                server.sendScoped(.init(kind: .windowList, timestamp: 0, isKeyframe: false, payload: Wire.encode(list)),
+                                  to: host, generation: nil, listLock: lock, modeState: state)
+                let received = try message(viewer)
+                XCTAssertEqual(received.0, .windowList)
+                return try XCTUnwrap(Wire.decode(WindowList.self, from: received.1)?.viewerModes)
+            }
+            let offer = try publish().generation
+            send(.viewerMode, Wire.encode(ViewerModeRequest(generation: offer, mode: .windows, singleWindow: 2)), on: viewer)
+            try pong(viewer)
+            _ = try publish()
+            let choices = ["A", "B"].map {
+                ViewerSingleWindow.Choice(id: UUID().uuidString.lowercased(), app: $0, title: "One")
+            }
+            XCTAssertTrue(modes.publishChoices(choices))
+            let generation = try publish().generation
+            send(.windowPicker, Data(#"{"action":"artwork","kind":"still","offer":"\#(offer)","generation":"\#(generation)","choice":"\#(choices[0].id)"}"#.utf8), on: viewer)
+            try pong(viewer)
+            let ask = try XCTUnwrap(asks.first), foreground = try XCTUnwrap(witness)
+            let id = ObjectIdentifier(host)
+            XCTAssertTrue(modes.requestStill(offer: ask.offer, generation: ask.generation, choice: ask.choice,
+                                             viewer: id, at: lock.revision, foreground: foreground()))
+            XCTAssertEqual(modes.nextStill(offer: ask.offer, generation: ask.generation, viewer: id,
+                                           at: lock.revision, foreground: foreground()), choices[0].id)
+            let written = expectation(description: "still writer returned")
+            Task {
+                await server.sendWindowStill(jpeg, choice: choices[0].id, to: host, pin: Data(repeating: 7, count: 32),
+                                             session: modes, lock: lock, foreground: foreground)
+                written.fulfill()
+            }
+            wait(for: [written], timeout: 4)
+            let still = try message(viewer)
+            XCTAssertEqual(still.0, .pickerPreview)
+            XCTAssertEqual(still.1, Data((offer + choices[0].id).utf8) + jpeg)
         }
     }
 
