@@ -20,6 +20,7 @@ const runtimeVersionPolicy =
 
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const APPLE_TEAM_ID = "5H4D7574Z4";
 
 // Compiled into the native project. Without a relay, Observe's native side could dispatch to
 // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
@@ -114,7 +115,12 @@ const variant = VARIANT_CONFIG[APP_VARIANT];
 const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : variant.iosBundleIdentifier;
-const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
+// The unsigned home release never expands $(AppIdentifierPrefix), so the production group is
+// written out; HomePolicy.eligible requires exactly <team>.<bundle id>.
+const iosKeychainGroup =
+  APP_VARIANT === "production" && !isIosPersonalTeamBuild
+    ? `${APPLE_TEAM_ID}.${iosBundleIdentifier}`
+    : `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -162,7 +168,7 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "5H4D7574Z4",
+    appleTeamId: APPLE_TEAM_ID,
     // No Associated Domains entitlement: the installed profile does not carry it
     // and the app opens no universal links (empty list used to still emit the key).
     entitlements: {

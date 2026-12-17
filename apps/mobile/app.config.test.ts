@@ -120,6 +120,18 @@ it.each([
   },
 );
 
+it("pins the production iOS keychain group to the concrete team prefix", async () => {
+  const config = await loadConfig("production");
+  const group = "5H4D7574Z4.dev.appshare.ipad";
+  expect(config.ios?.appleTeamId).toBe("5H4D7574Z4");
+  expect(config.ios?.bundleIdentifier).toBe("dev.appshare.ipad");
+  expect(config.ios?.infoPlist?.AppShareDefaultKeychainGroup).toBe(group);
+  expect(config.ios?.entitlements?.["keychain-access-groups"]).toContain(group);
+  // HomePolicy.eligible anchors on the team prefix, so a bare bundle id fails closed.
+  expect(config.ios?.infoPlist?.AppShareDefaultKeychainGroup).not.toBe("dev.appshare.ipad");
+  expect(config.ios?.infoPlist?.AppShareDefaultKeychainGroup).not.toContain("AppIdentifierPrefix");
+});
+
 it("generates separate Bonjour inputs for Debug and Release with the Expo dev launcher", async () => {
   const config = await loadConfig("production");
   const projectRoot = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "appshare-bonjour-"));

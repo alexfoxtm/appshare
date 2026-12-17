@@ -196,11 +196,14 @@ the native app; a mismatch fails closed (`unavailable` group, no key found):
   `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`), or the
   Personal Team bundle ID when `T3CODE_IOS_PERSONAL_TEAM=1`.
 - Team ID: `5H4D7574Z4` (`appleTeamId` in `app.config.ts`).
-- Keychain access group entitlement: `$(AppIdentifierPrefix)<bundle ID>`
-  (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`).
-- Info.plist `AppShareDefaultKeychainGroup`: the same
-  `$(AppIdentifierPrefix)<bundle ID>` value, read by `DeviceIdentity.keyGroup`
-  (`ios.infoPlist` in `app.config.ts`). The native AppShare app uses
+- Keychain access group entitlement: production, non-personal-team builds
+  carry the concrete `5H4D7574Z4.dev.appshare.ipad`
+  (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`). Dev,
+  preview and Personal Team builds keep `$(AppIdentifierPrefix)<bundle ID>`.
+- Info.plist `AppShareDefaultKeychainGroup`: the same value, read by
+  `DeviceIdentity.keyGroup` (`ios.infoPlist` in `app.config.ts`). The unsigned
+  home release never expands `$(AppIdentifierPrefix)`, so production cannot
+  leave that build setting as the runtime value. The native AppShare app uses
   `$(AppIdentifierPrefix)dev.appshare.ipad`
   (`vendor/sill/iOSClient/Info.plist:6`).
 
@@ -208,7 +211,11 @@ Applied in `apps/mobile/app.config.ts` (one group shared by the entitlement
 and Info.plist):
 
 ```ts
-const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
+const APPLE_TEAM_ID = "5H4D7574Z4";
+const iosKeychainGroup =
+  APP_VARIANT === "production" && !isIosPersonalTeamBuild
+    ? `${APPLE_TEAM_ID}.${iosBundleIdentifier}`
+    : `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
 // ios.entitlements:
 "keychain-access-groups": [iosKeychainGroup],
 // ios.infoPlist:
