@@ -38,13 +38,52 @@ if let start = coordinator.range(of: exactBranch), let end = coordinator.range(o
     branch = String(coordinator[start.upperBound..<end.lowerBound])
 }
 check(!branch.isEmpty, "the single-window v2 branch is found, up to its exact-window choice call")
-check(branch.contains("InstalledChooser.parseRequest(message.payload) == .catalog"),
-      "the catalog ask is recognised in that branch")
-check(branch.contains("publishInstalledPickerPage(from: connection, session: modes, foreground: foreground)"),
-      "the catalog ask publishes the installed page and returns")
-check((branch.range(of: "InstalledChooser.parseRequest")?.lowerBound ?? branch.endIndex)
-        < (branch.range(of: "publishInstalledPickerPage")?.lowerBound ?? branch.endIndex),
-      "the ask is recognised before anything is published")
+/// The text between the braces that follow `signature`, matched by depth.
+func block(after signature: String, in text: String) -> Range<String.Index>? {
+    guard let sig = text.range(of: signature),
+          let open = text.range(of: "{", range: sig.upperBound..<text.endIndex) else { return nil }
+    var depth = 0
+    var i = open.lowerBound
+    while i < text.endIndex {
+        if text[i] == "{" { depth += 1 }
+        if text[i] == "}" {
+            depth -= 1
+            if depth == 0 { return open.upperBound..<i }
+        }
+        i = text.index(after: i)
+    }
+    return nil
+}
+
+let publishCall = "publishInstalledPickerPage(from: connection, session: modes, foreground: foreground)"
+let askBlock = block(after: "if let ask = InstalledChooser.parseRequest(message.payload)", in: branch)
+let switchBlock = block(after: "switch ask", in: branch)
+check(askBlock != nil, "the branch parses the ask")
+var switchInsideAsk = false
+if let askBlock, let switchBlock {
+    switchInsideAsk = askBlock.contains(switchBlock.lowerBound) && switchBlock.upperBound <= askBlock.upperBound
+}
+check(switchInsideAsk, "the parsed ask is switched on")
+
+// The catalog arm runs to the next case label, or to the switch's close when it is the last case.
+var catalogArm: String?
+if let switchBlock {
+    let arms = branch[switchBlock]
+    if let caseAt = arms.range(of: "case .catalog:") {
+        let after = arms[caseAt.upperBound...]
+        let end = after.range(of: "case ")?.lowerBound ?? after.endIndex
+        catalogArm = String(after[..<end])
+    }
+}
+check(catalogArm != nil, "the catalog case is handled in that branch")
+check(catalogArm?.contains(publishCall) == true, "the catalog case publishes the installed page")
+
+var returnsAfterSwitch = false
+if let askBlock, let switchBlock, switchBlock.upperBound <= askBlock.upperBound {
+    returnsAfterSwitch = branch[switchBlock.upperBound..<askBlock.upperBound].contains("return")
+}
+check(catalogArm?.contains("return") == true || returnsAfterSwitch,
+      "the catalog ask returns before the exact window choice")
 
 let publish = body(of: "private func publishInstalledPickerPage(", in: coordinator) ?? ""
 check(!publish.isEmpty, "publishInstalledPickerPage is found")
