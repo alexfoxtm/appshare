@@ -507,13 +507,20 @@ export function deriveChooserPadding(input: {
   const baseRight = clampNonNegative(safe.right - (input.window.width - slotRight));
   const topBar = input.topBar;
   const rail = input.rail;
+  // Only the rail's own overlap with the slot is reserved. A left rail that
+  // ends at the slot's left edge takes nothing from the list, while a right
+  // rail still stops the content at its near edge.
+  const railOverlap =
+    rail === null
+      ? 0
+      : Math.max(0, Math.min(slotRight, rail.x + rail.width) - Math.max(slot.x, rail.x));
   return {
     top: Math.max(
       CHOOSER_HEADER_GAP,
       baseTop,
       topBar === null ? 0 : topBar.y + topBar.height + CHOOSER_HEADER_GAP - slot.y,
     ),
-    right: Math.max(baseRight, rail !== null && rail.x < slotRight ? slotRight - rail.x : 0),
+    right: Math.max(baseRight, railOverlap),
     bottom: input.bottom,
     left: baseLeft,
   };
