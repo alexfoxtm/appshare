@@ -273,6 +273,9 @@ package final class StreamCoordinator {
     /// Whether a control hold (`taken`/`stopped`) is named to phones at all. One switch for
     /// both holds; nothing else sends `controlHold`.
     private static let namesControlHold = true
+    /// Whether the Mac offers the phone's Space switch at all: the offer's marker and the accept
+    /// of its request. Off until one switch has been proven on a real Mac.
+    private static let offersSpaceSwitch = false
     private var mirrorCapture: MirrorCapture?
     /// One Mirror viewer's Auto policy, kept only for the picture generation it was asked for.
     /// Explicit long edges and rates live in it too: Auto moves only the dimensions the viewer
@@ -308,6 +311,9 @@ package final class StreamCoordinator {
     /// closed by the switch: the person's own overview makes `MirrorSpaces.select` refuse, and
     /// must survive the refusal.
     private var mirrorSpaceOverviewOpened = false
+    /// The bounded second look for an overview that was still opening when the switch ended.
+    /// A later switch bumps it, so an old look never dismisses the new switch's overview.
+    private var mirrorSpaceOverviewAttempt = 0
     /// The one approved phone's Space switch under its Mirror control grant. While it runs the
     /// grant is suspended: its scope is cleared, the consent is published pending with the same
     /// request, and only this record's own proven success resumes it (MirrorSpaceSwitchPolicy).
@@ -10694,7 +10700,7 @@ extension StreamCoordinator {
                 // The desktop-switch marker goes only to this viewer, and only while its grant is
                 // live: a suspended switch (pending consent) must not offer the row.
                 let spaces = mirrorSpaces.map { current in
-                    consent?.phase == .granted && controlScope != nil
+                    Self.offersSpaceSwitch && consent?.phase == .granted && controlScope != nil
                         ? current.offer.withConsentSwitch(1) : current.offer
                 }
                 var state = ViewerMirrorState(displays: choices, display: capture.displayUUID,
@@ -15218,6 +15224,7 @@ extension StreamCoordinator {
             deadline: MirrorSpaceSwitchPolicy.deadline(startedAt: ContinuousClock.now))
         mirrorConsentSwitch = record
         publishPicker(mirror.recipient)
+        mirrorSpaceOverviewAttempt += 1
         mirrorSpaceOverviewOpened = false
         mirrorSpaceSwitch = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -15354,11 +15361,30 @@ extension StreamCoordinator {
     /// Closes a Mission Control overview a switch opened and could not dismiss itself: its own
     /// dismissal needs the switch still authorized, which a stop has already made false. Only an
     /// overview this switch opened is closed: the person's own is not the switch's to dismiss.
+    /// A stop can land between the key press and the overview being readable, so a missing one is
+    /// looked for again, bounded, and dismissed once it appears.
     private func closeMirrorSpaceOverview() {
         guard mirrorSpaceOverviewOpened else { return }
-        mirrorSpaceOverviewOpened = false
-        guard MirrorSpaces.overviewVisible else { return }
-        injector.chord(keyCode: 53, flags: 0)
+        mirrorSpaceOverviewAttempt += 1
+        let attempt = mirrorSpaceOverviewAttempt
+        guard !MirrorSpaces.overviewVisible else {
+            mirrorSpaceOverviewOpened = false
+            injector.chord(keyCode: 53, flags: 0)
+            return
+        }
+        Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, self.mirrorSpaceOverviewAttempt == attempt,
+                      self.mirrorSpaceOverviewOpened else { return }
+                if MirrorSpaces.overviewVisible {
+                    self.mirrorSpaceOverviewOpened = false
+                    self.injector.chord(keyCode: 53, flags: 0)
+                    return
+                }
+            }
+        }
     }
 
     private func handleMirrorMessage(_ message: StreamMessage, from connection: NWConnection, generation: UUID,
@@ -15425,7 +15451,7 @@ extension StreamCoordinator {
         if message.kind == .gesture {
             // One exact kind 28 may ask to switch desktops under this consent, and only while
             // its scope is the live one. Every other gesture stays what it was here: nothing.
-            guard let session = viewerModes[id],
+            guard Self.offersSpaceSwitch, let session = viewerModes[id],
                   let request = MirrorSpaceSwitchPolicy.request(message.payload, scope: scope) else { return }
             beginMirrorConsentSwitch(request, scope: scope, capture: mirror, session: session,
                                      connection: connection, lock: lock, foreground: foreground,

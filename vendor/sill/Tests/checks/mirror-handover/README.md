@@ -19,7 +19,9 @@ repeating keys, the open drag) is the coordinator's order, read as text.
 Stop during an approved Space switch is read the same way: a promoted viewer's Stop is routed
 to the owner's path, whose running-switch check comes before the suspended scope, and a Stop
 row is identified by the consent request (which a switch keeps) rather than its dead scope.
-Only a Mission Control overview the switch opened is closed.
+Only a Mission Control overview the switch opened is closed, and when it is not readable yet
+it is looked for again, bounded, before one Escape. The Mac's off switch is read there too:
+with `offersSpaceSwitch` false, no marker is sent and no switch request is accepted.
 
 **Compiles:** the files in `module.txt`; reads `SillHost/StreamCoordinator.swift` as text.
 

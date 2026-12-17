@@ -455,11 +455,17 @@ check(ordered(body("private func finishMirrorConsentSwitch("),
                "independentMirrors[record.recipient]?.pipeline.requestKeyframe()"]),
       "a promoted viewer is asked for a frame on its own pipeline after the switch")
 check(ordered(body("private func closeMirrorSpaceOverview("),
-              ["guard mirrorSpaceOverviewOpened else { return }", "guard MirrorSpaces.overviewVisible else { return }",
-               "injector.chord(keyCode: 53"]),
-      "only a Mission Control overview the switch opened is closed")
+              ["guard mirrorSpaceOverviewOpened else { return }", "let attempt = mirrorSpaceOverviewAttempt",
+               "guard !MirrorSpaces.overviewVisible else", "injector.chord(keyCode: 53",
+               "self.mirrorSpaceOverviewAttempt == attempt", "self.mirrorSpaceOverviewOpened else { return }",
+               "if MirrorSpaces.overviewVisible", "self.injector.chord(keyCode: 53"]),
+      "only a Mission Control overview the switch opened is closed, after a bounded second look")
 check(body("private func beginMirrorConsentSwitch(").contains("self.mirrorSpaceOverviewOpened = true"),
       "the switch remembers that it opened the overview")
+check(coordinator.contains("private static let offersSpaceSwitch = false")
+      && coordinator.contains("Self.offersSpaceSwitch && consent?.phase == .granted && controlScope != nil")
+      && coordinator.contains("guard Self.offersSpaceSwitch, let session = viewerModes[id],"),
+      "with the switch off, no marker is sent and no switch is accepted")
 
 print("Mirror handover: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }
