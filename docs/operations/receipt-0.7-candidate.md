@@ -69,3 +69,5 @@ those are separate product surfaces.
   @ `f67685e4` (one vacuous-test note, handled by the lane owner).
 - Astra 6.3 review, reviewer model `codex gpt-6.3-astra`: **PASS** for `t3/pairing-design`
   @ `ca6730a5` (one pre-existing vacuous checklist test noted, out of this diff).
+- Grok Build (`cursor grok-4.7`): **SHIP** for the auto-keyboard set - Mac `b54daf85`,
+  Android `e5c31813`, iOS `db9e6f1c`; pushed as `691c5010`.
