@@ -26,7 +26,7 @@ If the Mac has several displays, **Display** lists them. **Match** is an extra d
 
 ## Control the Mac
 
-You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off for that phone, also after it reconnects, until you choose **Allow Control** there. A locked screen ends control too.
+You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off for that phone until you choose **Allow Control** there or remove the pairing, including after AppShare quits or updates, or the Mac restarts. A locked screen ends control too.
 
 A second paired phone can watch at the same time. When the phone that controls leaves, the Mac gives control to a waiting paired phone.
 
