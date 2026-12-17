@@ -86,6 +86,13 @@ package final class StreamCoordinator {
     private var singleWindowChoices: [ObjectIdentifier: (selection: UUID, request: String,
                                                          recipient: ScopedRecipientChoice,
                                                          choices: [String: ScopedWindowChoice])] = [:]
+    /// The installed page a kind 202 catalog ask published for one live exact offer, by connection.
+    /// It is read only while that same selection and offer are live, so the running-window rows are
+    /// never relabelled as the installed catalog.
+    private var singleWindowInstalledPages: [ObjectIdentifier: (selection: UUID, offer: String,
+                                                               page: WindowPickerState)] = [:]
+    /// Catalog asks whose installed page is still being made, so a repeated ask starts no second scan.
+    private var singleWindowInstalledAsks: [ObjectIdentifier: (selection: UUID, offer: String)] = [:]
     /// The bounded watch of each dedicated Terminal request, by the connection that owns it: one
     /// authenticated viewer's consent never holds or ends another's.
     private var terminalConsentWatches: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -11063,7 +11070,7 @@ extension StreamCoordinator {
            scopedAudioHellos[share.publication.recipient] === share.connection {
             list.scopedAudio = share.publication.generation.uuidString.lowercased()
         }
-        list.windowPicker = pickerState(for: id)
+        list.windowPicker = singleWindowInstalledPage(for: id) ?? pickerState(for: id)
         if list.windowPicker != nil, offersMacDock(to: id) { list.macDock = MacDock.version }
         if !shuttingDown, sessionPaired(id) {
             list.scopedViewport = 1
@@ -13371,6 +13378,8 @@ extension StreamCoordinator {
             singleWindowStills?.cancel()
             singleWindowStills = nil
             singleWindowChoices[id] = nil
+            singleWindowInstalledPages[id] = nil
+            singleWindowInstalledAsks[id] = nil
             if scopedShare?.publication.recipient == id {
                 stopScopedShare(reason: "singleWindow.ended", windowSwitch: false,
                                 keepConnection: keepingConnection, keepingRecipient: keepingConnection,
@@ -13947,6 +13956,8 @@ extension StreamCoordinator {
                 singleWindowWatch?.cancel()
                 singleWindowWatch = nil
                 singleWindowChoices[id] = nil
+                singleWindowInstalledPages[id] = nil
+                singleWindowInstalledAsks[id] = nil
                 viewerModeOwner = nil
                 republishPickers()
             } else if failure?.stage == .emptyCatalog, session.publishChoices([]) {
@@ -14105,6 +14116,47 @@ extension StreamCoordinator {
         return jpeg
     }
 
+    /// A kind 202 catalog ask on a live exact offer: the installed page for that offer, published
+    /// on this connection's window list. It starts no exact-window choice and opens nothing; the
+    /// session's frozen window rows stay in the single-window viewer mode.
+    private func publishInstalledPickerPage(from connection: NWConnection,
+                                            session: HostViewerModeSession,
+                                            foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        guard foreground(), let selection = session.selected, let offer = selection.singleRequest,
+              selection.lockRevision == lockGate.snapshot.revision,
+              let retained = singleWindowChoices[id], retained.selection == selection.id,
+              retained.request == offer, retained.recipient.connection === connection,
+              scopedRecipientIsCurrent(retained.recipient),
+              offeredViewerModes(to: connection).contains(.windows) else { return }
+        if let page = singleWindowInstalledPages[id], page.selection == selection.id, page.offer == offer {
+            publishPicker(id)
+            return
+        }
+        if singleWindowInstalledAsks[id]?.selection == selection.id,
+           singleWindowInstalledAsks[id]?.offer == offer { return }
+        singleWindowInstalledAsks[id] = (selection.id, offer)
+        let lock = lockGate.snapshot, recipient = retained.recipient
+        Task { @MainActor [weak self] in
+            let page = await Task.detached(priority: .utility) {
+                InstalledPickerSection.state(offer: offer, catalog: InstalledOfferCatalog.listing(in: WindowCatalog.applicationFolders))
+            }.value
+            guard let self else { return }
+            if self.singleWindowInstalledAsks[id]?.selection == selection.id,
+               self.singleWindowInstalledAsks[id]?.offer == offer {
+                self.singleWindowInstalledAsks[id] = nil
+            }
+            guard self.viewerModes[id] === session, session.selected == selection,
+                  foreground(), self.lockGate.snapshot == lock,
+                  self.scopedRecipientIsCurrent(recipient),
+                  self.singleWindowChoices[id]?.selection == selection.id,
+                  self.singleWindowChoices[id]?.request == offer,
+                  let page else { return }
+            self.singleWindowInstalledPages[id] = (selection.id, offer, page)
+            self.publishPicker(id)
+        }
+    }
+
     /// Generation 2's one choose: the exact offer and opaque id the pending list published, from its
     /// live owner in the foreground, taken once. Nothing else on this transport is a selection.
     private func handleSingleWindowChoice(_ message: StreamMessage, from connection: NWConnection,
@@ -14128,6 +14180,8 @@ extension StreamCoordinator {
         singleWindowStills?.cancel()
         singleWindowStills = nil
         singleWindowChoices[id] = nil
+        singleWindowInstalledPages[id] = nil
+        singleWindowInstalledAsks[id] = nil
         let lock = lockGate.snapshot
         let recipient = retained.recipient
         let current = { [weak self] in
@@ -16309,6 +16363,17 @@ extension StreamCoordinator {
         return state
     }
 
+    /// The installed page a catalog ask published for this connection's live exact offer, or nil.
+    /// The running-window rows keep their own state: this never gives them the installed catalog.
+    private func singleWindowInstalledPage(for id: ObjectIdentifier) -> WindowPickerState? {
+        guard let page = singleWindowInstalledPages[id],
+              let session = viewerModes[id], session.isSingleWindowV2,
+              session.selected?.id == page.selection, session.selected?.singleRequest == page.offer,
+              singleWindowChoices[id]?.selection == page.selection,
+              singleWindowChoices[id]?.request == page.offer else { return nil }
+        return page.page
+    }
+
     package func restoreLastSharedApps(_ data: Data?) {
         guard let remote, let identity = remote.identity else { return }
         let changed = lastSharedApps.restore(
@@ -16559,6 +16624,12 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         // The optional icon request never enters the generic picker or changes the selection.
         if let modes = viewerModes[id], modes.isSingleWindowV2 {
+            // The catalog ask is its own page on the same live offer. It never enters the exact
+            // window choice path, and an open ask keeps that path as it was.
+            if InstalledChooser.parseRequest(message.payload) == .catalog, let foreground {
+                publishInstalledPickerPage(from: connection, session: modes, foreground: foreground)
+                return
+            }
             if let icons = WindowPickerMessage.parseExactIcons(message.payload), let foreground {
                 sendSingleWindowIcons(offer: icons.offer, generation: icons.generation, to: connection,
                                       session: modes, foreground: foreground)
