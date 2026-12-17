@@ -5043,3 +5043,35 @@ duoOnly.each(ipadPanes)("anchors the Display picker exactly in the iPad pane $na
   expect(card.y).toBeGreaterThanOrEqual(pane.insets.top);
   expect(card.y + card.height).toBeLessThanOrEqual(pane.window.height - pane.insets.bottom);
 });
+
+it("grows the More sheet over the whole phone pane instead of stopping at Resolution", async () => {
+  // The folded cover and the unfolded inner screen: the fixed 440/536 cap
+  // ended the sheet at Resolution with rows still below it, and a short page
+  // stretched to the cap left empty black space.
+  for (const window of [
+    { width: 360, height: 840 },
+    { width: 712, height: 844 },
+  ]) {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 24, bottom: 16, left: 0, right: 0 },
+    });
+    await act(async () => ui.emit(screens));
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    await act(async () => ui.emitViewport(viewport));
+    await ui.press("More options");
+    const menu = ui.menu()!;
+    const top = Number.parseFloat(menu.style.top || "0");
+    const maxHeight = Number.parseFloat(menu.style.maxHeight || "0");
+    // The sheet may reach the safe bottom (less its own 16 pt margin), so
+    // every row fits at once on both phones.
+    expect(top + maxHeight).toBeGreaterThanOrEqual(window.height - 16 - 16);
+    // The scroller never grows past its rows: no empty area below the last one.
+    const scroller = menu.querySelector<HTMLElement>('[data-scroll="true"]')!;
+    expect(scroller).not.toBeNull();
+    expect(scroller.style.flexGrow).toBe("0");
+  }
+});

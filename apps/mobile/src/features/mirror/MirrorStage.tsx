@@ -829,7 +829,6 @@ export function MirrorStage(props: {
   const menuLeft = Math.max(insets.left, menuRegion.x) + 12;
   const menuRight = Math.min(railEdge, menuRegion.x + menuRegion.width) - 12;
   const menuWidth = Math.min(432, Math.max(0, menuRight - menuLeft));
-  const menuLimit = width >= 600 ? 536 : 440;
   // Anchored menus never extend behind the IME, its accessory strip, the
   // rail's resolved viewport or the layout's own bounds.
   const chromeBottom = Math.min(
@@ -841,6 +840,9 @@ export function MirrorStage(props: {
     menuRegion.y + menuRegion.height,
   );
   const chromeTop = Math.max(railViewport !== null ? railViewport.y : insets.top, menuRegion.y);
+  // The sheet is bounded by its pane, not a fixed height: it may use every
+  // point the pane offers, and hugs its rows when they need less.
+  const menuLimit = Math.max(0, chromeBottom - chromeTop);
   // A tabletop or book fold is a hard edge for the menu too: it opens wholly on
   // the trigger's pane, so its last action scrolls instead of crossing the
   // hinge. The pane re-resolves on every fold change with the rest of the plan.

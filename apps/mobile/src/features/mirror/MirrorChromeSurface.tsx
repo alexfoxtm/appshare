@@ -848,11 +848,12 @@ export function MirrorMenuPanel(props: {
         </View>
       ) : null}
       {/* The panel is bounded, so its rows scroll: every action stays
-          reachable at any height. */}
+          reachable at any height. flexGrow 0 keeps a short page hugging its
+          rows instead of stretching to the bound and leaving empty space. */}
       <ScrollView
         bounces={false}
         showsVerticalScrollIndicator
-        style={{ flexShrink: 1 }}
+        style={{ flexShrink: 1, flexGrow: 0 }}
         contentContainerStyle={{ paddingBottom: 4 }}
       >
         {props.children}
