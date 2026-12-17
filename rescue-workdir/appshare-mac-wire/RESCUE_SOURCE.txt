@@ -1,0 +1,3 @@
+Source checkout: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-mac-wire
+Files: 1929
+Git dir was missing or corrupt, so this working tree was snapshotted before cleanup.

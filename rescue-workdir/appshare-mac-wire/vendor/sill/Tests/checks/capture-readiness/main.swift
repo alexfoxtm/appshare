@@ -1,0 +1,115 @@
+// Pure check of CaptureAccessGate with fake outcomes (run.sh compiles it with CaptureReadiness.swift).
+import Foundation
+var failures = 0
+func expect(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok { failures += 1; print("FAIL (line \(line)): \(what)") }
+}
+
+// Classification of ScreenCaptureKit's completion.
+let D = CaptureProbeOutcome.streamErrorDomain
+expect(CaptureProbeOutcome.classify(windowCount: nil, errorDomain: D, errorCode: -3801) == .refused, "userDeclined is a refusal")
+expect(CaptureProbeOutcome.classify(windowCount: nil, errorDomain: D, errorCode: -3802) == .failed(code: -3802), "another stream error is a failure")
+expect(CaptureProbeOutcome.classify(windowCount: nil, errorDomain: "Other", errorCode: -3801) == .failed(code: -3801), "-3801 outside the stream domain is a failure")
+expect(CaptureProbeOutcome.classify(windowCount: 0, errorDomain: nil, errorCode: nil) == .content(windows: 0), "an empty catalog is distinct from an OS refusal")
+expect(CaptureProbeOutcome.classify(windowCount: 7, errorDomain: nil, errorCode: nil) == .content(windows: 7), "content")
+expect(CaptureProbeOutcome.classify(windowCount: nil, errorDomain: nil, errorCode: nil) == .failed(code: 0), "nothing at all is a failure")
+
+// Nothing checked, preflight false: fail closed.
+var g = CaptureAccessGate()
+expect(g.admit(preflight: false, now: 0) == .notAllowed, "unchecked + preflight false is not allowed")
+expect(g.readiness == .unchecked, "starts unchecked")
+
+// Preflight false but ScreenCaptureKit grants: allowed while fresh, then stale fails closed.
+var t = g.beginProbe(explicit: true)
+expect(g.readiness == .checking, "explicit probe shows checking")
+expect(g.finishProbe(.content(windows: 12), token: t, explicit: true, now: 100), "probe accepted")
+g.setEligible(3, token: t)
+expect(g.verdict == .ready(eligibleWindows: 3), "ready with eligible count")
+expect(g.admit(preflight: false, now: 101) == .allowed, "fresh SCK grant admits despite false preflight")
+expect(g.admit(preflight: false, now: 100 + CaptureAccessGate.lifetime) == .allowed, "still fresh at the lifetime")
+expect(g.admit(preflight: false, now: 100.01 + CaptureAccessGate.lifetime) == .notAllowed, "stale grant fails closed")
+expect(g.current(now: 200) == .unchecked, "stale reads unchecked")
+expect(g.admit(preflight: false, now: 99) == .notAllowed, "a clock that went back is not fresh")
+
+// No eligible windows: access fine, count 0.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 4), token: t, explicit: true, now: 0); g.setEligible(0, token: t)
+expect(g.verdict == .ready(eligibleWindows: 0) && g.verdict.accessGranted, "ready(0) is access granted")
+expect(g.verdict.title == "No windows to share" && g.verdict.detail != nil, "ready(0) says why")
+expect(g.verdict.deviceNote == nil, "no device note when access is granted")
+
+// A successful query containing zero raw windows proves neither capture nor an OS permission denial.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 0), token: t, explicit: true, now: 0)
+expect(g.verdict == .unavailable(.emptyCatalog) && !g.verdict.accessGranted, "empty raw catalog is unverified")
+
+// Refusal: denied, and a fresh refusal wins over a true preflight.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.refused, token: t, explicit: true, now: 0)
+expect(g.verdict == .denied, "refused is denied")
+expect(g.admit(preflight: true, now: 1) == .notAllowed, "a fresh refusal wins over preflight true")
+expect(g.admit(preflight: true, now: 1 + CaptureAccessGate.lifetime + 1) == .allowed, "preflight admits once the refusal is old")
+expect(CaptureReadiness.denied.deviceNote?.contains("Screen Recording") == true, "device note for a refusal")
+
+// Timeout, explicit: shown as unavailable, not allowed.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.timedOut, token: t, explicit: true, now: 0)
+expect(g.verdict == .unavailable(.timedOut), "explicit timeout is unavailable")
+expect(g.admit(preflight: false, now: 1) == .notAllowed, "timeout is not allowed")
+expect(g.current(now: 1000) == .unavailable(.timedOut), "unavailable stays until asked again")
+
+// Background timeout while a live share stands on a fresh ready: the ready ages out on its own.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0)
+expect(!g.wantsReverify(preflight: false, now: CaptureAccessGate.reverifyAfter - 0.1), "no reverify too soon")
+expect(!g.wantsReverify(preflight: true, now: CaptureAccessGate.reverifyAfter), "no reverify while preflight is true")
+expect(g.wantsReverify(preflight: false, now: CaptureAccessGate.reverifyAfter), "reverify after the interval")
+t = g.beginProbe(explicit: false)
+expect(g.readiness != .checking, "a background probe does not flicker checking")
+expect(!g.wantsReverify(preflight: false, now: 6), "no second probe while one is in flight")
+g.finishProbe(.timedOut, token: t, explicit: false, now: 6)
+expect(g.admit(preflight: false, now: 7) == .allowed, "background timeout keeps the fresh ready")
+expect(g.admit(preflight: false, now: CaptureAccessGate.lifetime + 1) == .notAllowed, "and it still ages out")
+// Background refusal applies at once.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0)
+t = g.beginProbe(explicit: false); g.finishProbe(.refused, token: t, explicit: false, now: 5)
+expect(g.admit(preflight: false, now: 5) == .notAllowed, "background refusal stops at once")
+
+// Preflight true then false: revoked, verdict dropped, the next use must ask again.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0)
+expect(g.admit(preflight: true, now: 1) == .allowed, "preflight true admits")
+expect(g.admit(preflight: false, now: 2) == .revoked, "true→false is a revocation even with a fresh ready")
+expect(g.verdict == .unchecked, "the verdict is dropped")
+expect(g.admit(preflight: false, now: 3) == .notAllowed, "and stays closed until asked again")
+t = g.beginProbe(explicit: true); g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 4)
+expect(g.admit(preflight: false, now: 5) == .allowed, "requalified by a new live answer")
+
+// A probe that lands after an invalidation is ignored (no stale grant).
+g = CaptureAccessGate()
+_ = g.admit(preflight: true, now: 0)
+t = g.beginProbe(explicit: true)
+expect(g.admit(preflight: false, now: 1) == .revoked, "revoked while a probe runs")
+expect(!g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 2), "the late probe is dropped")
+expect(g.admit(preflight: false, now: 2) == .notAllowed, "and grants nothing")
+expect(g.readiness == .unchecked, "no checking left behind")
+g.setEligible(5, token: t)
+expect(g.verdict == .unchecked, "a late eligible count changes nothing")
+let fresh = g.beginProbe(explicit: true); g.finishProbe(.content(windows: 2), token: fresh, explicit: true, now: 3)
+g.setEligible(5, token: t)
+expect(g.verdict == .ready(eligibleWindows: 0), "an old probe's count never lands on a newer ready")
+
+// A stream that stopped with userDeclined.
+g = CaptureAccessGate(); t = g.beginProbe(explicit: true)
+g.finishProbe(.content(windows: 3), token: t, explicit: true, now: 0)
+let late = g.beginProbe(explicit: false)
+g.recordRefusal(now: 1)
+expect(g.verdict == .denied && g.admit(preflight: false, now: 1) == .notAllowed, "stream refusal denies")
+expect(!g.finishProbe(.content(windows: 3), token: late, explicit: false, now: 2), "a probe from before the refusal is dropped")
+
+// Display effective access mirrors admission without recording a transition.
+g = CaptureAccessGate()
+expect(g.effectiveAccess(preflight: true, now: 0) && !g.effectiveAccess(preflight: false, now: 0), "effective access")
+
+if failures == 0 { print("capture-readiness: every case passed") } else { print("capture-readiness: \(failures) failed"); exit(1) }
