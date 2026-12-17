@@ -2014,18 +2014,24 @@ final class MirrorSession {
     return true
   }
 
-  /// Kind 202, in: the Mac's one reply to the open ask. A valid reply for
-  /// another offer or row is stale and dropped; a malformed one answers the
-  /// pending ask couldNotOpen.
+  /// Kind 202, in: the Mac's one reply to the open ask. A catalog is the
+  /// installed list's answer, not this open's, so it settles nothing. A valid
+  /// reply for another offer or row is stale and dropped; a malformed answer
+  /// settles the pending ask couldNotOpen.
   private func receiveInstalledOpenReply(_ payload: Data) {
-    guard installedOpen != nil else { return }
-    guard let reply = MirrorInstalledOpenReply.parse(payload) else {
-      settleInstalledOpen(.couldNotOpen)
+    guard installedOpen != nil, let inbound = MirrorInstalledInbound.parse(payload) else { return }
+    switch inbound {
+    case .catalog:
       return
+    case .open(let reply):
+      guard let reply else {
+        settleInstalledOpen(.couldNotOpen)
+        return
+      }
+      guard let waiting = installedOpen, waiting.offer == reply.offer, waiting.id == reply.id
+      else { return }
+      settleInstalledOpen(MirrorInstalledOpenAnswer(reply))
     }
-    guard let waiting = installedOpen, waiting.offer == reply.offer, waiting.id == reply.id
-    else { return }
-    settleInstalledOpen(MirrorInstalledOpenAnswer(reply))
   }
 
   /// Resolves the pending open once; later replies, timeouts or closes are

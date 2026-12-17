@@ -29,8 +29,60 @@ struct MirrorInstalledAppsProbe {
     windowListReadsInstalled()
     openAsk()
     openReply()
+    installedInbound()
     installedAskWaits()
     print("MIRROR INSTALLED APPS PROBE: \(assertions) assertions passed")
+  }
+
+  // One kind 202 payload is the catalog, an open answer, or neither: a catalog
+  // never settles an open, a malformed answer still does, and a foreign answer
+  // stays an answer for the session to drop.
+  private static func installedInbound() {
+    let catalog = json([
+      "catalog": "installed", "offer": offer,
+      "choices": [["id": first, "app": "Safari", "title": "Safari"]],
+    ])
+    check(
+      MirrorInstalledInbound.parse(catalog) == .catalog,
+      "A catalog is the catalog, not an open answer")
+    // The catalog key is read first, even beside an answer's own fields.
+    let mixed = json([
+      "catalog": "installed", "version": 1, "offer": offer, "id": first, "result": "opened",
+    ])
+    check(MirrorInstalledInbound.parse(mixed) == .catalog, "The catalog key wins over an answer")
+
+    let opened = json(["version": 1, "offer": offer, "id": first, "result": "opened"])
+    check(
+      MirrorInstalledInbound.parse(opened) == .open(MirrorInstalledOpenReply.parse(opened)),
+      "A valid answer is the open's answer")
+
+    // A malformed answer is still an answer: the waiting ask settles couldNotOpen.
+    for (index, bad) in [
+      ["version": 2, "offer": offer, "id": first, "result": "opened"],
+      ["version": 1, "offer": offer, "id": first, "result": "madeUp"],
+      ["version": 1, "offer": "not-a-uuid", "id": first, "result": "opened"],
+      ["result": "opened"],
+      ["version": 1],
+    ].enumerated() {
+      check(
+        MirrorInstalledInbound.parse(json(bad)) == .open(nil),
+        "A malformed answer \(index) is still an answer")
+    }
+
+    // A valid answer for another row is an answer, not a catalog: the session drops it.
+    let foreign = json(["version": 1, "offer": offer, "id": second, "result": "opened"])
+    if case .open(let reply)? = MirrorInstalledInbound.parse(foreign) {
+      check(reply?.id == second, "A foreign row is an answer for the session to drop")
+    } else {
+      check(false, "A foreign row is an answer for the session to drop")
+    }
+
+    check(
+      MirrorInstalledInbound.parse(json(["offer": offer, "id": first])) == nil,
+      "A payload with neither key is ignored")
+    check(
+      MirrorInstalledInbound.parse(Data("not json".utf8)) == nil,
+      "A non-JSON payload is ignored")
   }
 
   // The session sources are not in this probe's compile set, so the ask is

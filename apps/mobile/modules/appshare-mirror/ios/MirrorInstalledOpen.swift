@@ -46,6 +46,31 @@ struct MirrorInstalledOpenReply: Decodable, Equatable {
   }
 }
 
+/// Kind 202, in: one payload from the Mac is the installed catalog, an open
+/// answer, or neither.
+enum MirrorInstalledInbound: Equatable {
+  /// A catalog, recognized by its `catalog` key. It answers the installed
+  /// list, never an open, so it settles no pending open.
+  case catalog
+  /// The Mac's answer to an open ask; nil when it is malformed, which settles
+  /// that ask as couldNotOpen.
+  case open(MirrorInstalledOpenReply?)
+
+  /// Classifies one kind 202 payload. A catalog carries `catalog`; an open
+  /// answer carries `version` or `result` and is held to its own bound.
+  /// Anything else is ignored, and a malformed answer stays an answer (nil
+  /// reply) rather than silence, so the waiting call settles.
+  static func parse(_ payload: Data) -> MirrorInstalledInbound? {
+    guard let root = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+    else { return nil }
+    if root.keys.contains("catalog") { return .catalog }
+    if root.keys.contains("version") || root.keys.contains("result") {
+      return .open(MirrorInstalledOpenReply.parse(payload))
+    }
+    return nil
+  }
+}
+
 /// What one open resolves to in JavaScript: a known outcome and the Mac's
 /// sentence when it sent one.
 struct MirrorInstalledOpenAnswer: Equatable {
