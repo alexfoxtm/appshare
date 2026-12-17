@@ -27,6 +27,9 @@ final class AppShareMirrorView: ExpoView {
   let onPictureReady = EventDispatcher()
   let onTakeControl = EventDispatcher()
   let onNotice = EventDispatcher()
+  /// The Select text still opened or closed: true takes the key strip away
+  /// while nothing may reach the Mac.
+  let onTextSelectionChange = EventDispatcher()
 
   var startAt: String = "fit" {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
@@ -94,10 +97,15 @@ final class AppShareMirrorView: ExpoView {
   private var lastSpacing: Double = 0
   /// The classified pinch's arithmetic; nil outside one.
   private var pinch: MirrorPinchStroke?
+  /// Double-tap state: the second of two quick, close taps resets to Fit.
+  private var doubleTap = MirrorDoubleTap()
   /// The two-finger classification of the current stroke; nil outside one.
   private var twoFinger: MirrorTwoFingerGesture?
   /// The JS event cadence only: the native transform is never behind it.
   private let emitCadence = MirrorEmitCadence()
+  /// The one keyframe ask after a pinch settles sharper than fit.
+  private let liftAsk = MirrorLiftAsk()
+  private var liftAskWork: DispatchWorkItem?
   private var holdTimer: Timer?
   private var holdFired = false
   private var downPoint = MirrorGeometry.Point.zero
@@ -193,6 +201,9 @@ final class AppShareMirrorView: ExpoView {
   private weak var liveSurface: MirrorPictureSurface?
   private weak var liveSession: MirrorSession?
   private var callbackRegistration: UUID?
+  /// The owner epoch the Select text still began under: a later control
+  /// change under another owner is an owner change, not a control change.
+  private var textSelectionOwner: Int?
   /// The last placement sent to the surface: a repeated sample is a no-op.
   private var placement = MirrorGeometry.PicturePlacement()
 
@@ -205,6 +216,11 @@ final class AppShareMirrorView: ExpoView {
     touchFeedback.clear()
     liveSurface = surface
     liveSession = session
+    // The surface ends the still on its own too (background, unhost): its
+    // end is what takes the key strip away in JavaScript.
+    surface.onTextSelectionEnd = { [weak self] in
+      self?.onTextSelectionChange(["selecting": false])
+    }
     attach()
   }
 
@@ -285,8 +301,10 @@ final class AppShareMirrorView: ExpoView {
       // balanced once; nothing new is sent.
       let registration = callbackRegistration
       let owned = registration != nil && session.viewCallbackOwner == registration
+      endTextSelection(.left)
       mayControlStroke = false
       discardGesture(balancePress: true)
+      cancelLiftAsk()
       activeTouches.removeAll()
       strokeMode = .none
       trackpad = MirrorTrackpadInterpreter()
@@ -328,6 +346,8 @@ final class AppShareMirrorView: ExpoView {
 
   private func applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: ShareTarget) {
     MainActor.assumeIsolated {
+      // A new share is a new picture: a still of the old one ends now.
+      endTextSelection(target == .window ? .windowChanged : .displayChanged)
       // Discarded when the share ended or was replaced while this callback was
       // queued, or when the view is not attached: the session no longer holds
       // this frame, or nobody can see it.
@@ -337,6 +357,7 @@ final class AppShareMirrorView: ExpoView {
       // A new share replaces the drawing: nothing buffered for the old one
       // may survive into it.
       discardGesture(balancePress: true)
+      cancelLiftAsk()
       trackpad = MirrorTrackpadInterpreter()
       appliedFrameId = id
       self.picture = size
@@ -365,6 +386,9 @@ final class AppShareMirrorView: ExpoView {
   /// the old rectangle and is invalidated.
   func applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
     MainActor.assumeIsolated {
+      // The picture the still froze no longer has this shape: it ends before
+      // the new geometry is applied.
+      endTextSelection(target == .window ? .windowChanged : .displayChanged)
       guard session.lastFrame?.id == id, appliedFrameId == id, let current = picture else { return }
       picture = size
       guard MirrorGeometry.isDrawable(pane: pane, picture: size) else {
@@ -388,7 +412,9 @@ final class AppShareMirrorView: ExpoView {
   private func clearPicture() {
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
+    endTextSelection(.shareEnded)
     discardGesture(balancePress: true)
+    cancelLiftAsk()
     hideKeyboard()
     activeTouches.removeAll()
     strokeMode = .none
@@ -836,6 +862,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   @objc private func wheelChanged(_ recognizer: UIPanGestureRecognizer) {
+    guard liveSurface?.isSelectingText != true else { return }
     hardware.cancel()
     let delta = recognizer.translation(in: self)
     recognizer.setTranslation(.zero, in: self)
@@ -849,6 +876,7 @@ final class AppShareMirrorView: ExpoView {
   }
 
   @objc private func hoverChanged(_ recognizer: UIHoverGestureRecognizer) {
+    guard liveSurface?.isSelectingText != true else { return }
     hardware.cancel()
     guard recognizer.state == .began || recognizer.state == .changed,
           wheelLease == nil, secondaryTouch == nil else { return }
@@ -887,6 +915,7 @@ final class AppShareMirrorView: ExpoView {
     for event in events {
       switch event {
       case let .pointer(action, fraction):
+        notePointerPress(action)
         stroke.send(.pointer(action: action, x: fraction.x, y: fraction.y))
         if action == "rightUp" {
           if session.inputMode == .touchpad { trackpad.mouseReleased(at: fraction) }
@@ -954,6 +983,14 @@ final class AppShareMirrorView: ExpoView {
   override var canBecomeFirstResponder: Bool { session.controlHold == .taken }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    // The still owns the keys while it is up: Escape only ends it, nothing
+    // reaches the Mac.
+    if liveSurface?.isSelectingText == true {
+      if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
+        endTextSelection(.left)
+      }
+      return
+    }
     // While the keyboard field owns the keys it has already noted these.
     let typed = keyboardBridge == nil && notePresses(presses, phase: .began)
     guard session.controlHold == .taken, typed else {
@@ -964,11 +1001,13 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if liveSurface?.isSelectingText == true { return }
     notePresses(presses, phase: .ended)
     super.pressesEnded(presses, with: event)
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if liveSurface?.isSelectingText == true { return }
     // A cancel is not a lift: the key may still be held and repeat.
     notePresses(presses, phase: .cancelled)
     super.pressesCancelled(presses, with: event)
@@ -1031,6 +1070,8 @@ final class AppShareMirrorView: ExpoView {
       for touch in touches { activeTouches[touch] = touch.location(in: self) }
       return
     }
+    // A new contact owns the view: the last pinch's pending ask is stale.
+    cancelLiftAsk()
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
     if !mouse && (trackpadActive || canStartTrackpad) {
       if trackpadBegan(time: touches.first?.timestamp ?? 0) { return }
@@ -1055,6 +1096,8 @@ final class AppShareMirrorView: ExpoView {
       // never turn this pan into Mac scroll, and a committed drag can never
       // end as a secondary click. A first finger that landed local stays
       // local until every finger lifts, even across a grant or revocation.
+      // A second finger is never a tap: forget a pending first tap.
+      doubleTap.cancel()
       let firstFingerLocal = !mayControlStroke || panAnchor != nil
       let wasCommitted = press.isDown || strokeLease != nil
       cancelPendingTap()
@@ -1161,6 +1204,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHoldTimer()
     pendingFraction = nil
     twoFingerTap = nil
+    doubleTap.cancel()
     pendingStroke?.end()
     pendingStroke = nil
     twoFingerLease?.end()
@@ -1174,6 +1218,8 @@ final class AppShareMirrorView: ExpoView {
     } else {
       strokeMode = .cancelled
     }
+    // An interrupted stroke is not a settle: no keyframe ask.
+    cancelLiftAsk()
   }
 
   private func rebaselineTwoFinger() {
@@ -1268,13 +1314,29 @@ final class AppShareMirrorView: ExpoView {
         if press.isDown {
           // A committed press ends with its one up.
           releasePointer(at: at)
+          doubleTap.cancel()
         } else {
           // A tap is down + up after lift, sent together or not at all.
-          sendTap()
+          if sendTap() {
+            // The taps went to the Mac as clicks: a double-tap there is a
+            // double-click, never a local zoom reset.
+            doubleTap.cancel()
+          } else if let picture,
+            hypot(at.x - downPoint.x, at.y - downPoint.y) <= Self.touchSlop,
+            let frac = frameFraction(at: at, picture: picture),
+            MirrorGeometry.isInsideFrame(frac)
+          {
+            // No lease, so no wire — but a stationary in-frame lift still
+            // completes a double-tap, the way the view-only tap does.
+            noteDoubleTap(at: at)
+          } else {
+            doubleTap.cancel()
+          }
         }
       } else if strokeMode == .none, let tap = twoFingerTap {
         // A two-finger tap that neither pinched nor scrolled is the explicit
         // secondary click.
+        doubleTap.cancel()
         sendSecondaryClick(at: tap)
       }
       twoFingerTap = nil
@@ -1295,6 +1357,7 @@ final class AppShareMirrorView: ExpoView {
     releasePointer(at: nil)
     pendingFraction = nil
     twoFingerTap = nil
+    doubleTap.cancel()
     pendingStroke?.end()
     pendingStroke = nil
     twoFingerLease?.end()
@@ -1315,6 +1378,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHoldTimer()
     cancelTrailingDelivery()
     touchFeedback.clear()
+    cancelLiftAsk()
     sendViewportChange()
   }
 
@@ -1325,6 +1389,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHardwareInput()
     cancelHoldTimer()
     cancelTrailingDelivery()
+    doubleTap.cancel()
     pinch = nil
     twoFinger = nil
     discardTrackpad()
@@ -1384,8 +1449,55 @@ final class AppShareMirrorView: ExpoView {
       pan = MirrorGeometry.clampPan(
         pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: settled))
     }
+    // A settled pinch sharper than fit asks for one keyframe after the lift:
+    // the decoder redraws the current encode at full detail.
+    scheduleLiftAsk(settled)
     gesture = "idle"
     sendViewportChange()
+  }
+
+  // MARK: - Sharpness after lift
+
+  /// One keyframe ask after a pinch settled sharper than fit. The delay lets
+  /// a continuing pinch-lift-pinch finish; a new stroke, a cancel, a hidden
+  /// picture or a teardown drops it through `cancelLiftAsk` before it runs.
+  private func scheduleLiftAsk(_ settledZoom: Double) {
+    cancelLiftAsk()
+    guard let delay = liftAsk.settled(settledZoom, now: Self.monotonicMillis()) else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.liftAskWork = nil
+      self.runLiftAsk()
+    }
+    liftAskWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay)), execute: work)
+  }
+
+  /// The settle's ask is due: send it only while no stroke is active and this
+  /// view still shows the picture. The write is the existing kind-44 request;
+  /// the grant check there retires it if the picture moved meanwhile.
+  private func runLiftAsk() {
+    guard strokeMode == .none, activeTouches.isEmpty, zoom > MirrorGeometry.minZoom,
+      picture != nil, window != nil, !isHidden, alpha > 0.01,
+      appliedFrameId == session.lastFrame?.id,
+      UIApplication.shared.applicationState == .active
+    else {
+      // A new stroke, a Fit or a hidden picture made the settle's ask stale.
+      liftAsk.cancel()
+      return
+    }
+    guard liftAsk.take(now: Self.monotonicMillis()) else { return }
+    session.requestPictureKeyframe { [weak self] in
+      guard let self else { return false }
+      return self.window != nil && self.picture != nil
+        && self.appliedFrameId == self.session.lastFrame?.id
+    }
+  }
+
+  private func cancelLiftAsk() {
+    liftAsk.cancel()
+    liftAskWork?.cancel()
+    liftAskWork = nil
   }
 
   /// The drawing exactly as it is shown: zoom and pan held to the current
@@ -1462,6 +1574,7 @@ final class AppShareMirrorView: ExpoView {
     pendingFraction = nil
     pendingStroke = nil
     strokeLease = stroke
+    notePointerPress("leftDown")
     stroke.send(MirrorInput.pointer(action: "leftDown", x: started.x, y: started.y))
     touchFeedback.beginHold(at: started)
   }
@@ -1530,23 +1643,42 @@ final class AppShareMirrorView: ExpoView {
   }
 
   /// A stationary tap: down and up leave together at the buffered in-frame
-  /// start, under the lease captured when the finger landed.
-  private func sendTap() {
+  /// start, under the lease captured when the finger landed. True when a tap
+  /// was actually sent; the double-tap detector only ever sees those.
+  @discardableResult
+  private func sendTap() -> Bool {
     cancelHoldTimer()
     guard let frac = pendingFraction, let stroke = pendingStroke else {
       pendingFraction = nil
       pendingStroke?.end()
       pendingStroke = nil
-      return
+      return false
     }
     pendingFraction = nil
     pendingStroke = nil
     showAim(frac)
     hideAim()
+    notePointerPress("leftDown")
     stroke.send(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y), tapRelease: true)
     touchFeedback.tap(at: frac)
     stroke.end()
+    return true
+  }
+
+  /// A completed single-finger tap's lift in view-only mode: the second of
+  /// two quick, close taps returns the drawing to its own base through the
+  /// existing Fit/Fill path — local only, no new wire. A controlling tap
+  /// never reaches here: the Mac got its clicks. At the base there is
+  /// nothing to reset.
+  private func noteDoubleTap(at point: MirrorGeometry.Point) {
+    guard picture != nil else { doubleTap.cancel(); return }
+    guard doubleTap.tap(x: point.x, y: point.y, nowMs: Self.monotonicMillis()) else { return }
+    if base == MirrorBaseScale.fill {
+      _ = try? fill(animated: false)
+    } else if zoom > MirrorGeometry.minZoom {
+      _ = fit(animated: false)
+    }
   }
 
   /// The explicit two-finger tap, sent as rightDown + rightUp at the
@@ -1558,6 +1690,7 @@ final class AppShareMirrorView: ExpoView {
       MirrorGeometry.isInsideFrame(raw)
     else { return }
     let frac = MirrorGeometry.clampToFrame(raw, picture: picture)
+    notePointerPress("rightDown")
     stroke.send(MirrorInput.pointer(action: "rightDown", x: frac.x, y: frac.y))
     stroke.send(MirrorInput.pointer(action: "rightUp", x: frac.x, y: frac.y))
     touchFeedback.secondaryTap(at: frac)
@@ -1573,6 +1706,7 @@ final class AppShareMirrorView: ExpoView {
   func inputModeChanged() {
     MainActor.assumeIsolated {
       cancelHardwareInput()
+      doubleTap.cancel()
       if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
       discardTrackpad()
       touchFeedback.clear()
@@ -1677,6 +1811,7 @@ final class AppShareMirrorView: ExpoView {
   /// stay latched through the existing `.cancelled` stroke.
   private func discardTrackpad() {
     cancelTrackpadHold()
+    doubleTap.cancel()
     sendTrackpad(trackpad.cancel())
     hideAim(immediate: true)
     trackpadLease = nil
@@ -1695,6 +1830,7 @@ final class AppShareMirrorView: ExpoView {
       switch event {
       case let .pointer(action, fraction):
         showAim(fraction)
+        notePointerPress(action)
         lease.send(MirrorInput.pointer(action: action, x: fraction.x, y: fraction.y),
           tapRelease: tap && action == "leftUp")
       case let .scroll(x, y, dx, dy):
@@ -1742,10 +1878,15 @@ final class AppShareMirrorView: ExpoView {
   /// old lease and is dropped; an open press is released once (the host also
   /// releases on revocation).
   private func controlChanged() {
+    if let owner = textSelectionOwner {
+      textSelectionOwner = nil
+      liveSurface?.endTextSelection(session.ownerEpoch == owner ? .controlChanged : .ownerChanged)
+    }
     defer { listenForKeys() }
     guard !session.controlInputArmed else { return }
     cancelHardwareInput()
     mayControlStroke = false
+    doubleTap.cancel()
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
@@ -1764,9 +1905,11 @@ final class AppShareMirrorView: ExpoView {
 
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
+    endTextSelection(.controlChanged)
     cancelHardwareInput()
     hideAim(immediate: true)
     mayControlStroke = false
+    doubleTap.cancel()
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
@@ -1781,6 +1924,30 @@ final class AppShareMirrorView: ExpoView {
     panAnchor = nil
     touchFeedback.clear()
     hideKeyboard()
+  }
+
+  /// Freezes the picture for Select text. Refused while a touch stroke is
+  /// live: the still owns the surface, and no half-sent gesture may cross it.
+  @discardableResult
+  func beginTextSelection() -> Bool {
+    guard activeTouches.isEmpty, textSelectionOwner == nil,
+      let surface = liveSurface, surface.isIntendedHost(self), !surface.isSelectingText
+    else { return false }
+    // The keyboard is a Mac input path: it is retired before the still takes
+    // the keys, never after.
+    hideKeyboard()
+    // Nothing of the old gesture may draw over the frozen frame.
+    hideAim(immediate: true)
+    touchFeedback.clear()
+    guard surface.beginTextSelection() else { return false }
+    textSelectionOwner = session.ownerEpoch
+    onTextSelectionChange(["selecting": true])
+    return true
+  }
+
+  private func endTextSelection(_ reason: MirrorTextSelectionEnd) {
+    textSelectionOwner = nil
+    liveSurface?.endTextSelection(reason)
   }
 
   /// The keyboard bridge: shown only for an armed control view, hidden and
@@ -1890,6 +2057,13 @@ final class AppShareMirrorView: ExpoView {
     } else {
       for event in events { stroke.send(event) }
     }
+  }
+
+  /// A pointer press moves the Mac's caret, so the keyboard's kept text
+  /// context is no longer the Mac's end and may not be deleted from.
+  private func notePointerPress(_ action: String) {
+    guard action.hasSuffix("Down") else { return }
+    keyboardBridge?.forgetTail()
   }
 
   private func cancelHoldTimer() {

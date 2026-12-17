@@ -13,7 +13,10 @@ export function AndroidNavigationAppearanceSection() {
       titleAccessibilityRole="header"
       title={gt({ context: "navigation bar style" })`Navigation`}
     >
-      <View accessibilityRole="radiogroup">
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel={gt({ context: "navigation bar style" })`Navigation`}
+      >
         <SettingsChoiceRow
           label="One UI"
           description={gt`A floating navigation bar, as on Galaxy phones.`}

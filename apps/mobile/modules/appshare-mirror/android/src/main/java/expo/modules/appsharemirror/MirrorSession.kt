@@ -170,8 +170,8 @@ class MirrorSession internal constructor(
    * lock, background, a new list or leaving; kept in memory only.
    */
   private var artwork = MirrorWindowArtworkStore()
-  /** Deterministic test seam for the bounded icon decode. */
-  internal var artworkDecoder: (ByteArray) -> Boolean = MirrorWindowArtworkStore::decodeIcon
+  /** Deterministic test seam for the bounded picture decode. */
+  internal var artworkDecoder: (ByteArray) -> Boolean = MirrorWindowArtworkStore::decodeArtwork
 
   data class PictureGrant(
     val owner: Int, val generation: Int, val scope: String,
@@ -202,6 +202,14 @@ class MirrorSession internal constructor(
     }
   internal var pictureBinding: MirrorPictureBinding? = null
     private set
+
+  /**
+   * Nanoseconds left in the opening whose picture has not been drawn yet, or
+   * null when none is in flight. A surface holding the last frame never
+   * invents a bound of its own: it lets go at this same deadline.
+   */
+  internal fun pictureOpeningRemainingNanos(access: PictureAccess): Long? =
+    access.ingressDeadline?.let { (it - nanoTime()).coerceAtLeast(0) }
 
   internal fun installPictureBinding(binding: MirrorPictureBinding) {
     check(pictureBinding == null)
@@ -1338,6 +1346,7 @@ class MirrorSession internal constructor(
           return
         }
         windowList = list
+        refreshWindowShareLocked()
         if (modes?.deniedPermission == "screenRecording") {
           publishSourcesLocked()
           share = Share.None
@@ -1453,9 +1462,9 @@ class MirrorSession internal constructor(
     }
   }
 
-  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+  // MARK: - Window artwork (the kind 202 asks, kind 215 icons and stills)
 
-  /** The icons kept for the one live choices list, for a screen that mounts late. */
+  /** The pictures kept for the one live choices list, for a screen that mounts late. */
   internal suspend fun windowArtworkSnapshot(): List<MirrorWindowArtwork> =
     shareMutex.withLock { artwork.accepted.toList() }
 
@@ -1492,28 +1501,58 @@ class MirrorSession internal constructor(
   }
 
   /**
+   * One drawn row's still ask, kind 202 with kind "still": only while the
+   * exact live list is on screen, before choose. A doubt anywhere returns
+   * without sending; a repeat for the same row is ignored.
+   */
+  suspend fun requestWindowStill(offerId: String, choiceId: String) {
+    shareMutex.withLock {
+      val pending = pendingShare ?: return
+      if (!pending.sent || pending.grant != null || pending.choiceSent != null) return
+      if (pending.singleWindowVersion != 2 || offerId != pending.request.generation) return
+      if (!artworkLiveLocked(connectEpoch) || choiceId !in artwork.choices) return
+      val route = pending.route ?: return
+      val payload = artwork.askStill(choiceId) ?: return
+      enqueueWriteLocked(
+        MirrorWireKind.WINDOW_PICKER, payload, route = route,
+        authorize = {
+          val live = pendingShare
+          // The same live request and the same frozen row again at handoff:
+          // a choose, a new list or a retired route sends nothing.
+          live != null && live.sent && live.grant == null && live.choiceSent == null &&
+            live.request.generation == offerId && beforeDeadline(live.deadline) &&
+            artwork.offer == offerId && choiceId in artwork.choices &&
+            (windowList?.singleWindow as? MirrorSingleWindow.Pending)?.let {
+              it.version == 2 && it.request == offerId
+            } == true
+        },
+      )
+    }
+  }
+
+  /**
    * Kind 215 on the window link: bounded, validated, decoded off the main
    * thread and dropped on any doubt. It never closes the link and is never an
-   * error; a late icon after choose, Stop or a new list is dropped quietly.
+   * error; a late picture after choose, Stop or a new list is dropped quietly.
    */
   private suspend fun receiveWindowArtwork(inbound: MirrorInbound) {
-    val icon = shareMutex.withLock {
+    val image = shareMutex.withLock {
       if (!artworkLiveLocked(inbound.owner)) return
       artwork.reserve(inbound.payload) ?: return
     }
     val epoch = inbound.owner
     scope.launch(Dispatchers.Default) {
-      val decodes = artworkDecoder(icon.png)
+      val decodes = artworkDecoder(image.image)
       withContext(Dispatchers.Main.immediate) {
         shareMutex.withLock {
           if (!decodes) {
-            artwork.release(icon)
+            artwork.release(image)
             return@withLock
           }
-          // The list may have moved while the decode ran: no icon crosses
-          // then, and the icons of a newer list stay.
+          // The list may have moved while the decode ran: no picture crosses
+          // then, and the pictures of a newer list stay.
           if (!artworkLiveLocked(epoch)) return@withLock
-          artwork.commit(icon)?.let { onWindowArtwork?.invoke(it) }
+          artwork.commit(image)?.let { onWindowArtwork?.invoke(it) }
         }
       }
     }
@@ -4367,6 +4406,20 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * The Mac's list is the live identity of the one granted window. Its app or
+   * title can change while the grant and picture stay the same, so refresh
+   * the published presentation in place: no re-grant, no picture reset, no
+   * new frame id.
+   */
+  private fun refreshWindowShareLocked() {
+    val current = share as? Share.SharingWindow ?: return
+    val windowId = runningPicture?.window?.windowId ?: return
+    val window = windowList?.windows?.singleOrNull()?.takeIf { it.id == windowId } ?: return
+    val next = current.copy(app = window.appName, title = window.title)
+    if (next != current) share = next
+  }
+
   private fun publishPictureLocked(settlingFrameOnMain: Boolean = false) {
     val ingress = pictureGrantLocked(connectEpoch, checkDeadline = false)
     // Settlement removes the deadline without retiring admissions for the same grant.
@@ -4526,6 +4579,18 @@ class MirrorSession internal constructor(
   suspend fun surfaceAccepted(grant: PictureGrant, sequence: Long, size: MirrorGeometry.Size) =
     surfaceAccepted(grant, sequence, size, null, 0, currentReadiness()) { true }
 
+  /**
+   * The presentation [grant]'s picture has at [size], carrying the Mac's
+   * current app and title for the one approved window. Null keeps the
+   * previous presentation when the list does not name that window.
+   */
+  private fun confirmedShareLocked(grant: PictureGrant, size: MirrorGeometry.Size): Share? {
+    val windowId = grant.window?.windowId
+      ?: return Share.SharingScreen((share as? Share.SharingScreen)?.displayId, size)
+    val window = windowList?.windows?.singleOrNull()?.takeIf { it.id == windowId } ?: return null
+    return Share.SharingWindow(window.appName, window.title, size)
+  }
+
   private suspend fun surfaceAccepted(
     grant: PictureGrant,
     sequence: Long,
@@ -4631,13 +4696,20 @@ class MirrorSession internal constructor(
           publishDesktopLeaseLocked(armed)
         }
         armWindowLeaseLocked(grant, presentation, renderedReadiness)
+        val confirmed = confirmedShareLocked(grant, size)
         if (last.second != size) {
           lastFrame = Triple(last.first, size, last.third)
-          share = (share as? Share.SharingWindow)?.copy(picture = size)
+          share = confirmed
+            ?: (share as? Share.SharingWindow)?.copy(picture = size)
             ?: Share.SharingScreen((share as? Share.SharingScreen)?.displayId, size)
-        } else if (!rehost) {
-          if (publishedLease !== previousLease) publishControlSourcesLocked()
-          return
+        } else {
+          // The granted window can change its app or title without a resize:
+          // refresh the presentation in place, never the grant or the picture.
+          if (confirmed != null && confirmed != share) share = confirmed
+          if (!rehost) {
+            if (publishedLease !== previousLease) publishControlSourcesLocked()
+            return
+          }
         }
         val kind = if (rehost) MirrorPictureNotice.Kind.REHOST else MirrorPictureNotice.Kind.RESIZE
         deliverPictureLocked(grant, presentation, last.first, kind, size, last.third, renderedReadiness)

@@ -41,7 +41,8 @@ struct MirrorNegotiatedHello: Encodable {
   var build: String?
   var protocolVersion: Int?
   var device: String?
-  let viewerModes = 1
+  // A files-only link negotiates no viewer mode; Mirror and Terminal keep 1.
+  var viewerModes: Int? = 1
   // Terminal omits both window and display-control negotiation.
   var singleWindow: Int? = 1
   var terminalConsent: Int? = nil
@@ -73,6 +74,8 @@ final class MirrorLiveTransport: MirrorTransport {
   private let dial: MirrorLocalDialer
   private let isCurrentOwner: @Sendable (Int) -> Bool
   private let hello: MirrorNegotiatedHello
+  /// A channel whose Hello is not the Mirror shape (files) hands its exact payload here.
+  private let helloData: Data?
   private let pictureSink: MirrorLivePictureSink?
   private let openTimeout: Duration
   private let writeTimeout: Duration
@@ -80,19 +83,24 @@ final class MirrorLiveTransport: MirrorTransport {
   /// One dedicated Terminal link: only its catalog, goodbye and kind 210
   /// frames are delivered. Ordinary Mirror links keep picture filtering.
   private let terminalMode: Bool
+  /// One files link: its catalog, kind 209 upload replies and a goodbye; the
+  /// rest is drained. It still pings, unlike Terminal.
+  private let filesMode: Bool
 
   init(
-    dial: @escaping MirrorLocalDialer, hello: MirrorNegotiatedHello,
+    dial: @escaping MirrorLocalDialer, hello: MirrorNegotiatedHello, helloData: Data? = nil,
     pictureSink: MirrorLivePictureSink? = nil, isCurrentOwner: @escaping @Sendable (Int) -> Bool = { _ in true },
-    terminalMode: Bool = false,
+    terminalMode: Bool = false, filesMode: Bool = false,
     openTimeout: Duration = .seconds(8), writeTimeout: Duration = .seconds(3),
     livenessTiming: MirrorRemoteLiveness.Timing = .init()
   ) {
     self.dial = dial
     self.hello = hello
+    self.helloData = helloData
     self.isCurrentOwner = isCurrentOwner
     self.pictureSink = pictureSink
     self.terminalMode = terminalMode
+    self.filesMode = filesMode
     self.openTimeout = openTimeout
     self.writeTimeout = writeTimeout
     self.livenessTiming = livenessTiming
@@ -116,7 +124,7 @@ final class MirrorLiveTransport: MirrorTransport {
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {
-    let payload = try JSONEncoder().encode(hello)
+    let payload = try helloData ?? JSONEncoder().encode(hello)
     let deadline = ContinuousClock.now.advanced(by: openTimeout)
     let attempt = MirrorLiveDialAttempt()
     let isCurrent: @Sendable () -> Bool = { [isCurrentOwner] in isCurrentOwner(owner) }
@@ -129,7 +137,8 @@ final class MirrorLiveTransport: MirrorTransport {
     let link = MirrorLiveSocket(
       connection: connection, owner: owner, writeTimeout: writeTimeout,
       livenessTiming: livenessTiming,
-      pictureSink: pictureSink, terminalMode: terminalMode, onMessage: onMessage, onClose: onClose)
+      pictureSink: pictureSink, terminalMode: terminalMode, filesMode: filesMode,
+      onMessage: onMessage, onClose: onClose)
     do {
       let commit: MirrorWriteCommit = helloCommit ?? { write in
         guard isCurrent(), connection.isCurrent() else { return false }
@@ -224,6 +233,7 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
   private let livenessTiming: MirrorRemoteLiveness.Timing
   private let pictureSink: MirrorLivePictureSink?
   private let terminalMode: Bool
+  private let filesMode: Bool
   private let onMessage: @MainActor (MirrorInbound) -> Void
   private let onClose: @MainActor (MirrorGoodbye) -> Void
   private var active: Write?
@@ -240,7 +250,7 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
   init(
     connection: MirrorAuthenticatedConnection, owner: Int, writeTimeout: Duration,
     livenessTiming: MirrorRemoteLiveness.Timing,
-    pictureSink: MirrorLivePictureSink?, terminalMode: Bool,
+    pictureSink: MirrorLivePictureSink?, terminalMode: Bool, filesMode: Bool,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) {
@@ -251,6 +261,7 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
     self.liveness = MirrorRemoteLiveness(now: Self.monotonicNow, timing: livenessTiming)
     self.pictureSink = pictureSink
     self.terminalMode = terminalMode
+    self.filesMode = filesMode
     self.onMessage = onMessage
     self.onClose = onClose
   }
@@ -503,7 +514,8 @@ private final class MirrorLiveSocket: MirrorLink, MirrorRoundTripLink {
       let media = !terminalMode && (kind == .parameterSets || kind == .frame)
       let grant = media ? pictureSink?.grant(owner) : nil
       guard HomeTerminalDelivery.admits(
-        wireKind: Int(bytes[0]), terminalMode: terminalMode, pictureGranted: grant?.owner == owner)
+        wireKind: Int(bytes[0]), terminalMode: terminalMode, filesMode: filesMode,
+        pictureGranted: grant?.owner == owner)
       else {
         if terminalMode {
           // A dedicated Terminal link takes exactly its own traffic: a stray

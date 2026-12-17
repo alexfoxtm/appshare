@@ -32,8 +32,30 @@ struct HomeTerminalPendingInput {
   /// One queued write. A VT reply is terminal-generated protocol traffic, not
   /// user input: a suspension drops the latter but keeps the former.
   struct Entry: Equatable {
+    /// Where this chunk sits in a bracketed paste. A suspension that drops the
+    /// tail still sends the closer for a paste that was opened. The session
+    /// marks at the wire, so a queued paste behind another one is never
+    /// mistaken for open.
+    enum PasteMark: Equatable {
+      case none
+      /// The paste's first frame: the write opens the program's paste mode.
+      case opener
+      case frame
+      /// The paste's last frame: the closer leaves the program's paste mode.
+      case closer
+      /// The paste fits one frame: it opens and closes with the same write.
+      case whole
+    }
+
     let bytes: Data
     let isReply: Bool
+    let paste: PasteMark
+
+    init(bytes: Data, isReply: Bool = false, paste: PasteMark = .none) {
+      self.bytes = bytes
+      self.isReply = isReply
+      self.paste = paste
+    }
   }
 
   private var chunks: [Entry] = []
@@ -56,8 +78,8 @@ struct HomeTerminalPendingInput {
   var count: Int { chunks.count - head }
   var first: Entry? { head < chunks.count ? chunks[head] : nil }
 
-  mutating func append(_ chunk: Data, isReply: Bool = false) {
-    chunks.append(Entry(bytes: chunk, isReply: isReply))
+  mutating func append(_ chunk: Data, isReply: Bool = false, paste: Entry.PasteMark = .none) {
+    chunks.append(Entry(bytes: chunk, isReply: isReply, paste: paste))
     bytes += chunk.count
   }
 
@@ -66,7 +88,7 @@ struct HomeTerminalPendingInput {
     let chunk = chunks[head]
     // Release the slot now: the head index alone would keep this chunk's
     // storage alive until the dead prefix is compacted.
-    chunks[head] = Entry(bytes: Data(), isReply: false)
+    chunks[head] = Entry(bytes: Data())
     head += 1
     bytes -= chunk.bytes.count
     compactIfNeeded()
@@ -200,16 +222,20 @@ struct HomeTerminalInputFence {
 
 /// The delivery policy of one link, kept pure so the offline probe can exercise
 /// the exact decision the socket makes. A dedicated Terminal link delivers its
-/// catalog, a goodbye and bounded kind 210 frames, and nothing else. An ordinary
-/// Mirror link keeps its picture filtering.
+/// catalog, a goodbye and bounded kind 210 frames, and nothing else. A files
+/// link delivers its catalog, upload replies and a goodbye, and drains the rest.
+/// An ordinary Mirror link keeps its picture filtering.
 enum HomeTerminalDelivery {
-  static func admits(wireKind: Int, terminalMode: Bool, pictureGranted: Bool) -> Bool {
+  static func admits(
+    wireKind: Int, terminalMode: Bool, filesMode: Bool = false, pictureGranted: Bool
+  ) -> Bool {
     if wireKind == 2 { return true } // window list / catalog
     if wireKind == 22 { return true } // goodbye
     // Window artwork: the session decides from the live choices list whether
     // it is usable, so an ordinary link reads it and drops it, never errors.
     if wireKind == 215 { return !terminalMode }
     if terminalMode { return wireKind == 210 }
+    if filesMode { return wireKind == 209 }
     if wireKind == 207 || wireKind == 16 || wireKind == 43 { return true }
     return pictureGranted && (wireKind == 0 || wireKind == 1)
   }

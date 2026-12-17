@@ -11,7 +11,7 @@ import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { DuoEdgeRail, DuoEdgeRailButton, useDuoEdgeRail, useDuoEdgeRailInset } from "./DuoEdgeRail";
-import { SheetOpenContext } from "./SheetOpenContext";
+import { SheetOpenContext, SheetRetiredContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
 
@@ -40,15 +40,22 @@ export function Sheet(props: SheetProps) {
       current?.width === width && current.height === height ? current : { width, height },
     );
   };
+  // Native presentation phase: a swipe or a covering modal suspends the
+  // content at will-disappear, did-appear brings it back, and only an actual
+  // dismiss is final.
+  const [phase, setPhase] = useState<"open" | "suspended" | "closed">("open");
   // Android accessibility text can outgrow the half-height sheet; keep the cap below 0.9.
   const initialDetent =
     Platform.OS === "android" && props.onAndroidCloseRequest
       ? Math.min(0.75, 0.5 * Math.max(1, fontScale))
       : 0.5;
-  const open = isOpen && !props.closing;
+  const presented = isOpen && !props.closing;
+  const open = presented && phase === "open";
   // The caller hears about a dismissal once per mount, after the native
   // presentation is actually gone.
   const reported = useRef(false);
+  // A temporary cover hides the content but keeps its native owner alive.
+  const retired = !presented || phase === "closed";
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
   };
@@ -56,6 +63,7 @@ export function Sheet(props: SheetProps) {
   // presenting while `isOpen` stays true, so a re-render before the parent
   // unmounts would otherwise bring the sheet back.
   const dismissed = () => {
+    setPhase("closed");
     setIsOpen(false);
     if (reported.current) return;
     reported.current = true;
@@ -66,11 +74,15 @@ export function Sheet(props: SheetProps) {
   const duoRail = useDuoEdgeRail() && Platform.OS === "ios";
   const railInset = useDuoEdgeRailInset(sheetBounds ?? undefined);
   const showSheetRail = duoRail && !props.onDuoHeaderCloseRequest;
-  const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
+  const content = (
+    <SheetOpenContext value={open}>
+      <SheetRetiredContext value={retired}>{props.children}</SheetRetiredContext>
+    </SheetOpenContext>
+  );
 
   return (
     <FormSheet
-      isOpen={open}
+      isOpen={presented}
       detents={formSheetDetents(initialDetent, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
@@ -80,6 +92,12 @@ export function Sheet(props: SheetProps) {
       nativeContainerStyle={containerStyle}
       onDismiss={dismissed}
       onNativeDismiss={dismissed}
+      // A swipe starts disappearing before it is known whether it settles.
+      // Suspending here releases the browse without forcing the close.
+      onWillDisappear={() => setPhase((current) => (current === "closed" ? current : "suspended"))}
+      onDidAppear={() => setPhase((current) => (current === "closed" ? current : "open"))}
+      // A covering modal produces did-disappear too, so this only suspends.
+      onDidDisappear={() => setPhase((current) => (current === "closed" ? current : "suspended"))}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
       <View collapsable={false} className="absolute inset-0 bg-sheet" onLayout={measureSheet}>

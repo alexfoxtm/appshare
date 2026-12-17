@@ -21,11 +21,26 @@ final class MirrorPictureSurface: UIView {
   /// Identifies the armed expiry: a task that wakes after a cancel and a new
   /// loss can never act as a second timer for it.
   private var expiryGeneration: UInt64 = 0
+  /// The one held frame of a replaced picture: the last drawn image stays on
+  /// the layer, dimmed and never interactive, until the next picture draws or
+  /// the opening's own deadline passes. One frame, no file, no animation.
+  private var openingHold = MirrorOpeningHold()
+  private var openingHoldTask: Task<Void, Never>?
+  /// Dim enough that an old picture cannot read as live, light enough to keep
+  /// the picture's shape while the next display opens.
+  private static let openingHoldOpacity: Float = 0.45
 
   /// The Mac's picture, and the opaque cover the app-switcher snapshot must
   /// see instead while the app is not active (see `MirrorSnapshotCover`).
   private let pictureLayer = CALayer()
+  /// The same image as `pictureLayer.contents`, kept typed for Select text.
+  private var pictureImage: CGImage?
   private let snapshotCover = MirrorSnapshotCover(frame: .zero)
+  /// The Select text still: above the picture, below the app-switcher cover.
+  private let textSelection = MirrorTextSelectionView(frame: .zero)
+  /// The still ended for any reason, including this surface's own drops: the
+  /// host hears it here so its chrome never outlives it.
+  var onTextSelectionEnd: (() -> Void)?
 
   override class var layerClass: AnyClass { CALayer.self }
 
@@ -36,6 +51,8 @@ final class MirrorPictureSurface: UIView {
     // The picture first: the cover is a subview, so its layer draws above it.
     layer.addSublayer(pictureLayer)
     addSubview(snapshotCover)
+    textSelection.onEnd = { [weak self] reason in self?.endTextSelection(reason) }
+    insertSubview(textSelection, belowSubview: snapshotCover)
   }
 
   required init?(coder: NSCoder) {
@@ -57,11 +74,81 @@ final class MirrorPictureSurface: UIView {
     CATransaction.commit()
   }
 
-  private func setPictureContents(_ image: Any?) {
+  private func setPictureContents(_ image: AnyObject?) {
+    // The driver hands contents back untyped: keep the typed image only when
+    // it really is one, never by force.
+    pictureImage = image.flatMap { contents in
+      guard CFGetTypeID(contents) == CGImage.typeID else { return nil }
+      return (contents as! CGImage)
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     pictureLayer.contents = image
     CATransaction.commit()
+  }
+
+  /// A grant replaced on the same live connection keeps its last drawn frame,
+  /// dimmed, until the next picture draws or the opening's own deadline
+  /// passes. A first start, another Mac, a background surface or no deadline
+  /// clears as before.
+  private func beginOpeningHold(previous: MirrorPictureGrantTag?, next: MirrorPictureGrantTag) {
+    endOpeningHold(clearsPicture: false)
+    guard MirrorOpeningHold.admits(
+      previousOwner: previous?.owner, nextOwner: next.owner,
+      hasPicture: pictureLayer.contents != nil,
+      appActive: UIApplication.shared.applicationState == .active,
+      hosted: superview != nil && window != nil),
+      let remaining = session?.pictureOpeningRemaining,
+      openingHold.begin(deadline: remaining)
+    else {
+      setPictureContents(nil)
+      return
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.opacity = Self.openingHoldOpacity
+    CATransaction.commit()
+    armOpeningHoldExpiry(remaining)
+  }
+
+  /// The one hold's one deadline, from the opening request itself: never a
+  /// new bound invented here.
+  private func armOpeningHoldExpiry(_ remaining: TimeInterval) {
+    openingHoldTask?.cancel()
+    openingHoldTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+      guard let self, self.openingHold.isHolding else { return }
+      self.endOpeningHold(clearsPicture: true)
+    }
+  }
+
+  /// Ends the hold if one is active. A late end can never touch a live picture:
+  /// only the hold it started restores opacity, and only a failed opening
+  /// clears the frame it kept.
+  private func endOpeningHold(clearsPicture: Bool) {
+    openingHoldTask?.cancel()
+    openingHoldTask = nil
+    guard openingHold.release() == .release else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.opacity = 1
+    if clearsPicture { pictureLayer.contents = nil }
+    CATransaction.commit()
+  }
+
+  /// The held frame is replaced in the same turn: the new image and full
+  /// opacity land together, so there is no blank between them.
+  private func presentCommit(_ image: AnyObject) {
+    let wasHolding = openingHold.isHolding
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.contents = image
+    if wasHolding { pictureLayer.opacity = 1 }
+    CATransaction.commit()
+    guard wasHolding else { return }
+    openingHoldTask?.cancel()
+    openingHoldTask = nil
+    _ = openingHold.drawn()
   }
 
   func host(in view: AppShareMirrorView?, session: MirrorSession) {
@@ -79,14 +166,17 @@ final class MirrorPictureSurface: UIView {
     guard let view else {
       // Unhosted: no presentation can resume a held loss, so its expiry must
       // not end a share this surface no longer shows.
+      endTextSelection(.left)
       clearSuspension()
+      endOpeningHold(clearsPicture: true)
       removeFromSuperview()
       return
     }
     view.prepareLiveHost(self, session: session)
     // The drawing surface never receives touches: the mirror view above it
-    // owns the gesture, including multiple contacts.
-    isUserInteractionEnabled = false
+    // owns the gesture, including multiple contacts. While Select text shows,
+    // its still takes them instead.
+    if !textSelection.isShowing { isUserInteractionEnabled = false }
     if superview !== view {
       autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.insertSubview(self, at: 0)
@@ -104,10 +194,11 @@ final class MirrorPictureSurface: UIView {
   }
 
   func attach(tag: MirrorPictureGrantTag, nonce: UInt64, onAck: @escaping @MainActor (MirrorRenderDriver.Ack) -> Bool) {
+    let previous = driver.activeGrant
     guard driver.bind(tag: tag, nonce: nonce) else { return }
     clearSuspension()
     liveAck = onAck
-    setPictureContents(nil)
+    beginOpeningHold(previous: previous, next: tag)
   }
 
   @discardableResult
@@ -115,8 +206,37 @@ final class MirrorPictureSurface: UIView {
     guard driver.revoke(expectedTag: expectedTag, expectedNonce: expectedNonce) else { return false }
     clearSuspension()
     liveAck = nil
+    endOpeningHold(clearsPicture: false)
     setPictureContents(nil)
     return true
+  }
+
+  /// Whether Select text holds a still over the picture.
+  var isSelectingText: Bool { textSelection.isShowing }
+
+  /// Freezes the picture now drawn for Select text. The still sits over the
+  /// live picture and under the app-switcher cover; this surface takes the
+  /// touches while it is up, so none of them reach the Mac.
+  @discardableResult
+  func beginTextSelection() -> Bool {
+    guard !textSelection.isShowing, MirrorTextSelectionView.isSupported,
+      let image = pictureImage, window != nil,
+      window?.windowScene?.activationState == .foregroundActive,
+      UIApplication.shared.applicationState == .active
+    else { return false }
+    textSelection.frame = bounds
+    guard textSelection.show(image: image, pictureFrame: pictureLayer.frame) else { return false }
+    isUserInteractionEnabled = true
+    return true
+  }
+
+  /// Ends the still at once: every reason is final, so the frame is cleared
+  /// here and never kept for a later resume.
+  func endTextSelection(_ reason: MirrorTextSelectionEnd) {
+    guard textSelection.isShowing else { return }
+    textSelection.handle(reason)
+    isUserInteractionEnabled = false
+    onTextSelectionEnd?()
   }
 
   nonisolated func renderOffer(pixel: MirrorHEVCDecodedPixel, tag: MirrorPictureGrantTag, nonce: UInt64) {
@@ -138,7 +258,7 @@ final class MirrorPictureSurface: UIView {
       if commit.grant.windowId != nil, session?.pictureGrant(owner: commit.grant.owner) != commit.grant {
         return
       }
-      setPictureContents(commit.image)
+      presentCommit(commit.image)
       driver.confirmCommit(commit)
       reevaluateReady()
     }) {
@@ -149,9 +269,13 @@ final class MirrorPictureSurface: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     snapshotCover.frame = bounds
+    textSelection.frame = bounds
     // Autoresizing just changed this surface's bounds: re-derive the picture
     // rect from the host's pane now, so the layer is never one layout behind.
     intendedHost?.syncLivePictureGeometry()
+    // A still follows the picture's place and size through a rotation or an
+    // iPad resize; its pixels stay the frozen ones.
+    if textSelection.isShowing { textSelection.place(pictureFrame: pictureLayer.frame) }
     reevaluateReady()
   }
 
@@ -163,8 +287,13 @@ final class MirrorPictureSurface: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     // A surface out of every window has no presentation to resume: its loss
-    // and expiry die with the presentation.
-    if window == nil { clearSuspension() }
+    // and expiry die with the presentation. A held frame is not kept for a
+    // window nobody can see.
+    if window == nil {
+      endTextSelection(.left)
+      clearSuspension()
+      endOpeningHold(clearsPicture: true)
+    }
     if let window { snapshotCover.rehosted(sceneState: window.windowScene?.activationState) }
     let center = NotificationCenter.default
     for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
@@ -205,9 +334,15 @@ final class MirrorPictureSurface: UIView {
             (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
     else { return }
     if note.name == UIWindow.didResignKeyNotification || note.name == UIScene.willDeactivateNotification {
+      // The app leaves the front: a held frame is never kept for a later
+      // return, where it could pass for the new picture.
+      endOpeningHold(clearsPicture: true)
       // A scene covers with itself: its snapshot can come before the app-wide
       // resignation finishes.
       if note.name == UIScene.willDeactivateNotification { snapshotCover.cover() }
+      // The still is a frame of a screen that may be gone or covered: it ends
+      // with the presentation, before any snapshot.
+      endTextSelection(.backgrounded)
       suspendPicture()
     } else {
       resumePicture()
@@ -357,8 +492,13 @@ final class MirrorPictureSurface: UIView {
   }
 
   /// Synchronous, so the app-switcher snapshot is the cover, not the Mac.
+  /// The cover goes up first, then the held frame ends: a return must never
+  /// uncover a frame that could pass for the new picture.
   @objc private func appResignedActive() {
+    // The still goes in the same turn, under the cover the snapshot sees.
+    endTextSelection(.backgrounded)
     snapshotCover.cover()
+    endOpeningHold(clearsPicture: true)
   }
 
   /// Uncover only when this surface's scene is active: another scene's
@@ -376,7 +516,10 @@ final class MirrorPictureSurface: UIView {
   }
 
   func canAcceptControl(for host: AppShareMirrorView) -> Bool {
-    guard intendedHost === host, superview === host, let window,
+    // A held frame is the old picture, never a live one: it can never arm
+    // input, exactly like the blank it replaced.
+    guard !openingHold.isHolding,
+      intendedHost === host, superview === host, let window,
           host.window === window, window.isKeyWindow,
           window.windowScene?.activationState == .foregroundActive,
           bounds.width > 0, bounds.height > 0, host.bounds.width > 0, host.bounds.height > 0,

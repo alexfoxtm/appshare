@@ -2,6 +2,7 @@ import ExpoModulesCore
 import Foundation
 import UIKit
 
+
 private enum TerminalInputSequence {
   /// Terminal Enter is carriage return. Sending line feed instead is Ctrl+J,
   /// which raw-mode TUIs may interpret as the literal J key.
@@ -21,6 +22,8 @@ private final class TerminalInputField: UITextField {
   var onDeleteBackward: (() -> Void)?
   var onInsert: ((String) -> Void)?
   var onPaste: (() -> Void)?
+  /// The shown terminal's DECCKM at press time; the field never guesses it.
+  var cursorKeysApplication: (() -> Bool)?
 
   private static let hardwareKeyCommands = TerminalHardwareKeyEncoder.makeKeyCommands(
     action: #selector(handleHardwareKeyCommand(_:))
@@ -62,7 +65,8 @@ private final class TerminalInputField: UITextField {
     guard let input = command.input else { return }
     guard let sequence = TerminalHardwareKeyEncoder.sequence(
       input: input,
-      modifiers: command.modifierFlags
+      modifiers: command.modifierFlags,
+      cursorKeysApplication: cursorKeysApplication?() ?? false
     ) else { return }
     onInsert?(sequence)
   }
@@ -152,6 +156,23 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     return terminalViewport.viewportText()
   }
 
+  /// DECCKM of the shown terminal: arrows are SS3 in application mode.
+  public var applicationCursorKeys: Bool { terminalViewport.applicationCursorKeys }
+
+  /// Mode 2004 as the remote program set it, for the paste encoder's framing.
+  public var nativeBracketedPasteEnabled: Bool {
+    guard nativeMode != nil, !nativeSuspended else { return false }
+    return terminalViewport.isBracketedPasteEnabled
+  }
+
+  /// Encodes clipboard text through the renderer's own paste rules (bracketed
+  /// framing for mode 2004, the library's control strip otherwise). Native mode
+  /// only; the text is not stored on the view.
+  public func encodeNativePaste(_ text: String) -> Data? {
+    guard nativeMode != nil, !nativeSuspended else { return nil }
+    return terminalViewport.encodePaste(text)
+  }
+
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"
@@ -164,6 +185,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   let onResize = EventDispatcher()
   let onCapture = EventDispatcher()
   let onPaste = EventDispatcher()
+  let onModes = EventDispatcher()
+  private var lastReportedCursorKeysApplication: Bool?
   var captureRequest: Double = 0 {
     didSet {
       // Capture is a JS payload path; native mode has no capture event.
@@ -329,6 +352,9 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     inputField.onPaste = { [weak self] in
       self?.emitPaste()
     }
+    inputField.cursorKeysApplication = { [weak self] in
+      self?.terminalViewport.applicationCursorKeys ?? false
+    }
 
     focusTapGesture.addTarget(self, action: #selector(handleViewportTap))
     terminalViewport.addGestureRecognizer(focusTapGesture)
@@ -483,7 +509,9 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     // Native mode keeps T3's local selection, but without export, paste, link
     // detection or a focused text field to observe.
     // Freeze the text the user pressed on; output keeps streaming while the menu is open.
-    menuText = readViewportText().flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    menuText = terminalViewport.viewportText(unwrap: true).flatMap {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+    }
     guard menuText != nil || canPaste else { return }
     editMenuInteraction.presentEditMenu(
       with: UIEditMenuConfiguration(identifier: nil, sourcePoint: gesture.location(in: terminalViewport))
@@ -634,6 +662,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     lastViewportSize = .zero
     lastContentScale = 0
     lastReportedGrid = nil
+    lastReportedCursorKeysApplication = nil
     surfaceCreationFailed = false
     setNeedsLayout()
   }
@@ -705,6 +734,17 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
   private func feedData(_ data: Data) {
     terminalViewport.feed(data)
+    reportModesIfChanged()
+  }
+
+  /// The strip draws outside the VT, so a mode change must reach it. Only the
+  /// JS surface hears it; a native host reads the mode directly at press time.
+  private func reportModesIfChanged() {
+    guard nativeMode == nil else { return }
+    let application = terminalViewport.applicationCursorKeys
+    guard lastReportedCursorKeysApplication != application else { return }
+    lastReportedCursorKeysApplication = application
+    onModes(["cursorKeys": application ? "application" : "normal"])
   }
 
   private func resizeSurface() {

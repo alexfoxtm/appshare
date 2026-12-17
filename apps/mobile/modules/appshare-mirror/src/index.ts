@@ -22,6 +22,8 @@ import type {
   StartAt,
   Viewport,
   WindowArtwork,
+  WindowArtworkKind,
+  WindowOffer,
 } from "./types.ts";
 
 export type {
@@ -44,10 +46,11 @@ export type {
   StartAt,
   Viewport,
   WindowArtwork,
+  WindowArtworkKind,
   WindowChoice,
   WindowOffer,
 } from "./types.ts";
-export { windowArtworkUri } from "./windowArtwork.ts";
+export { windowArtworkUri, windowStillUri } from "./windowArtwork.ts";
 
 export type ShareTarget = "screen" | "window";
 export type MirrorAudioFeature = "sound" | "mic";
@@ -224,10 +227,27 @@ export type AppShareMirrorModule = {
    */
   getWindowArtwork?: () => Promise<WindowArtwork[]>;
   /**
+   * Ask the Mac for one drawn row's window still. The native side re-checks
+   * the live offer and sends at most one kind 202 per row; a doubt anywhere
+   * resolves without sending. Absent on a native build before it: the facade
+   * resolves then, and the row keeps its icon.
+   */
+  requestWindowStill?: (opts: { offerId: string; choiceId: string }) => Promise<void>;
+  /**
    * The native slow-link verdict for the live share. Absent on a native build
    * before it; the facade resolves false then.
    */
   getSlowLink?: () => Promise<boolean>;
+  /**
+   * Whether this device can freeze the picture for text selection: iOS with
+   * VisionKit's analyzer. Absent on other platforms and older native builds.
+   */
+  isTextSelectionSupported?: () => boolean;
+  /**
+   * Freeze the picture now shown for text selection. Resolves false when
+   * there is nothing to freeze; the frame never crosses to JavaScript.
+   */
+  beginTextSelection?: () => Promise<boolean>;
   shareScreen: (
     opts?: { displayId?: string; control?: boolean } & Partial<MirrorStreamPreferences>,
   ) => Promise<void>;
@@ -411,10 +431,28 @@ export function getAppShareMirror(): AppShareMirrorModule {
       if (typeof native?.getWindowArtwork !== "function") return Promise.resolve([]);
       return call(() => native.getWindowArtwork!());
     },
+    requestWindowStill: (opts) =>
+      typeof optionalNativeModule()?.requestWindowStill === "function"
+        ? invoke("requestWindowStill", [opts])
+        : Promise.resolve(),
     getSlowLink: () => {
       const native = optionalNativeModule();
       if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);
       return call(() => native.getSlowLink!());
+    },
+    isTextSelectionSupported: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.isTextSelectionSupported !== "function") return false;
+      try {
+        return native.isTextSelectionSupported() === true;
+      } catch {
+        return false;
+      }
+    },
+    beginTextSelection: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.beginTextSelection !== "function") return Promise.resolve(false);
+      return call(() => native.beginTextSelection!());
     },
     shareScreen: (opts) => invoke("shareScreen", [opts]),
     shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),
@@ -550,6 +588,34 @@ export function isMirrorKeyRowAvailable(): boolean {
   }
 }
 
+/**
+ * Whether Select text can be offered: iOS, with the native still and
+ * VisionKit's analyzer both present. False on Android and older native
+ * builds, so the menu row is not drawn at all.
+ */
+export function isMirrorTextSelectionAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      Platform.OS === "ios" &&
+      typeof native?.beginTextSelection === "function" &&
+      native.isTextSelectionSupported?.() === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Freezes the picture on the live Mirror view for text selection. Resolves
+ * false when no still could start; the frame stays on the native side.
+ */
+export function beginMirrorTextSelection(): Promise<boolean> {
+  const native = optionalNativeModule();
+  if (typeof native?.beginTextSelection !== "function") return Promise.resolve(false);
+  return call(() => native.beginTextSelection!()).catch(() => false);
+}
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -573,6 +639,8 @@ export type AppShareMirrorViewProps = ViewProps & {
   onTakeControl?: () => void;
   /** One short line the mirror could not show any other way (e.g. a paste too long to send). */
   onNotice?: (event: NativeSyntheticEvent<{ message: string }>) => void;
+  /** The Select text still opened or closed: true takes Mac input away. */
+  onTextSelectionChange?: (event: NativeSyntheticEvent<{ selecting: boolean }>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
 };

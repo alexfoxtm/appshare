@@ -130,20 +130,20 @@ function SettingsNotice({
 
 function PairingError({
   error,
-  pending,
+  pendingRef,
 }: {
   readonly error: SheetError;
-  readonly pending: RefObject<symbol | null>;
+  readonly pendingRef: RefObject<symbol | null>;
 }) {
   const open = use(SheetOpenContext);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deliver once after the error commits, even if the sheet stays mounted while closing
   useLayoutEffect(() => {
-    if (error.attempt === null || pending.current !== error.attempt) return;
-    pending.current = null;
+    if (error.attempt === null || pendingRef.current !== error.attempt) return;
+    pendingRef.current = null;
     if (open && AppState.currentState === "active") {
       AccessibilityInfo.announceForAccessibility(error.text);
     }
-  }, [error, open, pending]);
+  }, [error, open, pendingRef]);
 
   return (
     <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
@@ -206,6 +206,7 @@ export function PairEnvironmentSheet(props: {
   const presentRef = useRef<
     (prompt: PairingPrompt, answer: (outcome: "done" | "retry" | "later") => void) => void
   >(() => {});
+  // oxlint-disable-next-line react/refs -- the queue outlives renders and reads the latest presenter through this ref
   const [queue] = useState(() =>
     createApprovalPromptQueue<PairingPrompt>((prompt, answer) => {
       presentRef.current(prompt, answer);
@@ -313,6 +314,20 @@ export function PairEnvironmentSheet(props: {
     [retireRequest],
   );
   const readLayout = useCallback(() => bindAnchor(anchorRef.current), [bindAnchor]);
+
+  // One guarded exit for the Android header, the Duo header and a saved Mac:
+  // claim the mount synchronously so Find, Scan and a second press see it
+  // before the next render, and let the native dismissal report back.
+  const beginClose = () => {
+    if (!mountedRef.current) return false;
+    busyRef.current = true;
+    setClosing(true);
+    return true;
+  };
+  const requestClose = () => {
+    if (busyRef.current) return;
+    beginClose();
+  };
 
   const find = async (requestId: string) => {
     if (
@@ -500,6 +515,7 @@ export function PairEnvironmentSheet(props: {
   };
 
   // The trigger is disabled while the scanner owns the sheet; focus returns once it settles.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands native accessibility focus back to the scan trigger after the scanner settles
   useLayoutEffect(() => {
     if (pending !== null || !restoreScanFocus.current) return;
     restoreScanFocus.current = false;
@@ -511,6 +527,7 @@ export function PairEnvironmentSheet(props: {
   }, [navigation, pending]);
 
   // The once-created queue reads the current render's native handlers through this ref.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the once-created queue's presenter in step with this render's handlers
   useLayoutEffect(() => {
     presentRef.current = (prompt, answer) => {
       if (!mountedRef.current || busyRef.current) {
@@ -562,20 +579,6 @@ export function PairEnvironmentSheet(props: {
 
   const showNetworkHelp =
     local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
-
-  // One guarded exit for the Android header, the Duo header and a saved Mac:
-  // claim the mount synchronously so Find, Scan and a second press see it
-  // before the next render, and let the native dismissal report back.
-  const beginClose = () => {
-    if (!mountedRef.current) return false;
-    busyRef.current = true;
-    setClosing(true);
-    return true;
-  };
-  const requestClose = () => {
-    if (busyRef.current) return;
-    beginClose();
-  };
 
   return (
     <Sheet
@@ -641,7 +644,7 @@ export function PairEnvironmentSheet(props: {
                 </Pressable>
               </>
             )}
-            {error ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
+            {error ? <PairingError error={error} pendingRef={pendingAnnouncement} /> : null}
             {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
             {showNetworkHelp || error?.settings ? (
               <PermissionSettings
@@ -677,7 +680,7 @@ export function PairEnvironmentSheet(props: {
               {gt`Scanning connects to the Mac that shows the code. Allow camera access first.`}
             </Text>
             {networkError ? (
-              <PairingError error={networkError} pending={pendingAnnouncement} />
+              <PairingError error={networkError} pendingRef={pendingAnnouncement} />
             ) : null}
             <PairingScanCard
               ref={scanButton}

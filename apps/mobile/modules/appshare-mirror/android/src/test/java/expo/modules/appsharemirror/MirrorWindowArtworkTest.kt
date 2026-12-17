@@ -126,7 +126,7 @@ class MirrorWindowArtworkTest {
     assertEquals("icon", artwork.kind)
     val prefix = "data:image/png;base64,"
     assertTrue(artwork.uri.startsWith(prefix))
-    assertArrayEquals(icon.png, Base64.getDecoder().decode(artwork.uri.removePrefix(prefix)))
+    assertArrayEquals(icon.image, Base64.getDecoder().decode(artwork.uri.removePrefix(prefix)))
 
     store.clear()
     assertNull(store.offer)
@@ -146,5 +146,118 @@ class MirrorWindowArtworkTest {
     assertTrue(MirrorWindowArtworkStore.decodeIcon(png96))
     assertFalse(MirrorWindowArtworkStore.decodeIcon(png95))
     assertFalse(MirrorWindowArtworkStore.decodeIcon(fakePng()))
+  }
+
+  @Test
+  fun stillAskCarriesFiveKeysOncePerRow() {
+    val store = MirrorWindowArtworkStore()
+    assertTrue(store.begin(offer, generation, listOf(choice)))
+    val payload = checkNotNull(store.askStill(choice))
+    assertTrue(payload.size <= 512)
+    val json = JSONObject(payload.toString(Charsets.UTF_8))
+    assertEquals(setOf("action", "kind", "offer", "generation", "choice"), json.keys().asSequence().toSet())
+    assertEquals("artwork", json.getString("action"))
+    assertEquals("still", json.getString("kind"))
+    assertEquals(offer, json.getString("offer"))
+    assertEquals(generation, json.getString("generation"))
+    assertEquals(choice, json.getString("choice"))
+
+    assertNull("no second ask for the same row", store.askStill(choice))
+    assertNull("an unknown row asks nothing", store.askStill(other))
+
+    assertNull(
+      "the choice is never the offer",
+      MirrorWindowArtworkStore.requestStill(offer, generation, offer),
+    )
+    assertNull(
+      "the choice is never the generation",
+      MirrorWindowArtworkStore.requestStill(offer, generation, generation),
+    )
+    assertNull(
+      "no zero id",
+      MirrorWindowArtworkStore.requestStill(offer, generation, MirrorMirrorGrant.ZERO_UUID),
+    )
+    assertNull(
+      "canonical ids only",
+      MirrorWindowArtworkStore.requestStill(offer, generation, "NOT-A-UUID"),
+    )
+
+    store.begin(other, generation, listOf(choice))
+    assertNotNull("a new list starts over", store.askStill(choice))
+  }
+
+  @Test
+  fun everyBadStillBodyIsDroppedAndReservesNothing() {
+    val store = MirrorWindowArtworkStore()
+    store.begin(offer, generation, listOf(choice))
+    val jpeg = fakeJpeg()
+
+    assertNull("another offer", store.reserve(body(offer = other, image = jpeg)))
+    assertNull("another row", store.reserve(body(choice = other, image = jpeg)))
+    assertNull("shorter than an id pair and a magic", store.reserve(body(image = signature.copyOf(2))))
+    assertNull("no picture magic", store.reserve(body(image = ByteArray(64))))
+    assertNull(
+      "over one image",
+      store.reserve(body(image = fakeJpeg(extra = MirrorWindowArtworkStore.MAX_IMAGE))),
+    )
+
+    val still = checkNotNull(store.reserve(body(image = jpeg)))
+    assertEquals("still", still.kind)
+    assertNull("at most one still per row", store.reserve(body(image = jpeg)))
+    val icon = checkNotNull(store.reserve(body(image = fakePng())))
+    assertEquals("icon", icon.kind)
+    assertEquals("a still and an icon reserve for one row", 2, store.received.size)
+    assertTrue(store.totalBytes > 0)
+
+    store.release(still)
+    assertNotNull("a released still is free again", store.reserve(body(image = jpeg)))
+  }
+
+  @Test
+  fun commitServesAJpegDataUriBesideTheIcon() {
+    val store = MirrorWindowArtworkStore()
+    store.begin(offer, generation, listOf(choice))
+    val still = checkNotNull(store.reserve(body(image = fakeJpeg())))
+    val icon = checkNotNull(store.reserve(body(image = fakePng())))
+    store.commit(still)
+    store.commit(icon)
+    assertEquals(listOf("still", "icon"), store.accepted.map { it.kind })
+    val artwork = store.accepted.first { it.kind == "still" }
+    assertEquals(offer, artwork.offerId)
+    assertEquals(choice, artwork.choiceId)
+    val prefix = "data:image/jpeg;base64,"
+    assertTrue(artwork.uri.startsWith(prefix))
+    assertArrayEquals(still.image, Base64.getDecoder().decode(artwork.uri.removePrefix(prefix)))
+  }
+
+  @Test
+  fun decodeStillFitsTheThumbnailBox() {
+    val boxed = realJpeg(208, 132)
+    assertArrayEquals(
+      byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()),
+      boxed.copyOf(3),
+    )
+    assertTrue(MirrorWindowArtworkStore.decodeStill(boxed))
+    assertTrue(MirrorWindowArtworkStore.decodeArtwork(boxed))
+    assertFalse("a wider picture is refused", MirrorWindowArtworkStore.decodeStill(realJpeg(209, 132)))
+    assertFalse("a taller picture is refused", MirrorWindowArtworkStore.decodeStill(realJpeg(208, 133)))
+    assertFalse("a fake JPEG is refused", MirrorWindowArtworkStore.decodeStill(fakeJpeg()))
+    assertFalse("a JPEG never decodes as an icon", MirrorWindowArtworkStore.decodeIcon(boxed))
+    assertFalse("a PNG never decodes as a still", MirrorWindowArtworkStore.decodeStill(png96))
+  }
+
+  private fun fakeJpeg(extra: Int = 64): ByteArray =
+    MirrorWindowArtworkStore.JPEG_SIGNATURE + ByteArray(extra) { 0x5A }
+
+  /** A real RGB JPEG of one exact size, minted by the graphics the test already runs. */
+  private fun realJpeg(width: Int, height: Int): ByteArray {
+    val bitmap = android.graphics.Bitmap.createBitmap(
+      width, height, android.graphics.Bitmap.Config.ARGB_8888,
+    )
+    bitmap.eraseColor(android.graphics.Color.rgb(120, 30, 200))
+    val out = java.io.ByteArrayOutputStream()
+    assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out))
+    bitmap.recycle()
+    return out.toByteArray()
   }
 }

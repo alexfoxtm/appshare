@@ -6,6 +6,8 @@ import kotlinx.coroutines.withContext
 internal class MirrorMount(
   val deliver: (MirrorPictureNotice) -> Unit,
   val hide: () -> Unit,
+  /** Keep the last drawn frame, dimmed, for this many nanoseconds at most. */
+  val hold: (Long) -> Unit = {},
 )
 
 /**
@@ -18,6 +20,8 @@ internal class MirrorMount(
 internal class MirrorPresentation(val attachment: Any, val mount: MirrorMount) {
   /** The frame this view confirmed showing; null before the first show. */
   @Volatile var displayedFrameId: Int? = null
+  /** The connection that frame belongs to; only a same-owner picture may hold it. */
+  @Volatile var drawnOwner: Int? = null
   /** The decoder readiness that frame was produced under. */
   @Volatile var displayedReadiness: Long = 0
   @Volatile var visible: Boolean = false
@@ -86,6 +90,8 @@ internal class MirrorPictureBinding(
     private set
   private var reconciledDisplayGeneration = session.pictureAccess.displayGeneration
   private var closed = false
+  /** The one held frame of a replaced picture; see [MirrorOpeningHold]. */
+  private val openingHold = MirrorOpeningHold()
 
   private val bridge = MirrorSinkBridge(
     sink,
@@ -113,6 +119,7 @@ internal class MirrorPictureBinding(
       if (it.displayedReadiness == displaced) {
         it.visible = false
         it.displayedFrameId = null
+        it.drawnOwner = null
         it.displayedReadiness = 0
       }
       session.readinessDisplaced(it, displaced)
@@ -140,16 +147,35 @@ internal class MirrorPictureBinding(
 
   fun reconcile() {
     if (closed) return
-    val displayGeneration = session.pictureAccess.displayGeneration
+    val access = session.pictureAccess
+    val displayGeneration = access.displayGeneration
+    val remaining = session.pictureOpeningRemainingNanos(access)
     if (reconciledDisplayGeneration != displayGeneration) {
       reconciledDisplayGeneration = displayGeneration
+      if (!openingHold.isHolding && remaining != null &&
+        MirrorOpeningHold.admits(
+          presentation?.drawnOwner != null, access.ingress?.owner, presentation?.drawnOwner,
+        ) && openingHold.begin(access.ingress!!.owner, remaining)
+      ) {
+        // The last drawn frame stays, dimmed and never interactive, until the
+        // next picture draws or the opening's own deadline passes.
+        clearShown()
+        mount?.hold?.invoke(remaining)
+      } else if (!openingHold.isHolding) {
+        hidePicture()
+      }
+    }
+    if (openingHold.isHolding &&
+      openingHold.keep(access.ingress?.owner, remaining) == MirrorOpeningHold.Decision.RELEASE
+    ) {
       hidePicture()
     }
-    bridge.reconcile { session.pictureAccess.let { it.ingress ?: it.display } }
+    bridge.reconcile { access.let { it.ingress ?: it.display } }
   }
 
   fun mount(next: MirrorMount) {
     if (closed) return
+    openingHold.release()
     hidePicture()
     // A new mount has no presented pixels yet: keep it unavailable until its
     // first current delivery, even when the view retains a picture.
@@ -161,6 +187,7 @@ internal class MirrorPictureBinding(
 
   fun unmount(old: MirrorMount) {
     if (mount !== old) return
+    openingHold.release()
     hidePicture()
     presentation = null
     mount = null
@@ -169,12 +196,26 @@ internal class MirrorPictureBinding(
 
   fun ownsMount(owner: MirrorMount): Boolean = !closed && mount === owner
 
+  /** Drops a held frame now: the app left the front or the surface is gone. */
+  fun releaseHeldPicture() {
+    if (openingHold.release() == MirrorOpeningHold.Decision.RELEASE) mount?.hide?.invoke()
+  }
+
+  /** The next picture drew over the held one: the hold is over, its pixels stay. */
+  fun drawnHeldPicture() {
+    openingHold.drawn()
+  }
+
   fun borrowChanged(owner: MirrorMount, attachment: Any, borrowed: Boolean) {
     if (!ownsMount(owner)) return
     if (borrowed) {
-      hidePicture()
+      // A new attachment is not a new picture: a held frame keeps its pixels
+      // until the next one draws or the opening's deadline passes.
+      clearShown()
+      if (!openingHold.isHolding) mount?.hide?.invoke()
       presentation = MirrorPresentation(attachment, owner)
     } else if (presentation?.attachment === attachment) {
+      openingHold.release()
       hidePicture()
       presentation = null
     } else {
@@ -191,6 +232,9 @@ internal class MirrorPictureBinding(
       view, decoder, attachments,
       onBorrowChanged = { attachment, borrowed -> borrowChanged(owner, attachment, borrowed) },
       canBorrow = { ownsMount(owner) },
+      // The surface's own timer must end this hold, not only its pixels.
+      onHoldExpired = { releaseHeldPicture() },
+      onHoldDrawn = { drawnHeldPicture() },
     )
   }
 
@@ -207,17 +251,24 @@ internal class MirrorPictureBinding(
   }
 
   private fun hidePicture() {
+    clearShown()
+    mount?.hide?.invoke()
+  }
+
+  /** Clears the shown state; the surface itself keeps or drops its pixels. */
+  private fun clearShown() {
     presentation?.let {
       it.visible = false
       it.displayedFrameId = null
+      it.drawnOwner = null
       it.displayedReadiness = 0
     }
-    mount?.hide?.invoke()
   }
 
   fun shutdown(onReleased: (Boolean) -> Unit) {
     if (closed) return
     closed = true
+    openingHold.release()
     hidePicture()
     mount = null
     presentation = null

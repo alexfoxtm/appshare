@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const native = vi.hoisted(() => ({ OS: "android" as "android" | "ios" }));
+const layout = vi.hoisted(() => ({ fontScale: 1 }));
 
 const preferences = vi.hoisted(() => ({
   isReady: true,
@@ -38,8 +39,16 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  Button: ({
+    label,
+    fullWidth,
+    onPress,
+  }: {
+    label: string;
+    fullWidth?: boolean;
+    onPress: () => void;
+  }) => (
+    <button type="button" data-full-width={String(Boolean(fullWidth))} onClick={onPress}>
       {label}
     </button>
   ),
@@ -47,6 +56,7 @@ vi.mock("../../components/ui/Button", () => ({
 
 vi.mock("react-native", () => ({
   Platform: native,
+  useWindowDimensions: () => ({ fontScale: layout.fontScale, width: 390, height: 844 }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 
@@ -171,6 +181,14 @@ it("offers retry for a failed save and clears the notice when the save recovers"
   expect(screen.container.textContent).toContain("Open source licenses");
   const retry = screen.container.querySelector("button");
   expect(retry?.textContent).toBe("Try again");
+  expect(retry?.getAttribute("data-full-width")).toBe("false");
+  // At accessibility text sizes the button takes its own line: beside the
+  // message it would run off a phone's edge.
+  layout.fontScale = 1.5;
+  await screen.renderAgain();
+  expect(screen.container.querySelector("button")?.getAttribute("data-full-width")).toBe("true");
+  layout.fontScale = 1;
+  await screen.renderAgain();
   await act(async () => retry?.click());
   expect(preferences.retryPreferencesSave).toHaveBeenCalledTimes(1);
 

@@ -35,6 +35,7 @@ enum MirrorWireKind: Int {
   case scopedFieldFocus = 207 // in: a field hint scoped to the interactive display
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
   case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
+  case fileTransfer = 209 // in/out: explicit file transfer; upload frames on a files link
 }
 
 /// Ordinary screen catalogs tolerate new keys. The negotiated window
@@ -595,16 +596,27 @@ struct MirrorWindowPickerChoice: Encodable, Equatable {
   var id: String
 }
 
-/// Kind 202 `artwork`: the one ask for the app icons of a published choices
-/// list. Exactly four string keys, at most 512 bytes. No reply, no error and
+/// Kind 202 `artwork`: the ask for the app icons of a published choices list
+/// (exactly four string keys), or for one drawn row's window still (those
+/// plus the choice, exactly five). At most 512 bytes. No reply, no error and
 /// no end marker; an older Mac drops it and choose still works.
 struct MirrorWindowArtworkRequest: Encodable, Equatable {
   var action = "artwork"
-  var kind = "icon"
+  var kind: String
   var offer: String
   var generation: String
+  var choice: String?
 
-  enum CodingKeys: String, CodingKey { case action, kind, offer, generation }
+  enum CodingKeys: String, CodingKey { case action, kind, offer, generation, choice }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(action, forKey: .action)
+    try container.encode(kind, forKey: .kind)
+    try container.encode(offer, forKey: .offer)
+    try container.encode(generation, forKey: .generation)
+    try container.encodeIfPresent(choice, forKey: .choice)
+  }
 
   /// Composes one only from two canonical nonzero UUIDs that differ: the
   /// pending request and the generation of the list that carried choices.
@@ -612,12 +624,27 @@ struct MirrorWindowArtworkRequest: Encodable, Equatable {
     guard MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(generation),
       offer != generation
     else { return nil }
-    return MirrorWindowArtworkRequest(offer: offer, generation: generation)
+    return MirrorWindowArtworkRequest(kind: "icon", offer: offer, generation: generation, choice: nil)
+  }
+
+  /// Composes one still ask: the icon's two ids plus the drawn row's choice,
+  /// all canonical nonzero UUIDs, the choice different from both. Anything
+  /// else is dropped in silence, exactly like a bad icon ask.
+  static func makeStill(offer: String, generation: String, choice: String)
+    -> MirrorWindowArtworkRequest?
+  {
+    guard MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(generation),
+      MirrorMirrorGrant.isNonzeroUUID(choice),
+      offer != generation, choice != offer, choice != generation
+    else { return nil }
+    return MirrorWindowArtworkRequest(
+      kind: "still", offer: offer, generation: generation, choice: choice)
   }
 }
 
-/// One icon crossing to JavaScript: the choice it belongs to and a bounded PNG
-/// data URI an Image can draw. Never a file, and never logged.
+/// One picture crossing to JavaScript: the choice it belongs to and a bounded
+/// data URI an Image can draw. A PNG is an icon, a JPEG a still; the magic
+/// decides, so no new kind number travels. Never a file, and never logged.
 struct MirrorWindowArtwork: Equatable {
   let offerId: String
   let choiceId: String
@@ -625,11 +652,13 @@ struct MirrorWindowArtwork: Equatable {
   let uri: String
 }
 
-/// One kind 215 icon the phone kept: its choice and the exact PNG bytes.
-struct MirrorWindowArtworkIcon: Equatable {
+/// One kind 215 picture the phone kept: its choice, its kind and the exact
+/// image bytes. At most one icon and one still per choice.
+struct MirrorWindowArtworkImage: Equatable {
   let choiceId: String
+  let kind: String
   let payloadBytes: Int
-  let png: Data
+  let image: Data
 }
 
 /// The phone's side of window artwork on the exact-window link, kept pure so
@@ -642,20 +671,32 @@ struct MirrorWindowArtworkStore {
   static let maxTotal = 262_144
   static let idBytes = 36
   static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+  static let jpegSignature = Data([0xFF, 0xD8, 0xFF])
+  /// A still fits the thumbnail box the design captures: 208 by 132 at most.
+  static let stillMaxWidth = 208
+  static let stillMaxHeight = 132
 
   private(set) var offer: String?
   private(set) var generation: String?
   private(set) var choices: [String] = []
-  /// Choice ids reserved or accepted: at most one icon per choice.
-  private(set) var received: Set<String> = []
+  /// (Kind, choice) pairs reserved or accepted: at most one icon and one
+  /// still per choice, and a still never stands in for an icon.
+  private(set) var received: Set<ReceivedArtwork> = []
   /// Payload bytes reserved or accepted, never above `maxTotal`.
   private(set) var totalBytes = 0
-  /// Accepted icons in arrival order, as the facade serves them.
+  /// Accepted pictures in arrival order, as the facade serves them.
   private(set) var accepted: [MirrorWindowArtwork] = []
   private var asked: (offer: String, generation: String)?
+  /// Choice ids whose still was already asked under the live offer.
+  private var askedStills: Set<String> = []
+
+  struct ReceivedArtwork: Hashable {
+    let kind: String
+    let choiceId: String
+  }
 
   /// Starts a list, or repeats it. True only for a new list, which resets the
-  /// icons; a repeat keeps them. A rotated generation may ask again.
+  /// pictures; a repeat keeps them. A rotated generation may ask again.
   @discardableResult
   mutating func begin(offer: String, generation: String, choices: [String]) -> Bool {
     if self.offer == offer, self.choices == choices {
@@ -669,7 +710,7 @@ struct MirrorWindowArtworkStore {
     return true
   }
 
-  /// The one ask for this list, or nil when this generation was already asked.
+  /// The one icon ask for this list, or nil when this generation was already asked.
   mutating func ask() -> MirrorWindowArtworkRequest? {
     guard let offer, let generation, !choices.isEmpty,
       asked?.offer != offer || asked?.generation != generation,
@@ -679,43 +720,69 @@ struct MirrorWindowArtworkStore {
     return request
   }
 
+  /// One drawn row's still ask, or nil when the row is unknown, already asked
+  /// or the offer is not live. Repeats are ignored; a new list starts over.
+  mutating func askStill(_ choiceId: String) -> MirrorWindowArtworkRequest? {
+    guard let offer, let generation, choices.contains(choiceId),
+      !askedStills.contains(choiceId),
+      let request = MirrorWindowArtworkRequest.makeStill(
+        offer: offer, generation: generation, choice: choiceId)
+    else { return nil }
+    askedStills.insert(choiceId)
+    return request
+  }
+
   /// Validates one kind 215 body and reserves its choice and bytes before the
   /// asynchronous decode; `release` gives both back when the image is bad.
-  mutating func reserve(_ payload: Data) -> MirrorWindowArtworkIcon? {
-    guard payload.count >= Self.idBytes * 2 + Self.pngSignature.count,
+  mutating func reserve(_ payload: Data) -> MirrorWindowArtworkImage? {
+    guard payload.count >= Self.idBytes * 2 + Self.jpegSignature.count,
       payload.count <= Self.maxPayload, totalBytes + payload.count <= Self.maxTotal
     else { return nil }
     let bytes = [UInt8](payload)
     guard let offer = String(bytes: bytes[0..<Self.idBytes], encoding: .ascii),
       let choice = String(bytes: bytes[Self.idBytes..<Self.idBytes * 2], encoding: .ascii),
       MirrorMirrorGrant.isNonzeroUUID(offer), MirrorMirrorGrant.isNonzeroUUID(choice),
-      offer == self.offer, choices.contains(choice), !received.contains(choice)
+      offer == self.offer, choices.contains(choice)
     else { return nil }
-    let png = payload.subdata(in: Self.idBytes * 2..<payload.count)
-    guard png.count <= Self.maxImage, png.starts(with: Self.pngSignature) else { return nil }
-    received.insert(choice)
+    let image = payload.subdata(in: Self.idBytes * 2..<payload.count)
+    guard image.count <= Self.maxImage else { return nil }
+    let kind: String
+    if image.starts(with: Self.pngSignature) {
+      kind = "icon"
+    } else if image.starts(with: Self.jpegSignature) {
+      kind = "still"
+    } else {
+      return nil
+    }
+    let key = ReceivedArtwork(kind: kind, choiceId: choice)
+    guard !received.contains(key) else { return nil }
+    received.insert(key)
     totalBytes += payload.count
-    return MirrorWindowArtworkIcon(choiceId: choice, payloadBytes: payload.count, png: png)
+    return MirrorWindowArtworkImage(
+      choiceId: choice, kind: kind, payloadBytes: payload.count, image: image)
   }
 
-  /// Keeps a decoded icon under the reservation `reserve` made. Returns what
-  /// to publish, or nil when the list moved and the icon is dropped.
+  /// Keeps a decoded picture under the reservation `reserve` made. Returns what
+  /// to publish, or nil when the list moved and the picture is dropped.
   @discardableResult
-  mutating func commit(_ icon: MirrorWindowArtworkIcon) -> MirrorWindowArtwork? {
-    guard let offer, received.contains(icon.choiceId),
-      !accepted.contains(where: { $0.choiceId == icon.choiceId })
+  mutating func commit(_ image: MirrorWindowArtworkImage) -> MirrorWindowArtwork? {
+    guard let offer,
+      received.contains(ReceivedArtwork(kind: image.kind, choiceId: image.choiceId)),
+      !accepted.contains(where: { $0.choiceId == image.choiceId && $0.kind == image.kind })
     else { return nil }
+    let prefix = image.kind == "still" ? "data:image/jpeg;base64," : "data:image/png;base64,"
     let artwork = MirrorWindowArtwork(
-      offerId: offer, choiceId: icon.choiceId, kind: "icon",
-      uri: "data:image/png;base64," + icon.png.base64EncodedString())
+      offerId: offer, choiceId: image.choiceId, kind: image.kind,
+      uri: prefix + image.image.base64EncodedString())
     accepted.append(artwork)
     return artwork
   }
 
-  /// A failed decode drops the icon; the choice and its bytes are free again.
-  mutating func release(_ icon: MirrorWindowArtworkIcon) {
-    guard received.remove(icon.choiceId) != nil else { return }
-    totalBytes -= icon.payloadBytes
+  /// A failed decode drops the picture; the choice and its bytes are free again.
+  mutating func release(_ image: MirrorWindowArtworkImage) {
+    guard received.remove(ReceivedArtwork(kind: image.kind, choiceId: image.choiceId)) != nil
+    else { return }
+    totalBytes -= image.payloadBytes
   }
 
   /// Gone on choose, close, lock, background, a new list or leaving.
@@ -729,6 +796,7 @@ struct MirrorWindowArtworkStore {
     totalBytes = 0
     accepted = []
     asked = nil
+    askedStills = []
   }
 }
 

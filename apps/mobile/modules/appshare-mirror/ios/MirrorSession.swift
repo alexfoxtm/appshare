@@ -228,6 +228,11 @@ final class MirrorSession {
   private var pendingShare: PendingShare?
   private var pendingRegrant: PendingRegrant?
   private var runningPicture: PictureGrant?
+  /// The one kind-44 floor shared by the decoder's recovery asks and the
+  /// view's lift ask, and the one deferred recovery flush it can arm.
+  private let keyframeThrottle = MirrorKeyframeThrottle<PictureGrant>()
+  private var keyframeFlush: DispatchWorkItem?
+  private var keyframeFlushAt: UInt64?
   private var windowFocus: MirrorRouteFocus?
   private var pictureSequence: UInt64?
   /// The registration whose surface last accepted a frame. Session-wide
@@ -842,6 +847,8 @@ final class MirrorSession {
     retireAudio()
     audioSuspended = false
     wireTurn = nil
+    cancelKeyframeFlush()
+    keyframeThrottle.retire()
     offerWait?.timeout.cancel()
     offerWait = nil
     windowList = nil
@@ -1146,6 +1153,7 @@ final class MirrorSession {
     }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
+        refreshWindowShareMetadata()
         if let windowList {
           publishWindowSources(windowList)
           if sources.deniedPermission == "screenRecording" {
@@ -1352,6 +1360,15 @@ final class MirrorSession {
     audioPresentationCurrent(source) && source.focus.isActive && isCurrent(owner: source.picture.owner)
   }
 
+  /// The sound is playback, not input: a brief loss of the presentation (a
+  /// screenshot, the notification shade, Control Center) keeps it while the exact
+  /// picture, focus and owner are current. A real end, lock, Stop or background
+  /// retires the audio object itself (`retireAudio`), so this never outlives them.
+  func audioSoundCurrent(_ source: MirrorAudio) -> Bool {
+    audio === source && source.picture == runningPicture && pendingShare == nil
+      && source.focus.isActive && isCurrent(owner: source.picture.owner)
+  }
+
   func setMirrorAudio(
     owner: String, focus: MirrorRouteFocus, revision: String, feature: String, enabled: Bool,
     isAppActive: @escaping @MainActor () -> Bool
@@ -1474,6 +1491,19 @@ final class MirrorSession {
     {
       onControlChanged?()
     }
+  }
+
+  /// The Mac's list is the live identity of the one granted window. Its app
+  /// or title can change while the grant and picture stay the same, so
+  /// refresh the published presentation in place: no re-grant, no picture
+  /// reset, no new frame id.
+  private func refreshWindowShareMetadata() {
+    guard case let .sharingWindow(_, _, picture) = share,
+      let id = runningPicture?.windowId,
+      let window = windowList?.windows.first, window.id == id
+    else { return }
+    let refreshed = Share.sharingWindow(app: window.appName, title: window.title, picture: picture)
+    if share != refreshed { share = refreshed }
   }
 
   private func applyWindowState(_ list: MirrorWindowList?, owner: Int) -> Bool {
@@ -1779,10 +1809,20 @@ final class MirrorSession {
     throw MirrorModuleError.notOffered
   }
 
-  // MARK: - Window artwork (the kind 202 ask, kind 215 icons)
+  // MARK: - Window artwork (the kind 202 asks, kind 215 icons and stills)
 
-  /// The icons kept for the one live choices list, for a screen that mounts late.
+  /// The pictures kept for the one live choices list, for a screen that mounts late.
   var windowArtwork: [MirrorWindowArtwork] { artwork.accepted }
+
+  /// Seconds left in the opening request whose picture has not been drawn
+  /// yet, or nil when no opening is in flight. A surface holding the last
+  /// frame never invents a bound of its own: it lets go at this same deadline.
+  var pictureOpeningRemaining: TimeInterval? {
+    guard let deadline = pendingShare?.deadline else { return nil }
+    let left = deadline - offerNow()
+    let parts = left.components
+    return max(0, TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18)
+  }
 
   private func clearWindowArtwork() {
     artwork.clear()
@@ -1819,23 +1859,52 @@ final class MirrorSession {
       })
   }
 
+  /// One drawn row's still ask, kind 202 with kind "still": only while the
+  /// exact live list is on screen, before choose. A doubt anywhere resolves
+  /// without sending; a repeat for the same row is ignored.
+  func requestWindowStill(offerId: String, choiceId: String) {
+    guard artworkIsLive(owner: connectEpoch), offerId == artwork.offer,
+      artwork.choices.contains(choiceId),
+      let ask = artwork.askStill(choiceId), let payload = try? JSONEncoder().encode(ask),
+      let pending = pendingShare, let focus = pending.focus
+    else { return }
+    let isAppActive = pending.isAppActive
+    enqueueWrite(
+      .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+      authorize: { session, _ in
+        // The same live request and the same frozen row again at handoff: a
+        // choose, a new list or a retired route sends nothing. Lock-free like
+        // the icon ask: this runs inside the admission and focus locks, so it
+        // must not re-enter them through isCurrent.
+        guard let live = session.pendingShare, live.sent, live.grant == nil,
+          !live.choiceSent, live.request.singleWindow == 2,
+          live.request.generation == offerId, session.offerNow() < live.deadline,
+          session.artwork.offer == offerId,
+          session.artwork.choices.contains(choiceId),
+          let current = session.windowList?.viewerModes?.singleWindow,
+          current.version == 2, current.phase == .pending, current.request == offerId
+        else { return false }
+        return true
+      })
+  }
+
   /// Kind 215 on the window link: bounded, validated, decoded off the main
   /// actor and dropped on any doubt. It never closes the link and is never an
-  /// error; a late icon after choose, Stop or a new list is dropped quietly.
+  /// error; a late picture after choose, Stop or a new list is dropped quietly.
   private func receiveWindowArtwork(_ payload: Data, owner: Int) {
-    guard artworkIsLive(owner: owner), let icon = artwork.reserve(payload) else { return }
+    guard artworkIsLive(owner: owner), let image = artwork.reserve(payload) else { return }
     Task.detached(priority: .userInitiated) {
-      let decodes = decodesWindowArtwork(icon.png)
+      let decodes = decodesWindowArtwork(image.image, kind: image.kind)
       await MainActor.run { [weak self] in
         guard let self else { return }
         guard decodes else {
-          self.artwork.release(icon)
+          self.artwork.release(image)
           return
         }
-        // The list may have moved while the decode ran: no icon crosses then,
-        // and the icons of a newer list stay.
+        // The list may have moved while the decode ran: no picture crosses then,
+        // and the pictures of a newer list stay.
         guard self.artworkIsLive(owner: owner) else { return }
-        if let accepted = self.artwork.commit(icon) { self.onWindowArtwork?(accepted) }
+        if let accepted = self.artwork.commit(image) { self.onWindowArtwork?(accepted) }
       }
     }
   }
@@ -2130,13 +2199,79 @@ final class MirrorSession {
     }
   }
 
-  /// Ask the Mac for one keyframe under the exact picture. The write commit
-  /// already runs inside the admission lock, so this check stays commit-safe:
-  /// owner identity, selection and the grant, never `Admission.failure`.
-  func requestKeyframe(origin: PictureGrant) {
-    enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, _ in
-      session.ownerIsCurrent(origin.owner) && session.pictureForAdmittedOwner(origin.owner) == origin
+  /// Ask the Mac for one keyframe under the exact picture, through the one
+  /// kind-44 floor: one write a second, a lift never taken over a recovery,
+  /// and a recovery that waits for the next opening instead of being lost.
+  /// The write commit already runs inside the admission lock, so its check
+  /// stays commit-safe: owner identity, selection and the grant, never
+  /// `Admission.failure`.
+  func requestKeyframe(origin: PictureGrant, reason: MirrorKeyframeReason = .recovery) {
+    let now = DispatchTime.now().uptimeNanoseconds
+    switch keyframeThrottle.offer(grant: origin, reason: reason, now: now) {
+    case .write:
+      cancelKeyframeFlush()
+      writeKeyframeRequest(origin: origin, reason: reason)
+    case let .wait(at):
+      armKeyframeFlush(origin: origin, at: at)
+    case .drop:
+      break
+    }
+  }
+
+  /// The one kind-44 write; the grant check at send time retires a moved picture.
+  private func writeKeyframeRequest(origin: PictureGrant, reason: MirrorKeyframeReason) {
+    enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, committing in
+      guard session.ownerIsCurrent(origin.owner),
+        session.pictureForAdmittedOwner(origin.owner) == origin
+      else { return false }
+      guard committing else { return true }
+      let now = DispatchTime.now().uptimeNanoseconds
+      if session.keyframeThrottle.commit(now: now) { return true }
+      // The wire opened late: keep a recovery pending for the next opening; a lift is dropped.
+      if reason == .recovery, let at = session.keyframeThrottle.nextOpening() {
+        session.keyframeThrottle.reserve(at: at)
+        session.armKeyframeFlush(origin: origin, at: at)
+      }
+      return false
     })
+  }
+
+  /// The recovery ask the floor deferred, delivered at its next opening. One
+  /// flush per opening: a lift that arrives meanwhile neither replaces it nor
+  /// posts a second one.
+  private func armKeyframeFlush(origin: PictureGrant, at: UInt64) {
+    if keyframeFlushAt == at, keyframeFlush != nil { return }
+    cancelKeyframeFlush()
+    keyframeFlushAt = at
+    let now = DispatchTime.now().uptimeNanoseconds
+    let delay = at > now ? DispatchTimeInterval.nanoseconds(Int(at - now)) : .nanoseconds(0)
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.keyframeFlush = nil
+      self.keyframeFlushAt = nil
+      guard self.pictureForAdmittedOwner(origin.owner) == origin else {
+        self.keyframeThrottle.retire()
+        return
+      }
+      self.requestKeyframe(origin: origin, reason: .recovery)
+    }
+    keyframeFlush = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+  private func cancelKeyframeFlush() {
+    keyframeFlush?.cancel()
+    keyframeFlush = nil
+    keyframeFlushAt = nil
+  }
+
+  /// The one keyframe ask after a pinch settles sharper than fit: the same
+  /// kind-44 write the decoder's recovery uses, aimed at the picture on screen.
+  func requestPictureKeyframe(isCurrent: @escaping @MainActor () -> Bool) {
+    // The view's current-picture check runs before the ask; the write's own
+    // authorize (owner, selection, grant) stays the commit-safe check.
+    guard let grant = pendingShare?.grant ?? runningPicture, isCurrent() else { return }
+    requestKeyframe(origin: grant, reason: .lift)
   }
 
   /// The adapter may tag new media only with a grant from this owner; the
@@ -2222,11 +2357,13 @@ final class MirrorSession {
       publishControlChange()
     } else if let last = lastFrame, let pictureSequence, sequence > pictureSequence {
       self.pictureSequence = sequence
-      // A display switch with identical dimensions is still a new share.
-      guard last.size != size || share != confirmed else { return true }
-      lastFrame = (last.id, size, last.target)
-      share = confirmed
-      if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
+      let resized = last.size != size
+      if resized { lastFrame = (last.id, size, last.target) }
+      // A display switch with identical dimensions is still a new share, and
+      // a granted window can change its app or title without a resize:
+      // refresh the presentation in place, never the grant or the picture.
+      if share != confirmed { share = confirmed }
+      if resized, pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
     }
     return true
   }
@@ -4451,16 +4588,26 @@ enum MirrorModuleError: Error, Equatable {
   }
 }
 
-/// Decodes one window icon off the main actor. The caller already bounded the
-/// bytes; ImageIO is asked for the exact 96 by 96 size before any bitmap is
-/// made, and caching stays off so nothing reaches a shared image cache.
-func decodesWindowArtwork(_ png: Data) -> Bool {
-  guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+/// Decodes one window picture off the main actor. The caller already bounded
+/// the bytes and named the kind by its magic; ImageIO checks the exact size
+/// before any bitmap is made, and caching stays off so nothing reaches a
+/// shared image cache. An icon is exactly 96 by 96; a still fits the 208 by
+/// 132 thumbnail box with a single frame.
+func decodesWindowArtwork(_ image: Data, kind: String) -> Bool {
+  guard kind == "icon" || kind == "still",
+    let source = CGImageSourceCreateWithData(image as CFData, nil),
     CGImageSourceGetCount(source) == 1,
     let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-    properties[kCGImagePropertyPixelWidth] as? Int == 96,
-    properties[kCGImagePropertyPixelHeight] as? Int == 96
+    let width = properties[kCGImagePropertyPixelWidth] as? Int,
+    let height = properties[kCGImagePropertyPixelHeight] as? Int
   else { return false }
+  if kind == "still" {
+    guard (1...MirrorWindowArtworkStore.stillMaxWidth).contains(width),
+      (1...MirrorWindowArtworkStore.stillMaxHeight).contains(height)
+    else { return false }
+  } else {
+    guard width == 96, height == 96 else { return false }
+  }
   // The image is lazy: only reading its pixels proves the body is whole.
   return CGImageSourceCreateImageAtIndex(
     source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)?.dataProvider?.data != nil

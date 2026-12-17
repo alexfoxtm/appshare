@@ -42,7 +42,11 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  beginMirrorTextSelection,
+  getOptionalAppShareMirrorView,
+  isMirrorTextSelectionAvailable,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
@@ -320,6 +324,8 @@ export function MirrorStage(props: {
   const [menuPage, setMenuPage] = useState<MirrorMenuPage>("root");
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
+  /** The native Select text still is up: no Mac input is offered while it is. */
+  const [textSelecting, setTextSelecting] = useState(false);
 
   const streamPreferences = preferencesReady
     ? {
@@ -447,7 +453,7 @@ export function MirrorStage(props: {
   // a sources publication that says so both name the step a person must take on the Mac, also
   // while a native retry shows its Reconnecting line.
   const recovery =
-    !foreignMac && !session.displaced
+    !session.leaving && !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ??
         (waitingSources?.unavailable === "macLocked"
           ? "macLocked"
@@ -458,7 +464,9 @@ export function MirrorStage(props: {
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
-    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
+    !session.leaving && !foreignMac && !session.displaced
+      ? describeCloseGuidance(closedReason)
+      : null;
   // A waiting live route names its reason only from the publication the session holds. Without
   // one, or once a start is admitted, it waits generically.
   const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
@@ -522,6 +530,8 @@ export function MirrorStage(props: {
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
+  // Select text is a native still on iOS only; elsewhere the row never exists.
+  const textSelectionSupported = useMemo(() => isMirrorTextSelectionAvailable(), []);
   /**
    * The bar owns its controls whenever chrome shows: opening a picker or menu
    * never hides or collapses them (rail spec §4). The set never changes with
@@ -1224,7 +1234,7 @@ export function MirrorStage(props: {
   // probed, and Local Network is never requested. A native retry in flight keeps its own
   // Reconnecting line, so it is not diagnosed.
   const problem =
-    session.loading || retrying || foreignMac || session.displaced === true
+    session.loading || retrying || foreignMac || session.displaced === true || session.leaving
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
@@ -1579,7 +1589,8 @@ export function MirrorStage(props: {
 
   const actionLine =
     showChrome && session.sources.deniedPermission !== "screenRecording"
-      ? (notice ?? session.error)
+      ? // A person leaving owns no failure line; an explicit notice still shows.
+        (notice ?? (session.leaving ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
   // Awake only for a live, in-front Mirror: connecting, failed, ended, blurred
@@ -2025,7 +2036,7 @@ export function MirrorStage(props: {
             />
           ) : null}
 
-          {railChrome.keysStrip !== null ? (
+          {railChrome.keysStrip !== null && !textSelecting ? (
             <MirrorKeyStrip
               rect={railChrome.keysStrip}
               disabled={keyRow?.disabled ?? true}
@@ -2154,19 +2165,36 @@ export function MirrorStage(props: {
                     }
                   : undefined
               }
-              keys={{
-                open: keysOpen || keyboardVisible,
-                available: keyControl !== null,
-                onToggle: () => {
-                  if (keysOpen || keyboardVisible) {
-                    closeKeys();
-                  } else {
-                    setKeysOpen(true);
-                  }
-                  // Spec §5.2: a direct toggle row dismisses the menu.
-                  setOverflowOpen(false);
-                },
-              }}
+              keys={
+                textSelecting
+                  ? null
+                  : {
+                      open: keysOpen || keyboardVisible,
+                      available: keyControl !== null,
+                      onToggle: () => {
+                        if (keysOpen || keyboardVisible) {
+                          closeKeys();
+                        } else {
+                          setKeysOpen(true);
+                        }
+                        // Spec §5.2: a direct toggle row dismisses the menu.
+                        setOverflowOpen(false);
+                      },
+                    }
+              }
+              selectText={
+                textSelectionSupported && livePicture && !textSelecting
+                  ? {
+                      // A still needs a settled picture, and none is opened
+                      // while the stage is busy with another action.
+                      enabled: zoom.available && !session.acting && !session.disconnecting,
+                      onSelect: () => {
+                        closeKeys();
+                        void beginMirrorTextSelection();
+                      },
+                    }
+                  : null
+              }
               spaces={
                 spacesMenu
                   ? {
@@ -2335,7 +2363,7 @@ export function MirrorStage(props: {
             key={zoom.key}
             ref={zoom.ref}
             startAt="fit"
-            pointerEvents={dropdownOpen ? "none" : "auto"}
+            pointerEvents={dropdownOpen || waitingForWindow ? "none" : "auto"}
             pinchEnabled
             {...streamPreferences}
             matchRequestSize={matchSize ?? undefined}
@@ -2372,6 +2400,7 @@ export function MirrorStage(props: {
               if (!dropdownOpen) void session.control.take();
             }}
             onNotice={(event) => setNotice(event.nativeEvent.message)}
+            onTextSelectionChange={(event) => setTextSelecting(event.nativeEvent.selecting)}
             onViewportChange={(event) => zoom.record(event.nativeEvent)}
             style={{ flex: 1 }}
           />
@@ -2392,13 +2421,14 @@ export function MirrorStage(props: {
                   (startStalled ? mirrorStatusCopy.startingNoPictureGuidance() : null))
             }
             loading={session.loading}
-            error={showChrome ? null : session.error}
+            error={session.leaving || showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
-            closedReason={closedReasonText}
+            closedReason={session.leaving ? null : closedReasonText}
             recovery={recovery}
             padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
+            actionable={actionable}
             canRetry={!actionable || session.windowDeadEnd}
             waitRetry={startRetry ?? undefined}
             opening={session.openingTo}
@@ -2465,6 +2495,8 @@ export function InactiveMirrorPanel(props: {
   readonly problem: MirrorProblem | null;
   /** Native owns the retry: its Reconnecting line admits no competing action. */
   readonly retrying: boolean;
+  /** Whether this route can act on the connection at all (the chrome gate). */
+  readonly actionable: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
   /** The display or window this start is opening, from the pick itself. */
@@ -2497,8 +2529,10 @@ export function InactiveMirrorPanel(props: {
         ? problem.action === "retry" && props.canRetry
         : props.error !== null || props.closedReason !== null));
   // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry, a stalled start) or a terminal line. The plain
-  // connected wait has the chrome's own controls and stays quiet.
+  // opening, a native retry, a stalled start), a terminal line, or a link no
+  // chrome can act on (a stalled connect or retry behind iOS's disabled
+  // swipe-back). The plain connected wait has the chrome's own controls and
+  // stays quiet.
   const exit =
     props.loading ||
     opening !== null ||
@@ -2507,7 +2541,8 @@ export function InactiveMirrorPanel(props: {
     props.error !== null ||
     props.closedReason !== null ||
     problem !== null ||
-    props.waitRetry !== undefined;
+    props.waitRetry !== undefined ||
+    !props.actionable;
   const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView

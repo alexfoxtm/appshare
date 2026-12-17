@@ -92,6 +92,8 @@ const mocks = vi.hoisted(() => {
       | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
     // The area's layout handler: jsdom does not lay out, so tests fire it.
     onLayout: undefined as undefined | (() => void),
+    // The margin wrapper's layout handler: the only report of a parent-origin move.
+    wrapperLayout: undefined as undefined | (() => void),
   };
 });
 
@@ -181,6 +183,8 @@ vi.mock("react-native", async () => {
             callback: (x: number, y: number, width: number, height: number) => void,
           ) => mocks.measure?.(callback),
         }));
+        // The margin wrapper is the ref-less View carrying onLayout.
+        if (ref == null && props.onLayout) mocks.wrapperLayout = props.onLayout;
         if (props.onLayout) mocks.onLayout = props.onLayout;
         return createElement(
           "div",
@@ -504,6 +508,13 @@ function setup() {
       render(next as never);
       await settle();
     },
+    /** The parent origin moves without a window-size change: only the margins change. */
+    async insets(next: { top: number; bottom: number; left: number; right: number }) {
+      Object.assign(mocks.safe, next);
+      render();
+      act(() => mocks.wrapperLayout?.());
+      await settle();
+    },
     async press(label: string, options: { readonly last?: boolean } = {}) {
       const buttons = container.querySelectorAll(`[aria-label="${label}"]`);
       const button = options.last ? buttons[buttons.length - 1] : buttons[0];
@@ -548,6 +559,7 @@ function reset() {
   mocks.surface = undefined;
   mocks.surfaceProps = undefined;
   mocks.onLayout = undefined;
+  mocks.wrapperLayout = undefined;
   mocks.measure = (callback) => callback(6, 100, 320, 480);
 }
 
@@ -983,6 +995,9 @@ it("keeps the same native attachment mounted while another screen covers the rou
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // A real key press goes out while the viewer is active...
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledExactlyOnceWith(mocks.selection.owner, 1, "keyboard");
     const surface = screen.container.querySelector(
       `[data-terminal-surface="${mocks.selection.owner}"]`,
     );
@@ -997,9 +1012,29 @@ it("keeps the same native attachment mounted while another screen covers the rou
     ).toBe(surface);
     expect(mocks.surfaceProps?.viewerActive).toBe(false);
     expect(mocks.surfaceProps?.selection).toBe(mocks.selection);
-    // No key path is exposed while the viewer is gated.
+    // ...the affordance is gone while gated, and nothing more is sent.
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    expect(mocks.sendKey).not.toHaveBeenCalled();
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("places the hoisted native surface on the route's measured rect", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    // The host frame is the route's measured content rect, not the screen.
+    const frame = surface?.parentElement;
+    expect(frame?.style.left).toBe("6px");
+    expect(frame?.style.top).toBe("100px");
+    expect(frame?.style.width).toBe("320px");
+    expect(frame?.style.height).toBe("480px");
   } finally {
     await screen.dispose();
   }
@@ -1238,10 +1273,14 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // The key path works while the viewer is active...
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledExactlyOnceWith(mocks.selection.owner, 1, "keyboard");
     await screen.blur();
     expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    // ...and is closed while it is gated: no affordance, no new key sent.
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    expect(mocks.sendKey).not.toHaveBeenCalled();
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
     // Gating is not a lifecycle event: nothing is cancelled or unmounted.
     expect(mocks.cancel).not.toHaveBeenCalled();
     expect(
@@ -1678,6 +1717,26 @@ it.skipIf(!isAndroid)(
     }
   },
 );
+
+it("re-measures when only the parent origin moves (180° rotation)", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const frame = () =>
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`)
+        ?.parentElement;
+    expect(frame()?.style.left).toBe("6px");
+    // Same window width and height; only the insets swap, which moves the
+    // margin wrapper and never the area's own layout.
+    mocks.measure = (callback) => callback(0, 100, 320, 480);
+    await screen.insets({ top: 59, bottom: 21, left: 0, right: 59 });
+    expect(frame()?.style.left).toBe("0px");
+  } finally {
+    await screen.dispose();
+  }
+});
 
 it("suspends native and key input under an unusable clipped mask", async () => {
   reset();

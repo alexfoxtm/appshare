@@ -111,8 +111,9 @@ object MirrorFocalZoom {
    * One gesture step: scale by [factor] around [focal], then translate by
    * [pan]. The source point under [focal] lands on `focal + pan`; a zero
    * [pan] leaves [focal] fixed. A non-positive or non-finite [factor] keeps
-   * the zoom (the pan still applies); the result is held to the zoom and
-   * pan limits.
+   * the zoom (the pan still applies). A non-finite focal, pan or start
+   * offset sanitizes the offset to the centre (never NaN, never a
+   * valid-looking pan); the result is held to the zoom and pan limits.
    *
    * For a pinch, call with `focal` = previous midpoint and
    * `pan` = `newMid - previousMid`.
@@ -126,12 +127,18 @@ object MirrorFocalZoom {
     val cy = ctx.view.height / 2.0
     val rawX = focal.x + pan.x - cx - (focal.x - cx - state.offset.x) * ratio
     val rawY = focal.y + pan.y - cy - (focal.y - cy - state.offset.y) * ratio
+    // A non-finite anchor (focal, pan or start offset) poisons the raw
+    // offset to NaN, which coerceIn passes through untouched. Sanitize to
+    // the centre instead: a poisoned anchor recentres, never NaNs the state
+    // and never launders into a valid-looking pan.
+    val safeX = if (rawX.isFinite()) rawX else 0.0
+    val safeY = if (rawY.isFinite()) rawY else 0.0
     val limits = panLimits(ctx.view, ctx.content, ctx.baseScale, next)
     return State(
       next,
       Point(
-        rawX.coerceIn(-limits.x, limits.x),
-        rawY.coerceIn(-limits.y, limits.y),
+        safeX.coerceIn(-limits.x, limits.x),
+        safeY.coerceIn(-limits.y, limits.y),
       ),
     )
   }
@@ -175,11 +182,15 @@ object MirrorFocalZoom {
     val cy = viewHeight / 2.0
     val rawX = focalX + panX - cx - (focalX - cx - offsetX) * ratio
     val rawY = focalY + panY - cy - (focalY - cy - offsetY) * ratio
+    // Same poison rule as [step]: a non-finite raw recentres, because
+    // coerceIn passes NaN through untouched.
+    val safeX = if (rawX.isFinite()) rawX else 0.0
+    val safeY = if (rawY.isFinite()) rawY else 0.0
     val limitX = axisLimit(contentWidth * baseScale * next, viewWidth)
     val limitY = axisLimit(contentHeight * baseScale * next, viewHeight)
     out.gestureZoom = next
-    out.offsetX = rawX.coerceIn(-limitX, limitX)
-    out.offsetY = rawY.coerceIn(-limitY, limitY)
+    out.offsetX = safeX.coerceIn(-limitX, limitX)
+    out.offsetY = safeY.coerceIn(-limitY, limitY)
   }
 
   /**
@@ -224,31 +235,44 @@ object MirrorFocalZoom {
       ctx.minScale
     }
     val limits = panLimits(ctx.view, ctx.content, newBaseScale, kept)
+    // A stored non-finite offset recentres for the same poison reason as
+    // [step]: coerceIn passes NaN through untouched.
+    val safeX = if (state.offset.x.isFinite()) state.offset.x else 0.0
+    val safeY = if (state.offset.y.isFinite()) state.offset.y else 0.0
     return State(
       kept,
       Point(
-        state.offset.x.coerceIn(-limits.x, limits.x),
-        state.offset.y.coerceIn(-limits.y, limits.y),
+        safeX.coerceIn(-limits.x, limits.x),
+        safeY.coerceIn(-limits.y, limits.y),
       ),
     )
   }
 
   /**
    * A fold/resize: same logical gesture zoom and pan, re-derived against the
-   * new view size (re-clamped only where the new limits are tighter).
+   * new view size. The zoom is held to the context's range because the fold
+   * re-derives it too - a smaller view lowers the ceiling, and a Fill floor
+   * can rise above the kept zoom - so the result never leaves the drawing.
+   * The offset is re-clamped only where the new limits are tighter.
    */
   fun withViewSize(state: State, ctx: Context, newView: Size): State {
-    val kept = if (state.gestureZoom.isFinite() && state.gestureZoom > 0.0) {
+    val raw = if (state.gestureZoom.isFinite() && state.gestureZoom > 0.0) {
       state.gestureZoom
     } else {
       ctx.minScale
     }
+    val floor = if (ctx.minScale.isFinite() && ctx.minScale > 0.0) ctx.minScale else 1.0
+    val ceiling = if (ctx.maxScale.isFinite() && ctx.maxScale >= floor) ctx.maxScale else floor
+    val kept = clampScale(raw, floor, ceiling)
     val limits = panLimits(newView, ctx.content, ctx.baseScale, kept)
+    // Same stored-offset poison rule as [withBaseScale].
+    val safeX = if (state.offset.x.isFinite()) state.offset.x else 0.0
+    val safeY = if (state.offset.y.isFinite()) state.offset.y else 0.0
     return State(
       kept,
       Point(
-        state.offset.x.coerceIn(-limits.x, limits.x),
-        state.offset.y.coerceIn(-limits.y, limits.y),
+        safeX.coerceIn(-limits.x, limits.x),
+        safeY.coerceIn(-limits.y, limits.y),
       ),
     )
   }

@@ -168,11 +168,13 @@ export function ConnectionsRouteScreen({
   };
   // The root compose button asks this route to open pairing. Consume the
   // request once focused so returning to the tab never reopens the sheet.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes a one-shot navigation request into this route's sheet state
   useEffect(() => {
     if (route.params?.compose === undefined || !focused) return;
     navigation.setParams({ compose: undefined });
     if (!offerPairing) return;
     if (duoRail && searchOpen) searchInput.current?.blur();
+    // oxlint-disable-next-line react/set-state-in-effect -- opening the sheet is the response to the consumed request
     setPairingOpen(true);
   }, [route.params?.compose, focused, offerPairing, navigation, duoRail, searchOpen]);
   const hostedRootNavigation = useHomeTabsHosted() && Platform.OS === "android";
@@ -223,15 +225,19 @@ export function ConnectionsRouteScreen({
   const backgroundColor = dark ? "#000000" : "#ffffff";
   const foregroundColor = dark ? "#ffffff" : "#000000";
   const mutedColor = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.6)";
+  const showHeading = !hostedRootNavigation || labelledTab !== tab;
+  const tightHeader = compactPad || (hostedRootNavigation && showHeading && narrow && !duoRail);
+  const headerPadding = tightHeader ? 12 : HEADER_HORIZONTAL_PADDING;
+  // A phone-width header carries five controls beside the title. Below 440 they
+  // take the iPad-compact sizes so the title keeps a readable slot.
+  const narrowPhone = narrow && !duoRail && !compactPad;
+  const tightTitle = tightHeader || narrowPhone;
   const iconButton = {
-    width: compactPad ? 44 : HEADER_ICON_SIZE,
+    width: compactPad || narrowPhone ? (Platform.OS === "android" ? 48 : 44) : HEADER_ICON_SIZE,
     height: HEADER_ICON_SIZE,
     alignItems: "center" as const,
     justifyContent: "center" as const,
   };
-  const showHeading = !hostedRootNavigation || labelledTab !== tab;
-  const tightHeader = compactPad || (hostedRootNavigation && showHeading && narrow && !duoRail);
-  const headerPadding = tightHeader ? 12 : HEADER_HORIZONTAL_PADDING;
   const layoutLabel = layout === "grid" ? gt`Show list view` : gt`Show grid view`;
   const layoutIcon =
     layout === "grid" ? (hostedRootNavigation ? "list.bullet" : "list.number") : "square.grid.2x2";
@@ -263,7 +269,7 @@ export function ConnectionsRouteScreen({
               minHeight: 48,
               flexDirection: "row",
               alignItems: "center",
-              gap: tightHeader ? 8 : 12,
+              gap: tightHeader ? 8 : narrowPhone ? 4 : 12,
             }}
           >
             {canGoBack ? (
@@ -305,7 +311,7 @@ export function ConnectionsRouteScreen({
                 className="font-t3-bold"
                 numberOfLines={1}
                 style={
-                  tightHeader
+                  tightTitle
                     ? { flex: 1, fontSize: 20, color: foregroundColor }
                     : { flexShrink: 1, fontSize: 24, color: foregroundColor }
                 }
@@ -313,7 +319,7 @@ export function ConnectionsRouteScreen({
                 {tabTitle}
               </Text>
             ) : null}
-            {tightHeader ? null : <View style={{ flex: 1 }} />}
+            {tightTitle ? null : <View style={{ flex: 1 }} />}
             {compactPad ? (
               <Menu
                 accessibilityLabel={gt`More actions`}

@@ -311,15 +311,19 @@ export type HostSettings =
     };
 
 /**
- * One app icon for a window choice, as `onWindowArtwork` delivers it: a
- * bounded PNG data URI an Image can draw. In memory only, for the one live
- * choices list; never a file and never logged.
+ * One picture for a window choice, as `onWindowArtwork` delivers it: a
+ * bounded data URI an Image can draw. An icon is the app's PNG shared by
+ * every row with an equal app name; a still is one window's JPEG drawn only
+ * in its own row. In memory only, for the one live choices list; never a
+ * file and never logged.
  */
+export type WindowArtworkKind = "icon" | "still";
+
 export type WindowArtwork = {
   offerId: string;
-  /** The first window with this app name in list order. */
+  /** An icon names the first window with its app name; a still its own row. */
   choiceId: string;
-  kind: "icon";
+  kind: WindowArtworkKind;
   uri: string;
 };
 

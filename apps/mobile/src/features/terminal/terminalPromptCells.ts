@@ -3,36 +3,86 @@
  * with Nerd Font symbols plus 256-colour and truecolour SGR runs, and the bundled MesloLGS NF
  * covers them where the platform monospace fonts render tofu. The native renderers own the VT
  * emulation; `renderPromptToCells` is only a fixture that asserts the grid cell by cell.
+ *
+ * Coverage inventory (from the MesloLGS-NF-Regular cmap): the bundled font draws every
+ * *assigned* Nerd Fonts codepoint in the powerline range U+E0A0-U+E0D4. The only gaps in that
+ * range are codepoints Nerd Fonts itself leaves unassigned — U+E0A4-U+E0AF, U+E0C9, U+E0CB and
+ * U+E0D3 — which no prompt font draws. A prompt glyph can still miss Meslo when the owner's
+ * desktop font is a newer Nerd Fonts release, so the fallback below is deliberately general,
+ * not per-glyph: the full powerline range keeps its separator shapes, and ANY other
+ * private-use codepoint degrades to a visible "?" instead of a tofu box. The native renderers
+ * mirror this table (see VTTerminalViewport.swift and TerminalCanvasView.kt) and only
+ * substitute glyphs the active font stack actually lacks.
  */
 
 /** The bundled Nerd Font patched monospace; keep aligned with fontFamilies.ts. */
 export const TERMINAL_NERD_FONT_FAMILY = "MesloLGS-NF-Regular";
 
 /**
- * Documented fallback for prompt symbols on surfaces whose font lacks Nerd Font coverage (the
- * "System" monospace choice, the JS text fallback). Every replacement is a glyph both SF Mono
- * and Roboto Mono ship, so the fallback itself can never render tofu.
+ * Documented fallback for prompt symbols, used on surfaces whose font lacks
+ * Nerd Font coverage (the "System" monospace choice, the JS text fallback).
+ * Every replacement is a single narrow cell chosen from glyphs both SF Mono
+ * and Roboto Mono ship, so the fallback itself can never render tofu and
+ * never moves the cursor.
+ *
+ * The powerline block is covered in full (U+E0A0-U+E0D4, names per the Nerd
+ * Fonts glyph list): separators keep a direction-faithful shape instead of
+ * collapsing to the generic marker. The range gaps Nerd Fonts leaves
+ * unassigned (U+E0A4-U+E0AF, U+E0C9, U+E0CB, U+E0D3 — absent from MesloLGS
+ * NF too) intentionally have no entry and fall through to "?".
  */
 export const POWERLINE_GLYPH_FALLBACKS: Readonly<Record<number, string>> = {
-  0xe0a0: "*" /* branch (powerline) */,
-  0xe0a2: "=" /* lock (powerline) */,
-  0xe0b0: "▶" /* right-hand solid separator (powerline) */,
-  0xe0b1: "›" /* right-hand thin separator (powerline) */,
-  0xe0b2: "◀" /* left-hand solid separator (powerline) */,
-  0xe0b3: "‹" /* left-hand thin separator (powerline) */,
-  0xe0b4: ")" /* right-hand rounded separator (powerline) */,
-  0xe0b6: "(" /* left-hand rounded separator (powerline) */,
-  0xf00c: "✓" /* check (nerd-fonts) */,
-  0xf00d: "✗" /* cross (nerd-fonts) */,
-  0xf013: "*" /* gear (nerd-fonts) */,
-  0xf07b: "~" /* folder (nerd-fonts; "~" already reads as "directory" in a prompt) */,
+  0xe0a0: "*", // branch (powerline)
+  0xe0a1: "≡", // line number (powerline)
+  0xe0a2: "=", // read-only / hostname lock (powerline)
+  0xe0a3: "#", // column number (powerline extra)
+  0xe0b0: "▶", // right-hand solid separator (powerline)
+  0xe0b1: "›", // right-hand thin separator (powerline)
+  0xe0b2: "◀", // left-hand solid separator (powerline)
+  0xe0b3: "‹", // left-hand thin separator (powerline)
+  0xe0b4: ")", // right-hand rounded separator (powerline extra)
+  0xe0b5: ")", // right-hand thin rounded separator (powerline extra)
+  0xe0b6: "(", // left-hand rounded separator (powerline extra)
+  0xe0b7: "(", // left-hand thin rounded separator (powerline extra)
+  0xe0b8: "\\", // lower-left triangle (powerline extra)
+  0xe0b9: "\\", // backslash separator (powerline extra)
+  0xe0ba: "/", // lower-right triangle (powerline extra)
+  0xe0bb: "/", // forwardslash separator (powerline extra)
+  0xe0bc: "/", // upper-left triangle (powerline extra)
+  0xe0bd: "/", // forwardslash separator, redundant (powerline extra)
+  0xe0be: "\\", // upper-right triangle (powerline extra)
+  0xe0bf: "\\", // backslash separator, redundant (powerline extra)
+  0xe0c0: "~", // flame, thick (powerline extra)
+  0xe0c1: "~", // flame, thin (powerline extra)
+  0xe0c2: "~", // flame, thick mirrored (powerline extra)
+  0xe0c3: "~", // flame, thin mirrored (powerline extra)
+  0xe0c4: "#", // pixelated squares, small (powerline extra)
+  0xe0c5: "#", // pixelated squares, small mirrored (powerline extra)
+  0xe0c6: "#", // pixelated squares, big (powerline extra)
+  0xe0c7: "#", // pixelated squares, big mirrored (powerline extra)
+  0xe0c8: "~", // ice waveform (powerline extra)
+  0xe0ca: "~", // ice waveform, mirrored (powerline extra)
+  0xe0cc: "o", // honeycomb (powerline extra)
+  0xe0cd: "o", // honeycomb outline (powerline extra)
+  0xe0ce: "#", // lego separator (powerline extra)
+  0xe0cf: "#", // lego separator, thin (powerline extra)
+  0xe0d0: "#", // lego block, facing (powerline extra)
+  0xe0d1: "#", // lego block, sideways (powerline extra)
+  0xe0d2: "▶", // trapezoid, top and bottom (powerline extra)
+  0xe0d4: "◀", // trapezoid, top and bottom mirrored (powerline extra)
+  0xf00c: "✓", // check (nerd-fonts)
+  0xf00d: "✗", // cross (nerd-fonts)
+  0xf013: "*", // gear (nerd-fonts)
+  0xf07b: "~", // folder (nerd-fonts; "~" already reads as "directory" in a prompt)
 };
 
-/** Codepoints the Nerd Fonts patched sets draw from. */
+/** Codepoints the Nerd Fonts patched sets draw from, including the second
+ * supplementary private-use plane newer icon releases spill into. */
 export function isNerdFontCodepoint(codepoint: number): boolean {
   return (
     (codepoint >= 0xe000 && codepoint <= 0xf8ff) ||
     (codepoint >= 0xf0000 && codepoint <= 0xffffd) ||
+    (codepoint >= 0x100000 && codepoint <= 0x10fffd) ||
     // Power symbols (⏻⏼⏽⏾) ship in Symbols Nerd Font, not in system fonts.
     (codepoint >= 0x23fb && codepoint <= 0x23fe)
   );

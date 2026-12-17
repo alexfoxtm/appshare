@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Build
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -59,6 +60,28 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     private const val MENU_COPY = 1
     private const val MENU_SELECT_ALL = 2
     private const val HANDLE_COLOR = 0xFF7AA2F7.toInt()
+
+    private const val MESLO_FONT_FAMILY = "MesloLGS-NF-Regular"
+
+    /**
+     * Mirrors POWERLINE_GLYPH_FALLBACKS in terminalPromptCells.ts: the full
+     * powerline range plus the prompt icons the text fallback documents.
+     * Only consulted for codepoints neither the active font nor Meslo draws.
+     */
+    private val PROMPT_SYMBOL_FALLBACKS: Map<Int, String> = mapOf(
+      0xE0A0 to "*", 0xE0A1 to "≡", 0xE0A2 to "=", 0xE0A3 to "#",
+      0xE0B0 to "▶", 0xE0B1 to "›", 0xE0B2 to "◀", 0xE0B3 to "‹",
+      0xE0B4 to ")", 0xE0B5 to ")", 0xE0B6 to "(", 0xE0B7 to "(",
+      0xE0B8 to "\\", 0xE0B9 to "\\", 0xE0BA to "/", 0xE0BB to "/",
+      0xE0BC to "/", 0xE0BD to "/", 0xE0BE to "\\", 0xE0BF to "\\",
+      0xE0C0 to "~", 0xE0C1 to "~", 0xE0C2 to "~", 0xE0C3 to "~",
+      0xE0C4 to "#", 0xE0C5 to "#", 0xE0C6 to "#", 0xE0C7 to "#",
+      0xE0C8 to "~", 0xE0CA to "~",
+      0xE0CC to "o", 0xE0CD to "o",
+      0xE0CE to "#", 0xE0CF to "#", 0xE0D0 to "#", 0xE0D1 to "#",
+      0xE0D2 to "▶", 0xE0D4 to "◀",
+      0xF00C to "✓", 0xF00D to "✗", 0xF013 to "*", 0xF07B to "~",
+    )
   }
 
   private val density = resources.displayMetrics.density
@@ -66,6 +89,9 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
 
   private var typefaces = TerminalTypefaces(context, "monospace")
+
+  private var mesloTypeface: Typeface? = null
+  private val mesloCheckPaint = Paint()
   private val gestureDetector = GestureDetector(context, TerminalGestureListener())
   private val contentPadding = 8f * density
   private var frame: TerminalFrame? = null
@@ -258,7 +284,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         val text = currentFrame.cellText[index]
         if (text.isNotEmpty() && flags and FLAG_INVISIBLE == 0) {
           configureTextPaint(flags, currentFrame.cellForegrounds[index])
-          canvas.drawText(text, left, top + baselineOffsetPx, paint)
+          canvas.drawText(displayCellText(text), left, top + baselineOffsetPx, paint)
           drawOverline(canvas, flags, left, top, right)
         }
       }
@@ -393,6 +419,68 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     paint.isStrikeThruText = flags and FLAG_STRIKETHROUGH != 0
   }
 
+  /** Mirrors isNerdFontCodepoint in terminalPromptCells.ts. */
+  private fun isPromptSymbolCodepoint(codepoint: Int): Boolean =
+    (codepoint in 0xE000..0xF8FF) ||
+      (codepoint in 0xF0000..0xFFFFD) ||
+      (codepoint in 0x100000..0x10FFFD) ||
+      (codepoint in 0x23FB..0x23FE)
+
+  private fun mesloHasGlyph(glyph: String): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+    // Retried until it resolves: a Meslo load that lands after this view must
+    // still start covering glyphs instead of substituting them forever.
+    if (mesloTypeface == null) {
+      mesloTypeface = try {
+        ReactFontManager.getInstance().getTypeface(MESLO_FONT_FAMILY, Typeface.NORMAL, context.assets)
+      } catch (ignored: Exception) {
+        null
+      }
+    }
+    val face = mesloTypeface ?: return false
+    mesloCheckPaint.typeface = face
+    return mesloCheckPaint.hasGlyph(glyph)
+  }
+
+  /**
+   * Replaces prompt symbols the active font stack cannot draw with their
+   * documented fallbacks ("?" for any other private-use codepoint), so a
+   * prompt glyph never renders as a tofu box. Call only after
+   * configureTextPaint, which selects the cell's typeface; glyphs the active
+   * font or the bundled Meslo fallback draws pass through untouched, as does
+   * anything that is not a prompt symbol (CJK, emoji, box drawing).
+   */
+  private fun displayCellText(text: String): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || text.isEmpty()) return text
+    var index = 0
+    var needsCheck = false
+    while (index < text.length) {
+      val codepoint = text.codePointAt(index)
+      if (isPromptSymbolCodepoint(codepoint)) {
+        needsCheck = true
+        break
+      }
+      index += Character.charCount(codepoint)
+    }
+    if (!needsCheck) return text
+    val out = StringBuilder(text.length)
+    index = 0
+    while (index < text.length) {
+      val codepoint = text.codePointAt(index)
+      val charCount = Character.charCount(codepoint)
+      val glyph = text.substring(index, index + charCount)
+      if (isPromptSymbolCodepoint(codepoint) &&
+        !paint.hasGlyph(glyph) && !mesloHasGlyph(glyph)
+      ) {
+        out.append(PROMPT_SYMBOL_FALLBACKS[codepoint] ?: "?")
+      } else {
+        out.append(glyph)
+      }
+      index += charCount
+    }
+    return out.toString()
+  }
+
   private fun drawCursor(canvas: Canvas, currentFrame: TerminalFrame) {
     val left = contentPadding + currentFrame.cursorX * cellWidthPx
     val top = contentPadding + currentFrame.cursorY * cellHeightPx
@@ -417,7 +505,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         val flags = currentFrame.cellFlags[index]
         if (text.isNotEmpty() && flags and FLAG_INVISIBLE == 0) {
           configureTextPaint(flags, currentFrame.background)
-          canvas.drawText(text, left, top + baselineOffsetPx, paint)
+          canvas.drawText(displayCellText(text), left, top + baselineOffsetPx, paint)
           drawOverline(canvas, flags, left, top, right)
         }
       }

@@ -70,7 +70,12 @@ export function HomeTerminalHost() {
   if (current === null || NativeView === undefined) return null;
   const { frame } = current;
   return (
-    <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+    // A hidden viewer takes no touches at all; a visible one lets them through
+    // to the Terminal itself.
+    <View
+      pointerEvents={current.viewerActive ? "box-none" : "none"}
+      style={StyleSheet.absoluteFill}
+    >
       <View
         pointerEvents="box-none"
         accessibilityElementsHidden={current.masked}

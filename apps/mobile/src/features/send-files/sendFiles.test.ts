@@ -367,6 +367,39 @@ describe("what the screen shows", () => {
     expect(shown.detail).toBe("Saved in Downloads/AppShare.");
   });
 
+  test("a lock after the last receipt still shows Done", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({
+          link: "locked",
+          stop: "locked",
+          items: [item({ id: "a", state: "sent" })],
+        }),
+      ),
+    );
+    expect(shown.state).toBe("done");
+    expect(shown.buttons).toEqual(["done", "send-more"]);
+  });
+
+  test("a blocked screen can try again in place", () => {
+    const blocked = (value: "blocked-by-mirror" | "blocked-by-terminal") =>
+      view(receive(createSendFilesModel(OWNER), event({ link: value }))).buttons;
+    expect(blocked("blocked-by-mirror")).toEqual(["try-again"]);
+    expect(blocked("blocked-by-terminal")).toEqual(["try-again"]);
+  });
+
+  test("a Stop that closed the link still says Stopped", () => {
+    const shown = view(
+      receive(
+        createSendFilesModel(OWNER),
+        event({ link: "closed", stop: "cancelled", items: [item({ id: "a" })] }),
+      ),
+    );
+    expect(shown.state).toBe("stopped");
+    expect(shown.sentence).toBe("Stopped. Sent 0 of 1.");
+  });
+
   test("a renamed file says its new name", () => {
     const shown = view(
       receive(

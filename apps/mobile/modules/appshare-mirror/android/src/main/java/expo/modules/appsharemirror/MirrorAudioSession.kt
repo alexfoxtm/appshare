@@ -126,8 +126,15 @@ internal class MirrorAudioSession(
       if (state == "unavailable" || mic && !device.permitted()) {
         stop(request, tellMac = true)
       } else if (id != request.id || !request.sent) {
+        // A catalog that still names the retired ask - its last off or denied answer -
+        // is the state before this one, not an answer to it: ignore it until the Mac
+        // names this ask (iOS's MirrorAudio.reconcile reads it the same way).
+        val stale = !request.pendingSeen && !request.confirmed && id != request.id &&
+          (state == "off" || state == "denied")
         // Other settings may publish the old off catalog while this ask is still in flight.
-        if (request.pendingSeen || request.confirmed || state != "off" || id != null) stop(request, tellMac = true)
+        if (!stale && (request.pendingSeen || request.confirmed || state != "off" || id != null)) {
+          stop(request, tellMac = true)
+        }
       } else when (state) {
         "on" -> if (!request.confirmed) start(request)
         "pending" -> if (request.confirmed) stop(request, tellMac = true) else request.pendingSeen = true
@@ -171,7 +178,19 @@ internal class MirrorAudioSession(
 
   fun sound(data: ByteArray) {
     val request = requests["sound"] ?: return
-    if (request.subscribed && request.packets?.trySend(data)?.isFailure == true) stop(request, tellMac = true)
+    if (!request.subscribed) return
+    val channel = request.packets ?: return
+    // A burst must not end the sound: drop the oldest payload and let the worker
+    // resync on the sequence gap (it resets its decoder there), which also bounds
+    // the lag. A format is never dropped: it goes back behind the packets it
+    // already named, which the worker skips on the epoch check.
+    while (channel.trySend(data).isFailure) {
+      val oldest = channel.tryReceive().getOrNull() ?: return
+      if (oldest.firstOrNull()?.toInt() == 1) {
+        channel.trySend(oldest)
+        return
+      }
+    }
   }
 
   fun settings(data: ByteArray) {

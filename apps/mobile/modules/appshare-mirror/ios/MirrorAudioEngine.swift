@@ -210,6 +210,8 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
         name: AVAudioSession.mediaServicesWereResetNotification, object: session)
       NotificationCenter.default.addObserver(self, selector: #selector(lostRoute),
         name: .AVAudioEngineConfigurationChange, object: next)
+      NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
+        name: AVAudioSession.routeChangeNotification, object: session)
     } catch {
       shutdown()
       throw error
@@ -234,6 +236,16 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
   }
 
   @objc nonisolated private func lostRoute() {
+    Task { @MainActor [weak self] in self?.interrupted?() }
+  }
+
+  /// The device the sound was on went away (headphones unplugged, Bluetooth
+  /// lost): the system would move it to the speaker. A media app ends it
+  /// instead. Other reasons (a new device, our own category change) keep the
+  /// engine, and an engine reconfiguration is already `lostRoute`.
+  @objc nonisolated private func routeChanged(_ note: Notification) {
+    let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+    guard raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
     Task { @MainActor [weak self] in self?.interrupted?() }
   }
 

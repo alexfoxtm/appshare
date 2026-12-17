@@ -26,7 +26,7 @@ If the Mac has several displays, **Display** lists them. **Match** is an extra d
 
 ## Control the Mac
 
-You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off for that phone, also after it reconnects, until you choose **Allow Control** there. A locked screen ends control too.
+You can always watch. A paired phone controls the Mac as soon as its screen opens, so pair only devices you trust. **Stop Control** in the Mac's menu holds control off for that phone until you choose **Allow Control** there or remove the pairing, including after AppShare quits or updates, or the Mac restarts. A locked screen ends control too.
 
 A second paired phone can watch at the same time. When the phone that controls leaves, the Mac gives control to a waiting paired phone.
 
@@ -39,11 +39,25 @@ With two paired devices open, the one you touched last has control and the other
 
 **Mac audio** in the ⋯ menu plays the Mac's sound on the phone, and the phone microphone can be sent to the Mac. The Mac asks before either starts.
 
+## Send files to your Mac
+
+Press and hold a saved Mac, then choose **Send files…**. A screen reader finds the same action on the row. One screen sends to one Mac.
+
+You can send photos and files, up to 50 at a time. Files land in the folder set under **Received Files** in the Mac's AppShare settings: **Downloads/AppShare** unless you chose another one. The Mac marks them as downloads.
+
+Sending stops when AppShare leaves the screen. Come back and tap **Send Remaining** to continue; files already sent stay on the Mac. A file that may already have arrived is marked unconfirmed, and only its own **Send Again** sends it a second time.
+
+Mirror, Terminal and Send files share one connection to the Mac, so close Mirror or end Terminal first if either is open. If the Mac is locked or doesn't allow sending files from this device, the screen says what to do.
+
 ## Picture size and quality
 
 Pinching zooms the picture on your phone only. See [Mirror zoom](./zoom.md).
 
 **Auto** adapts the picture to your connection. If you see "Slow connection", the picture may lag behind the Mac. **Quality** in the ⋯ menu changes the Mac's own setting, so it affects every device; **Resolution** and **Frame rate** beside it limit this phone only.
+
+## Copy text from the picture
+
+On iPhone and iPad, **⋯ → Select text** freezes what the Mac is showing so you can select a link, an error or a line of code in it, then copy it like any other text. The Mac gets no touches or keys while the still is up; **Done** returns to the live picture. Android doesn't offer this row.
 
 ## Stop, forget, revoke
 

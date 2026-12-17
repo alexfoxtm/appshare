@@ -80,6 +80,11 @@ export function MirrorOverflowMenu(props: {
     readonly available: boolean;
     readonly onToggle: () => void;
   } | null;
+  /** The native still over the picture; absent where the platform has none. */
+  readonly selectText?: {
+    readonly enabled: boolean;
+    readonly onSelect: () => void;
+  } | null;
   readonly spaces?: { readonly value: string; readonly row: ReactNode } | null;
   readonly split?: { readonly value: boolean; readonly onChange: (value: boolean) => void } | null;
   readonly help?: (() => void) | null;
@@ -163,6 +168,18 @@ export function MirrorOverflowMenu(props: {
               onPress={() => {
                 props.keys?.onToggle();
                 props.onClose();
+              }}
+            />
+          ) : null}
+          {props.selectText ? (
+            <MirrorMenuRow
+              icon="doc.text"
+              title={gt`Select text`}
+              disabled={!props.selectText.enabled}
+              onPress={() => {
+                // The still covers the picture: the menu goes first.
+                props.onClose();
+                props.selectText?.onSelect();
               }}
             />
           ) : null}

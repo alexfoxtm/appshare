@@ -130,7 +130,7 @@ canonical_probe() {
 
 is_session_probe() {
   case "$1" in
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe) return 0 ;;
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe|HomeFileProbe) return 0 ;;
   esac
   return 1
 }
@@ -139,7 +139,7 @@ is_session_probe() {
 needs_catalyst() {
   is_session_probe "$1" && return 0
   case "$1" in
-    MirrorSnapshotCoverProbe) return 0 ;;
+    MirrorSnapshotCoverProbe|MirrorTextSelectionProbe) return 0 ;;
   esac
   return 1
 }
@@ -161,6 +161,7 @@ session_sources() {
     MirrorAudioEngine.swift \
     MirrorHostSettings.swift \
     MirrorSession.swift \
+    MirrorPinch.swift \
     MirrorInputMode.swift \
     MirrorSpaces.swift \
     MirrorFocusPolicy.swift \
@@ -172,12 +173,17 @@ session_sources() {
     MirrorRenderDriver.swift \
     MirrorHEVCDecoder.swift \
     MirrorSnapshotCover.swift \
+    MirrorTextSelection.swift \
     MirrorPictureSurface.swift \
-    MirrorPictureSuspension.swift
+    MirrorPictureSuspension.swift \
+    MirrorOpeningHold.swift
 }
 
 probe_sources() {
   case "$1" in
+    HomeTerminalKeysProbe)
+      printf '%s\n' HomeTerminalKeys.swift
+      ;;
     HomeTerminalWireProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
@@ -192,6 +198,9 @@ probe_sources() {
       ;;
     HomeTerminalReplyProbe)
       printf '%s\n' HomeTerminalWire.swift
+      ;;
+    HomeTerminalPasteProbe)
+      printf '%s\n' HomeTerminalWire.swift HomeTerminalPaste.swift
       ;;
     HomeTerminalHardwareKeysProbe)
       printf '%s\n' HomeTerminalHardwareKeys.swift
@@ -218,10 +227,14 @@ probe_sources() {
       printf '%s\n' MirrorControlConsent.swift MirrorTransport.swift \
         MirrorPicturePolicy.swift MirrorGeometry.swift
       ;;
+    MirrorKeyboardTextProbe)
+      printf '%s\n' MirrorControlConsent.swift MirrorSpaces.swift MirrorTransport.swift \
+        MirrorPicturePolicy.swift MirrorGeometry.swift MirrorKeyboardText.swift
+      ;;
     MirrorGeometryProbe)
       printf '%s\n' MirrorGeometry.swift
       ;;
-    MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe|MirrorPinchTraceProbe)
+    MirrorPinchGestureProbe|MirrorPinchTransformProbe|MirrorBaseScaleProbe|MirrorFocalProbe|MirrorPinchTraceProbe|MirrorDoubleTapProbe|MirrorLiftAskProbe)
       printf '%s\n' MirrorGeometry.swift MirrorPinch.swift
       ;;
     MirrorReconnectPolicyProbe)
@@ -233,8 +246,14 @@ probe_sources() {
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift
       ;;
+    MirrorOpeningHoldProbe)
+      printf '%s\n' MirrorOpeningHold.swift
+      ;;
     MirrorSnapshotCoverProbe)
       printf '%s\n' MirrorSnapshotCover.swift
+      ;;
+    MirrorTextSelectionProbe)
+      printf '%s\n' MirrorTextSelection.swift
       ;;
     MirrorTrackpadProbe)
       printf '%s\n' MirrorGeometry.swift MirrorInputMode.swift
@@ -245,7 +264,11 @@ probe_sources() {
     MirrorTouchFeedbackProbe)
       printf '%s\n' MirrorGeometry.swift MirrorTouchFeedback.swift
       ;;
-    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe)
+    MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe|MirrorQualitySettingsProbe|MirrorWindowTitleProbe)
+      session_sources
+      ;;
+    HomeFileProbe)
+      printf '%s\n' HomeFileWire.swift HomeFileSession.swift HomeFilePicks.swift
       session_sources
       ;;
     *)
