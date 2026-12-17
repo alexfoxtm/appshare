@@ -176,6 +176,11 @@ const captured = vi.hoisted(() => ({
   focusStarts: 0,
   /** Live Android hardware-Back listeners, newest last. */
   back: [] as Array<() => boolean>,
+  /** The stage's removal-guard listeners, as registered on the navigator. */
+  beforeRemove: [] as Array<{
+    event: string;
+    listener: (event: { preventDefault: () => void; data: { action: unknown } }) => void;
+  }>,
   /** The stage root's touch capture, the stage's one activity notifier. */
   touchCapture: null as (() => void) | null,
 }));
@@ -593,7 +598,16 @@ vi.mock("react-native", () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { addListener: () => () => {}, setOptions: () => {} };
+  const navigation = {
+    addListener: (
+      event: string,
+      listener: (event: { preventDefault: () => void; data: { action: unknown } }) => void,
+    ) => {
+      captured.beforeRemove.push({ event, listener });
+      return () => {};
+    },
+    setOptions: () => {},
+  };
   return { useNavigation: () => navigation };
 });
 vi.mock("expo-image", () => ({ Image: () => null }));
@@ -759,6 +773,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   captured.viewCommands.length = 0;
   captured.viewAccessibilityAction = null;
   captured.focusStarts = 0;
+  captured.beforeRemove = [];
   captured.touchCapture = null;
   keepAwake.activate.mockClear();
   keepAwake.deactivate.mockClear();
@@ -1291,6 +1306,40 @@ it("adopts an ownerless native retry instead of opening a competing connection",
   expect(ui.container.textContent).toContain("Reconnecting… (attempt 2)");
   expect(ui.container.textContent).not.toContain("A newer connection took its place.");
   expect(connectCalls).toBe(0);
+});
+
+it("keeps Back through a connecting state with no chrome, and it pops without ending the owner", async () => {
+  const pops: string[] = [];
+  // The route's real Back is goBack: the stage's removal guard runs first and
+  // only an unprevented removal actually pops.
+  const onClose = () => {
+    const removal = { preventDefault: vi.fn(), data: { action: { type: "POP" } } };
+    for (const entry of captured.beforeRemove) {
+      if (entry.event === "beforeRemove") entry.listener(removal);
+    }
+    if (removal.preventDefault.mock.calls.length === 0) pops.push("popped");
+  };
+  await using ui = await openPopover({ openDisplay: false, onClose });
+  // A connect in flight: this route owns the link but cannot act on it, so no
+  // rail is drawn and the status panel is the whole surface.
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "connecting",
+      macId: "fixture-mac",
+      owner,
+    }),
+  );
+  expect(ui.container.textContent).toContain("Connecting to the Mac…");
+  expect(ui.toolbars()).toHaveLength(0);
+  // iOS disables swipe-back on this route, so the panel must keep the exit.
+  expect(ui.button("Back")).not.toBeNull();
+  await ui.press("Back");
+  // The pop goes through quietly: a connecting link is non-actionable, so the
+  // guard neither confirms a Disconnect nor ends the owner it belongs to.
+  expect(pops).toEqual(["popped"]);
+  expect(captured.confirm).not.toHaveBeenCalled();
+  expect(native.disconnectRoute).not.toHaveBeenCalled();
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
 });
 
 it("keeps a terminal close terminal: one manual Retry, no retry claim", async () => {
@@ -4939,4 +4988,58 @@ it("announces Display disabled when the pane has no room for its card", async ()
   expect(display?.getAttribute("aria-disabled")).toBe("true");
   await ui.press("Open display options");
   expect(ui.card()).toBeNull();
+});
+
+
+/**
+ * The iPad grammar's exact geometry: the 52 pt top bar at max(safeTop, 24) + 4
+ * and the Display card the title opens, anchored 8 pt under it and cut at the
+ * safe bottom. Pins the rects so a layout change cannot move them silently.
+ */
+const ipadPanes = [
+  {
+    name: "portrait 820x1180",
+    window: { width: 820, height: 1180 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 820, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 1072 },
+  },
+  {
+    name: "landscape 1180x820",
+    window: { width: 1180, height: 820 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 1180, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 712 },
+  },
+  {
+    name: "short Stage Manager 700x430",
+    window: { width: 700, height: 430 },
+    insets: { top: 0, bottom: 8, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 700, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 334 },
+  },
+  {
+    name: "Split View narrow 507x1024",
+    window: { width: 507, height: 1024 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    bar: { x: 0, y: 28, width: 507, height: 52 },
+    card: { x: 64, y: 88, width: 288, height: 916 },
+  },
+] as const;
+
+duoOnly.each(ipadPanes)("anchors the Display picker exactly in the iPad pane $name", async (pane) => {
+  await using ui = await openPopover({ window: pane.window, insets: pane.insets });
+  expect(ui.card()).not.toBeNull();
+  const bar = chromeRect(ui.controls()!);
+  const card = anchoredRect(ui.card()!);
+  expect(bar).toEqual(pane.bar);
+  expect(card).toEqual(pane.card);
+  // The dropdown anchors under the bar with one 8 pt gap, never over it.
+  expect(card.y).toBe(bar.y + bar.height + 8);
+  expect(overlaps(card, bar)).toBe(false);
+  // Inside the safe area on every side.
+  expect(card.x).toBeGreaterThanOrEqual(pane.insets.left);
+  expect(card.x + card.width).toBeLessThanOrEqual(pane.window.width - pane.insets.right);
+  expect(card.y).toBeGreaterThanOrEqual(pane.insets.top);
+  expect(card.y + card.height).toBeLessThanOrEqual(pane.window.height - pane.insets.bottom);
 });
