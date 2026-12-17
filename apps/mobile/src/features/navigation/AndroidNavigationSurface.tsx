@@ -38,6 +38,9 @@ import {
 
 const LABEL_MIN_HEIGHT = 56;
 const ADD_MAC = msg({ context: "navigation compose action, pair a new Mac" })`Add Mac`;
+const MAIN_NAVIGATION = msg({
+  context: "root navigation tab list, the app's main tabs",
+})`Main navigation`;
 
 export interface AndroidNavigationProps {
   readonly activeId: RootNavigationDestinationId | null;
@@ -200,6 +203,7 @@ function OneUiFloatingNavigation(
         <View
           testID="one-ui-pill"
           accessibilityRole="tablist"
+          accessibilityLabel={m(MAIN_NAVIGATION)}
           style={{
             width: metrics.pillWidth,
             height: metrics.height,
@@ -236,6 +240,7 @@ function MaterialBottomNavigation(
   props: MaterialNavigationProps & { readonly metrics: MaterialNavigationMetrics },
 ) {
   const items = useNavigationItems();
+  const m = useMessages();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
   const colors = navigationChromeColors(themeVariables, "bar");
@@ -243,6 +248,7 @@ function MaterialBottomNavigation(
     <View
       testID="material-navigation-bar"
       accessibilityRole="tablist"
+      accessibilityLabel={m(MAIN_NAVIGATION)}
       style={{
         flexDirection: "row",
         backgroundColor: colors.containerColor,
@@ -273,6 +279,7 @@ function MaterialBottomNavigation(
 
 function MaterialNavigationRail(props: MaterialNavigationProps) {
   const items = useNavigationItems();
+  const m = useMessages();
   const { scale } = useAndroidControlSizing();
   const { themeVariables } = useAppearancePreferences();
   const colors = navigationChromeColors(themeVariables, "rail");
@@ -280,6 +287,7 @@ function MaterialNavigationRail(props: MaterialNavigationProps) {
     <View
       testID="material-navigation-rail"
       accessibilityRole="tablist"
+      accessibilityLabel={m(MAIN_NAVIGATION)}
       style={{
         minWidth: NAVIGATION_RAIL_WIDTH + props.insets.left,
         maxWidth: 120 + props.insets.left,

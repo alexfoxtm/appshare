@@ -65,14 +65,21 @@ vi.mock("react-native", () => ({
     children,
     testID,
     accessibilityRole,
+    accessibilityLabel,
     style,
   }: {
     children?: ReactNode;
     testID?: string;
     accessibilityRole?: string;
+    accessibilityLabel?: string;
     style?: unknown;
   }) => (
-    <div data-testid={testID} data-style={JSON.stringify(style ?? null)} role={accessibilityRole}>
+    <div
+      data-testid={testID}
+      data-style={JSON.stringify(style ?? null)}
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+    >
       {children}
     </div>
   ),
@@ -474,6 +481,56 @@ it("hides the compose action when pairing is unavailable", async () => {
   expect(query(screen.container, "material-navigation-rail")).not.toBeNull();
   expect(query(screen.container, "material-extended-fab")).toBeNull();
   await screen.unmount();
+});
+
+it("names the tab list and every tab control in each navigation layout", async () => {
+  device.floating = true;
+  device.width = 400;
+  let screen = await mount(surface());
+  try {
+    expect(query(screen.container, "one-ui-pill")?.getAttribute("aria-label")).toBe(
+      "Main navigation",
+    );
+    const tabs = [
+      ...screen.container.querySelectorAll<HTMLElement>('[data-testid^="navigation-destination-"]'),
+    ];
+    expect(tabs.map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "Favorites",
+      "Devices",
+      "Windows",
+      "Settings",
+    ]);
+    expect(tabs.every((tab) => tab.getAttribute("role") === "tab")).toBe(true);
+    expect(query(screen.container, "navigation-compose")?.getAttribute("aria-label")).toBe(
+      "Add Mac",
+    );
+  } finally {
+    await screen.unmount();
+  }
+
+  device.floating = false;
+  screen = await mount(surface());
+  try {
+    expect(query(screen.container, "material-navigation-bar")?.getAttribute("aria-label")).toBe(
+      "Main navigation",
+    );
+    expect(query(screen.container, "material-extended-fab")?.getAttribute("aria-label")).toBe(
+      "Add Mac",
+    );
+  } finally {
+    await screen.unmount();
+  }
+
+  device.width = 800;
+  screen = await mount(surface());
+  try {
+    expect(query(screen.container, "material-navigation-rail")?.getAttribute("aria-label")).toBe(
+      "Main navigation",
+    );
+  } finally {
+    await screen.unmount();
+    device.width = 400;
+  }
 });
 
 it("selects a destination, composes and marks the active tab", async () => {

@@ -264,6 +264,23 @@ it("reuses the Settings route from a settings subroute", async () => {
   await screen.unmount();
 });
 
+it("names the tab that steps back from a settings subroute", async () => {
+  navigation.setRoute("SettingsAppShareNetwork", [
+    "Connections",
+    "SettingsAppearance",
+    "SettingsAppShareNetwork",
+  ]);
+  const screen = await mount(host());
+  const settings = query(screen.container, "navigation-destination-settings");
+  expect(settings?.getAttribute("aria-label")).toBe("Settings");
+  expect(settings?.getAttribute("aria-selected")).toBe("true");
+  await act(async () => settings?.click());
+  expect(navigation.actions).toEqual([
+    { type: "POP_TO", payload: { name: "SettingsAppearance", params: undefined } },
+  ]);
+  await screen.unmount();
+});
+
 it("switches the home tab in place while Connections is open", async () => {
   const screen = await mount(host());
   await act(async () => query(screen.container, "navigation-destination-windows")?.click());
