@@ -439,8 +439,11 @@ final class MirrorPictureSurface: UIView {
   }
 
   /// Synchronous, so the app-switcher snapshot is the cover, not the Mac.
+  /// The cover goes up first, then the held frame ends: a return must never
+  /// uncover a frame that could pass for the new picture.
   @objc private func appResignedActive() {
     snapshotCover.cover()
+    endOpeningHold(clearsPicture: true)
   }
 
   /// Uncover only when this surface's scene is active: another scene's
