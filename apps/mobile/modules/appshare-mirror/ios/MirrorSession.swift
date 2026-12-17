@@ -1147,6 +1147,7 @@ final class MirrorSession {
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
+    receiveInstalledCatalog(list)
     if viewOnly, isSelectedHomeRoute, let list, list.locked == true || list.offConsole == true {
       // The pinned Home link delivered this catalog for the current epoch.
       // Close through the existing picture/input retirement, not a resumable grant.
@@ -1897,30 +1898,42 @@ final class MirrorSession {
 
   /// One installed-catalog ask, kind 202 with exactly action and allApps.
   /// Only while the exact live offer is on screen: any doubt sends nothing
-  /// and returns an empty list. The rows are the ones that offer's window
-  /// list already carries, never a second decode.
-  func requestInstalledApps(offerId: String) -> [MirrorInstalledCatalog.App] {
+  /// and returns an empty list. It waits for the Mac's answer for that same
+  /// offer: the rows a window list already carried when it was sent are never
+  /// the answer, and only a catalog naming this offer settles it. A real
+  /// empty catalog is an empty list, returned once that answer arrives.
+  func requestInstalledApps(offerId: String) async -> [MirrorInstalledCatalog.App] {
     guard installedOfferIsLive(offerId: offerId), let pending = pendingShare,
       let focus = pending.focus,
-      let payload = try? JSONEncoder().encode(MirrorInstalledCatalogRequest())
+      let payload = try? JSONEncoder().encode(MirrorInstalledCatalogRequest()),
+      installedCatalogWaiter == nil
     else { return [] }
     let isAppActive = pending.isAppActive
-    enqueueWrite(
-      .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
-      authorize: { session, _ in
-        // The same live request again at handoff: a choose, a new list or a
-        // retired route sends nothing. Lock-free like the artwork asks: this
-        // runs inside the admission and focus locks.
-        guard let live = session.pendingShare, live.sent, live.grant == nil,
-          !live.choiceSent, live.request.singleWindow == 2,
-          live.request.generation == offerId, session.offerNow() < live.deadline,
-          let current = session.windowList?.viewerModes?.singleWindow,
-          current.version == 2, current.phase == .pending, current.request == offerId
-        else { return false }
-        return true
-      })
-    guard windowList?.installedApps?.offer == offerId else { return [] }
-    return windowList?.installedApps?.choices ?? []
+    return await withCheckedContinuation { continuation in
+      let waiter = InstalledCatalogWaiter(offer: offerId, continuation: continuation)
+      installedCatalogWaiter = waiter
+      waiter.timeout = Task { @MainActor [weak self] in
+        do { try await ContinuousClock().sleep(for: Self.installedCatalogDeadline) } catch { return }
+        self?.settleInstalledCatalog([])
+      }
+      enqueueWrite(
+        .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, _ in
+          // The same live request again at handoff: a choose, a new list or a
+          // retired route sends nothing. Lock-free like the artwork asks: this
+          // runs inside the admission and focus locks.
+          guard let live = session.pendingShare, live.sent, live.grant == nil,
+            !live.choiceSent, live.request.singleWindow == 2,
+            live.request.generation == offerId, session.offerNow() < live.deadline,
+            session.installedCatalogWaiter === waiter,
+            let current = session.windowList?.viewerModes?.singleWindow,
+            current.version == 2, current.phase == .pending, current.request == offerId
+          else { return false }
+          return true
+        },
+        onRejected: { session in session.settleInstalledCatalog([]) },
+        onFailure: { session in session.settleInstalledCatalog([]) })
+    }
   }
 
   /// One installed row's open ask, kind 202 with exactly action, offer and id.
@@ -2022,6 +2035,58 @@ final class MirrorSession {
     installedOpen = nil
     waiting.timeout?.cancel()
     waiting.continuation.resume(returning: answer)
+  }
+
+  /// How long one catalog ask waits for the Mac's answer for its offer.
+  private static let installedCatalogDeadline: Duration = .seconds(10)
+
+  private final class InstalledCatalogWaiter {
+    let offer: String
+    let continuation: CheckedContinuation<[MirrorInstalledCatalog.App], Never>
+    var timeout: Task<Void, Never>?
+
+    init(
+      offer: String,
+      continuation: CheckedContinuation<[MirrorInstalledCatalog.App], Never>
+    ) {
+      self.offer = offer
+      self.continuation = continuation
+    }
+  }
+
+  private var installedCatalogWaiter: InstalledCatalogWaiter?
+
+  /// The installed catalog rides the window list: the section that names the
+  /// waiting offer answers it, and a real empty one answers too. Rows already
+  /// on the list when the ask was sent never do; a catalog for another offer,
+  /// a withdrawn offer or a doubt settles nothing but empty.
+  private func receiveInstalledCatalog(_ list: MirrorWindowList?) {
+    guard let waiting = installedCatalogWaiter else { return }
+    guard installedOfferIsLive(offerId: waiting.offer) else {
+      settleInstalledCatalog([])
+      return
+    }
+    if let catalog = list?.installedApps {
+      settleInstalledCatalog(catalog.offer == waiting.offer ? catalog.choices : [])
+      return
+    }
+    // No catalog on this list: only one that still names the same pending
+    // offer keeps the ask waiting.
+    guard let single = list?.viewerModes?.singleWindow,
+      single.version == 2, single.phase == .pending, single.request == waiting.offer
+    else {
+      settleInstalledCatalog([])
+      return
+    }
+  }
+
+  /// Resolves the pending catalog ask once; later catalogs, timeouts or
+  /// closes are no-ops.
+  private func settleInstalledCatalog(_ apps: [MirrorInstalledCatalog.App]) {
+    guard let waiting = installedCatalogWaiter else { return }
+    installedCatalogWaiter = nil
+    waiting.timeout?.cancel()
+    waiting.continuation.resume(returning: apps)
   }
 
   /// Kind 215 on the window link: bounded, validated, decoded off the main
@@ -2257,6 +2322,7 @@ final class MirrorSession {
   private func settleShare(_ error: MirrorModuleError?) {
     guard let pending = pendingShare else { return }
     pendingShare = nil
+    settleInstalledCatalog([])
     pending.timeout.cancel()
     if let error { pending.continuation.resume(throwing: error) }
     else { pending.continuation.resume() }

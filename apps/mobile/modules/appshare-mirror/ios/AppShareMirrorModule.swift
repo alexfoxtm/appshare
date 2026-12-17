@@ -231,14 +231,15 @@ public final class AppShareMirrorModule: Module {
 
     // The installed catalog ask: kind 202 with exactly action and allApps.
     // The session re-checks the live offer and sends nothing on any doubt;
-    // the rows are the ones that offer's window list already carries.
+    // the rows are the Mac's answer for that offer, never the list's rows
+    // from before the ask.
     AsyncFunction("requestInstalledApps") { (options: [String: Any], promise: Promise) in
       Task { @MainActor in
         guard let offerId = options["offerId"] as? String else {
           promise.resolve([])
           return
         }
-        let apps = self.session.requestInstalledApps(offerId: offerId)
+        let apps = await self.session.requestInstalledApps(offerId: offerId)
         promise.resolve(apps.map(self.installedAppPayload))
       }
     }

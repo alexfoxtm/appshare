@@ -29,7 +29,37 @@ struct MirrorInstalledAppsProbe {
     windowListReadsInstalled()
     openAsk()
     openReply()
+    installedAskWaits()
     print("MIRROR INSTALLED APPS PROBE: \(assertions) assertions passed")
+  }
+
+  // The session sources are not in this probe's compile set, so the ask is
+  // audited where it runs: it waits for the Mac's catalog for its offer and
+  // never returns the rows the window list already carried.
+  private static func installedAskWaits() {
+    let session = source("ios/MirrorSession.swift")
+    let ask = functionBody("requestInstalledApps", in: session) ?? ""
+    let answer = functionBody("receiveInstalledCatalog", in: session) ?? ""
+    check(
+      ask.contains("withCheckedContinuation") && !ask.contains("installedApps")
+        && answer.contains("catalog.offer == waiting.offer"),
+      "The installed ask waits for its offer's catalog, not the list's current rows")
+  }
+
+  private static func source(_ relative: String) -> String {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()  // tests
+      .deletingLastPathComponent()  // appshare-mirror
+      .appendingPathComponent(relative)
+    return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+  }
+
+  /// One `func name` body, up to its own two-space closing brace.
+  private static func functionBody(_ name: String, in source: String) -> String? {
+    guard let start = source.range(of: "func \(name)(")?.lowerBound,
+      let end = source.range(of: "\n  }\n", range: start..<source.endIndex)?.lowerBound
+    else { return nil }
+    return String(source[start..<end])
   }
 
   // The exact window choice is a closed three-key row; the installed list is
