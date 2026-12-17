@@ -17,15 +17,14 @@ const mocks = vi.hoisted(() => ({
   unmounts: vi.fn(),
   write: vi.fn(async (_data: string, _reset: boolean) => {}),
   paste: (_text: string) => {},
+  rawProps: undefined as NativeTerminalSurfaceProps | undefined,
 }));
 
-function RawView({
-  ref: nativeRef,
-  initialBuffer,
-  onResize,
-  onModes,
-  onPaste,
-}: NativeTerminalSurfaceProps) {
+function RawView(props: NativeTerminalSurfaceProps) {
+  const { ref: nativeRef, initialBuffer, onResize, onModes, onPaste } = props;
+  useLayoutEffect(() => {
+    mocks.rawProps = props;
+  });
   useLayoutEffect(() => {
     mocks.paste = (text) =>
       onPaste?.({ nativeEvent: { text } } as NativeSyntheticEvent<{ text: string }>);
@@ -66,7 +65,11 @@ vi.mock("react-native", () => ({ View: ({ children }: { children: ReactNode }) =
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../lib/typography", () => ({ MOBILE_TYPOGRAPHY: { label: { fontSize: 10 } } }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeAppearance: "dark", themeId: "default" }),
+  useAppearancePreferences: () => ({
+    themeAppearance: "dark",
+    themeId: "default",
+    monoFontFamily: "MesloLGS NF",
+  }),
 }));
 vi.mock("./terminalTheme", () => ({
   buildGhosttyThemeConfig: () => "theme",
@@ -209,4 +212,15 @@ it("forwards the native grid and cursor keys mode to its owner", async () => {
   // A keyboard open or close is a new grid; the PTY resize rides on this event.
   expect(resizes.at(-1)).toEqual({ cols: 80, rows: 24 });
   expect(modes.at(-1)).toBe("application");
+});
+
+it("keeps the Nerd Font family and theme config the prompt glyphs render with", async () => {
+  await using harness = setup(1);
+  await harness.render(EMPTY_TERMINAL_BUFFER_STATE);
+  // AppShare draws the Powerline prompt chevron through the chosen mono family
+  // and the Ghostty theme config; the shell must never reroute that pipeline.
+  expect(mocks.rawProps?.fontFamily).toBe("MesloLGS NF");
+  expect(mocks.rawProps?.themeConfig).toBe("theme");
+  expect(mocks.rawProps?.fontSize).toBe(10);
+  expect(mocks.rawProps?.appearanceScheme).toBe("dark");
 });

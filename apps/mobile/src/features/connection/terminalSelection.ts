@@ -71,7 +71,7 @@ export function launchTerminal(navigation: Navigation, row: Row) {
   });
   pending = { selection, expire };
   try {
-    navigation.navigate("HomeTerminal", { selection });
+    navigation.navigate("HomeTerminal", { selection, macName: row.name });
   } catch (error) {
     expire();
     throw error;

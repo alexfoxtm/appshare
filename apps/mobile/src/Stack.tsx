@@ -27,7 +27,7 @@ import {
 export type RootStackParamList = {
   Connections: { compose?: number } | undefined;
   Mirror: { selection: HomeSelection };
-  HomeTerminal: { selection: TerminalSelection };
+  HomeTerminal: { selection: TerminalSelection; macName: string };
   SendFiles: { selection: SendSelection };
   Files: undefined;
   SettingsAppearance: undefined;

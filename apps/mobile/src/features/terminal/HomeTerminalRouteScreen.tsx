@@ -64,6 +64,10 @@ import {
   terminalRowHeight,
   TERMINAL_MINIMUM_ROWS,
   TERMINAL_NATIVE_EDGE_INSET,
+  TERMINAL_SHELL_BOTTOM_BAR_HEIGHT,
+  TERMINAL_SHELL_CORNER_RADIUS,
+  TERMINAL_SHELL_EDGE_INSET,
+  TERMINAL_SHELL_VERTICAL_INSET,
 } from "./homeTerminalLayout";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalKeepAwake } from "./terminalKeepAwake";
@@ -254,6 +258,7 @@ export function HomeTerminalRouteScreen({
             // The mounted selection, not the raw param: a resumed owner keeps
             // the exact object its native attachment was opened with.
             selection={visit.selection}
+            macName={route.params?.macName ?? ""}
             viewerActive={!refused}
           />
         </View>
@@ -297,12 +302,16 @@ function TerminalBarButton(props: {
   );
 }
 
-/** Text size: one native menu on iOS, the two size buttons on Android. */
-function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminalFontMenu> }) {
+/** Text size: one native options menu in the T3-style chrome, else the two size buttons. */
+function TerminalOptionsControl(props: {
+  fontMenu: ReturnType<typeof useTerminalFontMenu>;
+  /** One native menu, as T3 Mobile's Terminal header has, instead of two inline buttons. */
+  asMenu: boolean;
+}) {
   const gt = useGT();
   return (
     <>
-      {Platform.OS === "ios" && "items" in props.fontMenu ? (
+      {props.asMenu && "items" in props.fontMenu ? (
         <Menu
           accessibilityRole="button"
           accessibilityLabel={gt`Terminal options`}
@@ -349,11 +358,15 @@ function TerminalOptionsControl(props: { fontMenu: ReturnType<typeof useTerminal
 function TerminalHeader(props: {
   ready: boolean;
   endLabel: string;
+  /** Names the connected Mac under the title, as T3 Mobile's Terminal header does. */
+  subtitle: string;
   onBack: () => void;
   onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
   /** Give back the spare vertical band, keeping every control. */
   compact: boolean;
+  /** Draw T3 Mobile's Galaxy shell: title with a subtitle and one options menu. */
+  shell: boolean;
   /** Present only when the key accessory was collapsed for want of room. */
   onDismissKeyboard?: (() => void) | undefined;
   /** Present only when the corner key row cannot be reserved. */
@@ -367,6 +380,7 @@ function TerminalHeader(props: {
   const paddingBottom = props.compact ? heights.compactPaddingBottom : layout.paddingBottom;
   return (
     <View
+      testID="terminal-header"
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -382,14 +396,37 @@ function TerminalHeader(props: {
         icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
         onPress={props.onBack}
       />
-      <AppText
-        accessibilityRole="header"
-        className="min-w-0 flex-1 text-lg font-t3-medium"
-        numberOfLines={1}
-      >
-        {gt({ context: "screen title" })`Terminal`}
-      </AppText>
-      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      {props.shell ? (
+        // T3 Mobile's header names what the Terminal is attached to. AppShare
+        // has no project, so the subtitle is the connected Mac, never a
+        // placeholder like "No project".
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <AppText accessibilityRole="header" className="text-lg font-t3-medium" numberOfLines={1}>
+            {gt({ context: "screen title" })`Terminal`}
+          </AppText>
+          <AppText
+            testID="terminal-subtitle"
+            className="text-xs text-foreground-muted"
+            numberOfLines={1}
+          >
+            {props.subtitle}
+          </AppText>
+        </View>
+      ) : (
+        <AppText
+          accessibilityRole="header"
+          className="min-w-0 flex-1 text-lg font-t3-medium"
+          numberOfLines={1}
+        >
+          {gt({ context: "screen title" })`Terminal`}
+        </AppText>
+      )}
+      {props.ready ? (
+        <TerminalOptionsControl
+          fontMenu={props.fontMenu}
+          asMenu={props.shell || Platform.OS === "ios"}
+        />
+      ) : null}
       {props.onShowKeyboard ? (
         <TerminalBarButton
           label={gt`Show keyboard`}
@@ -461,7 +498,9 @@ function TerminalDuoRail(props: {
         onPress={props.onBack}
       />
       <DuoEdgeRailDivider />
-      {props.ready ? <TerminalOptionsControl fontMenu={props.fontMenu} /> : null}
+      {props.ready ? (
+        <TerminalOptionsControl fontMenu={props.fontMenu} asMenu={Platform.OS === "ios"} />
+      ) : null}
       <TerminalBarButton
         label={props.endLabel}
         icon={props.ready ? "trash" : "xmark"}
@@ -540,10 +579,13 @@ type TerminalActions = {
 function HomeTerminalSession({
   routeKey,
   selection,
+  macName,
   viewerActive = true,
 }: {
   readonly routeKey: string;
   readonly selection: TerminalSelection | undefined;
+  /** The paired Mac's name, from the press that opened this route. */
+  readonly macName: string;
   /** False while another route covers this one; gates input only, never life. */
   readonly viewerActive?: boolean;
 }) {
@@ -568,6 +610,10 @@ function HomeTerminalSession({
     [androidHinge, frame, windowHeight, windowWidth],
   );
   const duoRail = useDuoEdgeRail();
+  // T3 Mobile's Terminal shell is the Galaxy (Android) grammar. The Duo rail
+  // and the iPad grammar lay out their own terminals (#80/#81).
+  const galaxyShell = Platform.OS === "android" && !duoRail;
+  const shellVertical = galaxyShell ? TERMINAL_SHELL_VERTICAL_INSET : 0;
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
@@ -585,12 +631,16 @@ function HomeTerminalSession({
   const [requestedKeys, setRequestedKeys] = useState(false);
   // A hardware keyboard can focus the terminal without showing an IME.
   if (requestedKeys && keyboardVisible) setRequestedKeys(false);
-  const { appearance, themeAppearance, themeId, setTerminalFontSize } = useAppearancePreferences();
+  const { appearance, themeAppearance, themeId, setTerminalFontSize, themeVariables } =
+    useAppearancePreferences();
   const fontSize = appearance.terminalFontSize;
   const theme = useMemo(
     () => getMobileTerminalTheme(themeId, themeAppearance),
     [themeId, themeAppearance],
   );
+  // T3 Mobile paints the Android Terminal chrome with the app's raised card,
+  // so the black Terminal viewport reads as a card inset in it.
+  const chromeBackground = galaxyShell ? themeVariables["--color-card-alt"] : theme.background;
   const fontMenu = useTerminalFontMenu({
     fontSize,
     onDecreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, -1)),
@@ -990,7 +1040,8 @@ function HomeTerminalSession({
     ? { full: insets.top, compact: insets.top }
     : terminalHeaderHeights({ toolbar, topInset: insets.top });
   const chrome = planTerminalChrome({
-    height: windowHeight,
+    // The shell's viewport inset is real chrome around the grid.
+    height: windowHeight - shellVertical,
     headerFull: header.full,
     headerCompact: header.compact,
     keyboard: keyboardVisible ? keyboardInset : 0,
@@ -1011,9 +1062,16 @@ function HomeTerminalSession({
   // itself away, regains the height and returns, forever.
   const contentHeight =
     windowHeight -
+    shellVertical -
     (chrome.compactHeader ? header.compact : header.full) -
     (keyboardVisible ? keyboardInset : insets.bottom);
-  const keyboardRowFits = contentHeight - TERMINAL_KEYBOARD_ROW_HEIGHT >= gridFloor;
+  // The Galaxy shell's bottom bar is 56 dp where the older grammar has a 48 dp
+  // corner row; both are budgeted before being shown, never against their own
+  // measurement.
+  const keyboardRowFits =
+    contentHeight -
+      (galaxyShell ? TERMINAL_SHELL_BOTTOM_BAR_HEIGHT : TERMINAL_KEYBOARD_ROW_HEIGHT) >=
+    gridFloor;
   // Masked means "do not trust what is drawn now": an empty measurement, no
   // room for the native grid's two complete rows, or a rect that fell through
   // the crease. The owner and its last usable frame stay; the picture is
@@ -1282,10 +1340,12 @@ function HomeTerminalSession({
       {duoRail ? (
         <View style={{ height: insets.top, backgroundColor: theme.background }} />
       ) : (
-        <View style={{ backgroundColor: theme.background }}>
+        <View style={{ backgroundColor: galaxyShell ? chromeBackground : theme.background }}>
           <TerminalHeader
             ready={interactive && ready}
             endLabel={actionAccessibilityLabel}
+            subtitle={macName}
+            shell={galaxyShell}
             onBack={leave}
             onEnd={close}
             fontMenu={fontMenu}
@@ -1324,59 +1384,136 @@ function HomeTerminalSession({
             marginRight: railRight,
           }}
         >
-          <View
-            ref={areaRef}
-            onLayout={viewer ? measureArea : undefined}
-            pointerEvents={hole ? "box-none" : "auto"}
-            style={{ flex: 1 }}
-          >
-            {copy !== null ? (
+          <View style={{ flex: 1, flexDirection: "row" }}>
+            {galaxyShell ? (
+              // The chrome column beside the Terminal card.
               <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  { justifyContent: "center", alignItems: "center" },
-                ]}
-              >
-                <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
-                  {copy.busy ? <ActivityIndicator color={theme.foreground} /> : null}
-                  <AppText
-                    accessibilityLiveRegion="polite"
-                    className="mt-3 text-center text-base"
-                    style={{ color: theme.foreground }}
-                  >
-                    {copy.title}
-                  </AppText>
-                  {copy.detail ? (
-                    <AppText
-                      className="mt-2 text-center text-sm"
-                      style={{ color: theme.mutedForeground }}
+                testID="terminal-shell-chrome"
+                style={{
+                  width: TERMINAL_SHELL_EDGE_INSET,
+                  backgroundColor: chromeBackground,
+                }}
+              />
+            ) : null}
+            <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, margin: galaxyShell ? TERMINAL_SHELL_CORNER_RADIUS : 0 }}>
+                {galaxyShell ? (
+                  <>
+                    {/* The ring's outer corners are the card slot's corners:
+                        fill them with chrome so no sliver stays transparent
+                        over the screen below. */}
+                    {[
+                      { left: -TERMINAL_SHELL_CORNER_RADIUS, top: -TERMINAL_SHELL_CORNER_RADIUS },
+                      { right: -TERMINAL_SHELL_CORNER_RADIUS, top: -TERMINAL_SHELL_CORNER_RADIUS },
+                      {
+                        left: -TERMINAL_SHELL_CORNER_RADIUS,
+                        bottom: -TERMINAL_SHELL_CORNER_RADIUS,
+                      },
+                      {
+                        right: -TERMINAL_SHELL_CORNER_RADIUS,
+                        bottom: -TERMINAL_SHELL_CORNER_RADIUS,
+                      },
+                    ].map((corner) => (
+                      <View
+                        key={Object.keys(corner).join("-")}
+                        pointerEvents="none"
+                        style={{
+                          position: "absolute",
+                          width: TERMINAL_SHELL_CORNER_RADIUS,
+                          height: TERMINAL_SHELL_CORNER_RADIUS,
+                          backgroundColor: chromeBackground,
+                          ...corner,
+                        }}
+                      />
+                    ))}
+                    {/* The Terminal card's rounded edge. Its square inner edge
+                        is the native grid, so no cell is ever covered. */}
+                    <View
+                      testID="terminal-viewport"
+                      pointerEvents="none"
+                      style={{
+                        position: "absolute",
+                        left: -TERMINAL_SHELL_CORNER_RADIUS,
+                        top: -TERMINAL_SHELL_CORNER_RADIUS,
+                        right: -TERMINAL_SHELL_CORNER_RADIUS,
+                        bottom: -TERMINAL_SHELL_CORNER_RADIUS,
+                        borderWidth: TERMINAL_SHELL_CORNER_RADIUS,
+                        borderColor: theme.background,
+                        borderRadius: TERMINAL_SHELL_CORNER_RADIUS,
+                      }}
+                    />
+                  </>
+                ) : null}
+                <View
+                  ref={areaRef}
+                  onLayout={viewer ? measureArea : undefined}
+                  pointerEvents={hole ? "box-none" : "auto"}
+                  style={{ flex: 1 }}
+                >
+                  {copy !== null ? (
+                    <View
+                      style={[
+                        StyleSheet.absoluteFill,
+                        { justifyContent: "center", alignItems: "center" },
+                      ]}
                     >
-                      {copy.detail}
-                    </AppText>
+                      <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
+                        {copy.busy ? <ActivityIndicator color={theme.foreground} /> : null}
+                        <AppText
+                          accessibilityLiveRegion="polite"
+                          className="mt-3 text-center text-base"
+                          style={{ color: theme.foreground }}
+                        >
+                          {copy.title}
+                        </AppText>
+                        {copy.detail ? (
+                          <AppText
+                            className="mt-2 text-center text-sm"
+                            style={{ color: theme.mutedForeground }}
+                          >
+                            {copy.detail}
+                          </AppText>
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
+                  {showNative && !(ready ? interactive : active) ? (
+                    // Covers, never unmounts: the attachment and shell stay in the
+                    // host while no cell and no touch is exposed. Native also fences.
+                    <View
+                      onStartShouldSetResponder={() => true}
+                      style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+                    />
                   ) : null}
                 </View>
               </View>
-            ) : null}
-            {showNative && !(ready ? interactive : active) ? (
-              // Covers, never unmounts: the attachment and shell stay in the
-              // host while no cell and no touch is exposed. Native also fences.
+            </View>
+            {galaxyShell ? (
               <View
-                onStartShouldSetResponder={() => true}
-                style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+                testID="terminal-shell-chrome"
+                style={{
+                  width: TERMINAL_SHELL_EDGE_INSET,
+                  backgroundColor: chromeBackground,
+                }}
               />
             ) : null}
           </View>
           {showKeyboardRow ? (
+            // T3 Mobile's Android bottom bar on the Galaxy shell: the keyboard
+            // toggle sits at the right end. There is no "Attach output" here
+            // because the AppShare Terminal has no capture step. The older
+            // grammar keeps its Terminal-colored 48 dp corner row.
             <View
+              testID={galaxyShell ? "terminal-bottom-bar" : undefined}
               style={{
-                minHeight: TERMINAL_KEYBOARD_ROW_HEIGHT,
+                minHeight: galaxyShell
+                  ? TERMINAL_SHELL_BOTTOM_BAR_HEIGHT
+                  : TERMINAL_KEYBOARD_ROW_HEIGHT,
                 flexDirection: "row",
                 justifyContent: "flex-end",
                 alignItems: "center",
                 paddingHorizontal: 8,
-                // Terminal-colored chrome: this band sits below the grid, so a
-                // transparent row would read as a gray strip over the screen.
-                backgroundColor: theme.background,
+                backgroundColor: galaxyShell ? chromeBackground : theme.background,
               }}
             >
               <IconButton
