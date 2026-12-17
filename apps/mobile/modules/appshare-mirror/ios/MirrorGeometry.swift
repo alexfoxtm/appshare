@@ -78,6 +78,34 @@ enum MirrorGeometry {
     coverZoom * magnify
   }
 
+  /// The cover read from the fitted size: the zoom at which the fitted
+  /// picture covers the pane on both axes. Equal to `coverZoom(pane:picture:)`
+  /// by construction (the fitted size is the picture at the fit scale), for
+  /// callers that already hold the fitted size.
+  static func coverZoom(pane: Size, fitted: Size) -> Double {
+    guard fitted.width > 0, fitted.height > 0, pane.width > 0, pane.height > 0 else {
+      return minZoom
+    }
+    return max(minZoom, pane.width / fitted.width, pane.height / fitted.height)
+  }
+
+  /// The drawing a stopped Fill rests on: a Fill never rests under the cover.
+  ///
+  /// While it travels (the animated Fill from Fit) the drawing keeps its real
+  /// zoom so the rectangle and the touch mapping agree on every frame. But a
+  /// touch can stop that run where it is, and the mode is still Fill: left
+  /// there, the canvas would stay letterboxed with the Fill switch on. The
+  /// stroke's end resolves it here - up to the cover, with the pan held to the
+  /// cover's limits. A drawing already at or past the cover is returned
+  /// exactly, and Fit never calls this.
+  static func restingFill(
+    zoom: Double, pan: Point, pane: Size, fitted: Size
+  ) -> (zoom: Double, pan: Point) {
+    let cover = coverZoom(pane: pane, fitted: fitted)
+    guard !zoom.isFinite || zoom < cover else { return (zoom, pan) }
+    return (cover, clampPan(pan, limits: panLimits(pane: pane, fitted: fitted, zoom: cover)))
+  }
+
   /// Pan half-extents at `zoom` (§5.3). Zero on an axis where the drawn
   /// picture is smaller than the pane.
   static func panLimits(pane: Size, fitted: Size, zoom: Double) -> Point {
@@ -156,6 +184,46 @@ enum MirrorGeometry {
     let rect = pictureRect(pane: pane, fitted: fitted, zoom: zoom, pan: pan)
     guard cover, covers(zoom: zoom, pane: pane, fitted: fitted) else { return rect }
     return coveringRect(rect, in: pane)
+  }
+
+  // MARK: - Decoded picture
+
+  /// The visible picture inside a decoded buffer, in top-left pixel
+  /// coordinates: the buffer with the codec's clean aperture applied.
+  /// `aperture` is the format's clean aperture (`nil` when the format has
+  /// none), already in the buffer's top-left space, as
+  /// `CMVideoFormatDescriptionGetCleanAperture(_:originIsAtTopLeft:)` returns
+  /// it. A missing aperture is the whole buffer.
+  ///
+  /// The codec aligns its buffers to a block size, so the decoded buffer can
+  /// be larger than the picture; the aperture is the real frame, and drawing,
+  /// sizing and touch mapping all use it. An aperture that is not finite,
+  /// empty or not contained in the buffer is refused (nil): a picture that
+  /// cannot be placed fails closed like a decode failure instead of trusting
+  /// a rectangle the codec never meant. The Android decoder reads the codec's
+  /// crop bounds by the same rule.
+  static func cleanPicture(coded: Size, aperture: Rect?) -> Rect? {
+    guard coded.width.isFinite, coded.height.isFinite, coded.width > 0, coded.height > 0
+    else { return nil }
+    guard let aperture else { return Rect(x: 0, y: 0, width: coded.width, height: coded.height) }
+    let rect = Rect(
+      x: aperture.x.rounded(), y: aperture.y.rounded(),
+      width: aperture.width.rounded(), height: aperture.height.rounded())
+    guard rect.x.isFinite, rect.y.isFinite, rect.width.isFinite, rect.height.isFinite,
+      rect.x >= 0, rect.y >= 0, rect.width > 0, rect.height > 0,
+      rect.x + rect.width <= coded.width, rect.y + rect.height <= coded.height
+    else { return nil }
+    return rect
+  }
+
+  /// A top-left-origin pixel rect as a Core Image rect. Core Image's origin is
+  /// the picture's bottom-left, so the y axis flips about the buffer's height:
+  /// a rect inset `top` from the top comes back `height - top - rect.height`
+  /// from the bottom.
+  static func imageRect(_ rect: Rect, in coded: Size) -> Rect {
+    Rect(
+      x: rect.x, y: coded.height - (rect.y + rect.height),
+      width: rect.width, height: rect.height)
   }
 
   // MARK: - Picture placement

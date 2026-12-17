@@ -269,6 +269,17 @@ private struct MirrorBaseScaleProbe {
     expect(
       !end.contains("settleZoom("),
       "the absolute cover snap is retired from the gesture path")
+    // A Fill stopped by a touch (an animated Fill interrupted) draws its real
+    // frames during the stroke, but it may not rest letterboxed with Fill
+    // still chosen: every non-pinch end snaps it to the cover.
+    expect(
+      end.contains("snapFillToCover()"),
+      "endStroke must hold a stopped Fill to the cover")
+    let snap = memberBody(
+      source("ios/AppShareMirrorView.swift"), "private func snapFillToCover()")
+    expect(
+      snap.contains("MirrorBaseScale.fill") && snap.contains("MirrorGeometry.restingFill("),
+      "the snap is Fill-only and resolves through the pure resting rule")
   }
 
   private static func theViewFloorsCommandsAndResizesAtTheBase() {

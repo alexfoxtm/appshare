@@ -13,7 +13,11 @@ private struct MirrorGeometryProbe {
     oneUlpPastTheEdgeIsInside()
     farEdgeNamesTheLastPixelCentre()
     fillCoversThePane()
-    print("MIRROR GEOMETRY PROBE: fit edge, ulp tolerance, far edge, fill cover passed")
+    fillRestsAtTheCoverAfterAnInterruption()
+    theCleanPictureIsTheRealFrame()
+    print(
+      "MIRROR GEOMETRY PROBE: fit edge, ulp tolerance, far edge, fill cover, "
+        + "resting fill, clean picture passed")
   }
 
   private static func point(_ x: Double, _ y: Double) -> MirrorGeometry.Point {
@@ -109,5 +113,115 @@ private struct MirrorGeometryProbe {
     // Fit keeps its centred bars: the cover rule never runs for it.
     let fit = MirrorGeometry.pictureRect(pane: real, fitted: size(393, 255), zoom: 1, pan: .zero)
     precondition(fit == MirrorGeometry.Rect(x: 0, y: (852 - 255) / 2, width: 393, height: 255))
+  }
+
+  /// A Fill stopped by a touch never rests letterboxed: the stroke's end
+  /// resolves it to the cover, and the drawn rect then covers the viewport on
+  /// both axes, centred. The viewport is the window minus a nonzero top inset
+  /// and a bottom safe inset - the content rect the viewer really draws in -
+  /// so a Fill computed for the window's outer edge is not good enough.
+  private static func fillRestsAtTheCoverAfterAnInterruption() {
+    let insets = (top: 59.0, bottom: 34.0)
+    let cases: [(window: MirrorGeometry.Size, picture: MirrorGeometry.Size)] = [
+      (size(393, 852), size(1512, 982)),
+      (size(820, 1180), size(1512, 982)),
+      (size(1294, 848), size(1512, 982)),
+      (size(393, 852), size(600, 1300)),
+    ]
+    for (window, picture) in cases {
+      let viewport = size(window.width, window.height - insets.top - insets.bottom)
+      precondition(viewport.height > 0, "the inset viewport is drawable")
+      let fitted = MirrorGeometry.fittedSize(pane: viewport, picture: picture)
+      let cover = MirrorGeometry.coverZoom(pane: viewport, picture: picture)
+      // The fitted cover and the picture cover are one number.
+      precondition(
+        abs(MirrorGeometry.coverZoom(pane: viewport, fitted: fitted) - cover) < 1e-12,
+        "cover from the fitted size matches cover from the picture")
+      // A Fill run stopped 40% of the way from Fit: its real rect is still
+      // letterboxed on at least the limiting axis.
+      let interrupted = MirrorGeometry.minZoom
+        + (cover - MirrorGeometry.minZoom) * 0.4
+      let travelling = MirrorGeometry.pictureRect(
+        pane: viewport, fitted: fitted, zoom: interrupted, pan: .zero)
+      precondition(
+        travelling.width < viewport.width || travelling.height < viewport.height,
+        "an interrupted Fill really is letterboxed: \(travelling) in \(viewport)")
+      // Resting: up to the cover, pan held to the cover's limits.
+      let resting = MirrorGeometry.restingFill(
+        zoom: interrupted, pan: .zero, pane: viewport, fitted: fitted)
+      precondition(abs(resting.zoom - cover) < 1e-12, "a stopped Fill rests at the cover")
+      let rect = MirrorGeometry.pictureRect(
+        pane: viewport, fitted: fitted, zoom: resting.zoom, pan: resting.pan, cover: true)
+      precondition(
+        rect.width >= viewport.width - 1e-9 && rect.height >= viewport.height - 1e-9,
+        "Fill covers the inset viewport on both axes: \(rect) in \(viewport)")
+      precondition(
+        abs(rect.x - (-(rect.x + rect.width - viewport.width))) < 1e-9, "Fill is centred in x")
+      precondition(
+        abs(rect.y - (-(rect.y + rect.height - viewport.height))) < 1e-9, "Fill is centred in y")
+      // Already covering: returned exactly, pan included.
+      let panned = MirrorGeometry.Point(x: 12, y: -8)
+      let kept = MirrorGeometry.restingFill(
+        zoom: cover * 1.5, pan: panned, pane: viewport, fitted: fitted)
+      precondition(kept.zoom == cover * 1.5 && kept.pan == panned, "a covering Fill is kept")
+      // Fit stays aspect-fit in the same viewport: inside it, centred, and
+      // touching one axis - the base change never moves Fit.
+      let fit = MirrorGeometry.pictureRect(
+        pane: viewport, fitted: fitted, zoom: MirrorGeometry.minZoom, pan: .zero)
+      precondition(
+        fit.width <= viewport.width + 1e-9 && fit.height <= viewport.height + 1e-9,
+        "Fit stays inside the inset viewport")
+      precondition(
+        abs(fit.width - viewport.width) < 1e-9 || abs(fit.height - viewport.height) < 1e-9,
+        "Fit touches its limiting axis")
+      precondition(
+        abs(fit.x - (-(fit.x + fit.width - viewport.width))) < 1e-9, "Fit is centred in x")
+      precondition(
+        abs(fit.y - (-(fit.y + fit.height - viewport.height))) < 1e-9, "Fit is centred in y")
+    }
+  }
+
+  /// The decoded buffer is block-aligned; the clean aperture is the picture.
+  /// A buffer with a nonzero top inset and a bottom band resolves to the real
+  /// frame, and its Core Image rect puts the top inset at the bottom:
+  /// `y = coded.height - top - height` is the bottom band.
+  private static func theCleanPictureIsTheRealFrame() {
+    let coded = size(1536, 992)
+    // The picture is 1512x982, 8 in from the left, 4 down from the top.
+    let aperture = MirrorGeometry.Rect(x: 8, y: 4, width: 1512, height: 982)
+    let top = aperture.y
+    let bottom = coded.height - (aperture.y + aperture.height)
+    precondition(top == 4 && bottom == 6, "the buffer really has both insets")
+    guard let clean = MirrorGeometry.cleanPicture(coded: coded, aperture: aperture) else {
+      preconditionFailure("a valid aperture is accepted")
+    }
+    precondition(clean == aperture, "the clean picture is the aperture")
+    let image = MirrorGeometry.imageRect(clean, in: coded)
+    precondition(image.x == 8 && image.width == 1512 && image.height == 982)
+    precondition(image.y == bottom, "the Core Image y is the bottom band: \(image.y)")
+    // No aperture: the whole buffer, as before.
+    precondition(
+      MirrorGeometry.cleanPicture(coded: coded, aperture: nil)
+        == MirrorGeometry.Rect(x: 0, y: 0, width: 1536, height: 992))
+    // Fractional offsets round to whole pixels; a rounded rect is still checked.
+    precondition(
+      MirrorGeometry.cleanPicture(
+        coded: coded, aperture: MirrorGeometry.Rect(x: 0.4, y: 3.6, width: 1511.5, height: 981.6))
+        == MirrorGeometry.Rect(x: 0, y: 4, width: 1512, height: 982))
+    // An aperture that cannot be placed is refused, never trusted:
+    for bad in [
+      MirrorGeometry.Rect(x: -1, y: 0, width: 100, height: 100),
+      MirrorGeometry.Rect(x: 0, y: 0, width: 0, height: 100),
+      MirrorGeometry.Rect(x: 0, y: 0, width: .nan, height: 100),
+      MirrorGeometry.Rect(x: 0, y: 0, width: 1536, height: 992.5),
+      MirrorGeometry.Rect(x: 1500, y: 0, width: 100, height: 100),
+      MirrorGeometry.Rect(x: 0, y: .infinity, width: 100, height: 100),
+    ] {
+      precondition(
+        MirrorGeometry.cleanPicture(coded: coded, aperture: bad) == nil,
+        "an unusable aperture is refused: \(bad)")
+    }
+    // An undrawable buffer is refused even without an aperture.
+    precondition(MirrorGeometry.cleanPicture(coded: size(0, 100), aperture: nil) == nil)
   }
 }

@@ -21,6 +21,12 @@ import {
   type MirrorChromeInput,
 } from "./mirrorChrome.ts";
 import type { MirrorHinge, MirrorRect } from "./mirrorLayout.ts";
+import {
+  coveringRect,
+  coverZoomFor,
+  fittedSize,
+  pictureRect,
+} from "../../../modules/appshare-mirror/src/geometry.ts";
 
 const overlap = (a: MirrorRect, b: MirrorRect): boolean =>
   a.width > 0 &&
@@ -899,7 +905,7 @@ describe("Duo right band (one width, native bar limits)", () => {
           hasHinge: true,
           horizontalSizeClass: "regular",
           verticalBarEdge: "right",
-          ...(metrics ?? {}),
+          ...metrics,
         },
       }),
     );
@@ -1288,4 +1294,26 @@ test("a left rail reserves only its overlap, so the window list keeps its width"
   const listWidth = chrome.content.width - padding.left - padding.right - 32;
   expect(listWidth).toBe(chrome.content.width - 32);
   expect(listWidth).toBeGreaterThan(332);
+});
+
+test("Fill covers the picture slot between a nonzero top inset and a bottom safe inset", () => {
+  // A phone window with a status area above and a home indicator below: the
+  // picture slot is the content rect between the top bar and the bottom band,
+  // never the window's outer edge. Fill covers that whole rect, edge to edge.
+  const window = { width: 393, height: 852 };
+  const safeArea = { top: 59, bottom: 34, left: 0, right: 0 };
+  const chrome = deriveMirrorChrome(base({ platform: "ios", iphone: true, window, safeArea }));
+  const pane = chrome.content;
+  expect(pane.y).toBeGreaterThan(safeArea.top);
+  expect(pane.y + pane.height).toBeLessThan(window.height - safeArea.bottom);
+  const picture = { width: 1512, height: 982 };
+  const fitted = fittedSize(pane, picture);
+  const fill = coveringRect(
+    pictureRect({ pane, fitted, zoom: coverZoomFor(pane, picture), pan: { x: 0, y: 0 } }),
+    pane,
+  );
+  expect(fill.width).toBeGreaterThanOrEqual(pane.width - 1e-9);
+  expect(fill.height).toBeGreaterThanOrEqual(pane.height - 1e-9);
+  expect(fill.x).toBeCloseTo(-(fill.x + fill.width - pane.width), 9);
+  expect(fill.y).toBeCloseTo(-(fill.y + fill.height - pane.height), 9);
 });
