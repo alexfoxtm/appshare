@@ -1,0 +1,6 @@
+Sources/StreamProtocol/*.swift
+Sources/SillHost/InstalledApps.swift
+Sources/SillHost/InstalledOfferCatalog.swift
+Sources/SillHost/InstalledAppOpen.swift
+Sources/SillHost/InstalledOfferOpen.swift
+flags: -package-name sill

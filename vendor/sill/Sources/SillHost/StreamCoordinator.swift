@@ -86,11 +86,13 @@ package final class StreamCoordinator {
     private var singleWindowChoices: [ObjectIdentifier: (selection: UUID, request: String,
                                                          recipient: ScopedRecipientChoice,
                                                          choices: [String: ScopedWindowChoice])] = [:]
-    /// The installed page a kind 202 catalog ask published for one live exact offer, by connection.
-    /// It is read only while that same selection and offer are live, so the running-window rows are
-    /// never relabelled as the installed catalog.
+    /// The installed page a kind 202 catalog ask published for one live exact offer, by connection,
+    /// and the catalog that minted its row ids. It is read only while that same selection and offer
+    /// are live, so the running-window rows are never relabelled as the installed catalog; an open
+    /// ask resolves its id on this catalog, never a newly listed one.
     private var singleWindowInstalledPages: [ObjectIdentifier: (selection: UUID, offer: String,
-                                                               page: WindowPickerState)] = [:]
+                                                               page: WindowPickerState,
+                                                               catalog: InstalledOfferCatalog)] = [:]
     /// Catalog asks whose installed page is still being made, so a repeated ask starts no second scan.
     private var singleWindowInstalledAsks: [ObjectIdentifier: (selection: UUID, offer: String)] = [:]
     /// The bounded watch of each dedicated Terminal request, by the connection that owns it: one
@@ -14138,8 +14140,15 @@ extension StreamCoordinator {
         singleWindowInstalledAsks[id] = (selection.id, offer)
         let lock = lockGate.snapshot, recipient = retained.recipient
         Task { @MainActor [weak self] in
-            let page = await Task.detached(priority: .utility) {
-                InstalledPickerSection.state(offer: offer, catalog: InstalledOfferCatalog.listing(in: WindowCatalog.applicationFolders))
+            let built = await Task.detached(priority: .utility) {
+                let catalog = InstalledOfferCatalog.listing(in: WindowCatalog.applicationFolders)
+                var icons: [String: Data] = [:]
+                for app in catalog.apps where icons[app.bundleID] == nil {
+                    if let png = Self.closedAppIconPNG(for: URL(fileURLWithPath: app.path)) {
+                        icons[app.bundleID] = png
+                    }
+                }
+                return (catalog, InstalledPickerSection.state(offer: offer, catalog: catalog, icons: icons))
             }.value
             guard let self else { return }
             if self.singleWindowInstalledAsks[id]?.selection == selection.id,
@@ -14151,9 +14160,51 @@ extension StreamCoordinator {
                   self.scopedRecipientIsCurrent(recipient),
                   self.singleWindowChoices[id]?.selection == selection.id,
                   self.singleWindowChoices[id]?.request == offer,
-                  let page else { return }
-            self.singleWindowInstalledPages[id] = (selection.id, offer, page)
+                  let page = built.1 else { return }
+            self.singleWindowInstalledPages[id] = (selection.id, offer, page, built.0)
             self.publishPicker(id)
+        }
+    }
+
+    /// A kind 202 open ask on a live exact offer: resolve the row id on the catalog that minted the
+    /// page, then open that app without activating it. It never chooses a window, clears the exact
+    /// list, resets the viewer mode or starts a capture.
+    private func handleInstalledOpen(_ ask: (offer: String, id: String), from connection: NWConnection,
+                                     session: HostViewerModeSession,
+                                     foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection), lock = lockGate.snapshot
+        guard foreground(), let selection = session.selected, let offer = selection.singleRequest,
+              offer == ask.offer, selection.lockRevision == lock.revision,
+              let retained = singleWindowChoices[id], retained.selection == selection.id,
+              retained.request == offer, retained.recipient.connection === connection,
+              scopedRecipientIsCurrent(retained.recipient),
+              offeredViewerModes(to: connection).contains(.windows),
+              var page = singleWindowInstalledPages[id], page.selection == selection.id,
+              page.offer == offer else {
+            server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
+                                                                 result: .couldNotOpen,
+                                                                 note: "That offer is no longer live."),
+                                          to: connection, lock: lock, session: session,
+                                          foreground: foreground)
+            return
+        }
+        let launch = InstalledOfferOpen.launch(offer: ask.offer, id: ask.id, liveOffer: offer,
+                                              catalog: &page.catalog)
+        // Keep the catalog's spend even when the bundle's URL no longer verifies.
+        singleWindowInstalledPages[id] = page
+        guard let launch else {
+            server.sendInstalledOpenReply(InstalledChooserReply(offer: ask.offer, id: ask.id,
+                                                                 result: .couldNotOpen,
+                                                                 note: "That app is no longer available."),
+                                          to: connection, lock: lock, session: session,
+                                          foreground: foreground)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let reply = await InstalledOfferOpen.reply(for: launch, offer: ask.offer, id: ask.id)
+            self.server.sendInstalledOpenReply(reply, to: connection, lock: lock, session: session,
+                                              foreground: foreground)
         }
     }
 
@@ -16624,10 +16675,19 @@ extension StreamCoordinator {
         let id = ObjectIdentifier(connection)
         // The optional icon request never enters the generic picker or changes the selection.
         if let modes = viewerModes[id], modes.isSingleWindowV2 {
-            // The catalog ask is its own page on the same live offer. It never enters the exact
-            // window choice path, and an open ask keeps that path as it was.
-            if InstalledChooser.parseRequest(message.payload) == .catalog, let foreground {
-                publishInstalledPickerPage(from: connection, session: modes, foreground: foreground)
+            // The installed section's asks are their own page and one row's open on the same live
+            // offer. They never enter the exact window choice path; an open is answered and returns
+            // before that path is reached.
+            if let ask = InstalledChooser.parseRequest(message.payload) {
+                if let foreground {
+                    switch ask {
+                    case .catalog:
+                        publishInstalledPickerPage(from: connection, session: modes, foreground: foreground)
+                    case .open(let offer, let row):
+                        handleInstalledOpen((offer: offer, id: row), from: connection, session: modes,
+                                            foreground: foreground)
+                    }
+                }
                 return
             }
             if let icons = WindowPickerMessage.parseExactIcons(message.payload), let foreground {

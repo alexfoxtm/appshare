@@ -2824,6 +2824,27 @@ final class StreamServer {
         }
     }
 
+    /// Kind 202's one-shot open reply: the answer to the asking session's own installed-row press.
+    /// It carries no picture, grant or list and goes nowhere else, so the installed page and the
+    /// exact window choices are unchanged. Only a parsed InstalledChooserReply takes this path; a
+    /// dedicated single-window session, which refuses every other kind, may receive it.
+    func sendInstalledOpenReply(_ reply: InstalledChooserReply, to connection: NWConnection,
+                                lock: LockGate.Snapshot, session: HostViewerModeSession,
+                                foreground: @escaping @Sendable () -> Bool) {
+        let data = StreamMessage(kind: .windowPicker, timestamp: Date().timeIntervalSince1970,
+                                 isKeyframe: false, payload: Wire.encode(reply)).serialized()
+        let id = ObjectIdentifier(connection)
+        queue.async { [self] in
+            guard let client = clients[id], client.connection === connection, !client.revoked, !client.evicted,
+                  connection.state == .ready, lockGate.snapshot == lock, !lock.reading.locked,
+                  client.viewerModes === session, client.route.encrypted, client.route.fingerprint != nil,
+                  foreground() else { return }
+            let now = Date().timeIntervalSince1970
+            guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
+            handOff(data, to: client, isKeyframe: false, frameAt: nil, indivisible: false, now: now)
+        }
+    }
+
     /// AppShare's Mac Dock (kind 218) to one viewer-mode session: only while it is still the same pinned, encrypted
     /// session under the selection and lock it asked under, unlocked, in the foreground. The share grant's per-kind
     /// gate does not apply: a catalog names no window, and a result answers this session's own tap.
@@ -3225,10 +3246,15 @@ final class StreamServer {
                                         if header.kind == .viewport {
                                             permitted = modes.activeMode == .windows
                                         } else if modes.isSingleWindowV2 {
-                                            permitted = modes.permitsPicker(.choose, under: selected)
-                                                && (WindowPickerMessage.parseExactChoice(payload) != nil
-                                                    || WindowPickerMessage.parseExactIcons(payload) != nil
-                                                    || WindowPickerMessage.parseExactStill(payload) != nil)
+                                            // The installed section's catalog and open asks are
+                                            // this session's own, admitted without being a window
+                                            // choice; the exact choose, icon and still keep their
+                                            // permission.
+                                            permitted = InstalledChooser.parseRequest(payload) != nil
+                                                || (modes.permitsPicker(.choose, under: selected)
+                                                    && (WindowPickerMessage.parseExactChoice(payload) != nil
+                                                        || WindowPickerMessage.parseExactIcons(payload) != nil
+                                                        || WindowPickerMessage.parseExactStill(payload) != nil))
                                         } else {
                                             permitted = WindowPickerMessage.parse(payload)
                                                 .map { modes.permitsPicker($0.action, under: selected) } == true
