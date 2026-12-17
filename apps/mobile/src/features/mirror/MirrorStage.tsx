@@ -270,11 +270,12 @@ function foldMicrophone(
  * the Mac's publication answers it, and the stage owns the wire call.
  */
 function buildMicrophoneControl(input: {
+  readonly previous: MicrophoneState;
   readonly inSession: boolean;
   readonly mic: MicAudioState;
   readonly onCommand: (command: MicrophoneCommand) => void;
 }): MirrorMicrophoneControl {
-  const state = foldMicrophone(MICROPHONE_IDLE, input.inSession, input.mic);
+  const state = foldMicrophone(input.previous, input.inSession, input.mic);
   return {
     state,
     onPress: () => {
@@ -612,7 +613,11 @@ export function MirrorStage(props: {
   const micAudio = session.sources.screen.mirrorAudio;
   const microphoneOffered =
     capsuleSlotFree && micAudio !== undefined && micAudio.mic !== "unavailable";
+  /** The last publication's answer: a stop is a change from on, not fresh idle. */
+  const microphoneState = useRef<MicrophoneState>(MICROPHONE_IDLE);
   const sessionMicrophone = buildMicrophoneControl({
+    // oxlint-disable-next-line react/refs -- the previous publication is the fold's input; nothing else keeps that history
+    previous: microphoneState.current,
     inSession: microphoneOffered && mountPicture,
     mic: micAudio?.mic ?? "unavailable",
     onCommand: (command) => {
@@ -621,6 +626,8 @@ export function MirrorStage(props: {
       });
     },
   });
+  // oxlint-disable-next-line react/refs -- records this publication for the next fold
+  microphoneState.current = sessionMicrophone.state;
   const microphone = microphoneOffered ? sessionMicrophone : null;
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.

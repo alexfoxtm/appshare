@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
   fontScale: 1,
   keyboardHeight: 0,
   restarts: 0,
+  announce: vi.fn(),
   metrics: null as null | {
     width: number;
     height: number;
@@ -140,7 +141,7 @@ vi.mock("react-native", () => {
       isReduceMotionEnabled: async () => true,
       addEventListener: () => ({ remove() {} }),
       setAccessibilityFocus: () => {},
-      announceForAccessibility: () => {},
+      announceForAccessibility: (text: string) => harness.announce(text),
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove: () => {} }) },
@@ -309,6 +310,7 @@ beforeEach(() => {
   harness.keyboardHeight = 0;
   harness.restarts = 0;
   harness.metrics = null;
+  harness.announce.mockClear();
   current = session();
 });
 
@@ -386,6 +388,7 @@ it("never offers Try again for a stalled screen start", async () => {
 });
 
 it("mounts the session microphone from the Mac's publication and sends its command", async () => {
+  harness.width = 320;
   const setMirrorAudio = vi.fn(async () => null);
   const share = {
     phase: "sharing" as const,
@@ -410,11 +413,12 @@ it("mounts the session microphone from the Mac's publication and sends its comma
 
   // The Mac said armed: the one icon reads on and a tap sends the disarm.
   expect(ui.button("Microphone on")).not.toBeNull();
+  expect(harness.announce).not.toHaveBeenCalled();
   await ui.press("Microphone on");
   expect(setMirrorAudio).toHaveBeenCalledWith("mic", false);
 
   // The Mac stops it: the plain icon returns, and the fallback is announced
-  // rather than drawn as chrome text.
+  // once rather than drawn as chrome text.
   const offSources = {
     ...micSources,
     screen: {
@@ -430,9 +434,17 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   });
   await ui.rerender();
   expect(ui.button("Microphone")).not.toBeNull();
+  expect(harness.announce).toHaveBeenCalledOnce();
+  expect(harness.announce).toHaveBeenCalledWith("Phone microphone stopped");
   expect(ui.text()).not.toContain("Phone microphone stopped");
 
+  // The same off publication again is not a second stop.
+  await ui.rerender();
+  expect(harness.announce).toHaveBeenCalledOnce();
+
   // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  harness.width = 844;
+  harness.height = 390;
   harness.metrics = {
     width: 844,
     height: 390,
