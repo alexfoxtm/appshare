@@ -581,16 +581,16 @@ class AppShareMirrorModule : Module() {
 
       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
       AsyncFunction("fit") { view: AppShareMirrorView, options: Map<String, Any?>? ->
-        view.fit(animatedOf(options))
+        view.fit(MirrorZoomAnimation.animatedOf(options))
       }
       AsyncFunction("setZoom") { view: AppShareMirrorView, zoom: Double, options: Map<String, Any?>? ->
-        view.setZoom(zoom, anchorOf(options), animatedOf(options))
+        view.setZoom(zoom, anchorOf(options), MirrorZoomAnimation.animatedOf(options))
       }
       AsyncFunction("fill") { view: AppShareMirrorView, options: Map<String, Any?>? ->
-        view.fill(animatedOf(options))
+        view.fill(MirrorZoomAnimation.animatedOf(options))
       }
       AsyncFunction("zoomBy") { view: AppShareMirrorView, factor: Double, options: Map<String, Any?>? ->
-        view.zoomBy(factor, anchorOf(options), animatedOf(options))
+        view.zoomBy(factor, anchorOf(options), MirrorZoomAnimation.animatedOf(options))
       }
     }
 
@@ -958,10 +958,6 @@ class AppShareMirrorModule : Module() {
     val y = anchor["y"] as? Number ?: return null
     return MirrorGeometry.Point(x.toDouble(), y.toDouble())
   }
-
-  /** A missing flag animates, matching iOS; an explicit false applies once. */
-  private fun animatedOf(options: Map<String, Any?>?): Boolean =
-    options?.get("animated") as? Boolean ?: true
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
 

@@ -2,6 +2,8 @@ package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,6 +28,15 @@ class MirrorZoomAnimationTest {
     startPan: MirrorGeometry.Point = MirrorGeometry.Point.ZERO,
     targetZoom: Double = 2.0,
   ) = MirrorZoomAnimation(pane, picture, ceiling, anchor, startZoom, startPan, targetZoom)
+
+  private fun plan(
+    startZoom: Double = MirrorGeometry.MIN_ZOOM,
+    startPan: MirrorGeometry.Point = MirrorGeometry.Point.ZERO,
+    targetZoom: Double = 2.0,
+    animated: Boolean = true,
+  ) = MirrorZoomAnimation.plan(
+    pane, picture, ceiling, anchor, startZoom, startPan, targetZoom, animated,
+  )
 
   @Test
   fun theMotionSpansAtLeastFourFramesAtSixtyHertz() {
@@ -93,5 +104,39 @@ class MirrorZoomAnimationTest {
     val last = animation.frameAt(MirrorZoomAnimation.DURATION_MS)
     assertEquals(MirrorGeometry.MIN_ZOOM, last.zoom, 0.0)
     assertEquals(MirrorGeometry.Point.ZERO, last.pan)
+  }
+
+  @Test
+  fun aMissingFlagAnimates() {
+    assertTrue(MirrorZoomAnimation.animatedOf(null))
+    assertTrue(MirrorZoomAnimation.animatedOf(emptyMap()))
+    assertNotNull(plan(animated = MirrorZoomAnimation.animatedOf(null)))
+  }
+
+  @Test
+  fun anExplicitFalseAppliesOnce() {
+    val options = mapOf<String, Any?>("animated" to false)
+    assertFalse(MirrorZoomAnimation.animatedOf(options))
+    // No frames: the view applies the target in one step.
+    assertNull(plan(animated = MirrorZoomAnimation.animatedOf(options)))
+    // ...and that one step lands exactly where the last frame would.
+    val animation = plan()!!
+    val once = MirrorGeometry.pinchStep(
+      MirrorGeometry.MIN_ZOOM, MirrorGeometry.Point.ZERO, pane, fitted, ceiling,
+      from = anchor, to = anchor, factor = 2.0,
+    )
+    assertEquals(once.zoom, animation.targetZoom, 0.0)
+    assertEquals(once.pan, animation.targetPan)
+  }
+
+  @Test
+  fun aSecondZoomByDuringTheRunCompoundsTheTarget() {
+    val first = plan(targetZoom = 2.0)!!
+    val mid = first.frameAt(80L)
+    assertTrue("mid-frame zoom ${mid.zoom} is below the target", mid.zoom < first.targetZoom)
+    val secondTarget = MirrorZoomAnimation.zoomByTarget(mid.zoom, first.targetZoom, 2.0)
+    assertEquals(4.0, secondTarget, 0.0)
+    val second = plan(startZoom = mid.zoom, startPan = mid.pan, targetZoom = secondTarget)!!
+    assertEquals(4.0, second.frameAt(MirrorZoomAnimation.DURATION_MS).zoom, 0.0)
   }
 }

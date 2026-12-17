@@ -733,7 +733,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   // MARK: - Viewport
 
-  fun currentViewport(): Map<String, Any> {
+  fun currentViewport(): Map<String, Any> = viewportAt(zoom, pan)
+
+  /** The viewport the drawing has at [atZoom] and [atPan]; commands report their target. */
+  private fun viewportAt(atZoom: Double, atPan: MirrorGeometry.Point): Map<String, Any> {
     val picture = picture
     if (picture == null || !MirrorGeometry.isDrawable(pane, picture) || !picturePresented()) {
       return mapOf(
@@ -750,12 +753,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     val cover = MirrorGeometry.coverZoom(pane, picture)
     val ceiling = MirrorGeometry.maxZoom(cover)
-    val clamped = MirrorGeometry.clampZoom(zoom, ceiling)
+    val clamped = MirrorGeometry.clampZoom(atZoom, ceiling)
     val fitted = MirrorGeometry.fittedSize(pane, picture)
     val settledPan = if (clamped == MirrorGeometry.MIN_ZOOM) {
       MirrorGeometry.Point.ZERO
     } else {
-      MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, clamped))
+      MirrorGeometry.clampPan(atPan, MirrorGeometry.panLimits(pane, fitted, clamped))
     }
     val drawnWidth = fitted.width * clamped
     val drawnHeight = fitted.height * clamped
@@ -933,8 +936,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelZoomAnimation()
     base = MirrorBaseScale.FIT
     gesture = "idle"
-    moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
-    return currentViewport()
+    return moveZoomTo(picture, ceilingZoom, null, MirrorGeometry.MIN_ZOOM, animated)
   }
 
   /** The presented picture, or the same `noPicture` rejection as a failed draw. */
@@ -958,14 +960,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val ceiling = MirrorGeometry.maxZoom(coverZoom)
     // The base is the floor: from Fill a command cannot go under the cover.
     val next = maxOf(MirrorGeometry.clampZoom(zoom, ceiling), baseFloor)
-    moveZoomTo(picture, ceiling, anchor, next, animated)
-    return currentViewport()
+    return moveZoomTo(picture, ceiling, anchor, next, animated)
   }
 
   /**
    * The one target path for a command: applied in a single step when
    * [animated] is false or the target is already the drawing, otherwise
    * handed to the frame sequence. The anchor defaults to the pane centre.
+   * Either way it returns the resolved target viewport, so a caller reads
+   * the destination even while the frames are still running.
    */
   private fun moveZoomTo(
     picture: MirrorGeometry.Size,
@@ -973,17 +976,17 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     anchor: MirrorGeometry.Point?,
     target: Double,
     animated: Boolean,
-  ) {
+  ): Map<String, Any> {
     val at = anchor ?: MirrorGeometry.Point(pane.width / 2, pane.height / 2)
-    if (animated) {
-      val animation = MirrorZoomAnimation(pane, picture, ceiling, at, zoom, pan, target)
-      if (!animation.isStill) {
-        startZoomAnimation(animation)
-        return
-      }
+    val animation =
+      MirrorZoomAnimation.plan(pane, picture, ceiling, at, zoom, pan, target, animated)
+    if (animation != null) {
+      startZoomAnimation(animation)
+      return viewportAt(animation.targetZoom, animation.targetPan)
     }
     applyZoom(picture, ceiling, at, target)
     sendViewportChange()
+    return viewportAt(zoom, pan)
   }
 
   /** The target applied once: the pinch step about [at], or a recentre at fit. */
@@ -1023,8 +1026,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelZoomAnimation()
     base = MirrorBaseScale.FILL
     val cover = MirrorGeometry.coverZoom(pane, picture)
-    moveZoomTo(picture, MirrorGeometry.maxZoom(cover), null, cover, animated)
-    return currentViewport()
+    return moveZoomTo(picture, MirrorGeometry.maxZoom(cover), null, cover, animated)
   }
 
   fun zoomBy(
@@ -1033,7 +1035,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     animated: Boolean = true,
   ): Map<String, Any> {
     if (picture == null) throw MirrorModuleError("noPicture", "There is no picture to zoom.")
-    return setZoom(zoom * factor, anchor, animated)
+    // A second Zoom In during the run compounds the command's target, not
+    // the zoom a frame happened to show: two 2x steps from fit end at 4x.
+    val next = MirrorZoomAnimation.zoomByTarget(zoom, zoomAnimation?.targetZoom, factor)
+    return setZoom(next, anchor, animated)
   }
 
   // MARK: - Layout (§5.5)

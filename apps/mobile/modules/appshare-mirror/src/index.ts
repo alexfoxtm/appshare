@@ -736,14 +736,11 @@ function optionalNativeView(): ComponentType<AppShareMirrorViewProps> | null {
 }
 
 function fitView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
-  return Platform.OS === "android" ? view.fit() : view.fit(opts);
+  return view.fit(opts);
 }
 
-// The Android view functions declare no options parameter, so an options
-// object sent after the view is an extra argument the bridge rejects. iOS
-// keeps its options.
 function fillView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
-  return Platform.OS === "android" ? view.fill() : view.fill(opts);
+  return view.fill(opts);
 }
 
 /** Run a mounted view's promise, normalizing its rejection (see above). */

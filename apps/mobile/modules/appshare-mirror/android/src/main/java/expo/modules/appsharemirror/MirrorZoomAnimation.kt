@@ -64,5 +64,33 @@ internal class MirrorZoomAnimation(
   companion object {
     /** 180 ms: 11 frames at 60 Hz, finished well before 300 ms. */
     const val DURATION_MS = 180L
+
+    /** A missing flag animates, matching iOS; an explicit false applies once. */
+    fun animatedOf(options: Map<String, Any?>?): Boolean =
+      options?.get("animated") as? Boolean ?: true
+
+    /**
+     * The frame sequence for one command, or null when the target is applied
+     * once: an explicit false, or a target the drawing already has.
+     */
+    fun plan(
+      pane: MirrorGeometry.Size,
+      picture: MirrorGeometry.Size,
+      ceiling: Double,
+      anchor: MirrorGeometry.Point,
+      startZoom: Double,
+      startPan: MirrorGeometry.Point,
+      targetZoom: Double,
+      animated: Boolean,
+    ): MirrorZoomAnimation? {
+      if (!animated) return null
+      val animation =
+        MirrorZoomAnimation(pane, picture, ceiling, anchor, startZoom, startPan, targetZoom)
+      return if (animation.isStill) null else animation
+    }
+
+    /** A new zoomBy compounds the in-flight target, never the mid-frame zoom. */
+    fun zoomByTarget(shownZoom: Double, inFlightTarget: Double?, factor: Double): Double =
+      (inFlightTarget ?: shownZoom) * factor
   }
 }
