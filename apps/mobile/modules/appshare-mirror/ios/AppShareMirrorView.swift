@@ -1514,13 +1514,19 @@ final class AppShareMirrorView: ExpoView {
     if mode == .pinch {
       cancelTrailingDelivery()
     } else {
-      // A throttled local pan must reach the layer before the stroke ends:
-      // input maps through `pan`, and the next tap would otherwise compute a
-      // rectangle the layer never received.
-      flushTrailingDelivery()
-    }
-    guard mode == .pinch else {
-      if gesture != "idle" {
+      // A Fill stopped by a touch must not rest letterboxed with Fill still
+      // chosen: the stroke's end resolves it to the cover. A snap supersedes
+      // the throttled frame, which described the state it moved past.
+      let snapped = snapFillToCover()
+      if snapped {
+        cancelTrailingDelivery()
+      } else {
+        // A throttled local pan must reach the layer before the stroke ends:
+        // input maps through `pan`, and the next tap would otherwise compute a
+        // rectangle the layer never received.
+        flushTrailingDelivery()
+      }
+      if snapped || gesture != "idle" {
         gesture = "idle"
         sendViewportChange()
       }
@@ -1544,6 +1550,22 @@ final class AppShareMirrorView: ExpoView {
     scheduleLiftAsk(settled)
     gesture = "idle"
     sendViewportChange()
+  }
+
+  /// Holds a stopped Fill to the cover (§5.4): true when it moved the drawing.
+  /// Fit is never touched, and a drawing already at or past the cover is left
+  /// exactly as it is.
+  private func snapFillToCover() -> Bool {
+    guard base == MirrorBaseScale.fill, let picture,
+      MirrorGeometry.isDrawable(pane: pane, picture: picture)
+    else { return false }
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let resting = MirrorGeometry.restingFill(
+      zoom: zoom, pan: pan, pane: pane, fitted: fitted)
+    guard resting.zoom != zoom || resting.pan != pan else { return false }
+    zoom = resting.zoom
+    pan = resting.pan
+    return true
   }
 
   // MARK: - Sharpness after lift

@@ -241,7 +241,17 @@ final class MirrorPictureSurface: UIView {
 
   nonisolated func renderOffer(pixel: MirrorHEVCDecodedPixel, tag: MirrorPictureGrantTag, nonce: UInt64) {
     let image = CIImage(cvPixelBuffer: pixel.buffer)
-    let cg = Self.context.createCGImage(image, from: image.extent)
+    // Only the visible picture is drawn: the buffer is block-aligned, and its
+    // padding band would otherwise sit under the picture's bottom and right
+    // edges (see MirrorGeometry.cleanPicture). Core Image's origin is the
+    // picture's bottom-left, so the top-left crop is flipped into it.
+    let coded = MirrorGeometry.Size(
+      width: Double(CVPixelBufferGetWidth(pixel.buffer)),
+      height: Double(CVPixelBufferGetHeight(pixel.buffer)))
+    let visible = MirrorGeometry.imageRect(pixel.crop, in: coded)
+    let crop = CGRect(
+      x: visible.x, y: visible.y, width: visible.width, height: visible.height)
+    let cg = Self.context.createCGImage(image.cropped(to: crop), from: crop)
     guard driver.offer(tag: tag, nonce: nonce, sequence: pixel.sequence, size: pixel.size, image: cg),
       driver.claimDrain()
     else { return }

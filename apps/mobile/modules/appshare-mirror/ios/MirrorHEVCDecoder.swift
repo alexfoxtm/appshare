@@ -70,8 +70,14 @@ struct MirrorHEVCParameterSets {
 /// may still reference them). `generation`/`sequence` let the future surface
 /// revalidate before display: pixels whose generation is not current are
 /// stale and must be dropped, never shown.
+///
+/// `crop` is the visible picture inside the buffer, in top-left pixel
+/// coordinates, and `size` is its size: the codec aligns its buffers, so the
+/// buffer alone is not the picture (see `MirrorGeometry.cleanPicture`). The
+/// consumer draws only `crop` and reports only `size`.
 struct MirrorHEVCDecodedPixel {
   var buffer: CVPixelBuffer
+  var crop: MirrorGeometry.Rect
   var size: MirrorGeometry.Size
   var sequence: UInt64
   var generation: UInt64
@@ -761,10 +767,24 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
     // failure instead of certifying a size it does not have.
     let w = CVPixelBufferGetWidth(image)
     let h = CVPixelBufferGetHeight(image)
+    // The codec aligns its buffers, so the buffer is not the picture: the
+    // format's clean aperture is (see MirrorGeometry.cleanPicture). A
+    // missing aperture is the whole buffer; an unusable one fails closed
+    // here like a nonconforming buffer. Android reads the codec's crop
+    // bounds by the same rule.
+    let aperture = format.map { desc -> MirrorGeometry.Rect in
+      let clean = CMVideoFormatDescriptionGetCleanAperture(desc, originIsAtTopLeft: true)
+      return MirrorGeometry.Rect(
+        x: Double(clean.origin.x), y: Double(clean.origin.y),
+        width: Double(clean.size.width), height: Double(clean.size.height))
+    }
     guard w > 0, h > 0,
           w <= Self.maxImageDimension, h <= Self.maxImageDimension,
           h <= Self.maxImageDimension * Self.maxImageDimension / max(w, 1),
-          w * h <= Self.maxImageDimension * Self.maxImageDimension
+          w * h <= Self.maxImageDimension * Self.maxImageDimension,
+          let crop = MirrorGeometry.cleanPicture(
+            coded: MirrorGeometry.Size(width: Double(w), height: Double(h)),
+            aperture: aperture)
     else {
       if admitted.chainEpoch == chainEpoch {
         enterWaitingAndAskOnQueue()
@@ -789,9 +809,9 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder, MirrorRecoveryReporting {
     // reopen the chain. The pending push keeps the highest sequence:
     // same-chain output completing out of order can never replace a newer
     // pending pixel with an older one.
-    let size = MirrorGeometry.Size(width: Double(w), height: Double(h))
+    let size = MirrorGeometry.Size(width: crop.width, height: crop.height)
     let pixel = MirrorHEVCDecodedPixel(
-      buffer: image, size: size, sequence: seq, generation: admitted.generation)
+      buffer: image, crop: crop, size: size, sequence: seq, generation: admitted.generation)
     latestPixelOnQueue = pixel
     _decodedFrames += 1
     if let cur = pendingPush {
