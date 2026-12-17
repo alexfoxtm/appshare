@@ -60,6 +60,7 @@ import { useSelectedThreadProjection } from "../../state/use-thread-detail";
 import { EnvironmentConnectionNotice } from "../connection/EnvironmentConnectionNotice";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { TerminalSurface, type TerminalSurfaceHandle } from "./NativeTerminalSurface";
+import { resolveTerminalErrorView } from "./terminalErrorView";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalExitNavigation } from "./useTerminalExitNavigation";
 import {
@@ -533,6 +534,12 @@ function ThreadTerminal(props: {
     ),
   );
   const isRunning = terminal.status === "running" || terminal.status === "starting";
+  const terminalErrorView = resolveTerminalErrorView({
+    error: terminal.error,
+    canOperate: canOperateTerminal,
+    status: terminal.status,
+    hasSession: terminal.version > 0,
+  });
 
   const cwd = terminal.summary?.cwd ?? selectedThreadProject?.workspaceRoot ?? null;
   const serverConfigs = useServerConfigs();
@@ -913,10 +920,20 @@ function ThreadTerminal(props: {
               title={gt`No terminal sessions`}
               detail={gt`Existing terminals will appear here when another client opens one.`}
             />
-          ) : terminal.error !== null && (!canOperateTerminal || terminal.status === "error") ? (
-            <EmptyState title={gt`Terminal unavailable`} detail={terminal.error} />
+          ) : terminalErrorView.kind === "replace" ? (
+            <EmptyState title={gt`Terminal unavailable`} detail={terminalErrorView.reason} />
           ) : (
             <>
+              {terminalErrorView.kind === "notice" ? (
+                <View className="mx-2 mb-2 rounded-lg border border-border px-3 py-2">
+                  <Text className="text-xs font-t3-bold text-foreground">
+                    {gt`Terminal unavailable`}
+                  </Text>
+                  <Text className="mt-0.5 text-2xs text-foreground-muted">
+                    {terminalErrorView.reason}
+                  </Text>
+                </View>
+              ) : null}
               <View
                 style={{
                   flex: 1,
