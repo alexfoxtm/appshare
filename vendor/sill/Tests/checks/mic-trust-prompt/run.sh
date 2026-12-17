@@ -1,0 +1,8 @@
+#!/bin/bash
+# MicrophoneTrustPrompt: the Mac's one question per pairing. Allow saves the grant once and settles
+# it, a second Allow asks nothing more, Don't Allow saves nothing and keeps the pairing, and a
+# failed save keeps the question open.
+#   Tests/checks/mic-trust-prompt/run.sh             compile and run the check
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/../common.sh"
+python3 "$here/../module.py" "$name" "$root" "$out/check"
