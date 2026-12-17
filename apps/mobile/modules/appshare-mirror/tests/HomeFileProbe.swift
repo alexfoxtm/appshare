@@ -311,6 +311,7 @@ private struct HomeFileProbe {
     await keep("f26-refused-renew-keeps-queue-clean", refusedRenewKeepsQueueClean)
     await keep("f27-queued-tap-while-locked-stops", queuedTapWhileLockedStops)
     await keep("f28-stop-during-prepare-ends-fast", stopDuringPrepareEndsFast)
+    await keep("f29-background-after-link-end-kept", backgroundAfterLinkEndKept)
     if !faults.isEmpty { throw ProbeError.unexpected }
   }
 
@@ -1769,6 +1770,33 @@ private struct HomeFileProbe {
     session.send([record.id])
     guard await waitFor(3, { recorder.last?.stop == nil }) else {
       throw ProbeFault(description: "Send must clear the old reason")
+    }
+    session.close()
+  }
+
+  /// A background that lands after the link already ended is still the reason
+  /// the screen shows: the return reconnects and keeps it until a Send clears it.
+  static func backgroundAfterLinkEndKept() async throws {
+    let root = try root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HomeFilePickStore(owner: "1", root: root)
+    let recorder = Recorder()
+    let mac = try ScriptedMac()
+    let session = makeSession(recorder, store: store, mac: mac)
+    session.start(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.isConnected }) else { throw ProbeError.unexpected }
+    _ = try await mac.readFrameAsync(timeout: 3)
+    try mac.sendJSON(2, grantedList())
+    guard await waitFor(3, { recorder.last?.link == .ready }) else { throw ProbeError.unexpected }
+    // The link dies first; the app leaves before the screen is touched again.
+    mac.shutdownWrite()
+    guard await waitFor(3, { !session.isLive }) else { throw ProbeError.unexpected }
+    session.background()
+    // The return dials again and still says the send stopped because the app left.
+    session.reopen(macId: "paired", revision: "rev")
+    guard await waitFor(3, { mac.connectionCount == 2 }) else { throw ProbeError.unexpected }
+    guard await waitFor(3, { recorder.last?.stop == .background }) else {
+      throw ProbeFault(description: "the return must keep the background reason")
     }
     session.close()
   }

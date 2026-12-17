@@ -231,7 +231,11 @@ final class HomeFileSession {
     linkLost = false
     grantEnded = false
     timedOut = false
-    stopRequested = nil
+    // A background stop may still be waiting to be read: a return must not
+    // swallow it, or the screen loses its Send Remaining sentence.
+    let pendingBackground = stopRequested.map { $0.reason == .background && $0.batch == batch } ?? false
+    let keptBackground = snapshot.stop == .background || pendingBackground
+    if !pendingBackground { stopRequested = nil }
     grant = nil
     watch.reset()
     lastList = nil
@@ -240,7 +244,7 @@ final class HomeFileSession {
     snapshot.link = .connecting
     // A return reconnects, but the reason sending stopped (leaving the app)
     // stays until the person sends again.
-    if snapshot.stop != .background { snapshot.stop = nil }
+    if keptBackground { snapshot.stop = .background } else { snapshot.stop = nil }
     setSending(false)
     syncItems()
     publish(force: true)
@@ -624,7 +628,7 @@ final class HomeFileSession {
   private func drain(epoch: Int) async {
     while !finished {
       if linkLost {
-        finishBatch(snapshot.stop ?? .lost)
+        finishBatch(endedReason())
         return
       }
       if let pending = stopRequested {
@@ -687,6 +691,16 @@ final class HomeFileSession {
         if reason == .lost { return }
       }
     }
+  }
+
+  /// The reason an ended link leaves on the screen: a stop the person already
+  /// gave for this batch wins over the lost connection.
+  private func endedReason() -> HomeFilesStop {
+    if let pending = stopRequested {
+      stopRequested = nil
+      if pending.batch == batch { return pending.reason }
+    }
+    return snapshot.stop ?? .lost
   }
 
   private func finishBatch(_ reason: HomeFilesStop) {
@@ -787,8 +801,9 @@ final class HomeFileSession {
         // next file the moment it starts.
         timedOut = false
         if finished || linkLost {
-          finishBatch(.lost)
-          return .stop(.lost)
+          let reason = linkLost ? endedReason() : HomeFilesStop.lost
+          finishBatch(reason)
+          return .stop(reason)
         }
         if grantEnded {
           update(id) { $0.state = .ready; $0.sentBytes = 0 }
@@ -876,8 +891,9 @@ final class HomeFileSession {
             return .next
           }
           if finished || linkLost {
-            finishBatch(.lost)
-            return .stop(.lost)
+            let reason = linkLost ? endedReason() : HomeFilesStop.lost
+            finishBatch(reason)
+            return .stop(reason)
           }
           if let pending = stopRequested {
             stopRequested = nil
