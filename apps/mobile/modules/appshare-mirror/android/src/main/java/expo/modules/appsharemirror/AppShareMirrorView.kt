@@ -393,6 +393,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       val mount = MirrorMount(
         deliver = { notice -> view.get()?.receiveBoundPicture(notice) },
         hide = { view.get()?.hideBoundPicture() },
+        hold = { remainingNanos -> view.get()?.hideBoundPicture(holdNanos = remainingNanos) },
       )
       val controller = binding.surfaceHost(this, mount)
       if (controller != null) {
@@ -440,6 +441,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
+    // A held frame is the old picture: leaving the front never keeps it.
+    if (!hasWindowFocus) session.pictureBinding?.releaseHeldPicture()
     val presentation = controlPresentation() ?: return
     if (!hasWindowFocus) {
       session.focusLost(presentation)
@@ -464,6 +467,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     super.onVisibilityChanged(changedView, visibility)
     if (pictureMount == null) return
     if (visibility != View.VISIBLE || !isShown) {
+      // Hidden means nobody can see the frame: a held one goes now.
+      session.pictureBinding?.releaseHeldPicture()
       markPictureHidden(ControlStopReason.VIEW_HIDDEN)
     } else {
       session.presentationStateChanged(controlPresentation())
@@ -480,13 +485,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * The owned surface is gone: nothing it showed may authorize input. The
    * touch is cancelled, held key edges are balanced and queued editor text is
    * dropped; a teardown of an older mount only clears this view's own state.
+   *
+   * With [holdNanos] the picture is being replaced on the same live
+   * connection: the last drawn frame stays, dimmed and never interactive, for
+   * that many nanoseconds at most - until the next frame draws or the
+   * opening's own deadline passes. Input is withdrawn exactly as on a real
+   * hide; only the pixels stay.
    */
-  private fun hideBoundPicture() {
+  private fun hideBoundPicture(holdNanos: Long? = null) {
     readiness.clear()
     val wasPresented = pictureShown && picture != null
     pictureShown = false
     if (wasPresented && isAttachedToWindow) sendViewportChange()
-    surfaceController?.showPicture(false)
+    if (holdNanos != null) surfaceController?.holdPicture(holdNanos / 1_000_000)
+    else surfaceController?.showPicture(false)
     markPictureHidden(ControlStopReason.SURFACE_LOSS)
   }
 
@@ -506,6 +518,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val presentation = controlPresentation() ?: return
     presentation.visible = false
     presentation.displayedFrameId = null
+    presentation.drawnOwner = null
     presentation.displayedReadiness = 0
     session.withdrawControlForSurface(presentation, reason)
     discardTrackpad()
@@ -542,6 +555,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (!binding.isCurrent(notice)) return false
     surface.showPicture(true)
     pictureShown = true
+    // A held old frame is replaced here: the hold is over, the new pixels stay.
+    binding.drawnHeldPicture()
     if (notice.kind == MirrorPictureNotice.Kind.FIRST || newFrame) {
       setFirstPicture(notice.size, notice.target)
       sendViewportChange()
@@ -567,6 +582,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     presentation.visible = MirrorGeometry.isDrawable(pane, notice.size) && isShown
     presentation.focused = hasWindowFocus()
     presentation.displayedFrameId = notice.frameId
+    presentation.drawnOwner = notice.grant.owner
     presentation.displayedReadiness = notice.readiness
     session.pictureDisplayed(presentation, notice.frameId)
     return true

@@ -173,7 +173,8 @@ session_sources() {
     MirrorHEVCDecoder.swift \
     MirrorSnapshotCover.swift \
     MirrorPictureSurface.swift \
-    MirrorPictureSuspension.swift
+    MirrorPictureSuspension.swift \
+    MirrorOpeningHold.swift
 }
 
 probe_sources() {
@@ -232,6 +233,9 @@ probe_sources() {
       ;;
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift
+      ;;
+    MirrorOpeningHoldProbe)
+      printf '%s\n' MirrorOpeningHold.swift
       ;;
     MirrorSnapshotCoverProbe)
       printf '%s\n' MirrorSnapshotCover.swift

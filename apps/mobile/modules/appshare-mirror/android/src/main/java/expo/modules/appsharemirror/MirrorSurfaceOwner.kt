@@ -172,6 +172,10 @@ internal class MirrorSurfaceController(
   ledger: MirrorAttachmentLedger,
   onBorrowChanged: (Any, Boolean) -> Unit,
   canBorrow: () -> Boolean,
+  /** The hold's deadline passed: its frame is hidden and the hold is over. */
+  private val onHoldExpired: () -> Unit = {},
+  /** A new buffer drew over the held one: the hold is over, its pixels stay. */
+  private val onHoldDrawn: () -> Unit = {},
 ) : TextureView.SurfaceTextureListener {
   private class Record(
     val surface: Surface,
@@ -205,6 +209,8 @@ internal class MirrorSurfaceController(
   }
   private val transformDriver = MirrorTransformDriver(transformTarget)
   private var highRefresh = false
+  /** The armed deadline of the one held frame, if any. */
+  private var holdRunnable: Runnable? = null
 
   private val lifecycle = MirrorSurfaceLifecycle(
     sink = sink,
@@ -249,8 +255,36 @@ internal class MirrorSurfaceController(
     host.removeView(texture)
   }
 
+  /**
+   * Keeps the last drawn buffer on screen, dimmed and never interactive, for
+   * at most [remainingMs]: the first buffer drawn over it ends the hold with
+   * full opacity, and the opening's own deadline hides it if none arrives.
+   * This view is the one place the held pixels already are; nothing is
+   * copied or written.
+   */
+  fun holdPicture(remainingMs: Long) {
+    if (stopped) return
+    cancelHold()
+    texture.alpha = HOLD_ALPHA
+    val runnable = Runnable {
+      holdRunnable = null
+      if (!stopped) texture.alpha = 0f
+      // The hold's own state must end with its frame: a stale isHolding
+      // would outlive the armed deadline and trip a later change.
+      onHoldExpired()
+    }
+    holdRunnable = runnable
+    texture.postDelayed(runnable, remainingMs.coerceAtLeast(0))
+  }
+
   fun showPicture(show: Boolean) {
+    cancelHold()
     texture.alpha = if (show && !stopped) 1f else 0f
+  }
+
+  private fun cancelHold() {
+    holdRunnable?.let { texture.removeCallbacks(it) }
+    holdRunnable = null
   }
 
   /**
@@ -326,5 +360,19 @@ internal class MirrorSurfaceController(
     }
   }
 
-  override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+  override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+    // A new buffer replaced the held one. After a grant replacement every
+    // buffer belongs to the new picture, and showing it dimmed or in the old
+    // transform is worse than ending the hold now: the size notice that
+    // follows corrects the transform in its own turn.
+    if (holdRunnable == null) return
+    cancelHold()
+    if (!stopped) texture.alpha = 1f
+    onHoldDrawn()
+  }
+
+  private companion object {
+    /** Dim enough that an old picture cannot read as live, light enough to keep its shape. */
+    const val HOLD_ALPHA = 0.45f
+  }
 }

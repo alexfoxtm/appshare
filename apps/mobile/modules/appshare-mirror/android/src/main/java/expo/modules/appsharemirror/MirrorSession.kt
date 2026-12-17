@@ -203,6 +203,14 @@ class MirrorSession internal constructor(
   internal var pictureBinding: MirrorPictureBinding? = null
     private set
 
+  /**
+   * Nanoseconds left in the opening whose picture has not been drawn yet, or
+   * null when none is in flight. A surface holding the last frame never
+   * invents a bound of its own: it lets go at this same deadline.
+   */
+  internal fun pictureOpeningRemainingNanos(access: PictureAccess): Long? =
+    access.ingressDeadline?.let { (it - nanoTime()).coerceAtLeast(0) }
+
   internal fun installPictureBinding(binding: MirrorPictureBinding) {
     check(pictureBinding == null)
     pictureBinding = binding

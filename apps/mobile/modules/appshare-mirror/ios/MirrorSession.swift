@@ -1784,6 +1784,16 @@ final class MirrorSession {
   /// The icons kept for the one live choices list, for a screen that mounts late.
   var windowArtwork: [MirrorWindowArtwork] { artwork.accepted }
 
+  /// Seconds left in the opening request whose picture has not been drawn
+  /// yet, or nil when no opening is in flight. A surface holding the last
+  /// frame never invents a bound of its own: it lets go at this same deadline.
+  var pictureOpeningRemaining: TimeInterval? {
+    guard let deadline = pendingShare?.deadline else { return nil }
+    let left = deadline - offerNow()
+    let parts = left.components
+    return max(0, TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18)
+  }
+
   private func clearWindowArtwork() {
     artwork.clear()
   }

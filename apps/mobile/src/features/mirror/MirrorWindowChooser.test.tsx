@@ -164,7 +164,9 @@ vi.mock("../../connection/homePairing", () => ({ readLocalNetworkAccess: () => "
 vi.mock("../../connection/savedMacsNative", () => ({ readDisconnectName: () => null }));
 
 vi.mock("react-native", () => {
-  const View = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-class={className}>{children}</div>
+  );
   const ScrollView = ({
     children,
     horizontal,
@@ -485,6 +487,20 @@ it("sends the live choice id on a pick and keeps Cancel reachable", async () => 
   expect(harness.picked).toEqual(["w1"]);
   await ui.press("Cancel");
   expect(harness.cancelled).toBe(1);
+});
+
+it("keeps the picked window's icon over the opaque wait while it opens", async () => {
+  await using ui = await renderStage();
+  await ui.arrive(icon("w1", "safari.png"));
+  await ui.press("Safari, Pull request #294");
+  current = session({ choosing: true });
+  await ui.rerender();
+  // A window switch closes the connection first: no held picture can sit
+  // behind this wait, so the cover stays opaque black in both states.
+  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black"]')).not.toBeNull();
+  expect(ui.container.querySelector('[data-class="absolute inset-0 bg-black/50"]')).toBeNull();
+  // The icon already on the phone still shows which window is opening.
+  expect(ui.container.querySelector('img[src="safari.png"]')).not.toBeNull();
 });
 
 it("keeps the chooser mounted when the keyboard leaves the card no room", async () => {
