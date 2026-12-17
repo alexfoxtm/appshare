@@ -1,5 +1,6 @@
 flags: -package-name sill
 Sources/SillHost/ScopedPublication.swift
+Sources/SillHost/MirrorMicrophoneApproval.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Audio.swift
 Sources/SillHost/AudioSourceRule.swift

@@ -93,8 +93,45 @@ let armPayload = Data(#"{"scope":"\#(armScope)","request":"\#(armRequest)","feat
 expect((try? JSONDecoder().decode(MirrorAudioRequest.self, from: armPayload))?.feature == .microphoneArm,
        "an inbound arm decodes from the session's control payload")
 expect(squeezed.contains("case .microphoneArm:"), "the host switches on the arm command")
-expect(squeezed.contains("if self.phoneMicrophoneArm(connection, mirrorRequest: ask.request)"),
-       "the older prompt marks the mic on only after the gate arms")
+
+// MARK: A refused arm and a failed route leave no microphone authority
+
+let arm = UUID(), armEpoch = UUID(), micRequest = UUID().uuidString.lowercased()
+fence.prepare(.init(generation: arm, recipient: recipient, clipboard: false, microphone: false,
+                    mirrorDisplay: 2))
+expect(fence.bindCapture(armEpoch, generation: arm) && fence.activateCapture(armEpoch, generation: arm),
+       "the microphone arm's Mirror capture binds")
+
+// A refusal before any approval.
+expect(MirrorMicrophoneApproval.apply(armed: false, request: micRequest, to: fence,
+                                      generation: arm, epoch: armEpoch) == nil,
+       "a refused arm approves nothing")
+expect(fence.grant?.microphone == false && fence.grant?.mirrorMic == nil,
+       "a refused arm leaves the microphone flag false and the request empty")
+expect(fence.grant?.permits(.microphone, from: recipient) == false,
+       "a refused arm admits no microphone packets")
+
+// The same refusal after an approved arm withdraws both, not one.
+expect(MirrorMicrophoneApproval.apply(armed: true, request: micRequest, to: fence,
+                                      generation: arm, epoch: armEpoch) == micRequest,
+       "an accepted arm approves its request")
+expect(fence.grant?.permits(.microphone, from: recipient) == true,
+       "an accepted arm admits the microphone")
+expect(MirrorMicrophoneApproval.apply(armed: false, request: micRequest, to: fence,
+                                      generation: arm, epoch: armEpoch) == nil,
+       "a later refusal approves nothing")
+expect(fence.grant?.microphone == false && fence.grant?.mirrorMic == nil
+       && fence.grant?.permits(.microphone, from: recipient) == false,
+       "a later refusal leaves no microphone authority")
+
+// A route that could not arm (unavailable or failed) withdraws the approval it was given.
+expect(MirrorMicrophoneApproval.apply(armed: true, request: micRequest, to: fence,
+                                      generation: arm, epoch: armEpoch) == micRequest,
+       "the arm before a route failure approves")
+MirrorMicrophoneApproval.withdraw(from: fence, generation: arm, epoch: armEpoch)
+expect(fence.grant?.microphone == false && fence.grant?.mirrorMic == nil
+       && fence.grant?.permits(.microphone, from: recipient) == false,
+       "an unavailable or failed route withdraws the publication's grant")
 
 print("Mirror sound: a hello capability is not approval; the Mac's one answer arms one arm;")
 print("independent window-share sound and Stop keep their rules. Legacy clients get no Mirror sound.")

@@ -15801,9 +15801,9 @@ extension StreamCoordinator {
                   WindowPickerMessage.isLowercaseUUID(request.request) else { return }
             switch request.feature {
             case .microphoneArm:
-                guard phoneMicrophoneArm(connection, mirrorRequest: request.request) else { return }
-                _ = publication.setMirrorAudio(mic: true, request: request.request,
-                                               generation: mirror.generation, epoch: mirror.epoch)
+                let armed = phoneMicrophoneArm(connection, mirrorRequest: request.request)
+                _ = MirrorMicrophoneApproval.apply(armed: armed, request: request.request, to: publication,
+                                                   generation: mirror.generation, epoch: mirror.epoch)
             case .microphoneDisarm:
                 _ = publication.setMirrorAudio(mic: false, request: nil,
                                                generation: mirror.generation, epoch: mirror.epoch)
@@ -19884,12 +19884,14 @@ extension StreamCoordinator {
             guard allow, current(), self.localPrompts == [.mirrorAudio], !self.shuttingDown,
                   self.viewerModeOwner == id, self.scopedCaptureStillAllowed() else { return }
             if mic {
-                guard let connection = self.connections[id],
-                      self.publication.setMirrorAudio(mic: true, request: ask.request, generation: mirror.generation,
-                                                      epoch: mirror.epoch) else { return }
-                self.micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
-                if self.phoneMicrophoneArm(connection, mirrorRequest: ask.request) {
+                guard let connection = self.connections[id] else { return }
+                let armed = self.phoneMicrophoneArm(connection, mirrorRequest: ask.request)
+                if MirrorMicrophoneApproval.apply(armed: armed, request: ask.request, to: self.publication,
+                                                  generation: mirror.generation, epoch: mirror.epoch) != nil {
+                    self.micStates[id] = MicrophoneState(state: MicrophoneState.idle, codecs: MicrophoneCodec.hostTakes)
                     self.mirrorAudio?.mic = .on
+                } else {
+                    self.micStates[id] = nil
                 }
             } else if self.publication.setMirrorAudio(mic: false, request: ask.request, generation: mirror.generation,
                                                        epoch: mirror.epoch) {
@@ -19909,6 +19911,7 @@ extension StreamCoordinator {
     @discardableResult
     package func phoneMicrophoneArm(_ connection: NWConnection, mirrorRequest: String? = nil) -> Bool {
         let session = ObjectIdentifier(connection)
+        let mirror = mirrorCapture
         let grant = routes[session]?.fingerprint.flatMap { remote?.pairedDevice(for: $0)?.microphoneGrant }
         switch PhoneMicrophoneTrust.decide(paired: sessionPaired(session), grant: grant) {
         case .arm:
@@ -19935,6 +19938,10 @@ extension StreamCoordinator {
                 case .unavailable, .failed:
                     self.phoneMicrophoneSession = nil
                     self.mirrorAudio?.mic = .denied
+                    if let mirror {
+                        MirrorMicrophoneApproval.withdraw(from: self.publication,
+                                                          generation: mirror.generation, epoch: mirror.epoch)
+                    }
                     self.phoneMicrophoneControl?("microphone.denied", session)
                 }
             }
