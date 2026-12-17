@@ -425,6 +425,31 @@ class MirrorSession internal constructor(
     val timeout: Job,
   )
   private var settingsWaiter: SettingsWaiter? = null
+
+  /**
+   * The installed catalog the Mac sent for one exact offer, keyed by that
+   * offer: a catalog from another offer is never read as this one's. In
+   * memory only, and dropped with the connection.
+   */
+  private var installedCatalog: Pair<String, MirrorInstalledCatalog>? = null
+
+  /** The one catalog ask waiting for its answer; a second is refused, not queued. */
+  private class InstalledCatalogWaiter(
+    val offer: String,
+    val deferred: CompletableDeferred<MirrorInstalledCatalog?>,
+    var timeout: Job? = null,
+  )
+  private var installedCatalogWaiter: InstalledCatalogWaiter? = null
+
+  /** The one open ask waiting for its answer, correlated by its exact two ids. */
+  private class InstalledOpenWaiter(
+    val offer: String,
+    val id: String,
+    val deferred: CompletableDeferred<MirrorInstalledOpenReply?>,
+    var timeout: Job? = null,
+  )
+  private var installedOpenWaiter: InstalledOpenWaiter? = null
+
   // Reconnect owner: one retry window per drop until a stable link resets it.
   private var retryAttempt = 0
   private var retryBudget = 0
@@ -1012,6 +1037,17 @@ class MirrorSession internal constructor(
       it.timeout.cancel()
       it.deferred.completeExceptionally(failure)
     }
+    installedCatalog = null
+    installedCatalogWaiter?.let {
+      installedCatalogWaiter = null
+      it.timeout?.cancel()
+      it.deferred.complete(null)
+    }
+    installedOpenWaiter?.let {
+      installedOpenWaiter = null
+      it.timeout?.cancel()
+      it.deferred.complete(null)
+    }
     hostSettings = null
     qualityPins.clear()
     clearReadyLocked()
@@ -1295,6 +1331,10 @@ class MirrorSession internal constructor(
       receiveWindowArtwork(inbound)
       return
     }
+    if (inbound.kind == MirrorWireKind.WINDOW_PICKER) {
+      receiveWindowPicker(inbound)
+      return
+    }
     if (inbound.kind != MirrorWireKind.WINDOW_LIST) return
     val list = parseMirrorWindowList(inbound.payload)
     val eligibility = list?.let(::mirrorEligibility) ?: MirrorEligibility()
@@ -1346,6 +1386,11 @@ class MirrorSession internal constructor(
           return
         }
         windowList = list
+        pendingShare?.let { pending ->
+          list.installedApps?.let {
+            acceptInstalledCatalogLocked(pending.request.generation, it, inbound.owner)
+          }
+        }
         refreshWindowShareLocked()
         if (modes?.deniedPermission == "screenRecording") {
           publishSourcesLocked()
@@ -1527,6 +1572,225 @@ class MirrorSession internal constructor(
             } == true
         },
       )
+    }
+  }
+
+  // MARK: - Installed apps (kind 202 `request` and `open`, its catalog and answer)
+
+  /**
+   * The installed rows this session holds for one exact offer. A catalog is
+   * read only under the offer it arrived for, and one that names another
+   * offer is never this one's.
+   */
+  private fun installedRowsLocked(offerId: String): List<MirrorInstalledApp> {
+    val (offer, catalog) = installedCatalog ?: return emptyList()
+    if (offer != offerId) return emptyList()
+    if (catalog.offer != null && catalog.offer != offerId) return emptyList()
+    return catalog.apps
+  }
+
+  /**
+   * The live exact offer this session may ask about: the one sent pending
+   * window request with its frozen version 2 list, live focus and deadline,
+   * and no committed choice.
+   */
+  private fun installedOfferLiveLocked(offerId: String, owner: Int): Boolean {
+    if (connectEpoch != owner || revokedEpoch == owner) return false
+    if (foreground?.isCurrent == false) return false
+    val pending = pendingShare ?: return false
+    if (!pending.sent || pending.grant != null || pending.choiceSent != null) return false
+    if (pending.singleWindowVersion != 2 || pending.request.generation != offerId) return false
+    if (!beforeDeadline(pending.deadline)) return false
+    val focus = pending.focus ?: return false
+    if (!focus.isCurrent || windowFocus !== focus) return false
+    val listed = windowList?.singleWindow as? MirrorSingleWindow.Pending ?: return false
+    return listed.version == 2 && listed.request == offerId
+  }
+
+  /** The live offer id, for a catalog reply that carries none of its own. */
+  private fun liveInstalledOfferLocked(): String? {
+    val pending = pendingShare ?: return null
+    val offer = pending.request.generation
+    return offer.takeIf { installedOfferLiveLocked(it, connectEpoch) }
+  }
+
+  /**
+   * Keeps one catalog for its exact offer and settles the catalog ask waiting
+   * on it. A catalog for another offer, or outside the live offer, is dropped.
+   */
+  private fun acceptInstalledCatalogLocked(
+    offerId: String, catalog: MirrorInstalledCatalog, owner: Int,
+  ) {
+    if (!installedOfferLiveLocked(offerId, owner)) return
+    if (catalog.offer != null && catalog.offer != offerId) return
+    installedCatalog = offerId to catalog
+    val waiter = installedCatalogWaiter ?: return
+    if (waiter.offer != offerId) return
+    installedCatalogWaiter = null
+    waiter.timeout?.cancel()
+    waiter.deferred.complete(catalog)
+  }
+
+  /**
+   * Asks the Mac for the live exact offer's installed catalog, kind 202 with
+   * exactly `action` and `allApps`, and returns the rows it answers for that
+   * same offer. A stale or other offer sends nothing and returns nothing; a
+   * doubt at send time is the same silence. It never starts a stream, takes
+   * input or switches a desktop.
+   */
+  suspend fun requestInstalledApps(offerId: String): List<MirrorInstalledApp> {
+    val waiter = shareMutex.withLock {
+      if (!installedOfferLiveLocked(offerId, connectEpoch)) return emptyList()
+      if (installedCatalogWaiter != null) return emptyList()
+      val route = pendingShare?.route ?: return emptyList()
+      val deadline = nanoTime() + DEADLINE_NANOS
+      val next = InstalledCatalogWaiter(offerId, CompletableDeferred())
+      next.timeout = scope.launch(Dispatchers.Main) {
+        delay((deadline - nanoTime()).coerceAtLeast(0).nanoseconds)
+        shareMutex.withLock {
+          if (installedCatalogWaiter === next) {
+            installedCatalogWaiter = null
+            next.deferred.complete(null)
+          }
+        }
+      }
+      installedCatalogWaiter = next
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.WINDOW_PICKER, mirrorInstalledCatalogAsk(), route = route,
+        authorize = {
+          installedCatalogWaiter === next && beforeDeadline(deadline) &&
+            installedOfferLiveLocked(offerId, connectEpoch)
+        },
+        onFailure = { settleInstalledCatalogWaiter(next) },
+        onSkipped = { settleInstalledCatalogWaiter(next) },
+      )
+      if (!queued) {
+        settleInstalledCatalogWaiter(next)
+        return emptyList()
+      }
+      // A catalog already held for this offer answers now; the ask still goes
+      // out so the next press sees a fresher one.
+      installedCatalog
+        ?.takeIf { it.first == offerId && (it.second.offer == null || it.second.offer == offerId) }
+        ?.second
+        ?.let {
+          next.timeout?.cancel()
+          next.deferred.complete(it)
+        }
+      next
+    }
+    val catalog = try {
+      waiter.deferred.await()
+    } finally {
+      withContext(NonCancellable) {
+        shareMutex.withLock {
+          waiter.timeout?.cancel()
+          if (installedCatalogWaiter === waiter) installedCatalogWaiter = null
+        }
+      }
+    }
+    val answered = catalog ?: return emptyList()
+    if (answered.offer != null && answered.offer != offerId) return emptyList()
+    return answered.apps
+  }
+
+  /**
+   * Opens one installed row of the live exact offer, kind 202 with exactly
+   * `action`, `offer` and `id`. Both ids must be canonical nonzero lowercase
+   * UUIDs and differ, and the row must be in this offer's catalog; otherwise
+   * nothing is sent and the answer is couldNotOpen. It never shares a window,
+   * chooses one or starts a stream, and never switches a desktop.
+   */
+  suspend fun openInstalledApp(offerId: String, choiceId: String): MirrorInstalledOpenReply {
+    val payload = mirrorInstalledOpenAsk(offerId, choiceId)
+      ?: return couldNotOpen(offerId, choiceId)
+    val waiter = shareMutex.withLock {
+      if (!installedOfferLiveLocked(offerId, connectEpoch)) return couldNotOpen(offerId, choiceId)
+      if (installedRowsLocked(offerId).none { it.id == choiceId }) return couldNotOpen(offerId, choiceId)
+      if (installedOpenWaiter != null) return couldNotOpen(offerId, choiceId)
+      val route = pendingShare?.route ?: return couldNotOpen(offerId, choiceId)
+      val deadline = nanoTime() + DEADLINE_NANOS
+      val next = InstalledOpenWaiter(offerId, choiceId, CompletableDeferred())
+      next.timeout = scope.launch(Dispatchers.Main) {
+        delay((deadline - nanoTime()).coerceAtLeast(0).nanoseconds)
+        shareMutex.withLock {
+          if (installedOpenWaiter === next) {
+            installedOpenWaiter = null
+            next.deferred.complete(null)
+          }
+        }
+      }
+      installedOpenWaiter = next
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.WINDOW_PICKER, payload, route = route,
+        authorize = {
+          installedOpenWaiter === next && beforeDeadline(deadline) &&
+            installedOfferLiveLocked(offerId, connectEpoch) &&
+            installedRowsLocked(offerId).any { it.id == choiceId }
+        },
+        onFailure = { settleInstalledOpenWaiter(next) },
+        onSkipped = { settleInstalledOpenWaiter(next) },
+      )
+      if (!queued) {
+        settleInstalledOpenWaiter(next)
+        return couldNotOpen(offerId, choiceId)
+      }
+      next
+    }
+    val reply = try {
+      waiter.deferred.await()
+    } finally {
+      withContext(NonCancellable) {
+        shareMutex.withLock {
+          waiter.timeout?.cancel()
+          if (installedOpenWaiter === waiter) installedOpenWaiter = null
+        }
+      }
+    }
+    return reply ?: couldNotOpen(offerId, choiceId)
+  }
+
+  private fun couldNotOpen(offerId: String, choiceId: String) =
+    MirrorInstalledOpenReply(offerId, choiceId, "couldNotOpen")
+
+  /** A write that never left settles its ask as unanswered; the answer is couldNotOpen. */
+  private fun settleInstalledCatalogWaiter(waiter: InstalledCatalogWaiter) {
+    if (installedCatalogWaiter !== waiter) return
+    installedCatalogWaiter = null
+    waiter.timeout?.cancel()
+    waiter.deferred.complete(null)
+  }
+
+  private fun settleInstalledOpenWaiter(waiter: InstalledOpenWaiter) {
+    if (installedOpenWaiter !== waiter) return
+    installedOpenWaiter = null
+    waiter.timeout?.cancel()
+    waiter.deferred.complete(null)
+  }
+
+  /**
+   * Kind 202, in: the installed catalog or one open answer. A catalog is kept
+   * only for the live exact offer; an answer settles only the ask with its own
+   * offer and row id. A malformed answer settles that ask as couldNotOpen.
+   */
+  private suspend fun receiveWindowPicker(inbound: MirrorInbound) {
+    val message = parseInstalledInbound(inbound.payload) ?: return
+    shareMutex.withLock {
+      if (connectEpoch != inbound.owner || revokedEpoch == inbound.owner) return
+      when (message) {
+        is MirrorInstalledInbound.Catalog -> {
+          val offer = message.catalog.offer ?: liveInstalledOfferLocked() ?: return
+          acceptInstalledCatalogLocked(offer, message.catalog, inbound.owner)
+        }
+        is MirrorInstalledInbound.Open -> {
+          val waiter = installedOpenWaiter ?: return
+          val reply = message.reply
+          if (reply != null && (reply.offer != waiter.offer || reply.id != waiter.id)) return
+          installedOpenWaiter = null
+          waiter.timeout?.cancel()
+          waiter.deferred.complete(reply)
+        }
+      }
     }
   }
 

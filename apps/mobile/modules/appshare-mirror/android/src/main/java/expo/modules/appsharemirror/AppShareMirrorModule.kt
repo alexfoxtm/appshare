@@ -449,6 +449,41 @@ class AppShareMirrorModule : Module() {
       }
     }.runOnQueue(Queues.MAIN)
 
+    // The installed-app section's catalog ask. The session re-checks the live
+    // exact offer; a stale or other offer is an empty list, never an error.
+    AsyncFunction("requestInstalledApps").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
+      val offerId = options["offerId"] as? String
+      if (offerId == null) {
+        emptyList<Map<String, Any?>>()
+      } else {
+        session.requestInstalledApps(offerId).map { row ->
+          buildMap<String, Any?> {
+            put("id", row.id)
+            put("app", row.app)
+            row.iconPNG?.let { put("icon", "data:image/png;base64,$it") }
+          }
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    // One installed row's open ask. The session sends only for the live exact
+    // offer and a row it listed; every other answer is couldNotOpen.
+    AsyncFunction("openInstalledApp").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
+      val offerId = options["offerId"] as? String
+      val choiceId = options["choiceId"] as? String
+      val reply = if (offerId == null || choiceId == null) {
+        null
+      } else {
+        session.openInstalledApp(offerId, choiceId)
+      }
+      buildMap<String, Any?> {
+        put("outcome", reply?.outcome ?: "couldNotOpen")
+        reply?.note?.let { put("note", it) }
+      }
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("shareWindowId").Coroutine { options: Map<String, Any?> ->
       ensureObservers()
       val windowId = (options["windowId"] as? Number)?.toInt()

@@ -1039,6 +1039,68 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun installedAppsAskTheLiveOfferAndOpenByOpaqueIds() = onMain {
+    val packets = windowPackets.first()
+    val installed = "90000000-0000-4000-8000-000000000009"
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      var start: Deferred<Result<Unit>>? = null
+      try {
+        viewer.open(peer, packets, offer = packets.v2Offer, hello = packets.v2Hello)
+        start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
+        withContext(Dispatchers.IO) { peer.read(216) }
+        val choicesReady = CompletableDeferred<Unit>()
+        viewer.session.onSources = { if (it.windowOffer != null) choicesReady.complete(Unit) }
+        peer.send(2, packets.v2Waiting.toByteArray())
+        choicesReady.await()
+        withContext(Dispatchers.IO) { peer.readArtworkAsk() }
+
+        // The catalog ask is exactly action and allApps: no offer, id or page.
+        val rows = async { viewer.session.requestInstalledApps(packets.requestId) }
+        val catalogAsk = withContext(Dispatchers.IO) { peer.read(202) }
+        assertEquals(setOf("action", "allApps"), catalogAsk.keys().asSequence().toSet())
+        assertEquals("request", catalogAsk.getString("action"))
+        assertEquals(true, catalogAsk.getBoolean("allApps"))
+        // A stale or other offer sends nothing and returns nothing.
+        assertEquals(emptyList<MirrorInstalledApp>(), viewer.session.requestInstalledApps(packets.generation))
+        peer.send(
+          202,
+          """{"catalog":"installed","offer":"${packets.requestId}",
+            "choices":[{"id":"$installed","app":"Fixture","title":"Fixture","iconPNG":"aGVsbG8="}]}"""
+            .toByteArray(),
+        )
+        assertEquals(listOf(MirrorInstalledApp(installed, "Fixture", "aGVsbG8=")), rows.await())
+
+        // The open ask is exactly action, offer and id; its answer settles it.
+        val open = async { viewer.session.openInstalledApp(packets.requestId, installed) }
+        val openAsk = withContext(Dispatchers.IO) { peer.read(202) }
+        assertEquals(setOf("action", "offer", "id"), openAsk.keys().asSequence().toSet())
+        assertEquals("open", openAsk.getString("action"))
+        assertEquals(packets.requestId, openAsk.getString("offer"))
+        assertEquals(installed, openAsk.getString("id"))
+        peer.send(
+          202,
+          """{"version":1,"offer":"${packets.requestId}","id":"$installed","result":"opened","note":"Started."}"""
+            .toByteArray(),
+        )
+        assertEquals(MirrorInstalledOpenReply(packets.requestId, installed, "opened", "Started."), open.await())
+
+        // A malformed answer is couldNotOpen, never a hung call.
+        val refused = async { viewer.session.openInstalledApp(packets.requestId, installed) }
+        withContext(Dispatchers.IO) { peer.read(202) }
+        peer.send(
+          202,
+          """{"version":1,"offer":"${packets.requestId}","id":"$installed","result":"maybe"}""".toByteArray(),
+        )
+        assertEquals("couldNotOpen", refused.await().outcome)
+      } finally {
+        viewer.session.disconnect()
+        start?.await()
+      }
+    }
+  }
+
   /**
    * A full-display Mirror share driven to an armed, shown control lease in
    * Touchpad mode. Shared by the focus-loss tests below.

@@ -527,8 +527,11 @@ private fun parseWindowChoices(
 }
 
 /** The picker's installed rows, or null when this catalog is not the installed one. */
-private fun parseInstalledCatalog(root: JSONObject): MirrorInstalledCatalog? {
-  val picker = root.optJSONObject("windowPicker") ?: return null
+private fun parseInstalledCatalog(root: JSONObject): MirrorInstalledCatalog? =
+  root.optJSONObject("windowPicker")?.let(::parseInstalledPicker)
+
+/** One picker object's installed section, whether nested in a list or sent on its own. */
+private fun parseInstalledPicker(picker: JSONObject): MirrorInstalledCatalog? {
   if (picker.opt("catalog") != "installed") return null
   val offer = (picker.opt("offer") as? String)?.takeIf { MirrorMirrorGrant.isDisplayID(it) }
   if (!picker.has("choices") || picker.isNull("choices")) {
@@ -566,6 +569,82 @@ fun mirrorInstalledOpenAsk(offer: String, id: String): ByteArray? {
     .put("id", id)
     .toString()
     .toByteArray(Charsets.UTF_8)
+}
+
+/**
+ * Kind 202 `request`: exactly the two keys `action` and `allApps`, both values
+ * fixed. No offer, id, page, icons or bundle id rides it.
+ */
+fun mirrorInstalledCatalogAsk(): ByteArray =
+  JSONObject()
+    .put("action", "request")
+    .put("allApps", true)
+    .toString()
+    .toByteArray(Charsets.UTF_8)
+
+/**
+ * Kind 202, in: the Mac's one answer to an open ask. It echoes the offer and
+ * row id of that ask, names one known result and may carry the Mac's bounded
+ * sentence. It never carries a window, a grant or a picture.
+ */
+data class MirrorInstalledOpenReply(
+  val offer: String,
+  val id: String,
+  val outcome: String,
+  val note: String? = null,
+)
+
+/** The Mac's own reply bound and sentence bound (`InstalledChooserReply`). */
+private const val MAX_INSTALLED_REPLY_BYTES = 512
+private const val MAX_INSTALLED_NOTE_CHARS = 160
+
+private fun parseInstalledOpenReply(root: JSONObject): MirrorInstalledOpenReply? {
+  return try {
+    require(root.get("version") == 1)
+    require(root.keys().asSequence().all { it in setOf("version", "offer", "id", "result", "note") })
+    val offer = root.get("offer") as? String ?: return null
+    val id = root.get("id") as? String ?: return null
+    require(MirrorMirrorGrant.isDisplayID(offer) && MirrorMirrorGrant.isDisplayID(id) && offer != id)
+    val outcome = root.get("result") as? String ?: return null
+    require(outcome == "opened" || outcome == "alreadyOpen" || outcome == "couldNotOpen")
+    val note = if (root.has("note") && !root.isNull("note")) {
+      (root.get("note") as? String ?: return null).take(MAX_INSTALLED_NOTE_CHARS)
+    } else null
+    MirrorInstalledOpenReply(offer, id, outcome, note)
+  } catch (_: Exception) {
+    null
+  }
+}
+
+/** Kind 202, in: the installed catalog, the Mac's open answer, or neither. */
+sealed interface MirrorInstalledInbound {
+  data class Catalog(val catalog: MirrorInstalledCatalog) : MirrorInstalledInbound
+
+  /** [reply] is null when the Mac's answer is malformed: the ask is couldNotOpen. */
+  data class Open(val reply: MirrorInstalledOpenReply?) : MirrorInstalledInbound
+}
+
+/**
+ * One kind 202 payload from the Mac. A catalog carries `catalog`; an open
+ * answer carries `version` or `result` and is held to its own small bound.
+ * Anything else is ignored, and a malformed answer stays an answer (null
+ * reply) rather than silence, so the waiting call settles.
+ */
+fun parseInstalledInbound(payload: ByteArray): MirrorInstalledInbound? = try {
+  val text = payload.decodeToString(throwOnInvalidSequence = true)
+  require(TerminalJson.depthWithin(text))
+  val root = JSONObject(text)
+  requireWindowJson(text, root, maxDepth = 3)
+  when {
+    root.has("catalog") -> parseInstalledPicker(root)?.let { MirrorInstalledInbound.Catalog(it) }
+    root.has("version") || root.has("result") -> {
+      require(payload.size <= MAX_INSTALLED_REPLY_BYTES)
+      MirrorInstalledInbound.Open(parseInstalledOpenReply(root))
+    }
+    else -> null
+  }
+} catch (_: Exception) {
+  null
 }
 
 private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =

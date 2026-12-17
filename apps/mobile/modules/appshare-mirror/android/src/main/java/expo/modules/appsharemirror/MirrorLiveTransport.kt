@@ -615,6 +615,9 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.WINDOW_ARTWORK.value ->
           MirrorWireKind.WINDOW_ARTWORK.takeIf { channel == MirrorLiveChannel.MIRROR }
+        // The installed catalog and one open answer; the session validates both.
+        MirrorWireKind.WINDOW_PICKER.value ->
+          MirrorWireKind.WINDOW_PICKER.takeIf { channel == MirrorLiveChannel.MIRROR }
         MirrorWireKind.TERMINAL.value ->
           MirrorWireKind.TERMINAL.takeIf { channel == MirrorLiveChannel.TERMINAL }
         MirrorWireKind.FILE.value ->
