@@ -1,0 +1,24 @@
+App Icon picker and alternate artwork
+
+Source: Saffsanity/sill at 2870b670c4623b1917e06ef6e309861bd8857af9
+https://github.com/Saffsanity/sill/tree/2870b670c4623b1917e06ef6e309861bd8857af9
+Licensed under the Apache License, Version 2.0. See the accompanying LICENSE.
+
+Lifted and Mac in Hand by grub-basket (Saffsanity/sill #386).
+Windowsill by joannou (Saffsanity/sill #430).
+The remaining alternate artwork is from Sill.
+
+AppShare adapted the picker, settings integration, and project configuration.
+The Original option previews and restores AppShare’s existing primary icon.
+
+The alternate Home Screen icons in Assets.xcassets are 1024-point renders of the
+vector layers in AppIcons/*.icon, made by scripts/render-ios-app-icons.swift.
+The 288-point AppIcon*Preview images are only for the picker’s rows.
+
+The renderer applies each group’s shadow (icon.json stores its kind and opacity;
+the offset and blur are a standard soft drop shadow) and its translucency (drawn
+as alpha, without the frosted blur behind it). Glass layer materials and specular
+highlights are not drawn: icon.json stores only booleans for them, with no colour,
+radius or geometry to render from. The Home Screen icons are therefore matte
+where the picker previews show glass.
+

@@ -1,0 +1,116 @@
+import Foundation
+
+/// Client → host input. Positions are fractions of the streamed video frame (0…1 across its width
+/// and height), whatever size the client draws it at; the host maps them onto the source's screen
+/// rectangle. That keeps the client ignorant of Mac geometry and survives window moves.
+public enum PointerAction: String, Codable {
+    case move       // cursor only (Pencil hover, finger position)
+    case leftDown
+    case leftUp
+    case rightDown
+    case rightUp
+}
+
+/// Extra hardware usages available from WindowList.keyRepeat generation 2.
+public enum ISOKeyboard {
+    public static let generation = 2
+    public static let nonUSHash: UInt16 = 0x32
+    public static let nonUSBackslash: UInt16 = 0x64
+
+    public static func contains(_ usage: UInt16) -> Bool {
+        usage == nonUSHash || usage == nonUSBackslash
+    }
+}
+
+/// A pen's reading on a pointer event: pressure and the Pencil's angles, as PenSample carries them
+/// (the device's own values; the Mac turns them into what macOS wants, PenTablet.tilt). Nil on a
+/// finger, a mouse or a trackpad.
+public struct PointerPen: Codable, Hashable, Sendable {
+    /// Pressure, 0…1.
+    public var p: Double?
+    /// Altitude in radians: π/2 upright, 0 flat on the glass.
+    public var alt: Double?
+    /// Azimuth in the frame, in radians.
+    public var az: Double?
+
+    public init(p: Double? = nil, alt: Double? = nil, az: Double? = nil) {
+        self.p = p
+        self.alt = alt
+        self.az = az
+    }
+}
+
+public enum InputEvent: Codable, Hashable {
+    /// A pointer at (x, y). `pen` is a pen's pressure and angles when the pointer is a Pencil or a
+    /// stylus used as the mouse, and only to a host that says it takes them (`WindowList.pointerTilt`);
+    /// nil on a finger, a mouse or a trackpad. An older host decodes the three keys it knows and
+    /// ignores it, and an older device sends none, decoding as nil.
+    case pointer(PointerAction, x: Double, y: Double, pen: PointerPen? = nil)
+
+    /// Scroll with the cursor at (x, y). dx/dy are fractions of the frame the content should move,
+    /// natural-scrolling sign: positive dy means the content moves down (finger dragged down, or up
+    /// while the device's Reverse Scrolling turns its fingers' scrolls around: `ScrollDirection`).
+    case scroll(x: Double, y: Double, dx: Double, dy: Double)
+
+    /// Text from the software keyboard. "\n", "\r", "\r\n", "\t" and "\u{8}" (backspace) are
+    /// delivered as the matching keys; everything else is typed as Unicode.
+    case text(String)
+
+    /// Scroll gesture boundaries, so the Mac sees a trackpad-like gesture (rubber-banding, and
+    /// momentum after the fingers lift) rather than a bare wheel. Sent around `.scroll` deltas:
+    /// began → deltas… → ended, then optionally momentumBegan → deltas… → momentumEnded, with the
+    /// client generating the decaying momentum deltas itself.
+    case scrollGesture(ScrollPhase, x: Double, y: Double)
+
+    /// A key by USB HID usage (UIKeyboardHIDUsage.rawValue on iOS) with UIKeyModifierFlags bits,
+    /// which are the same bit positions as CGEventFlags for shift/control/option/command.
+    case key(hidUsage: UInt16, down: Bool, modifiers: UInt64)
+
+    /// A bounded operation for the exact iTerm2 grant that advertised `terminalKeyExtras`.
+    case terminalShortcut(TerminalShortcut)
+
+    /// A two-finger pinch, as the Mac's trackpad makes one (the magnify gesture that zooms Maps,
+    /// Preview, Safari, Photos): `began` → `changed`… → `ended`, every event of one pinch at one place,
+    /// where it began (the point between the fingers on the picture, or the pointer for a trackpad's).
+    /// `amount` is the change since the last event as a fraction of the size (+0.05 spreads the content
+    /// 5 % larger, -0.05 pinches it 5 % smaller), the unit of `NSEvent.magnification`. A device sends it
+    /// only to a host whose window list says `pinch` 1 or more (`Pinch.generation`), and only while its
+    /// own Pinch is Zoom on ‹Mac›: an older host cannot decode the case and would drop the message.
+    /// Issue #260, PR #261 (mrandika).
+    case magnify(PinchPhase, x: Double, y: Double, amount: Double)
+
+    /// Two fingers turning, as the Mac's trackpad makes the rotate gesture (Preview, Photos, Maps):
+    /// `began` → `changed`… → `ended`, at one place as a pinch is, and open beside it when one hand
+    /// pinches and turns at once. `degrees` is the turn since the last event, counterclockwise positive
+    /// as the Mac shows it (`NSEvent.rotation`'s unit and sign; a device's y runs down, so its own angle
+    /// turns the other way). Under the same `pinch` as `magnify`, and only while the device's Rotate on
+    /// ‹Mac› is on as well. The review of #261, 2026-11-18.
+    case rotate(PinchPhase, x: Double, y: Double, degrees: Double)
+}
+
+/// Where a two-finger pinch or turn is (`InputEvent.magnify`, `.rotate`): NSEvent's phases of a gesture.
+public enum PinchPhase: String, Codable, Sendable {
+    case began, changed, ended
+}
+
+public enum Pinch {
+    /// `WindowList.pinch` from a host that takes `InputEvent.magnify` and `InputEvent.rotate`.
+    public static let generation = 1
+}
+
+public enum PointerTilt {
+    /// `WindowList.pointerTilt` from a host that applies kind 8's `pen` (InputEvent.pointer) to the
+    /// pointer event it posts.
+    public static let generation = 1
+}
+
+public enum TerminalShortcut: String, Codable, Hashable {
+    case tmuxSplitHorizontal, tmuxSplitVertical, tmuxNextPane
+
+    public static let generation = 1
+}
+
+public enum ScrollPhase: String, Codable {
+    case began, ended, momentumBegan, momentumEnded
+}
+

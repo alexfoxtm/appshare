@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'sha256-__STYLE_HASH__'; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Sign in to your Mac</title>
+<style>__STYLE__
+:root { color-scheme: dark; font: 1rem/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--canvas); color: var(--text); }
+[hidden] { display: none !important; }
+body { display: flex; flex-direction: column; }
+main { width: min(100%, 30rem); margin: 0 auto; padding: var(--space-xl) var(--gutter); }
+h1 { font-size: 1.375rem; line-height: 1.2; margin: 0 0 var(--space-sm); }
+p { margin: 0; color: var(--supporting); }
+form { margin-top: var(--space-lg); padding: var(--space-lg); display: grid; gap: var(--space-lg); border-radius: var(--card-radius); background: var(--surface); }
+label, #account-display { display: grid; gap: var(--line-gap); color: var(--supporting); font-size: .875rem; }
+input, button, #account { font: inherit; color: var(--text); min-height: var(--min-target); border-radius: var(--control-radius); border: 1px solid var(--divider); }
+input, #account { padding: 0 var(--space-md); width: 100%; background: var(--control); font-size: 1rem; }
+#account { margin: 0; display: flex; align-items: center; overflow-wrap: anywhere; white-space: pre-wrap; user-select: none; -webkit-user-select: none; }
+button { padding: var(--space-sm) var(--space-md); background: var(--surface); font-weight: 600; min-width: var(--min-target); }
+button:focus-visible, input:focus { outline: 2px solid var(--action); outline-offset: 2px; }
+button:active { background: var(--control); }
+button[type=submit] { color: var(--on-action); background: var(--action); border-color: var(--action); }
+button[type=submit]:active { background: var(--action-pressed); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); justify-content: flex-end; }
+#pending-actions { margin-top: var(--space-lg); }
+.lock-screen { position: fixed; inset: 0; z-index: 2; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--canvas); color: var(--text); }
+.lock-screen-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: max(var(--space-sm), env(safe-area-inset-top)) var(--gutter) var(--space-sm); }
+.lock-screen-title { margin: 0; min-width: 0; font-size: 1.125rem; line-height: 1.2; color: var(--text); }
+.lock-screen-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
+.lock-screen-stage { min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.lock-screen-picture { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+.lock-screen-input { width: calc(100% - 2 * var(--gutter)); justify-self: center; margin-bottom: max(var(--space-md), env(safe-area-inset-bottom)); color: transparent; caret-color: var(--text); }
+.lock-screen-message { margin: 0; padding: 0 var(--gutter); text-align: center; }
+</style>
+</head>
+<body>
+<main id="setup">
+  <h1>Sign in to your Mac</h1>
+  <p id="status" role="status">Connecting to your Mac…</p>
+  <form id="credentials" autocomplete="off" hidden>
+    <div id="account-display" hidden>
+      <span id="account-caption">Mac user name</span>
+      <p id="account" aria-labelledby="account-caption"></p>
+    </div>
+    <label id="username-field">Mac user name<input id="username" type="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="63" required></label>
+    <label>Mac password<input id="password" type="password" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="63" required></label>
+    <p id="validation" role="alert" hidden></p>
+    <div class="actions">
+      <button id="cancel-form" type="button">Cancel</button>
+      <button type="submit">Sign in</button>
+    </div>
+  </form>
+  <div id="pending-actions" class="actions"><button id="cancel-waiting" type="button">Cancel</button></div>
+</main>
+<div class="lock-screen" id="lock-screen" hidden></div>
+<script type="module">__SCRIPT__</script>
+</body>
+</html>

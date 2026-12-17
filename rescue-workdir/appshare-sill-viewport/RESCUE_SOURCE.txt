@@ -1,0 +1,3 @@
+Source checkout: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-sill-viewport
+Files: 1930
+Git dir was missing or corrupt, so this working tree was snapshotted before cleanup.
