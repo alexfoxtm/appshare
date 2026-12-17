@@ -20,6 +20,7 @@ import {
   type WindowChoice,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { mirrorStatusCopy } from "./mirrorCopy.ts";
+import { MirrorInstalledApps } from "./MirrorInstalledApps.tsx";
 import {
   windowAppFilters,
   windowChooserColumns,
@@ -206,6 +207,10 @@ export function MirrorWindowChooser(props: {
   // Whole points: a rounded-up row would push the last column onto its own line.
   const rowWidth = Math.floor((listWidth - WINDOW_CHOOSER_GAP * (columns - 1)) / columns);
   const listable = props.state === "choices" && !props.choosing;
+  // The installed section sits under a ready list (or an empty one); a dead
+  // offer, a refusal or a retry in flight hides it with the window rows.
+  const installedListable =
+    !props.choosing && (props.state === "choices" || props.state === "empty");
   const needle = query.trim();
   const count =
     choices.length === 0 ? null : windowCountLine({ total: choices.length, shown: shown.length });
@@ -496,6 +501,14 @@ export function MirrorWindowChooser(props: {
             </View>
           ) : null
         ) : null}
+        <MirrorInstalledApps
+          key={props.artworkOfferId ?? "no-offer"}
+          hidden={app !== null}
+          fontScale={props.fontScale}
+          offerId={installedListable ? props.artworkOfferId : null}
+          query={query}
+          rowWidth={rowWidth}
+        />
         {props.choosing || props.state === "pending" ? (
           <ActivityIndicator color="white" style={{ marginTop: 16 }} />
         ) : null}

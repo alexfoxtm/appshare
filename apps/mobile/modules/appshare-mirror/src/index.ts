@@ -13,6 +13,8 @@ import { Platform, requireNativeView, requireOptionalNativeModule } from "expo";
 import type {
   ConnectionState,
   HostSettings,
+  InstalledApp,
+  InstalledAppOpenResult,
   MirrorError,
   QualityChange,
   QualityField,
@@ -32,6 +34,8 @@ export type {
   ControlState,
   Display,
   HostSettings,
+  InstalledApp,
+  InstalledAppOpenResult,
   MacId,
   MirrorAudio,
   MirrorError,
@@ -234,6 +238,23 @@ export type AppShareMirrorModule = {
    */
   requestWindowStill?: (opts: { offerId: string; choiceId: string }) => Promise<void>;
   /**
+   * Ask the Mac for this exact offer's installed catalog, with no window in it.
+   * The Mac answers with its own opaque ids only: no bundle id, path, pid or
+   * window number ever crosses this call. Absent on a native build before it:
+   * the facade resolves an empty list then.
+   */
+  requestInstalledApps?: (opts: { offerId: string }) => Promise<InstalledApp[]>;
+  /**
+   * Ask the Mac to open one installed app named by its opaque per-offer id.
+   * It opens without activating, streaming or switching desktops, and answers
+   * with one short result. Absent on a native build before it: the facade
+   * resolves couldNotOpen then.
+   */
+  openInstalledApp?: (opts: {
+    offerId: string;
+    choiceId: string;
+  }) => Promise<InstalledAppOpenResult>;
+  /**
    * The native slow-link verdict for the live share. Absent on a native build
    * before it; the facade resolves false then.
    */
@@ -435,6 +456,14 @@ export function getAppShareMirror(): AppShareMirrorModule {
       typeof optionalNativeModule()?.requestWindowStill === "function"
         ? invoke("requestWindowStill", [opts])
         : Promise.resolve(),
+    requestInstalledApps: (opts) =>
+      typeof optionalNativeModule()?.requestInstalledApps === "function"
+        ? invoke("requestInstalledApps", [opts])
+        : Promise.resolve([]),
+    openInstalledApp: (opts) =>
+      typeof optionalNativeModule()?.openInstalledApp === "function"
+        ? invoke("openInstalledApp", [opts])
+        : Promise.resolve({ outcome: "couldNotOpen" as const }),
     getSlowLink: () => {
       const native = optionalNativeModule();
       if (typeof native?.getSlowLink !== "function") return Promise.resolve(false);
@@ -570,6 +599,23 @@ export function isHostQualityFieldAvailable(): boolean {
     return (
       typeof native?.getHostSettings === "function" &&
       typeof native?.changeQualityField === "function"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements the installed-app catalog and its open
+ * ask. False on an older build, so the chooser draws no section instead of a
+ * header that could not answer.
+ */
+export function isInstalledAppsAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      typeof native?.requestInstalledApps === "function" &&
+      typeof native?.openInstalledApp === "function"
     );
   } catch {
     return false;

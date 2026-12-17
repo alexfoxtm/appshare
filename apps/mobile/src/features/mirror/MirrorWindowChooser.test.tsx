@@ -10,6 +10,8 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type {
+  InstalledApp,
+  InstalledAppOpenResult,
   WindowArtwork,
   WindowChoice,
   WindowOffer,
@@ -31,9 +33,17 @@ const harness = vi.hoisted(() => ({
     getWindowArtwork?: () => Promise<WindowArtwork[]>;
     addListener?: (name: string, listener: (icon: WindowArtwork) => void) => { remove: () => void };
     requestWindowStill?: (opts: { offerId: string; choiceId: string }) => Promise<void>;
+    requestInstalledApps?: (opts: { offerId: string }) => Promise<InstalledApp[]>;
+    openInstalledApp?: (opts: {
+      offerId: string;
+      choiceId: string;
+    }) => Promise<InstalledAppOpenResult>;
   },
   /** Every still ask the chooser made, in order. */
   stillAsks: [] as { offerId: string; choiceId: string }[],
+  /** Every installed-catalog and open ask, in order. */
+  installedAsks: [] as { offerId: string }[],
+  openAsks: [] as { offerId: string; choiceId: string }[],
   /** Every Image render, so a test can count which slots drew again. */
   imageRenders: [] as { uri: string; contentFit?: string }[],
 }));
@@ -466,6 +476,8 @@ beforeEach(() => {
   harness.heldArtwork = [];
   harness.artworkListeners.clear();
   harness.stillAsks = [];
+  harness.installedAsks = [];
+  harness.openAsks = [];
   harness.imageRenders = [];
   // The same object all along: the facade resolves the native module once.
   harness.nativeModule.getWindowArtwork = async () => harness.heldArtwork;
@@ -476,6 +488,8 @@ beforeEach(() => {
   harness.nativeModule.requestWindowStill = async (opts) => {
     harness.stillAsks.push(opts);
   };
+  delete harness.nativeModule.requestInstalledApps;
+  delete harness.nativeModule.openInstalledApp;
   current = session();
 });
 
@@ -871,4 +885,47 @@ it("asks nothing when the native build has no requestWindowStill", async () => {
   await using ui = await renderStage();
   expect(harness.stillAsks).toEqual([]);
   expect(ui.button("Safari, Pull request #294")).not.toBeNull();
+});
+
+it("asks for installed apps from the header and opens one by opaque id only", async () => {
+  const installed: InstalledApp[] = [
+    { id: "c1", app: "Safari", icon: "safari-app.png" },
+    { id: "c2", app: "Notes" },
+  ];
+  let releaseOpen: (() => void) | undefined;
+  harness.nativeModule.requestInstalledApps = async (opts) => {
+    harness.installedAsks.push(opts);
+    return installed;
+  };
+  harness.nativeModule.openInstalledApp = async (opts) => {
+    harness.openAsks.push(opts);
+    await new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    return { outcome: "alreadyOpen" };
+  };
+  await using ui = await renderStage();
+  // Nothing is asked for until the header is pressed.
+  expect(harness.installedAsks).toEqual([]);
+  expect(ui.button("Safari, no open window. Opens on your Mac.")).toBeNull();
+  await ui.press("Open an app");
+  expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+  expect(ui.button("Safari, no open window. Opens on your Mac.")).not.toBeNull();
+  expect(harness.imageRenders).toContainEqual({ uri: "safari-app.png", contentFit: "contain" });
+  // The row is not a window: the count line does not move.
+  expect(ui.text()).toContain("4 windows");
+
+  await ui.press("Safari, no open window. Opens on your Mac.");
+  // Only the Mac's opaque ids cross: no bundle id, path, pid or window number.
+  expect(harness.openAsks).toEqual([{ offerId: "offer-a", choiceId: "c1" }]);
+  await ui.press("Notes, no open window. Opens on your Mac.");
+  expect(harness.openAsks).toEqual([{ offerId: "offer-a", choiceId: "c1" }]);
+  await act(async () => {
+    releaseOpen?.();
+  });
+  expect(ui.text()).toContain("Already open on your Mac.");
+
+  // A chip is a window filter: the installed section hides.
+  await ui.press("Safari, 2");
+  expect(ui.button("Open an app")).toBeNull();
 });

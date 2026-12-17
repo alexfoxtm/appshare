@@ -338,3 +338,22 @@ export type QualityChange = {
   readonly applied: boolean;
   readonly settings: HostSettings;
 };
+
+/**
+ * One installed app the Mac lists for this exact offer. `id` is the Mac's
+ * opaque per-offer id: the phone never learns or sends a bundle id, path, pid
+ * or window number for it. `icon` is a bounded image URI, absent when the Mac
+ * sent none.
+ */
+export type InstalledApp = {
+  readonly id: string;
+  readonly app: string;
+  readonly icon?: string;
+};
+
+/** The Mac's one reply to an open ask for an installed app. */
+export type InstalledAppOpenResult = {
+  readonly outcome: "opened" | "alreadyOpen" | "couldNotOpen";
+  /** The Mac's sentence, bounded; absent when it sent none. */
+  readonly note?: string;
+};
