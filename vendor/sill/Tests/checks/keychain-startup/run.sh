@@ -1,6 +1,13 @@
 #!/bin/bash
+# KeychainIdentityStore, HostIdentityStartup and RequirePairingValue: only an absent item takes the create path,
+# blocked and failed lookups keep their OSStatus, a stalled startup read releases the main actor and the retry
+# recovers the same identity, and a timed child process checks ACL-protected lookup and TLS signing in a
+# disposable file-based keychain.
+#   Tests/checks/keychain-startup/run.sh             compile and run the check
+#   Tests/checks/keychain-startup/run.sh --mutants   one-line mutants of the keychain files; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
+if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 mkdir -p "$HOME/orca/tmp"
 stage="$(mktemp -d "$HOME/orca/tmp/appshare-keychain-check.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
