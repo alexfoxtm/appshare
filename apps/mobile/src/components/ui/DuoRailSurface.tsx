@@ -6,7 +6,7 @@
  */
 
 import type { ReactNode } from "react";
-import { ScrollView, View } from "react-native";
+import { ScrollView, View, type ViewStyle } from "react-native";
 
 import {
   DUO_RAIL_CLASS_NAME,
@@ -71,6 +71,10 @@ export function DuoRailSurface(props: {
   /** The shared resolution, or null before the owner is known (insets-only shell). */
   readonly layout: DuoRailLayout | null;
   readonly children: ReactNode;
+  /** A control pinned above the scrolling lane, directly under the status pill. */
+  readonly top?: ReactNode;
+  /** Extra layout for the scrolling lane's content, e.g. anchoring it at the foot. */
+  readonly contentStyle?: ViewStyle;
   readonly bottom?: ReactNode;
   /** The presenting screen is covered by a modal, so its controls leave the a11y tree. */
   readonly hidden?: boolean;
@@ -120,6 +124,17 @@ export function DuoRailSurface(props: {
         importantForAccessibility={props.hidden ? "no-hide-descendants" : "auto"}
         style={{ flex: 1 }}
       >
+        {hasLane && props.top ? (
+          <View
+            style={{
+              alignItems: "center",
+              paddingTop: DUO_RAIL_HIT_SLOP,
+              ...lanePadding,
+            }}
+          >
+            {props.top}
+          </View>
+        ) : null}
         <ScrollView
           automaticallyAdjustContentInsets={false}
           contentInsetAdjustmentBehavior="never"
@@ -132,6 +147,7 @@ export function DuoRailSurface(props: {
             paddingTop: DUO_RAIL_HIT_SLOP,
             paddingBottom: DUO_RAIL_HIT_SLOP,
             ...lanePadding,
+            ...props.contentStyle,
           }}
           {...(onScrollOffset === undefined
             ? {}

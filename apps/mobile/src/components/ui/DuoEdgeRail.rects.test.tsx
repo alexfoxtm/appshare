@@ -216,6 +216,48 @@ test("the real GlassSurface's border leaves the rail's items on the exact spec r
   }
 });
 
+test("a 59 pt right inset keeps the panel on the hardware edge in both orientations", async () => {
+  for (const { name, size } of [
+    { name: "landscape", size: { width: 951, height: 669 } },
+    { name: "portrait", size: { width: 669, height: 951 } },
+  ] as const) {
+    env.insets = { top: 0, bottom: 34, left: 0, right: 59 };
+    env.metrics = {
+      hasHinge: true,
+      ...size,
+      rightBarInsets: { top: 0, right: 59, bottom: 0, left: 0 },
+    };
+    const view = await render(
+      <DuoEdgeRail>
+        <DuoEdgeRailButton label="Back" onPress={() => {}} />
+      </DuoEdgeRail>,
+    );
+    try {
+      const rail = view.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
+      const left = Number.parseFloat(rail.style.left);
+      const width = Number.parseFloat(rail.style.width);
+      // The panel covers the safe-area inset and the 56 pt column, and its
+      // right edge is the hardware edge - no bare strip between them.
+      expect(width, name).toBe(56 + 59);
+      expect(left + width, name).toBe(size.width);
+      const scroll = rail.querySelector<HTMLElement>('[data-scroll="true"]')!;
+      // The column is padded off the window side by the whole inset.
+      expect(scroll.dataset.padLeft, name).toBe("0");
+      expect(scroll.dataset.padRight, name).toBe("59");
+      const back = rail.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!;
+      const inner = width - 2;
+      const padLeft = Number(scroll.dataset.padLeft);
+      const padRight = Number(scroll.dataset.padRight);
+      const buttonX =
+        left + 1 + padLeft + (inner - padLeft - padRight - Number(back.dataset.width)) / 2;
+      // 56 pt column centered on W - 59 - 28; the 44 pt target inside it.
+      expect(buttonX, name).toBe(size.width - 59 - 28 - 22);
+    } finally {
+      await view.dispose();
+    }
+  }
+});
+
 test("a clamped target renders on its clamped axis, not on the band's", async () => {
   // 951 wide, 84 pt system band, native bar's right edge at 951 - 36 = 915.
   env.insets = { top: 60, bottom: 34, left: 0, right: 84 };

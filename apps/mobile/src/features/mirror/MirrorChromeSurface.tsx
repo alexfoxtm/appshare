@@ -21,13 +21,7 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { DuoRailSurface } from "../../components/ui/DuoRailSurface";
-import {
-  DUO_RAIL_BUTTON_SIZE,
-  DUO_RAIL_DIVIDER_HEIGHT,
-  DUO_RAIL_DIVIDER_WIDTH,
-  DUO_RAIL_GAP,
-  type DuoRailLayout,
-} from "../../lib/duoRail";
+import { DUO_RAIL_BUTTON_SIZE, DUO_RAIL_GAP, type DuoRailLayout } from "../../lib/duoRail";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import { galaxyTopBarSlots } from "./mirrorChrome.ts";
 import type { MirrorRect } from "./mirrorLayout.ts";
@@ -691,15 +685,17 @@ export function MirrorDuoRail(
           expanded={props.helpOpen === true}
         />
       ) : null}
-      <RoundButton
-        floating={floating}
-        buttonRef={props.overflowButtonRef}
-        label={gt`More options`}
-        icon={"ellipsis"}
-        onPress={props.onOverflow}
-        expanded={props.overflowOpen === true}
-      />
     </>
+  );
+  const overflowButton = (
+    <RoundButton
+      floating={floating}
+      buttonRef={props.overflowButtonRef}
+      label={gt`More options`}
+      icon={"ellipsis"}
+      onPress={props.onOverflow}
+      expanded={props.overflowOpen === true}
+    />
   );
   if (floating) {
     return (
@@ -712,37 +708,37 @@ export function MirrorDuoRail(
         keyboard={keyboardButton}
       >
         {middleButtons}
+        {overflowButton}
       </FloatingDuoToolbar>
     );
   }
-  const divider = (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      className="self-center bg-border"
-      style={{
-        width: DUO_RAIL_DIVIDER_WIDTH,
-        height: DUO_RAIL_DIVIDER_HEIGHT,
-        // The line overlays the gap: it never consumes layout space.
-        marginTop: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-        marginBottom: -DUO_RAIL_DIVIDER_HEIGHT / 2,
-      }}
-    />
-  );
-  // The same shell every other Duo screen draws: the panel, the confirmed lane
-  // and the pinned foot come from the shared resolution, not from Mirror.
+  // The edge panel is the dark background all the way to the hardware edge;
+  // More is pinned at the top of the safe-area column, directly under the
+  // status pill, and the primary actions ride one rounded capsule at the foot.
   return (
     <DuoRailSurface
       layout={props.layout}
       testID="mirror-chrome"
       accessibilityLabel={gt`Mirror controls`}
+      top={overflowButton}
+      contentStyle={{ flexGrow: 1, justifyContent: "flex-end" }}
       bottom={keyboardButton}
       bottomTestID="mirror-rail-bottom"
       {...(onScrollOffset ? { onScrollOffset } : {})}
     >
-      {disconnectButton}
-      {divider}
-      {middleButtons}
+      <View
+        testID="mirror-rail-capsule"
+        style={{
+          alignItems: "center",
+          gap: DUO_RAIL_GAP,
+          padding: DUO_RAIL_GAP,
+          borderRadius: (DUO_RAIL_BUTTON_SIZE + 2 * DUO_RAIL_GAP) / 2,
+          backgroundColor: "rgba(28, 29, 32, 0.86)",
+        }}
+      >
+        {disconnectButton}
+        {middleButtons}
+      </View>
     </DuoRailSurface>
   );
 }

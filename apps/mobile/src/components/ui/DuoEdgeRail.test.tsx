@@ -331,7 +331,8 @@ test("uses one right band and keeps controls above the software keyboard", async
   }
 
   // The native bar's right limit bounds the whole hit target: 1024 - 84 = 940,
-  // so the one 56 pt panel sits against it instead of under the bar.
+  // so the 56 pt column sits against it - and the panel still covers the band
+  // and the inset out to the hardware edge (884..1024), never a bare strip.
   env.metrics = {
     hasHinge: true,
     width: 1024,
@@ -346,7 +347,8 @@ test("uses one right band and keeps controls above the software keyboard", async
   try {
     const rail = limited.container.querySelector<HTMLElement>('[data-testid="duo-edge-rail"]')!;
     expect(rail.style.left).toBe("884px");
-    expect(rail.style.width).toBe("56px");
+    expect(rail.style.width).toBe("140px");
+    expect(Number.parseFloat(rail.style.left) + Number.parseFloat(rail.style.width)).toBe(1024);
   } finally {
     await limited.dispose();
   }

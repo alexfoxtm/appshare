@@ -126,11 +126,12 @@ test("one right band: R = max(56, safe right), targets on its axis, capsule clea
   expect(varied[2]!.fallback).toBe(false);
 
   // The native bar's right edge bounds the WHOLE hit target: 951 - 84 = 867.
-  // The band cannot host a legal target, so one 56 pt panel sits against it.
+  // The band cannot host a legal target, so the 56 pt column sits against it;
+  // the panel still covers the band and the inset up to the physical edge.
   const barRight = resolve({
     metrics: { rightBarInsets: { top: 60, right: 84, bottom: 0, left: 0 } },
   });
-  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 56, height: 669 });
+  expect(barRight.panel).toEqual({ x: 811, y: 0, width: 140, height: 669 });
   expect(barRight.axisX).toBe(839);
   expect(barRight.contentReservation).toBe(140);
   expect(barRight.first).toEqual({ x: 817, y: 62, width: 44, height: 44 });
@@ -229,8 +230,11 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(layout.fallback).toBe(true);
-  // The system keeps the band; the one 56 pt panel sits against the usable edge.
-  expect(layout.panel.x + layout.panel.width).toBeLessThanOrEqual(867);
+  // The column sits left of the blocked band, and the panel still reaches the
+  // physical edge so no bare strip is left beside it.
+  expect(layout.panel).toEqual({ x: 811, y: 0, width: 140, height: 669 });
+  expect(layout.panel.x + layout.panel.width).toBe(951);
+  expect(layout.contentRight).toBe(layout.panel.x);
   expect(layout.contentReservation).toBe(140);
   for (const target of [layout.first, layout.footer!]) {
     expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
@@ -244,7 +248,7 @@ test("a full-height exclusion never leaves a tap inside the band", () => {
     },
   });
   expect(wide.fallback).toBe(true);
-  expect(wide.panel).toEqual({ x: 744, y: 0, width: 56, height: 669 });
+  expect(wide.panel).toEqual({ x: 744, y: 0, width: 207, height: 669 });
   expect(wide.contentReservation).toBe(207);
   expect(wide.first.x).toBe(750);
   expect(wide.footer!.x).toBe(750);
@@ -276,9 +280,10 @@ test("a fallback never selects the band it could not confirm", () => {
     keyboardTop: 40,
   });
   expect(unconfirmed.fallback).toBe(true);
-  expect(unconfirmed.panel).toEqual({ x: 923, y: 0, width: 56, height: 669 });
-  expect(unconfirmed.panel.x).not.toBe(895);
-  expect(unconfirmed.panel.width).not.toBe(84);
+  // The panel is the dark edge cover, band included; the control column is not
+  // centered in the band it could not confirm (951, not the band's 937).
+  expect(unconfirmed.panel).toEqual({ x: 895, y: 0, width: 84, height: 669 });
+  expect(unconfirmed.centerX).toBe(951);
   expect(unconfirmed.first.height).toBe(0);
   expect(unconfirmed.footer).toBeNull();
   expect(unconfirmed.footerInScroll).toBe(true);
@@ -293,7 +298,9 @@ test("a fallback never selects the band it could not confirm", () => {
     },
   });
   expect(kept.fallback).toBe(true);
-  expect(kept.panel).toEqual({ x: 839, y: 0, width: 56, height: 669 });
+  // The column sits left of the blocked band and the panel covers both.
+  expect(kept.panel).toEqual({ x: 839, y: 0, width: 140, height: 669 });
+  expect(kept.panel.x + kept.panel.width).toBe(979);
 });
 
 test("an unconfirmed band keeps one flush surface and clears the photographed capsule", () => {
@@ -336,6 +343,59 @@ test("an unconfirmed band keeps one flush surface and clears the photographed ca
   expect(narrow.panel).toEqual({ x: 617, y: 0, width: 56, height: 841 });
   expect(narrow.contentReservation).toBe(56);
   expect(narrow.first.y - 2).toBe(0);
+});
+
+test("a nonzero right inset keeps the panel on the hardware edge in both orientations", () => {
+  for (const { name, owner } of [
+    { name: "landscape", owner: { width: 951, height: 669 } },
+    { name: "portrait", owner: { width: 669, height: 951 } },
+  ] as const) {
+    const insets = { top: 0, right: 59, bottom: 34, left: 0 };
+    // No system bar: one 59 pt band at the edge, the 56 pt column inside it.
+    const plain = resolveDuoRailForOwner({
+      metrics: { rightBarInsets: { top: 0, right: 0, bottom: 0, left: 0 } },
+      insets,
+      owner,
+      targetSize: 44,
+    });
+    expect(plain.panel, name).toEqual({
+      x: owner.width - 59,
+      y: 0,
+      width: 59,
+      height: owner.height,
+    });
+    expect(plain.panel.x + plain.panel.width, name).toBe(owner.width);
+    expect(plain.contentRight, name).toBe(plain.panel.x);
+    expect(plain.contentReservation, name).toBe(59);
+    // The column stays inside the band, under the status pill.
+    expect(plain.centerX - 22, name).toBeGreaterThanOrEqual(plain.panel.x);
+    expect(plain.centerX + 22, name).toBeLessThanOrEqual(owner.width);
+
+    // The system bar takes the whole inset: the column moves left of it, and
+    // the panel still covers the inset and the column - 56 + 59 - to the edge.
+    const limited = resolveDuoRailForOwner({
+      metrics: { rightBarInsets: { top: 0, right: 59, bottom: 0, left: 0 } },
+      insets,
+      owner,
+      targetSize: 44,
+    });
+    expect(limited.panel, name).toEqual({
+      x: owner.width - 115,
+      y: 0,
+      width: 115,
+      height: owner.height,
+    });
+    expect(limited.panel.x + limited.panel.width, name).toBe(owner.width);
+    // No light gap: the panel covers every point from the content to the edge.
+    expect(limited.contentRight, name).toBe(limited.panel.x);
+    expect(limited.contentReservation, name).toBe(115);
+    // The column is the 56 pt design column under the pill, padded by the
+    // inset on the window side.
+    expect(limited.centerX, name).toBe(owner.width - 59 - 28);
+    expect(duoRailLanePadding(limited), name).toEqual({ paddingLeft: 0, paddingRight: 59 });
+    expect(limited.first.x, name).toBe(limited.centerX - 22);
+    expect(limited.first.x + limited.first.width + 2, name).toBeLessThanOrEqual(owner.width - 59);
+  }
 });
 
 test("one owner resolution: the owner's bounds and safe area, the observer's limits", () => {

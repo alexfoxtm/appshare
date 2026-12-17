@@ -803,60 +803,63 @@ describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays
     ).toBe(6);
     expect(slots.display.width).toBe(44);
     expect(slots.display.height).toBe(44);
-    // One 4 pt gap, the overlaid 1 pt divider, one 4 pt gap.
-    expect(slots.display.y - layout.first.y).toBe(44 + 4 + 4);
+    // More is the first item; the capsule packs upward from the floor.
+    expect(slots.overflow).toEqual(layout.first);
     expect(slots.inputMode!.y - (slots.display.y + slots.display.height)).toBe(4);
     // Keyboard is pinned to the last confirmed edge, inside its 2 pt hit slop.
     expect(slots.keyboard!.y + slots.keyboard!.height).toBe(900 - 20 - 2);
   });
 
-  test("orders Display, Direct Touch, Help, More and pins Keyboard to the bottom", () => {
+  test("orders More at the top and the capsule below it", () => {
     const slots = duoRailSlots(layoutOf(duoChrome()), {
       inputMode: true,
       help: true,
       keyboard: true,
     });
-    // Disconnect's first hit frame at 34, then 52 to Display and 48 pt steps.
-    expect(slots.display).toEqual({ x: 1300, y: 86, width: 44, height: 44 });
-    expect(slots.inputMode).toEqual({ x: 1300, y: 134, width: 44, height: 44 });
-    expect(slots.help).toEqual({ x: 1300, y: 182, width: 44, height: 44 });
-    expect(slots.overflow).toEqual({ x: 1300, y: 230, width: 44, height: 44 });
+    // More is first, directly under the status pill's axis.
+    expect(slots.overflow).toEqual({ x: 1300, y: 34, width: 44, height: 44 });
+    // The capsule, bottom up: Help, Input mode, Display.
+    expect(slots.help).toEqual({ x: 1300, y: 780, width: 44, height: 44 });
+    expect(slots.inputMode).toEqual({ x: 1300, y: 732, width: 44, height: 44 });
+    expect(slots.display).toEqual({ x: 1300, y: 684, width: 44, height: 44 });
+    // Keyboard stays the pinned foot, below the capsule.
     expect(slots.keyboard).toEqual({ x: 1300, y: 834, width: 44, height: 44 });
   });
 
-  test("More moves up when Help folds into it", () => {
+  test("Help folding out of the capsule packs the rest down", () => {
     const slots = duoRailSlots(layoutOf(duoChrome()), {
       inputMode: true,
       help: false,
       keyboard: false,
     });
     expect(slots.help).toBeNull();
-    expect(slots.overflow.y).toBe(182);
     expect(slots.keyboard).toBeNull();
+    // More keeps the top; without Help, Input mode is the capsule's last
+    // item and Display sits one step above it.
+    expect(slots.overflow.y).toBe(34);
+    expect(slots.inputMode!.y).toBe(780);
+    expect(slots.display.y).toBe(732);
   });
 
-  test("upper slots follow the rail's scroll and stay inside the scroller", () => {
-    // A cramped column: the IME leaves 168 pt, Keyboard pinned at y154, so
-    // the scroller ends at 150 (one gap above the footer).
+  test("capsule slots follow the rail's scroll; More stays under the pill", () => {
+    // A cramped column: the IME leaves 168 pt and the Keyboard keeps its foot.
     const cramped = layoutOf(duoChrome({ keyboardReservedHeight: 700 }));
     expect(cramped.viewport).toEqual({ x: 1294, y: 32, width: 56, height: 168 });
-    expect(cramped.footer).toEqual({ x: 1300, y: 154, width: 44, height: 44 });
     expect(cramped.scroller).toEqual({ x: 1294, y: 32, width: 56, height: 118 });
     const options = { inputMode: true, help: true, keyboard: true };
     const unscrolled = duoRailSlots(cramped, options);
-    expect(unscrolled.display.y).toBe(86);
-    expect(unscrolled.inputMode!.y).toBe(104);
-    // Help and More sit below the fold: clamped to the last visible slot.
-    expect(unscrolled.help!.y).toBe(104);
-    expect(unscrolled.overflow.y).toBe(104);
+    expect(unscrolled.help!.y).toBe(100);
+    expect(unscrolled.inputMode!.y).toBe(52);
+    // Display would start above the viewport: clamped to the top.
+    expect(unscrolled.display.y).toBe(34);
+    expect(unscrolled.overflow.y).toBe(34);
     const scrolled = duoRailSlots(cramped, options, 100);
-    // Display scrolled past the top: clamped to the scroller's top.
-    expect(scrolled.display.y).toBe(34);
+    // The capsule scrolls up and clamps at the top.
+    expect(scrolled.help!.y).toBe(34);
     expect(scrolled.inputMode!.y).toBe(34);
-    expect(scrolled.help!.y).toBe(82);
-    expect(scrolled.overflow.y).toBe(104);
-    // Keyboard is pinned and never scrolls.
-    expect(scrolled.keyboard).toEqual(unscrolled.keyboard);
+    expect(scrolled.display.y).toBe(34);
+    // More belongs to the panel and Keyboard to the pinned foot: no scroll.
+    expect(scrolled.overflow.y).toBe(34);
     expect(scrolled.keyboard!.y).toBe(154);
     // An overscroll bounce above the top counts as no scroll.
     expect(duoRailSlots(cramped, options, -30)).toEqual(unscrolled);
@@ -864,10 +867,10 @@ describe("Duo rail slots (Astra review: Direct Touch, Help, More; Keyboard stays
 
   test("the stack height counts every drawn item", () => {
     expect(duoRailStackHeight({ inputMode: true, help: true, keyboard: true })).toBe(
-      5 * 44 + 5 * 4 + 4 + 4 + 44,
+      6 * 44 + 5 * 4 + 2 * 4,
     );
     expect(duoRailStackHeight({ inputMode: false, help: false, keyboard: false })).toBe(
-      3 * 44 + 3 * 4,
+      3 * 44 + 2 * 4 + 2 * 4,
     );
   });
 });
@@ -909,7 +912,6 @@ describe("Duo right band (one width, native bar limits)", () => {
     const bar = { top: 46, bottom: 34, left: 0, right: 0 };
     const chrome = duoChrome({
       metrics: { ...saved, rightBarInsets: bar },
-      footerSize: 44,
     });
     // One panel of the band itself, flush right; the old code started it at 811.
     expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
@@ -949,7 +951,6 @@ describe("Duo right band (one width, native bar limits)", () => {
               }
             : {}),
         },
-        footerSize: 44,
       });
       expect(varied.duoRail, `safe ${safeTop} capsule ${capsuleBottom}`).toEqual(chrome.duoRail);
       expect(
@@ -958,9 +959,10 @@ describe("Duo right band (one width, native bar limits)", () => {
       ).toBe(224);
     }
 
-    // Scroll moves anchors, never the panel or the pinned footer.
+    // Scroll moves the capsule anchors, never the panel or More.
     const slots = duoRailSlots(layout, { inputMode: true, help: true, keyboard: true }, 120);
-    expect(slots.keyboard).toEqual(layout.footer);
+    expect(slots.overflow).toEqual(layout.first);
+    expect(slots.keyboard!.y).toBe(585 - 120);
     expect(chrome.duoRail).toEqual({ x: 867, y: 0, width: 84, height: 669 });
 
     // The saved small window with a confirmed free lane: 841 x 673, right 47
@@ -974,7 +976,6 @@ describe("Duo right band (one width, native bar limits)", () => {
         safeArea: { top: 0, bottom: 34, left: 0, right: 47 },
         rightBarInsets: { top: 0, bottom: 0, left: 0, right: 0 },
       },
-      footerSize: 44,
     });
     expect(narrow.duoRail).toEqual({ x: 785, y: 0, width: 56, height: 673 });
     expect(layoutOf(narrow).axisX).toBe(813);
@@ -992,12 +993,10 @@ describe("Duo right band (one width, native bar limits)", () => {
         safeArea: { ...saved.safeArea, top: 40 },
         rightBarInsets: bar,
       },
-      footerSize: 44,
     });
     const typing = duoChrome({
       metrics: { ...saved, rightBarInsets: bar },
       keyboardReservedHeight: 300,
-      footerSize: 44,
     });
     const stale = duoChrome({
       metrics: {
@@ -1005,12 +1004,12 @@ describe("Duo right band (one width, native bar limits)", () => {
         rightBarInsets: bar,
         reservedRegions: [{ kind: "occlusion", x: 951, y: 0, width: 84, height: 669 }],
       },
-      footerSize: 44,
     });
     for (const varied of [raised, typing, stale]) {
       expect(varied.duoRail).toEqual(chrome.duoRail);
     }
-    expect(layoutOf(typing).footer!.y + 44 + 2).toBeLessThanOrEqual(669 - 300);
+    const typingLayout = layoutOf(typing);
+    expect(typingLayout.scroller.y + typingLayout.scroller.height).toBe(669 - 300);
     expect(layoutOf(stale).fallback).toBe(false);
   });
 
@@ -1020,14 +1019,17 @@ describe("Duo right band (one width, native bar limits)", () => {
         ...saved,
         reservedRegions: [{ kind: "occlusion", x: 867, y: 0, width: 84, height: 669 }],
       },
-      footerSize: 44,
     });
     const layout = layoutOf(chrome);
     expect(layout.fallback).toBe(true);
-    // The system keeps the band; the one 56 pt panel sits against the usable edge.
-    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBeLessThanOrEqual(867);
+    // The column sits left of the blocked band, and the panel covers the band
+    // and the inset up to the hardware edge - no bare strip is left beside it.
+    expect(chrome.duoRail!.x).toBe(811);
+    expect(chrome.duoRail!.x + chrome.duoRail!.width).toBe(951);
+    expect(layout.contentRight).toBe(chrome.duoRail!.x);
     expect(layout.contentReservation).toBe(140);
-    for (const target of [layout.first, layout.footer!]) {
+    const slots = duoRailSlots(layout, { inputMode: true, help: true, keyboard: true });
+    for (const target of [layout.first, slots.keyboard!]) {
       expect(target.x + target.width + 2).toBeLessThanOrEqual(867);
       expect(target.y + target.height + 2).toBeLessThanOrEqual(669 - 34);
     }
@@ -1060,7 +1062,6 @@ describe("picture floor above the IME (iPad 5, Fold H3)", () => {
       window: { width: 678, height: 466 },
       safeArea: { top: 0, bottom: 34, left: 84, right: 0 },
       keyboardReservedHeight: 306,
-      footerSize: 44,
     });
     const chrome = deriveMirrorChrome(input);
     // The closed cover is not the open inner display: no side bar.

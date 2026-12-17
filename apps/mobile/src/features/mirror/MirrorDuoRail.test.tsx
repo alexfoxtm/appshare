@@ -255,14 +255,25 @@ function setup() {
         )
         .filter((item) => item !== null);
     },
-    /** What sits in the pinned bottom group, outside the scrolling column. */
-    bottomItems() {
+    /** What sits in the pinned group under the capsule. */
+    footItems() {
       const bottom = this.surface().querySelector<HTMLElement>(
         '[data-testid="mirror-rail-bottom"]',
       );
       return bottom === null
         ? []
         : [...bottom.querySelectorAll<HTMLElement>("button")].map((b) =>
+            b.getAttribute("aria-label"),
+          );
+    },
+    /** What sits in the floating capsule at the rail's foot. */
+    capsuleItems() {
+      const capsule = this.surface().querySelector<HTMLElement>(
+        '[data-testid="mirror-rail-capsule"]',
+      );
+      return capsule === null
+        ? []
+        : [...capsule.querySelectorAll<HTMLElement>("button")].map((b) =>
             b.getAttribute("aria-label"),
           );
     },
@@ -296,37 +307,50 @@ test("draws a flush, full-height edge panel with the controls from the safe top"
     const scroll = surface.querySelector<HTMLElement>('[data-scroll="true"]');
     expect(scroll?.getAttribute("data-align")).toBe("center");
     expect(scroll?.getAttribute("data-gap")).toBe("4");
-    // The group rule is the spec's 24x1, overlaying the gap, and the pinned
-    // group keeps the hit slop under its target.
-    const divider = [...surface.querySelectorAll<HTMLElement>("div")].find(
-      (element) => element.style.height === "1px",
-    )!;
-    expect(divider.style.width).toBe("24px");
-    const pinned = surface.querySelector<HTMLElement>('[data-testid="mirror-rail-bottom"]')!;
-    expect(pinned.style.gap).toBe("4px");
-    expect(pinned.style.paddingBottom).toBe("2px");
+    // The primary actions ride one rounded capsule pinned to the foot.
+    const capsule = surface.querySelector<HTMLElement>('[data-testid="mirror-rail-capsule"]')!;
+    expect(capsule.style.gap).toBe("4px");
+    expect(capsule.style.padding).toBe("4px");
+    expect(capsule.style.borderRadius).toBe("26px");
+    expect(capsule.style.alignItems).toBe("center");
+    // More is the pinned item above the capsule, directly under the pill.
+    const more = screen.button("More options")!;
+    expect(scroll?.contains(more)).toBe(false);
+    expect(capsule.contains(more)).toBe(false);
   } finally {
     await screen.dispose();
   }
 });
 
-test("orders X, divider, Display, Direct Touch, help, overflow, then Keyboard at the bottom", async () => {
+test("orders More under the pill, then the capsule X, Display, Direct Touch, help, Keyboard", async () => {
   const screen = setup();
   try {
     await screen.mount(duoChrome(), {
       inputMode: { mode: "directTouch", disabled: false, onSelect: () => {} },
     });
     const items = screen.items();
-    expect(items.slice(0, 3)).toEqual(["Disconnect", "divider", "Open display options"]);
-    expect(items.slice(-4)).toEqual([
-      "Gestures and help",
+    // More leads the column; the primary actions follow in the capsule.
+    expect(items).toEqual([
       "More options",
+      "Disconnect",
+      "Open display options",
+      "Switch to Trackpad",
+      "Gestures and help",
       "divider",
       "Show keyboard",
     ]);
-    // The input-mode switch sits between Display and Help.
-    expect(items.length).toBe(8);
-    expect(screen.bottomItems()).toEqual(["Show keyboard"]);
+    const capsule = screen
+      .surface()
+      .querySelector<HTMLElement>('[data-testid="mirror-rail-capsule"]')!;
+    for (const label of [
+      "Disconnect",
+      "Open display options",
+      "Switch to Trackpad",
+      "Gestures and help",
+    ]) {
+      expect(capsule.contains(screen.button(label)), label).toBe(true);
+    }
+    expect(screen.footItems()).toEqual(["Show keyboard"]);
     // Icon-only 44 pt targets drawn by RoundButton's inline size or the
     // display chip's h-11 class; the display chip keeps its text face.
     for (const button of screen.buttons()) {
@@ -392,7 +416,7 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
       height: 900,
     });
     expect(screen.padding().bottom).toBe(399);
-    expect(screen.bottomItems()).toEqual(["Hide keyboard"]);
+    expect(screen.footItems()).toEqual(["Hide keyboard"]);
     const keyboard = screen.button("Hide keyboard")!;
     expect(keyboard.getAttribute("aria-selected")).toBe("true");
     expect(screen.button("Show keyboard")).toBeNull();
@@ -400,16 +424,14 @@ test("with the software keyboard up, Keyboard stays on the rail as Hide keyboard
     expect(onToggleKeyboard).toHaveBeenCalledTimes(1);
 
     // A viewport that fits less than one target mounts no controls: the
-    // resolver refuses a partial column, so the footer plan stays in the
-    // layout the menu anchors read while nothing is drawn.
+    // resolver refuses a partial column, so nothing is drawn while the
+    // layout the menu anchors read keeps its plan.
     const cramped = duoChrome({ keyboardReservedHeight: 850 });
-    expect(cramped.duoRailLayout!.footerInScroll).toBe(true);
     expect(cramped.duoRailLayout!.first.height).toBe(0);
     await screen.mount(cramped, {
       keyboard: { checked: true, disabled: false, onToggle: onToggleKeyboard },
     });
-    expect(screen.bottomItems()).toEqual([]);
-    expect(screen.surface().querySelectorAll("button")).toHaveLength(0);
+    expect(screen.container.querySelectorAll("button")).toHaveLength(0);
   } finally {
     await screen.dispose();
   }
@@ -423,7 +445,7 @@ test("in keys-only mode Keyboard reads Close keys and closes the key row", async
       keyboard: { checked: true, disabled: false, keysOnly: true, onToggle: onToggleKeyboard },
     });
     // The IME is down, so the pinned control names what it does: close the keys.
-    expect(screen.bottomItems()).toEqual(["Close keys"]);
+    expect(screen.footItems()).toEqual(["Close keys"]);
     expect(screen.button("Hide keyboard")).toBeNull();
     act(() => screen.button("Close keys")!.click());
     expect(onToggleKeyboard).toHaveBeenCalledTimes(1);
@@ -453,10 +475,9 @@ test("folds help into overflow when the column is tight", async () => {
   try {
     await screen.mount(duoChrome(), { helpVisible: false });
     expect(screen.items()).toEqual([
-      "Disconnect",
-      "divider",
-      "Open display options",
       "More options",
+      "Disconnect",
+      "Open display options",
       "divider",
       "Show keyboard",
     ]);
@@ -466,18 +487,17 @@ test("folds help into overflow when the column is tight", async () => {
   }
 });
 
-test("draws no bottom group when the Keyboard item is absent", async () => {
+test("draws no Keyboard item in the capsule when it is absent", async () => {
   const screen = setup();
   try {
     await screen.mount(duoChrome(), { keyboard: null });
     expect(screen.items()).toEqual([
+      "More options",
       "Disconnect",
-      "divider",
       "Open display options",
       "Gestures and help",
-      "More options",
     ]);
-    expect(screen.bottomItems()).toEqual([]);
+    expect(screen.footItems()).toEqual([]);
   } finally {
     await screen.dispose();
   }
@@ -553,10 +573,15 @@ test("a 36 pt right bar pulls the drawn targets and the menu slots onto the lega
   expect(layout.first.x + layout.first.width + 2).toBeLessThanOrEqual(window.width - 36);
 
   const slots = duoRailSlots(layout, { inputMode: true, help: true, keyboard: true });
-  for (const slot of [slots.display, slots.inputMode!, slots.help!, slots.overflow]) {
+  for (const slot of [
+    slots.display,
+    slots.inputMode!,
+    slots.help!,
+    slots.overflow,
+    slots.keyboard!,
+  ]) {
     expect(slot.x).toBe(layout.first.x);
   }
-  expect(slots.keyboard).toEqual(layout.footer);
 
   const screen = setup();
   try {
@@ -564,10 +589,7 @@ test("a 36 pt right bar pulls the drawn targets and the menu slots onto the lega
     const scroll = screen.surface().querySelector<HTMLElement>('[data-scroll="true"]')!;
     // Centering splits the 18 pt shift across both sides: 36 pt on the right.
     expect(scroll.getAttribute("data-padding-right")).toBe("36");
-    const pinned = screen
-      .surface()
-      .querySelector<HTMLElement>('[data-testid="mirror-rail-bottom"]')!;
-    expect(pinned.style.paddingRight).toBe("36px");
+    expect(screen.surface().querySelector('[data-testid="mirror-rail-capsule"]')).not.toBeNull();
   } finally {
     await screen.dispose();
   }
@@ -589,6 +611,7 @@ test("a zero viewport mounts no interactive controls", async () => {
     // The edge panel still draws; its controls do not.
     expect(screen.surface()).toBeDefined();
     expect(screen.container.querySelector("button")).toBeNull();
+    expect(screen.container.querySelector('[data-testid="mirror-rail-capsule"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="mirror-rail-bottom"]')).toBeNull();
   } finally {
     await screen.dispose();
