@@ -23,6 +23,10 @@ package struct PairedDevice: Codable, Hashable, Sendable {
     /// on the cable. Optional, so a list from before it decodes, and left out of the JSON when nil.
     package var cableDevice: String?
     package var allowFileReceive: Bool?
+    /// The person at this Mac allowed this pairing's phone to become its microphone
+    /// (MicrophoneGrant): nil until the first Allow, so a list from before it decodes and the next
+    /// arm asks once. Revoking sets it back to nil and keeps the pairing.
+    package var microphoneGrant: Bool?
 
     package init(fingerprint: String, name: String, model: String?, pairedAt: Double, method: String, cableDevice: String? = nil) {
         self.fingerprint = fingerprint; self.name = name; self.model = model; self.pairedAt = pairedAt; self.method = method
