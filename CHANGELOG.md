@@ -4,6 +4,22 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.3, build 378
+
+Prerelease [v0.7.3-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.3-rc.1). The Mac tag is `mac-v0.7.3-rc.1`. iOS build 376 and Android build 377 are on the phone branch. Desktop switching stays off. 0.7.2 was not shipped.
+
+### Fixed
+
+- A copied text that is too long to send stays on this Mac. Show Log says so and includes the 256 KB cap (`d2b1c7ac`).
+- A refused connection is named (`b0341ffa`).
+- Shared sound stops when the audio route goes away (`f2a2a6fd`).
+
+### Changed
+
+- An iPhone or iPad build that would compile the Sill iOS client stops before compiling (`94e27173`).
+
+Known issues: a refused share is not shown, and the incoming-share plugin stays off (#61). Restoring the previous Mac input after the host dies during a phone-microphone session is still open (#48).
+
 ## 0.7.1, build 374
 
 Prerelease [v0.7.1-rc.1](https://github.com/alexfoxtm/appshare/releases/tag/v0.7.1-rc.1). The Mac tag is `mac-v0.7.1-rc.1`. Desktop switching stays off.
