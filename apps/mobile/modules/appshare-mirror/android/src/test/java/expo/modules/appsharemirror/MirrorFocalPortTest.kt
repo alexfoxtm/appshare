@@ -696,15 +696,14 @@ class MirrorFocalPortTest {
           assertTrue(
             "$value: zoom must stay in range",
             after.gestureZoom >= MirrorGeometry.MIN_ZOOM && after.gestureZoom <= ceiling)
-          // A finite offset is always inside the limits; a poisoned one is
-          // never laundered into a valid-looking pan.
+          // A poisoned anchor sanitizes to the centre: a non-finite focal,
+          // pan or start offset is never laundered into a valid-looking pan,
+          // and never leaks as a non-finite one either.
           val limit = limitsAt(fitBase, after.gestureZoom)
-          if (after.offset.x.isFinite()) {
-            assertTrue(abs(after.offset.x) <= limit.x + 1e-9)
-          }
-          if (after.offset.y.isFinite()) {
-            assertTrue(abs(after.offset.y) <= limit.y + 1e-9)
-          }
+          assertEquals("$value: poisoned pan x must centre", 0.0, after.offset.x, 0.0)
+          assertEquals("$value: poisoned pan y must centre", 0.0, after.offset.y, 0.0)
+          assertTrue(abs(after.offset.x) <= limit.x + 1e-9)
+          assertTrue(abs(after.offset.y) <= limit.y + 1e-9)
         }
       }
     }
