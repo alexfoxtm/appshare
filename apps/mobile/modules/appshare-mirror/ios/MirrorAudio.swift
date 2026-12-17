@@ -1,5 +1,11 @@
 import Foundation
 
+/// A transport that can say an off microphone was taken, not stopped. The real
+/// Audio conforms in MirrorTransport; a stub without the field forwards nothing.
+protocol MirrorMicNoticeSource {
+  var micNotice: String? { get }
+}
+
 @MainActor
 protocol MirrorAudioDevice: AnyObject {
   var interrupted: (() -> Void)? { get set }
@@ -36,6 +42,9 @@ final class MirrorAudio {
     let revision: String
     var sound: State = .off
     var mic: State = .off
+    /// The Mac's reason an off microphone is not plain off. It rides the same
+    /// change as the off state, so a takeover is never announced as a stop.
+    var micNotice: String?
   }
 
   private final class Request {
@@ -143,8 +152,13 @@ final class MirrorAudio {
       direction, request, committed: { request.sent = true })
   }
 
-  private func update(_ feature: Feature, _ state: State) {
-    if feature == .sound { snapshot.sound = state } else { snapshot.mic = state }
+  private func update(_ feature: Feature, _ state: State, notice: String? = nil) {
+    if feature == .sound {
+      snapshot.sound = state
+    } else {
+      snapshot.mic = state
+      snapshot.micNotice = notice
+    }
     session?.audioChanged(self)
   }
 
@@ -156,15 +170,19 @@ final class MirrorAudio {
     for feature in [Feature.sound, .mic] {
       let state = feature == .sound ? audio.sound : audio.mic
       let echo = feature == .sound ? audio.soundRequest : audio.micRequest
+      // Only an off microphone has a notice, and it must land with the off state.
+      let notice = feature == .mic && state == .off
+        ? (audio as? MirrorMicNoticeSource)?.micNotice : nil
       guard let request = requests[feature] else {
         if state == .unavailable || state == .denied { update(feature, state) }
-        else if shown(feature) == .unavailable { update(feature, .off) }
+        else if shown(feature) == .unavailable { update(feature, .off, notice: notice) }
         continue
       }
       // A catalog for the other direction can cross the outstanding ask.
       if !request.acknowledged, echo != request.id, state == .off || state == .denied { continue }
       guard request.sent, echo == request.id, state == .on || (state == .pending && !request.approved) else {
-        stop(feature, state: state == .denied || state == .unavailable ? state : .off)
+        stop(feature, state: state == .denied || state == .unavailable ? state : .off,
+          notice: notice)
         continue
       }
       request.acknowledged = true
@@ -215,7 +233,9 @@ final class MirrorAudio {
     if requests[.mic] != nil { stop(.mic) }
   }
 
-  private func stop(_ feature: Feature, state: State = .off, wire: Feature? = nil) {
+  private func stop(
+    _ feature: Feature, state: State = .off, wire: Feature? = nil, notice: String? = nil
+  ) {
     if feature == .mic { permissionRequest = nil }
     guard let request = requests.removeValue(forKey: feature) else { return }
     request.timeout?.cancel()
@@ -237,7 +257,7 @@ final class MirrorAudio {
       scope: picture.scope, request: request.id, feature: wire ?? request.off, enabled: false)) {
       session?.endAudio(self, kind: .mirrorAudio, payload: data)
     }
-    update(feature, state)
+    update(feature, state, notice: notice)
   }
 
   private struct Settings: Decodable {

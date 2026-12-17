@@ -70,6 +70,8 @@ struct MirrorWindowList: Decodable {
     let mic: State
     let soundRequest: String?
     let micRequest: String?
+    /// Why an off microphone is not plain off: another device took it.
+    let micNotice: String?
   }
   let mirrorAudio: Audio?
   let scopedAudio: String?
@@ -239,6 +241,8 @@ struct MirrorWindowList: Decodable {
     return Set(row.allKeys.map(\.stringValue)) == ["id", "title", "appName", "bundleID", "width", "height"]
   }
 }
+
+extension MirrorWindowList.Audio: MirrorMicNoticeSource {}
 
 /// The host's `ViewerModeState`: one offer generation, the modes it offers,
 /// which one is active, and the Mirror grant while Mirror is active.

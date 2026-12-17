@@ -1122,17 +1122,6 @@ public final class AppShareMirrorModule: Module {
     ]
   }
 
-  /// The Mac's reason an off microphone is not plain off. Read by name so a
-  /// transport without the field still builds and forwards nothing.
-  private func micNotice(_ audio: MirrorAudio.Snapshot) -> String? {
-    guard let field = Mirror(reflecting: audio).children.first(where: { $0.label == "micNotice" })
-    else { return nil }
-    let value = Mirror(reflecting: field.value)
-    let inner: Any? = value.displayStyle == .optional ? value.children.first?.value : field.value
-    guard let inner else { return nil }
-    return String(describing: inner)
-  }
-
   private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
     var screen: [String: Any] = [
       "offered": sources.screenOffered,
@@ -1146,8 +1135,8 @@ public final class AppShareMirrorModule: Module {
         "revision": audio.revision, "sound": audio.sound.rawValue, "mic": audio.mic.rawValue,
       ]
       // Another phone can take the microphone: the Mac keeps mic off and says
-      // why. Only "replaced" crosses; an absent notice stays absent.
-      if micNotice(audio) == "replaced" { mirrorAudio["micNotice"] = "replaced" }
+      // why. Only "replaced" crosses; an absent or other notice stays absent.
+      if audio.micNotice == "replaced" { mirrorAudio["micNotice"] = "replaced" }
       screen["mirrorAudio"] = mirrorAudio
     }
     if let control = sources.controlState {
