@@ -722,6 +722,63 @@ class MirrorFocalPortTest {
     }
   }
 
+  // MARK: - A fold holds the kept drawing to the new range
+
+  /**
+   * A Galaxy Fold cover<->inner switch re-derives the drawing against the new
+   * pane: unfolding lowers the ceiling, folding back raises the Fill floor, and
+   * the pan re-clamps at the held zoom. Nothing may leave the drawing.
+   */
+  @Test
+  fun aFoldHoldsTheKeptZoomToTheNewRange() {
+    val folded = MirrorGeometry.Size(360.0, 840.0)
+    val unfolded = MirrorGeometry.Size(712.0, 844.0)
+    val fillBase = MirrorGeometry.fitScale(unfolded, picture)
+    fun context(view: MirrorGeometry.Size) = MirrorFocalZoom.Context(
+      view = MirrorFocalZoom.Size(view.width, view.height),
+      content = MirrorFocalZoom.Size(picture.width, picture.height),
+      baseScale = fillBase,
+      maxScale = MirrorGeometry.maxZoom(MirrorGeometry.coverZoom(view, picture)),
+      minScale = MirrorGeometry.coverZoom(view, picture),
+    )
+
+    // Unfolding lowers the ceiling: the cover-sized zoom follows it down.
+    val wide = context(unfolded)
+    val overCeiling = MirrorGeometry.maxZoom(MirrorGeometry.coverZoom(folded, picture))
+    assertTrue(overCeiling > wide.maxScale)
+    val held = MirrorFocalZoom.withViewSize(
+      MirrorFocalZoom.State(overCeiling, MirrorFocalZoom.Point(0.0, 0.0)), wide, wide.view,
+    )
+    assertEquals(wide.maxScale, held.gestureZoom, 1e-9)
+
+    // Folding back raises the Fill floor: a kept zoom under the cover is lifted.
+    val narrow = context(folded)
+    assertTrue(narrow.minScale > MirrorGeometry.MIN_ZOOM)
+    val lifted = MirrorFocalZoom.withViewSize(
+      MirrorFocalZoom.State(MirrorGeometry.MIN_ZOOM, MirrorFocalZoom.Point(0.0, 0.0)),
+      narrow, narrow.view,
+    )
+    assertEquals(narrow.minScale, lifted.gestureZoom, 1e-9)
+
+    // A zoom inside the range is kept as is, never snapped to 1.
+    val inside = MirrorFocalZoom.withViewSize(
+      MirrorFocalZoom.State(6.0, MirrorFocalZoom.Point(0.0, 0.0)), narrow, narrow.view,
+    )
+    assertEquals(6.0, inside.gestureZoom, 0.0)
+
+    // The pan is re-clamped to the smaller view at the held zoom.
+    val panned = MirrorFocalZoom.withViewSize(
+      MirrorFocalZoom.State(6.0, MirrorFocalZoom.Point(1e6, 1e6)), narrow, narrow.view,
+    )
+    val limit = MirrorGeometry.panLimits(
+      MirrorGeometry.Size(narrow.view.width, narrow.view.height),
+      MirrorGeometry.Size(picture.width * fillBase, picture.height * fillBase),
+      panned.gestureZoom,
+    )
+    assertEquals(limit.x, panned.offset.x, 1e-9)
+    assertEquals(limit.y, panned.offset.y, 1e-9)
+  }
+
   // MARK: - The stroke goes through the model
 
   private val mirrorPinch = "android/src/main/java/expo/modules/appsharemirror/MirrorPinch.kt"
