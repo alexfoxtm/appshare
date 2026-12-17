@@ -929,3 +929,23 @@ it("asks for installed apps from the header and opens one by opaque id only", as
   await ui.press("Safari, 2");
   expect(ui.button("Open an app")).toBeNull();
 });
+
+it("keeps the Open an app header when the catalog comes back empty", async () => {
+  harness.nativeModule.requestInstalledApps = async (opts) => {
+    harness.installedAsks.push(opts);
+    return [];
+  };
+  harness.nativeModule.openInstalledApp = async () => ({ outcome: "couldNotOpen" });
+  await using ui = await renderStage();
+  await ui.press("Open an app");
+  expect(harness.installedAsks).toEqual([{ offerId: "offer-a" }]);
+  // An empty answer draws no rows but leaves the section mounted: the header
+  // is the only way back, so it stays pressable and asks again.
+  expect(ui.button("Open an app")).not.toBeNull();
+  expect(ui.button("Open an app")?.hasAttribute("disabled")).toBe(false);
+  await ui.press("Open an app");
+  expect(harness.installedAsks).toEqual([
+    { offerId: "offer-a" },
+    { offerId: "offer-a" },
+  ]);
+});

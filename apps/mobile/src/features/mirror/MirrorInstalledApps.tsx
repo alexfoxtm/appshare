@@ -48,13 +48,9 @@ export function MirrorInstalledApps(props: {
   const askingRef = useRef(false);
   const openingRef = useRef(false);
 
-  if (
-    props.hidden ||
-    props.offerId === null ||
-    !isInstalledAppsAvailable() ||
-    phase === "empty" ||
-    phase === "failed"
-  ) {
+  // An empty or failed answer keeps the section mounted: the header is the
+  // only way to ask again, so it must not disappear with the rows.
+  if (props.hidden || props.offerId === null || !isInstalledAppsAvailable()) {
     return null;
   }
 
