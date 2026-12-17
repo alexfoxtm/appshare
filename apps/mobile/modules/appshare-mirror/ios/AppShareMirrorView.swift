@@ -452,7 +452,7 @@ final class AppShareMirrorView: ExpoView {
       ]
     }
     let drawing = pictureDrawing(picture)
-    let (cover, ceiling, clamped, fitted, settledPan, rect) = drawing
+    let (cover, ceiling, clamped, fitted, settledPan, rect, covering) = drawing
     let (left, top, drawnWidth, drawnHeight) = (rect.x, rect.y, rect.width, rect.height)
     let shownLeft = Swift.max(0, left)
     let shownTop = Swift.max(0, top)
@@ -472,9 +472,10 @@ final class AppShareMirrorView: ExpoView {
         "height": Swift.min(1, Swift.max(0, (shownBottom - shownTop) / drawnHeight)),
       ],
       "isFit": clamped == MirrorGeometry.minZoom,
-      // The mode, not an equality of numbers: a pinch from Fit can pass the
-      // cover and still read Fit. The tie at zoom 1 reads Fit either way.
-      "isCover": base == MirrorBaseScale.fill,
+      // The mode, held to the cover: a Fill below the cover (an animated one
+      // a touch stopped) is not covering yet. A Fit pinch may pass the cover
+      // and still read Fit. The tie at zoom 1 reads Fit either way.
+      "isCover": covering,
       // No threshold in it: the pan limits at zoom 1 are zero on both axes,
       // so `zoom > 1` covers every moved picture too (§4.4).
       "fitAvailable": clamped > MirrorGeometry.minZoom,
@@ -483,7 +484,8 @@ final class AppShareMirrorView: ExpoView {
   }
 
   private func pictureDrawing(_ picture: MirrorGeometry.Size) -> (
-    cover: Double, ceiling: Double, zoom: Double, fitted: MirrorGeometry.Size, pan: MirrorGeometry.Point, rect: MirrorGeometry.Rect
+    cover: Double, ceiling: Double, zoom: Double, fitted: MirrorGeometry.Size,
+    pan: MirrorGeometry.Point, rect: MirrorGeometry.Rect, covering: Bool
   ) {
     let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
     let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
@@ -493,12 +495,14 @@ final class AppShareMirrorView: ExpoView {
       ? MirrorGeometry.Point.zero
       : MirrorGeometry.clampPan(
         pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: clamped))
-    // Fill is aspect-fill by construction: the rectangle is held to the pane
-    // on both axes even if a stale pane was carried in. Fit keeps its bars.
+    // Fill is aspect-fill, but only once the zoom has reached the cover. An
+    // animated Fill from Fit, or one a touch stopped, is still on its way: it
+    // draws its real rectangle so the touch mapping matches the screen.
+    let covering = base == MirrorBaseScale.fill
+      && MirrorGeometry.covers(zoom: clamped, pane: pane, fitted: fitted)
     let rect = MirrorGeometry.pictureRect(
-      pane: pane, fitted: fitted, zoom: clamped, pan: settledPan,
-      cover: base == MirrorBaseScale.fill)
-    return (cover, ceiling, clamped, fitted, settledPan, rect)
+      pane: pane, fitted: fitted, zoom: clamped, pan: settledPan, cover: covering)
+    return (cover, ceiling, clamped, fitted, settledPan, rect, covering)
   }
 
   func syncLivePictureGeometry() {
@@ -507,10 +511,11 @@ final class AppShareMirrorView: ExpoView {
     // so a picture rect is never applied to a surface of another size (which
     // would leave the uncovered bands at the right and bottom).
     if liveSurface.frame != bounds { liveSurface.frame = bounds }
-    let rect = picture.flatMap {
-      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
-    } ?? .zero
-    let covering = base == MirrorBaseScale.fill
+    let drawing = picture.flatMap {
+      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0) : nil
+    }
+    let rect = drawing?.rect ?? .zero
+    let covering = drawing?.covering ?? false
     let surface = MirrorGeometry.Size(
       width: Double(liveSurface.bounds.width), height: Double(liveSurface.bounds.height))
     // The pinch runs at the touch rate: a repeated placement (a clamped zoom or

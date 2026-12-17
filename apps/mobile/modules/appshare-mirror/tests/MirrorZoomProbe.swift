@@ -26,10 +26,13 @@ private struct MirrorZoomProbe {
     framesStayShortAndEndOnTheTarget()
     theAnchorStaysPutThroughTheRun()
     aZoomOutKeepsTheAnchor()
+    aFitToFillRunDrawsTheGrowingRectangle()
+    aCancelledFillMapsTheTouchThroughTheDrawnRect()
     theViewCancelsOnACommandOrTouch()
     print(
       "PASS mirror zoom animation: under 300 ms, at least four 60 Hz frames, "
-        + "exact target, anchor held both ways, cancelled by a command or touch")
+        + "exact target, anchor held both ways, Fill drawn frame by frame, "
+        + "cancelled by a command or touch")
   }
 
   // MARK: - Expectations
@@ -168,6 +171,101 @@ private struct MirrorZoomProbe {
     expect(
       animation.frame(at: MirrorZoomAnimation.durationMs) == target,
       "a zoom-out lands on its target too")
+  }
+
+  // MARK: - The drawn rectangle
+
+  /// The rectangle the view draws on this frame for a Fill base: the same
+  /// `pictureRect(..., cover: true)` call `pictureDrawing` makes when
+  /// `base == .fill`. Fill holds the rectangle to the pane only once the zoom
+  /// reaches the cover.
+  private static func drawnRect(_ frame: MirrorZoomAnimation.Frame) -> MirrorGeometry.Rect {
+    MirrorGeometry.pictureRect(
+      pane: pane, fitted: fitted(), zoom: frame.zoom, pan: frame.pan, cover: true)
+  }
+
+  /// Fit to Fill is the app's Fill action. The stored zoom can travel smoothly
+  /// while the drawn rectangle jumps straight to the cover; this walks the run
+  /// and checks the rectangle itself grows with the zoom and only covers at
+  /// the end.
+  private static func aFitToFillRunDrawsTheGrowingRectangle() {
+    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+    let start = MirrorZoomAnimation.Frame(zoom: MirrorGeometry.minZoom, pan: .zero)
+    let target = resolved(zoom: cover, from: start)
+    let animation = animation(from: start, to: target)
+    let coverWidth = fitted().width * cover
+
+    let first = drawnRect(animation.frame(at: 0))
+    expectClose(first.width, fitted().width, 1e-9, "the first frame draws the Fit width")
+    expect(first.width < coverWidth - 1e-9, "the first frame is not already the cover")
+
+    var elapsed: Int64 = 0
+    var previous = first.width
+    var growing = 1
+    var inBetween = 0
+    while true {
+      let frame = animation.frame(at: elapsed)
+      if animation.isFinished(at: elapsed) { break }
+      let rect = drawnRect(frame)
+      expect(
+        !MirrorGeometry.covers(zoom: frame.zoom, pane: pane, fitted: fitted()),
+        "an in-between Fill frame does not cover yet (\(elapsed) ms)")
+      expect(rect.width < coverWidth - 1e-9, "the drawn width is not the cover at \(elapsed) ms")
+      expectClose(rect.width, fitted().width * frame.zoom, 1e-9, "the drawn width follows the zoom")
+      if elapsed > 0 {
+        expect(rect.width > previous, "the drawn rectangle grows at \(elapsed) ms")
+        growing += 1
+      }
+      previous = rect.width
+      inBetween += 1
+      elapsed += frameMs
+    }
+    expect(inBetween >= 4, "at least four in-between frames, got \(inBetween)")
+    expect(growing >= 4, "the rectangle grows across at least four frames, got \(growing)")
+
+    let last = drawnRect(animation.frame(at: MirrorZoomAnimation.durationMs))
+    expect(
+      animation.frame(at: MirrorZoomAnimation.durationMs) == target,
+      "the Fill lands on its target")
+    expect(
+      MirrorGeometry.covers(zoom: target.zoom, pane: pane, fitted: fitted()),
+      "a finished Fill is at the cover")
+    expectClose(last.width, coverWidth, 1e-9, "the finished Fill draws the cover width")
+  }
+
+  /// A touch cancels a running Fill where it is: the drawing keeps the frame's
+  /// rectangle and input maps through the same zoom and pan. A fraction taken
+  /// on the drawn rectangle must come back unchanged, and the cover drawing
+  /// the old code showed would not have matched that touch.
+  private static func aCancelledFillMapsTheTouchThroughTheDrawnRect() {
+    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+    let start = MirrorZoomAnimation.Frame(zoom: MirrorGeometry.minZoom, pan: .zero)
+    let target = resolved(zoom: cover, from: start)
+    let animation = animation(from: start, to: target)
+    // The touch lands 16 ms in, before the run reaches the cover.
+    let frame = animation.frame(at: frameMs)
+    let rect = drawnRect(frame)
+    expect(
+      !MirrorGeometry.covers(zoom: frame.zoom, pane: pane, fitted: fitted()),
+      "the cancelled Fill is below the cover")
+    let fraction = MirrorGeometry.Point(x: 0.95, y: 0.5)
+    let touch = MirrorGeometry.Point(
+      x: rect.x + fraction.x * rect.width, y: rect.y + fraction.y * rect.height)
+    guard
+      let mapped = MirrorGeometry.frameFraction(
+        point: touch, pane: pane, picture: picture, zoom: frame.zoom, pan: frame.pan)
+    else { preconditionFailure("the touch must map") }
+    expectClose(mapped.x, fraction.x, 1e-9, "the cancelled Fill maps the drawn x")
+    expectClose(mapped.y, fraction.y, 1e-9, "the cancelled Fill maps the drawn y")
+    // The same touch against the cover rectangle the old drawing showed.
+    let coverRect = MirrorGeometry.pictureRect(
+      pane: pane, fitted: fitted(), zoom: cover, pan: frame.pan, cover: true)
+    let shown = MirrorGeometry.Point(
+      x: (touch.x - coverRect.x) / coverRect.width,
+      y: (touch.y - coverRect.y) / coverRect.height)
+    expect(
+      abs(shown.x - fraction.x) > 0.05,
+      "the old cover drawing disagreed with the touch: \(shown.x) vs \(fraction.x)")
   }
 
   // MARK: - The view wiring (source audit)

@@ -137,12 +137,25 @@ enum MirrorGeometry {
       width: width, height: height)
   }
 
-  /// The drawn rectangle for a base: Fill is held to the pane, Fit is not.
+  /// True once the picture at `zoom` fills the pane on both axes. The Fill
+  /// base is a floor, not an instant: an animated Fill from Fit passes through
+  /// zooms below the cover, and growing those frames early would show the
+  /// cover while touches still map through the smaller zoom.
+  static func covers(zoom: Double, pane: Size, fitted: Size) -> Bool {
+    guard fitted.width > 0, fitted.height > 0 else { return false }
+    return zoom * fitted.width >= pane.width - edgeTolerance
+      && zoom * fitted.height >= pane.height - edgeTolerance
+  }
+
+  /// The drawn rectangle for a base: Fill is held to the pane once it gets
+  /// there, Fit is not - and a Fill still on its way from Fit draws its real
+  /// rectangle, so the drawing and the input mapping agree on every frame.
   static func pictureRect(
     pane: Size, fitted: Size, zoom: Double, pan: Point, cover: Bool
   ) -> Rect {
     let rect = pictureRect(pane: pane, fitted: fitted, zoom: zoom, pan: pan)
-    return cover ? coveringRect(rect, in: pane) : rect
+    guard cover, covers(zoom: zoom, pane: pane, fitted: fitted) else { return rect }
+    return coveringRect(rect, in: pane)
   }
 
   // MARK: - Picture placement
