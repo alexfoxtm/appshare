@@ -146,6 +146,7 @@ function ProjectSourceLink({ sourceUrl }: { readonly sourceUrl: string }) {
     <>
       <Pressable
         accessibilityHint={gt`Opens the project website`}
+        accessibilityLabel={gt`Project source`}
         accessibilityRole="link"
         onPress={() => void openSource()}
         className="max-w-full min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
