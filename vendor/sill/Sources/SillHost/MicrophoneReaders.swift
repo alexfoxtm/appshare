@@ -34,12 +34,16 @@ enum MicrophoneReaders {
     /// How far up the parent chain a helper may be from the app (the browser, its zygote, the helper).
     static let maxAncestry = 6
 
-    static func authorized(_ readers: [Reader], binding: Binding, facts: MicrophoneProcessFacts) -> [Int32] {
+    /// `writer` is the host's own pid, the process that writes the feed: it is never an allowed
+    /// reader, or the pass-through capture could hear what it wrote and feed the microphone itself.
+    static func authorized(_ readers: [Reader], binding: Binding, facts: MicrophoneProcessFacts,
+                           writer: Int32 = 0) -> [Int32] {
+        let readers = readers.filter { $0.pid > 0 && $0.pid != writer }
         switch binding {
         case .none:
             return []
         case .anyReader:
-            return Array(Set(readers.map(\.pid).filter { $0 > 0 })).sorted()
+            return Array(Set(readers.map(\.pid))).sorted()
         case .app(let app):
             return Array(Set(readers.filter { belongs($0.pid, to: app, facts: facts) }.map(\.pid))).sorted()
         }
@@ -81,6 +85,56 @@ enum MicrophoneReaders {
             return Reader(pid: pid, bundle: d["bundle"] as? String ?? "")
         }
     }
+}
+
+/// The two owners of one microphone binding and one default-input route: a scoped share and the
+/// phone's session mic button (design v2.1). The coordinator applies it, so neither owner can end
+/// what the other still holds:
+/// - the button's binding wins while it is armed; disarming returns to the share's own binding, or `.none`;
+/// - the route is begun by the first owner and ended by the last, never by either one alone.
+struct MicrophoneOwnership: Equatable, Sendable {
+    /// What the scoped share asked its readers to be, kept while the button is armed.
+    private(set) var shareBinding: MicrophoneReaders.Binding = .none
+    private(set) var shareRoute = false
+    private(set) var sessionArmed = false
+
+    /// What the driver's allow list is judged by now.
+    var binding: MicrophoneReaders.Binding { sessionArmed ? .anyReader : shareBinding }
+    /// Whether some owner still holds the default-input route.
+    var routeHeld: Bool { shareRoute || sessionArmed }
+
+    /// The share's readers changed (a share began, ended or moved): never the button's binding.
+    mutating func bindShare(_ binding: MicrophoneReaders.Binding) { shareBinding = binding }
+
+    /// The share's route owner arrived: true when it now holds the route and must begin it.
+    mutating func beginShareRoute() -> Bool {
+        let wasHeld = routeHeld
+        shareRoute = true
+        return !wasHeld
+    }
+
+    /// The share's route owner left: true when that was the last owner and the route ends.
+    mutating func endShareRoute() -> Bool {
+        shareRoute = false
+        return !routeHeld
+    }
+
+    /// The phone's button came on: true when it now holds the route and must begin it.
+    mutating func armSession() -> Bool {
+        let wasHeld = routeHeld
+        sessionArmed = true
+        return !wasHeld
+    }
+
+    /// The phone's button went off: true when that was the last owner and the route ends.
+    mutating func disarmSession() -> Bool {
+        sessionArmed = false
+        return !routeHeld
+    }
+
+    /// A begin that failed leaves no owner behind.
+    mutating func cancelShareRoute() { shareRoute = false }
+    mutating func cancelSession() { sessionArmed = false }
 }
 
 /// What the binding asks of the system about a reader. The real one reads the kernel and code signing
