@@ -54,6 +54,7 @@ final class MirrorAudio {
   private var requests: [Feature: Request] = [:]
   private var format: SoundFormat?
   private var nextSoundPacket: UInt32?
+  private var capturing = false
   private var recording: UInt16?
   private var nextMicEpoch = UInt16.random(in: .min ... .max)
   private var sequence: UInt32 = 0
@@ -104,6 +105,9 @@ final class MirrorAudio {
     let request = Request()
     requests[feature] = request
     update(feature, .pending)
+    // The session button is the arm: capture starts with it, not with the
+    // Mac's first format, so the input is already warm when a reader opens.
+    if feature == .mic { startCapture() }
     request.timeout = Task { [weak self, weak request] in
       do { try await Task.sleep(for: .seconds(60)) } catch { return }
       guard let self, let request, requests[feature] === request, !request.approved else { return }
@@ -235,7 +239,11 @@ final class MirrorAudio {
     guard current, device.permitted, let settings = try? JSONDecoder().decode(Settings.self, from: data),
       settings.scopedMic == request.id else { stop(.mic); return }
     guard settings.microphone.state == "inUse" else {
-      if settings.microphone.state == "idle" { stopCapture() }
+      // The button is still armed: stop the wire epoch, keep capturing.
+      if settings.microphone.state == "idle" {
+        recording = nil
+        queued = 0
+      }
       else { stop(.mic, state: .unavailable) }
       return
     }
@@ -244,22 +252,39 @@ final class MirrorAudio {
       return
     }
     guard recording == nil else { return }
+    guard startCapture() else { stop(.mic, state: .unavailable); return }
     nextMicEpoch &+= 1
     let epoch = nextMicEpoch
     recording = epoch
     sequence = 0
     do {
       let format = try JSONEncoder().encode(PCM(epoch: epoch))
-      try device.record { [weak self] pcm in
-        self?.microphone(pcm, request: request, epoch: epoch)
-      }
       send(.microphone, Data(request.id.utf8) + Data([1]) + format, .mic, request, epoch: epoch)
     } catch { stop(.mic, state: .unavailable) }
+  }
+
+  /// One capture for the whole arm. The tap is installed once and its samples
+  /// are dropped until a Mac format gives them an epoch to carry.
+  @discardableResult
+  private func startCapture() -> Bool {
+    guard !capturing else { return true }
+    do {
+      try device.record { [weak self] pcm in self?.captured(pcm) }
+      capturing = true
+      return true
+    } catch { return false }
+  }
+
+  private func captured(_ pcm: Data) {
+    guard let request = requests[.mic], let epoch = recording else { return }
+    microphone(pcm, request: request, epoch: epoch)
   }
 
   private func stopCapture() {
     recording = nil
     queued = 0
+    guard capturing else { return }
+    capturing = false
     device.stopRecording()
   }
 
@@ -283,7 +308,8 @@ final class MirrorAudio {
     }
     queued += 1
     send(.microphone, payload, .mic, request, epoch: epoch) { [weak self] in
-      self?.queued -= 1
+      guard let self else { return }
+      queued = max(0, queued - 1)
     }
   }
 

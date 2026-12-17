@@ -118,16 +118,22 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
 
   var permitted: Bool { AVAudioApplication.shared.recordPermission == .granted }
 
+  /// An iPad may sit in a split view: foreground means this app's scene is
+  /// active, not merely that some window of the app exists.
+  private static var sceneActive: Bool {
+    UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
+  }
+
   func requestPermission() async -> Bool {
-    guard UIApplication.shared.applicationState == .active,
+    guard Self.sceneActive,
       Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
     else { return false }
     let granted = await AVAudioApplication.requestRecordPermission()
     // The alert can resolve just before the scene becomes active again.
-    for _ in 0..<20 where granted && UIApplication.shared.applicationState == .inactive {
+    for _ in 0..<20 where granted && !Self.sceneActive {
       try? await Task.sleep(for: .milliseconds(50))
     }
-    return granted && permitted && UIApplication.shared.applicationState == .active
+    return granted && permitted && Self.sceneActive
   }
 
   func prepareSound(frames: Int, cookie: Data) throws {
@@ -187,7 +193,7 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
       let player = AVAudioPlayerNode()
       next.attach(player)
       if let input {
-        guard permitted, UIApplication.shared.applicationState == .active else { throw MirrorAudioFailure.inactive }
+        guard permitted, Self.sceneActive else { throw MirrorAudioFailure.inactive }
         let node = next.inputNode
         try node.setVoiceProcessingEnabled(true)
         let format = node.outputFormat(forBus: 0)
@@ -212,6 +218,10 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
         name: .AVAudioEngineConfigurationChange, object: next)
       NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
         name: AVAudioSession.routeChangeNotification, object: session)
+      NotificationCenter.default.addObserver(self, selector: #selector(sceneChanged(_:)),
+        name: UIScene.willDeactivateNotification, object: nil)
+      NotificationCenter.default.addObserver(self, selector: #selector(sceneChanged(_:)),
+        name: UIApplication.didEnterBackgroundNotification, object: nil)
     } catch {
       shutdown()
       throw error
@@ -237,6 +247,21 @@ final class MirrorAudioEngine: NSObject, MirrorAudioDevice {
 
   @objc nonisolated private func lostRoute() {
     Task { @MainActor [weak self] in self?.interrupted?() }
+  }
+
+  /// Capture is foreground-only: when the last active scene leaves, the input
+  /// and its orange indicator end now instead of on the next failed write.
+  /// The leaving scene is excluded because will-deactivate arrives before its
+  /// state changes; another active scene of this app still keeps capture.
+  @objc nonisolated private func sceneChanged(_ note: Notification) {
+    let leaving = note.object as? UIScene
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let active = UIApplication.shared.connectedScenes.contains {
+        $0.activationState == .foregroundActive && $0 !== leaving
+      }
+      if !active { interrupted?() }
+    }
   }
 
   /// The device the sound was on went away (headphones unplugged, Bluetooth

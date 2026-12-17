@@ -243,6 +243,9 @@ probe_sources() {
     MirrorSlowLinkProbe)
       printf '%s\n' MirrorSlowLink.swift
       ;;
+    MirrorAudioCaptureProbe)
+      printf '%s\n' MirrorAudio.swift
+      ;;
     MirrorPictureSuspensionProbe)
       printf '%s\n' MirrorPictureSuspension.swift
       ;;
