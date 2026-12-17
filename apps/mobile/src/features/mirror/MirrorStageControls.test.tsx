@@ -1,9 +1,6 @@
 /**
- * The stage's Display button and its first-picture wait, through the real
- * MirrorStage: an open Display card stays closable from its button while a
- * window request blocks new openings (and a closed one cannot open), and a
- * stalled window start names the wait and offers Try again - never for a
- * screen start, and a late picture removes both.
+ * Display stays closable while a window request blocks new openings, and a
+ * stalled window start offers Try again - never a screen start.
  */
 
 import { act, type ReactNode } from "react";
@@ -18,6 +15,15 @@ const harness = vi.hoisted(() => ({
   fontScale: 1,
   keyboardHeight: 0,
   restarts: 0,
+  metrics: null as null | {
+    width: number;
+    height: number;
+    hasHinge: boolean;
+    horizontalSizeClass: "compact" | "regular";
+    verticalBarEdge: "none" | "left" | "right";
+    safeArea: { top: number; bottom: number; left: number; right: number };
+    reservedRegions: never[];
+  },
 }));
 
 const sources = {
@@ -217,7 +223,9 @@ vi.mock("../../lib/useHoverGesture", () => ({
 }));
 vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: () => null }));
 vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
-vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => harness.metrics,
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
 }));
@@ -300,6 +308,7 @@ beforeEach(() => {
   harness.fontScale = 1;
   harness.keyboardHeight = 0;
   harness.restarts = 0;
+  harness.metrics = null;
   current = session();
 });
 
@@ -374,4 +383,65 @@ it("never offers Try again for a stalled screen start", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("mounts the session microphone from the Mac's publication and sends its command", async () => {
+  const setMirrorAudio = vi.fn(async () => null);
+  const share = {
+    phase: "sharing" as const,
+    target: "screen" as const,
+    displayId: "a",
+    picture: { width: 100, height: 100 },
+  };
+  const micSources = {
+    screen: {
+      ...sources.screen,
+      mirrorAudio: { revision: "audio-1", sound: "off" as const, mic: "on" as const },
+    },
+    window: { offered: false },
+  };
+  current = session({
+    share,
+    sources: micSources,
+    sourcePublication: micSources,
+    setMirrorAudio,
+  });
+  await using ui = await renderStage();
+
+  // The Mac said armed: the one icon reads on and a tap sends the disarm.
+  expect(ui.button("Microphone on")).not.toBeNull();
+  await ui.press("Microphone on");
+  expect(setMirrorAudio).toHaveBeenCalledWith("mic", false);
+
+  // The Mac stops it: the plain icon returns, and the fallback is announced
+  // rather than drawn as chrome text.
+  const offSources = {
+    ...micSources,
+    screen: {
+      ...micSources.screen,
+      mirrorAudio: { ...micSources.screen.mirrorAudio, mic: "off" as const },
+    },
+  };
+  current = session({
+    share,
+    sources: offSources,
+    sourcePublication: offSources,
+    setMirrorAudio,
+  });
+  await ui.rerender();
+  expect(ui.button("Microphone")).not.toBeNull();
+  expect(ui.text()).not.toContain("Phone microphone stopped");
+
+  // The same control in the Duo rail: a hinged, wide phone keeps it too.
+  harness.metrics = {
+    width: 844,
+    height: 390,
+    hasHinge: true,
+    horizontalSizeClass: "regular",
+    verticalBarEdge: "right",
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    reservedRegions: [],
+  };
+  await ui.rerender();
+  expect(ui.button("Microphone")).not.toBeNull();
 });

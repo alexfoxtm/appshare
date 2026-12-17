@@ -103,7 +103,19 @@ import {
   MirrorHelpPopover,
   MirrorKeyStrip,
   MirrorTopBar,
+  type MirrorMicrophoneControl,
 } from "./MirrorChromeSurface";
+import {
+  MICROPHONE_ARM,
+  MICROPHONE_DISARM,
+  MICROPHONE_IDLE,
+  microphoneAnswered,
+  microphoneCommand,
+  microphoneSent,
+  microphoneSession,
+  type MicrophoneCommand,
+  type MicrophoneState,
+} from "./MicrophoneControl.ts";
 import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
 import type { MirrorModifierBits } from "./mirrorCommandKeys.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
@@ -201,7 +213,11 @@ function controlTag(control: RefObject<ElementRef<typeof Pressable> | null>): nu
   }
 }
 
-function floatingDuoAnchors(panel: MirrorRect, inputMode: boolean, side: boolean) {
+function floatingDuoAnchors(
+  panel: MirrorRect,
+  options: { readonly inputMode: boolean; readonly microphone: boolean },
+  side: boolean,
+) {
   const step = DUO_RAIL_BUTTON_SIZE + DUO_RAIL_GAP;
   const button = (index: number) => {
     const offset = DUO_RAIL_BUTTON_SIZE + 5 * DUO_RAIL_GAP + index * step;
@@ -212,8 +228,60 @@ function floatingDuoAnchors(panel: MirrorRect, inputMode: boolean, side: boolean
       height: DUO_RAIL_BUTTON_SIZE,
     };
   };
-  const helpIndex = inputMode ? 2 : 1;
+  const helpIndex = (options.inputMode ? 2 : 1) + (options.microphone ? 1 : 0);
   return { display: button(0), help: button(helpIndex), overflow: button(helpIndex + 1) };
+}
+
+/** What the Mac published about the phone microphone. */
+type MicAudioState = "off" | "pending" | "on" | "denied" | "unavailable";
+
+/**
+ * Fold one Mac publication into the button's state. The Mac's answer is the
+ * state, and MicrophoneControl names the fallback each answer leaves.
+ */
+function foldMicrophone(
+  state: MicrophoneState,
+  inSession: boolean,
+  mic: MicAudioState,
+): MicrophoneState {
+  const next = microphoneSession(state, inSession);
+  if (!inSession) return next;
+  switch (mic) {
+    case "on":
+      return microphoneAnswered(
+        next.phase === "arming" ? next : microphoneSent(next, MICROPHONE_ARM),
+        "microphone.armed",
+      );
+    case "pending":
+      return next.phase === "on"
+        ? microphoneSent(next, MICROPHONE_DISARM)
+        : microphoneSent(next, MICROPHONE_ARM);
+    case "denied":
+      return microphoneAnswered(microphoneSent(next, MICROPHONE_ARM), "microphone.denied");
+    case "off":
+      return microphoneAnswered(next, "microphone.stopped");
+    case "unavailable":
+      return microphoneSession(next, false);
+  }
+}
+
+/**
+ * The session microphone: MicrophoneControl owns the state and the command,
+ * the Mac's publication answers it, and the stage owns the wire call.
+ */
+function buildMicrophoneControl(input: {
+  readonly inSession: boolean;
+  readonly mic: MicAudioState;
+  readonly onCommand: (command: MicrophoneCommand) => void;
+}): MirrorMicrophoneControl {
+  const state = foldMicrophone(MICROPHONE_IDLE, input.inSession, input.mic);
+  return {
+    state,
+    onPress: () => {
+      const command = microphoneCommand(state);
+      if (command !== null) input.onCommand(command);
+    },
+  };
 }
 
 export function MirrorStage(props: {
@@ -539,6 +607,21 @@ export function MirrorStage(props: {
    * the grant or the fold; only the disabled state does.
    */
   const capsuleSlotFree = showChrome;
+  // The phone microphone is offered only while the Mac publishes one; the
+  // button keeps its slot and is disabled when no live picture can send.
+  const micAudio = session.sources.screen.mirrorAudio;
+  const microphoneOffered =
+    capsuleSlotFree && micAudio !== undefined && micAudio.mic !== "unavailable";
+  const sessionMicrophone = buildMicrophoneControl({
+    inSession: microphoneOffered && mountPicture,
+    mic: micAudio?.mic ?? "unavailable",
+    onCommand: (command) => {
+      void session.setMirrorAudio("mic", command === MICROPHONE_ARM).then((message) => {
+        if (message !== null) setNotice(message);
+      });
+    },
+  });
+  const microphone = microphoneOffered ? sessionMicrophone : null;
   // The Keyboard switch folds into the rail. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
   // Hiding is local, so a drawn IME stays dismissible after the grant ends.
@@ -609,6 +692,7 @@ export function MirrorStage(props: {
     inputMode: capsuleSlotFree,
     help: true,
     keyboard: capsuleSlotFree,
+    microphone: microphone !== null,
   };
   // The unfolded landscape window can still report a compact size class.
   // Keep the reserved rail until the whole toolbar and its menus have a clear pane.
@@ -754,7 +838,11 @@ export function MirrorStage(props: {
   const [railScroll, setRailScroll] = useState(0);
   const duoSlots =
     floatingPanel !== null
-      ? floatingDuoAnchors(floatingPanel, duoButtons.inputMode, floatingSide)
+      ? floatingDuoAnchors(
+          floatingPanel,
+          { inputMode: duoButtons.inputMode, microphone: duoButtons.microphone },
+          floatingSide,
+        )
       : railChrome.duoRailLayout !== null
         ? duoRailSlots(
             railChrome.duoRailLayout,
@@ -1995,6 +2083,7 @@ export function MirrorStage(props: {
                 overflowOpen={overflowOpen}
                 keyboard={railKeyboard}
                 inputMode={inputModeControl ?? null}
+                microphone={microphone}
                 onScrollOffset={setRailScroll}
               />
             ) : railChrome.topBar !== null ? (
@@ -2015,6 +2104,7 @@ export function MirrorStage(props: {
                 overflowOpen={overflowOpen}
                 keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
                 inputMode={inputButtonVisible ? (inputModeControl ?? null) : null}
+                microphone={microphone}
               />
             ) : null
           ) : null}
@@ -2533,11 +2623,10 @@ export function InactiveMirrorPanel(props: {
       (problem !== null
         ? problem.action === "retry" && props.canRetry
         : props.error !== null || props.closedReason !== null));
-  // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry, a stalled start), a terminal line, or a link no
-  // chrome can act on (a stalled connect or retry behind iOS's disabled
-  // swipe-back). The plain connected wait has the chrome's own controls and
-  // stays quiet.
+  // Every state that can outlast a glance keeps an exit: a wait, a terminal
+  // line, or a link no chrome can act on (a stalled connect or retry behind
+  // iOS's disabled swipe-back). The plain connected wait has the chrome's own
+  // controls and stays quiet.
   const exit =
     props.loading ||
     opening !== null ||
