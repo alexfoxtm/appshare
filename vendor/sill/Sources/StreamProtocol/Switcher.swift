@@ -1533,12 +1533,15 @@ extension WindowPickerState {
 /// Negotiated in the live primary display list, without widening the marked Hello.
 public struct MirrorAudioState: Codable, Sendable {
     public enum Phase: String, Codable, Sendable { case off, pending, on, denied, unavailable }
+    /// Sent once to the phone that just lost the microphone; no other value exists.
+    public enum MicNotice: String, Codable, Sendable { case replaced }
     public var version = 1
     public var scope: String
     public var sound: Phase = .off
     public var mic: Phase = .off
     public var soundRequest: String?
     public var micRequest: String?
+    public var micNotice: MicNotice?
 
     public init(scope: String) { self.scope = scope }
 }

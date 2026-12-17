@@ -19,6 +19,26 @@ func body(_ source: String, _ marker: String) -> String {
     return tight(String(rest[..<end.lowerBound]))
 }
 
+// MARK: The mirror audio notice
+
+let encoder = JSONEncoder()
+encoder.outputFormatting = [.sortedKeys]
+var replaced = MirrorAudioState(scope: "scope")
+replaced.mic = .off
+replaced.micNotice = .replaced
+let replacedData = try! encoder.encode(replaced)
+let replacedText = String(decoding: replacedData, as: UTF8.self)
+let replacedBack = try! JSONDecoder().decode(MirrorAudioState.self, from: replacedData)
+check(replacedBack.mic == .off && replacedBack.micNotice == .replaced,
+      "mic off with the replaced notice round-trips")
+check(replacedText.contains("\"micNotice\":\"replaced\""), "the only notice is replaced: \(replacedText)")
+check(replacedBack.version == 1, "the version stays 1")
+let plainData = try! encoder.encode(MirrorAudioState(scope: "scope"))
+let plainText = String(decoding: plainData, as: UTF8.self)
+check(!plainText.contains("micNotice"), "a nil notice omits the key: \(plainText)")
+check(try! JSONDecoder().decode(MirrorAudioState.self, from: plainData).micNotice == nil,
+      "and comes back nil")
+
 // MARK: The arbiter
 
 var arbiter = PhoneMicrophoneArbiter()
@@ -63,6 +83,21 @@ check(arm.contains("case .unavailable, .failed: self.phoneMicrophoneSession = ni
 check(arm.contains("self.phoneMicrophoneControl?(\"microphone.denied\", session) self.publishPhoneMicrophoneSource()"),
       "and hides the item")
 check(occurrences(of: "\"microphone.replaced\"", in: arm) == 1, "the replaced phone is named once")
+let replacedOff = arm.range(of: "mirrorAudio?.mic = .off")
+let replacedNotice = arm.range(of: "mirrorAudio?.micNotice = .replaced")
+let replacedPublished = arm.range(of: "publishPicker(previous)")
+let newOn = arm.range(of: "mirrorAudio?.mic = .on")
+let noticeCleared = arm.range(of: "mirrorAudio?.micNotice = nil")
+check(replacedOff != nil && replacedNotice != nil && replacedPublished != nil,
+      "the previous phone's audio is set off with the notice and published")
+if let replacedOff, let replacedNotice, let replacedPublished, let newOn {
+    check(replacedOff.lowerBound < replacedNotice.lowerBound
+          && replacedNotice.lowerBound < replacedPublished.lowerBound
+          && replacedPublished.lowerBound < newOn.lowerBound,
+          "the previous phone is published before the new arm goes on")
+}
+check(noticeCleared != nil && newOn.map({ noticeCleared!.lowerBound < $0.lowerBound }) == true,
+      "the new session does not carry the notice")
 
 let disarm = body(coordinator, "package func phoneMicrophoneDisarm(")
 check(disarm.contains("phoneMicrophoneSession = nil") && disarm.contains("publishPhoneMicrophoneSource()"),

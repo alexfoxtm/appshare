@@ -20087,6 +20087,12 @@ extension StreamCoordinator {
         }
         if let previous = phoneMicrophoneSession, previous != session {
             if let hal = halMicrophone { hal.queue.async { hal.replace() } }
+            if mirrorAudio != nil {
+                mirrorAudio?.mic = .off
+                mirrorAudio?.micNotice = .replaced
+                publishPicker(previous)
+                mirrorAudio?.micNotice = nil
+            }
             phoneMicrophoneControl?("microphone.replaced", previous)
         }
         phoneMicrophoneSession = session

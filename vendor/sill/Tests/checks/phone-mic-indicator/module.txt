@@ -1,2 +1,0 @@
-flags: -package-name sill
-Sources/SillMenuBar/PhoneMicrophoneIndicator.swift
