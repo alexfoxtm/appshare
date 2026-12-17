@@ -122,6 +122,23 @@ package final class RemoteAccess {
         return nil
     }
 
+    /// Allow for a phone's microphone, the same way as `allowFiles`: the stored list must still be
+    /// this one, the whole list is saved first, and only then does this Mac's list change. Nil when
+    /// saved; otherwise why not, and nothing changed. The device stays paired.
+    package func allowMicrophone(fingerprint: String) -> String? {
+        guard let store else { return "The paired devices store is unavailable." }
+        guard let saved = try? store.readPaired(), saved == paired else {
+            return "AppShare couldn’t save this permission."
+        }
+        var next = paired
+        guard let problem = MicrophoneGrant.allow(fingerprint, devices: &next, store: store) else {
+            paired = next
+            publish()
+            return nil
+        }
+        return problem
+    }
+
     private let addressRoutingAllowed: Bool
     private(set) var paired: [PairedDevice] = []
 

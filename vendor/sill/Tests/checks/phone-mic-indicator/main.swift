@@ -101,7 +101,8 @@ check(app.contains("self.showPhoneMicrophone(session, name: c.phoneMicrophoneNam
 check(app.contains("guard let session else { return self.hidePhoneMicrophone() }"),
       "a cleared source hides it")
 check(!app.contains("indicator.send"), "the indicator never sends a second control")
-check(!app.contains("MicrophoneTrustPrompt"), "no trust prompt is presented")
+check(app.contains("self.askPhoneMicrophone(c, session: session)"),
+      "needs-trust asks the microphone trust prompt (mic-trust-prompt checks it)")
 
 let indicator = try String(contentsOfFile: "Sources/SillMenuBar/PhoneMicrophoneIndicator.swift", encoding: .utf8)
 let menuStop = body(indicator, "package func stop()")

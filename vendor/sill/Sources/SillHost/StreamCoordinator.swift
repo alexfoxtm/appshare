@@ -20103,6 +20103,14 @@ extension StreamCoordinator {
         return device.displayName
     }
 
+    /// The pairing behind a phone's session, as the microphone question keys it: the stored pin
+    /// (`PairedDevice.fingerprint`, never shown). nil once the session's route is gone.
+    package func phoneMicrophonePairingFingerprint(for session: ObjectIdentifier) -> String? {
+        guard let fingerprint = routes[session]?.fingerprint,
+              let device = remote?.pairedDevice(for: fingerprint) else { return nil }
+        return device.fingerprint
+    }
+
     /// The feeding phone changed (nil: none): the menu-bar item shows or hides. The name is asked
     /// separately (`phoneMicrophoneName(for:)`), because a control carries no name.
     private func publishPhoneMicrophoneSource() {

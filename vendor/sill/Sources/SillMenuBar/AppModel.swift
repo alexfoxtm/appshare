@@ -33,6 +33,13 @@ final class AppModel {
     /// Int, while the host names a connection by ObjectIdentifier. Minted only while it shows one.
     private var phoneMicrophoneKeys: [ObjectIdentifier: Int] = [:]
     private var nextPhoneMicrophoneKey = 1
+    /// The microphone questions open or waiting for the run loop, by pairing pin: one per pairing,
+    /// so a second needs-trust while that pairing's question is open asks nothing more.
+    private var microphoneQuestions: Set<String> = []
+    /// Questions waiting for the one alert on screen to close, in order: the modal loop must not
+    /// nest. Each is already in `microphoneQuestions`.
+    private var microphoneQuestionsWaiting: [(c: StreamCoordinator, session: ObjectIdentifier, fingerprint: String)] = []
+    private var microphoneQuestionShowing = false
     /// The coordinator could not be created (the listener refused its parameters). Shown in the
     /// menu; the app keeps running so the user can read it and quit.
     private(set) var startupError: String?
@@ -294,8 +301,11 @@ final class AppModel {
             case PhoneMicrophoneControl.replaced.rawValue, PhoneMicrophoneControl.stopped.rawValue:
                 // The replaced phone's name goes at once; the new phone's arm follows.
                 self.hidePhoneMicrophone()
+            case "microphone.needs-trust":
+                // The first arm from this pairing: ask once. denied is the Mac's answer, and the
+                // indicator stays hidden for it.
+                self.askPhoneMicrophone(c, session: session)
             default:
-                // needs-trust and denied are the Mac's answers: no prompt opens here.
                 break
             }
         }
@@ -394,6 +404,46 @@ final class AppModel {
     private func hidePhoneMicrophone() {
         phoneMicrophoneKeys.removeAll()
         PhoneMicrophoneIndicator.shared.hide()
+    }
+
+    /// A phone's first arm has no saved microphone grant: ask the person once for that pairing. The
+    /// question runs from a run-loop Timer, never from the host callback that reports it (the
+    /// modal-loop rule, AppDelegate). Allow saves the grant through RemoteAccess; the phone's next
+    /// arm reads it. Don't Allow saves nothing, so the next arm asks again, and the phone stays paired.
+    private func askPhoneMicrophone(_ c: StreamCoordinator, session: ObjectIdentifier) {
+        guard let fingerprint = c.phoneMicrophonePairingFingerprint(for: session),
+              microphoneQuestions.insert(fingerprint).inserted else { return }
+        scheduleMicrophoneQuestion(c, session: session, fingerprint: fingerprint)
+    }
+
+    private func scheduleMicrophoneQuestion(_ c: StreamCoordinator, session: ObjectIdentifier, fingerprint: String) {
+        let timer = Timer(timeInterval: 0.01, repeats: false) { [weak self, weak c] _ in
+            MainActor.assumeIsolated {
+                guard let self, let c, self.coordinator === c,
+                      c.phoneMicrophonePairingFingerprint(for: session) != nil else {
+                    self?.microphoneQuestions.remove(fingerprint)
+                    return
+                }
+                guard !self.microphoneQuestionShowing else {
+                    self.microphoneQuestionsWaiting.append((c, session, fingerprint))
+                    return
+                }
+                self.microphoneQuestionShowing = true
+                defer {
+                    self.microphoneQuestionShowing = false
+                    self.microphoneQuestions.remove(fingerprint)
+                    if let next = self.microphoneQuestionsWaiting.first {
+                        self.microphoneQuestionsWaiting.removeFirst()
+                        self.scheduleMicrophoneQuestion(next.c, session: next.session, fingerprint: next.fingerprint)
+                    }
+                }
+                MicrophoneTrustPrompt(phone: c.phoneMicrophoneName(for: session), fingerprint: fingerprint) { [weak self, weak c] in
+                    guard let self, let c, self.coordinator === c else { return "AppShare is no longer running." }
+                    return c.remote?.allowMicrophone(fingerprint: fingerprint) ?? "The paired devices store is unavailable."
+                }.present()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func recoverIdentity(_ store: KeychainIdentityStore, initial: HostIdentityStartup.IdentityLoad,

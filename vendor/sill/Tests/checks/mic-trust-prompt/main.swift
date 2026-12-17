@@ -43,8 +43,75 @@ let failing = MicrophoneTrustPrompt(phone: "iPad", fingerprint: "pairing-c") {
 check(failing.allow() != nil && !failing.isAnswered, "a failed save takes no answer")
 check(failing.allow() == nil && failing.isAnswered && tries == 2, "the next Allow saves it")
 
+// MARK: The live wiring, read as text
+
+func tight(_ text: String) -> String {
+    text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+/// One function's text, from its declaration to its closing brace at the type's indent.
+func body(_ source: String, _ marker: String) -> String {
+    guard let start = source.range(of: marker) else { return "" }
+    let rest = source[start.lowerBound...]
+    guard let end = rest.range(of: "\n    }") else { return tight(String(rest)) }
+    return tight(String(rest[..<end.lowerBound]))
+}
+
+let app = try String(contentsOfFile: "Sources/SillMenuBar/AppModel.swift", encoding: .utf8)
+let appText = tight(app)
+check(appText.contains("case \"microphone.needs-trust\":")
+      && appText.contains("self.askPhoneMicrophone(c, session: session)"),
+      "a needs-trust asks the existing phone microphone question")
+
+let ask = body(app, "private func askPhoneMicrophone(")
+check(ask.contains("c.phoneMicrophonePairingFingerprint(for: session)"),
+      "the question is for that pairing")
+check(ask.contains("microphoneQuestions.insert(fingerprint).inserted"),
+      "one question per pairing while it is open")
+check(ask.contains("scheduleMicrophoneQuestion(c, session: session, fingerprint: fingerprint)"),
+      "a needs-trust hands it to the run-loop scheduler")
+
+let question = body(app, "private func scheduleMicrophoneQuestion(")
+check(question.contains("c.phoneMicrophoneName(for: session)"),
+      "the prompt names the phone as the menu names it")
+check(question.contains("MicrophoneTrustPrompt(phone: c.phoneMicrophoneName(for: session), fingerprint: fingerprint)"),
+      "it is the existing prompt, for the pairing pin it stores")
+check(question.contains("c.remote?.allowMicrophone(fingerprint: fingerprint)"),
+      "Allow saves through the grant-allow path")
+check(question.contains("Timer(") && question.contains("RunLoop.main.add(timer, forMode: .common)"),
+      "the question is scheduled from a run-loop Timer, not the host callback's stack")
+check(question.contains(".present()"), "the Timer presents it")
+check(!question.contains("Task") && !question.contains("DispatchQueue.main"),
+      "present is never started from a Task or a DispatchQueue.main block")
+check(!question.contains("phoneMicrophoneArm"),
+      "Allow does not arm the phone again; its next arm reads the saved grant")
+check(question.contains("c.phoneMicrophonePairingFingerprint(for: session) != nil"),
+      "a session gone before the question appears is not asked")
+check(question.contains("microphoneQuestionShowing") && question.contains("microphoneQuestionsWaiting"),
+      "one alert at a time: another pairing waits for it")
+
+let remote = try String(contentsOfFile: "Sources/SillHost/RemoteAccess.swift", encoding: .utf8)
+let allow = body(remote, "package func allowMicrophone(")
+check(allow.contains("guard let saved = try? store.readPaired(), saved == paired"),
+      "the stored pairing list must still match this Mac's")
+check(allow.contains("MicrophoneGrant.allow(fingerprint, devices: &next, store: store)"),
+      "the save is MicrophoneGrant.allow, on the whole list")
+check(allow.contains("paired = next") && allow.contains("publish()"),
+      "the in-memory list changes only after the save, and the pane follows")
+
+let coordinator = try String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)
+let pairing = body(coordinator, "package func phoneMicrophonePairingFingerprint(")
+check(pairing.contains("routes[session]?.fingerprint") && pairing.contains("remote?.pairedDevice(for: fingerprint)"),
+      "the pairing is the session's paired device")
+check(pairing.contains("return device.fingerprint"),
+      "and the prompt's pin is PairedDevice.fingerprint")
+let pairingWords = pairing.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+check(!pairing.contains("cableDevice") && !pairing.contains("serial") && !pairing.contains("@")
+      && !pairingWords.contains("print"),
+      "never a cable id, serial, account or email, and the pin is not printed")
+
 if failures == 0 {
-    print("mic-trust-prompt: one question per pairing; Allow saved once; Don’t Allow saved nothing.")
+    print("mic-trust-prompt: one question per pairing; Allow saved once; Don’t Allow saved nothing; "
+          + "the live needs-trust schedules it on the run loop.")
 } else {
     exit(1)
 }
