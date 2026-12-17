@@ -1318,8 +1318,10 @@ function HomeTerminalSession({
           style={{
             flex: 1,
             paddingBottom: bottom,
-            marginLeft: insets.left + 6,
-            marginRight: railRight + 6,
+            // The grid runs to the screen edge: a gutter here is a gray band
+            // beside the Terminal, since this route stays transparent over it.
+            marginLeft: insets.left,
+            marginRight: railRight,
           }}
         >
           <View
@@ -1372,6 +1374,9 @@ function HomeTerminalSession({
                 justifyContent: "flex-end",
                 alignItems: "center",
                 paddingHorizontal: 8,
+                // Terminal-colored chrome: this band sits below the grid, so a
+                // transparent row would read as a gray strip over the screen.
+                backgroundColor: theme.background,
               }}
             >
               <IconButton

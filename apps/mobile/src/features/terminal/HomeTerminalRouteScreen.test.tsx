@@ -1433,13 +1433,13 @@ it("reserves the Duo band once on the live Terminal and clears the IME above it"
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    // The measured terminal slot is the content wrapper: one reservation plus
-    // the existing 6 pt gutter, never the column plus the safe inset.
+    // The measured terminal slot is the content wrapper: one reservation,
+    // with no extra gutter beside the rail.
     const slot = () =>
       [...screen.container.querySelectorAll<HTMLElement>("div")].find(
         (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
       )!;
-    expect(slot().style.marginRight).toBe("90px");
+    expect(slot().style.marginRight).toBe("84px");
     // The host draws exactly the measured slot; the rail is not charged twice.
     const host = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
       (element) => element.style.position === "absolute" && element.style.width === "320px",
@@ -1479,7 +1479,7 @@ it("reserves the Duo band once on the live Terminal and clears the IME above it"
     // A system band narrower than the design column keeps the 56 pt column.
     mocks.safe.right = 47;
     await act(async () => ime.set({ isVisible: false, height: 0 }));
-    expect(slot().style.marginRight).toBe("62px");
+    expect(slot().style.marginRight).toBe("56px");
   } finally {
     await act(async () => ime.set({ isVisible: false, height: 0 }));
     await screen.dispose();
@@ -1917,5 +1917,34 @@ it("keeps the keyboard trigger and the grid stable when the corner row cannot fi
     expect(mocks.surfaceProps?.viewerActive).toBe(true);
   } finally {
     await screen.dispose();
+  }
+});
+
+it("fills the screen edge to edge on a folded and an unfolded phone", async () => {
+  // The cover and the inner display differ only in width: the grid still owns
+  // the whole safe column, and the corner key row below it is Terminal-colored
+  // chrome rather than a gray band over the screen background.
+  for (const width of [412, 800]) {
+    reset();
+    mocks.window.width = width;
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+      const slot = [...screen.container.querySelectorAll<HTMLElement>("div")].find(
+        (element) => element.style.marginRight !== "" && element.style.paddingBottom !== "",
+      )!;
+      expect(slot.style.marginLeft, `${width} dp left gutter`).toBe("0px");
+      expect(slot.style.marginRight, `${width} dp right gutter`).toBe("0px");
+      const row = screen.container.querySelector('[aria-label="Show keyboard"]')
+        ?.parentElement as HTMLElement | null;
+      expect(row?.style.minHeight, `${width} dp key row`).toBe("48px");
+      // react-dom normalizes the hex color; either form is the same fill.
+      expect(["#000000", "rgb(0, 0, 0)"], `${width} dp key row fill`).toContain(
+        row?.style.backgroundColor,
+      );
+    } finally {
+      await screen.dispose();
+    }
   }
 });
