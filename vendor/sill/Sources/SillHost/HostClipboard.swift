@@ -346,6 +346,11 @@ final class HostClipboard {
             copies += 1
             fit(image, change: count)
         case .skip(let why):
+            // The one skip that is a failure rather than a copy meant to stay: say it, as the device
+            // says its own too-long copy. The others (remote, private, own, empty, no text) are quiet.
+            if why == .tooLong {
+                print("Clipboard: what was copied on this Mac is too long to send to devices (up to \(ClipboardPolicy.Copy.cap) of text), so it stays here.")
+            }
             if testLog { print("Test clipboard: change \(count) not sent (\(why.rawValue)).") }
         }
     }
