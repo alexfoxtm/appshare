@@ -195,6 +195,7 @@ async function renderPanel(
         padding={options.padding ?? { top: 0, right: 0, bottom: 0, left: 0 }}
         problem={problem}
         retrying={options.retrying ?? false}
+        actionable={true}
         canRetry={options.canRetry ?? true}
         opening={options.opening ?? null}
         onOpenDisplay={options.onOpenDisplay}

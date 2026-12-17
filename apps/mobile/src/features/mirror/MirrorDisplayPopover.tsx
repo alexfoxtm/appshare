@@ -142,6 +142,11 @@ export function MirrorDisplayPopover(props: {
           ) : screensOnly ? (
             screenRows.length > 0 ? (
               <>
+                {screen.displays.length > 0 ? (
+                  <AppText className="px-3 py-1 text-xs text-white/60">
+                    {gt`One display at a time. Choosing another replaces the current share.`}
+                  </AppText>
+                ) : null}
                 {screenRows}
                 {props.currentDisplayId === matchedId &&
                 props.onlyDisplay !== undefined &&

@@ -453,7 +453,7 @@ export function MirrorStage(props: {
   // a sources publication that says so both name the step a person must take on the Mac, also
   // while a native retry shows its Reconnecting line.
   const recovery =
-    !foreignMac && !session.displaced
+    !session.leaving && !foreignMac && !session.displaced
       ? (macRecoveryReason(closedReason) ??
         (waitingSources?.unavailable === "macLocked"
           ? "macLocked"
@@ -464,7 +464,9 @@ export function MirrorStage(props: {
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
   const closeGuidance =
-    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
+    !session.leaving && !foreignMac && !session.displaced
+      ? describeCloseGuidance(closedReason)
+      : null;
   // A waiting live route names its reason only from the publication the session holds. Without
   // one, or once a start is admitted, it waits generically.
   const shareActive = session.share?.phase === "starting" || session.share?.phase === "sharing";
@@ -1232,7 +1234,7 @@ export function MirrorStage(props: {
   // probed, and Local Network is never requested. A native retry in flight keeps its own
   // Reconnecting line, so it is not diagnosed.
   const problem =
-    session.loading || retrying || foreignMac || session.displaced === true
+    session.loading || retrying || foreignMac || session.displaced === true || session.leaving
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
@@ -1587,7 +1589,8 @@ export function MirrorStage(props: {
 
   const actionLine =
     showChrome && session.sources.deniedPermission !== "screenRecording"
-      ? (notice ?? session.error)
+      ? // A person leaving owns no failure line; an explicit notice still shows.
+        (notice ?? (session.leaving ? null : session.error))
       : null;
   const livePicture = showPicture && MirrorView !== null && !waitingForWindow;
   // Awake only for a live, in-front Mirror: connecting, failed, ended, blurred
@@ -2418,13 +2421,14 @@ export function MirrorStage(props: {
                   (startStalled ? mirrorStatusCopy.startingNoPictureGuidance() : null))
             }
             loading={session.loading}
-            error={showChrome ? null : session.error}
+            error={session.leaving || showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
-            closedReason={closedReasonText}
+            closedReason={session.leaving ? null : closedReasonText}
             recovery={recovery}
             padding={inactivePanelPadding}
             problem={problem}
             retrying={retrying}
+            actionable={actionable}
             canRetry={!actionable || session.windowDeadEnd}
             waitRetry={startRetry ?? undefined}
             opening={session.openingTo}
@@ -2491,6 +2495,8 @@ export function InactiveMirrorPanel(props: {
   readonly problem: MirrorProblem | null;
   /** Native owns the retry: its Reconnecting line admits no competing action. */
   readonly retrying: boolean;
+  /** Whether this route can act on the connection at all (the chrome gate). */
+  readonly actionable: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
   /** The display or window this start is opening, from the pick itself. */
@@ -2523,8 +2529,10 @@ export function InactiveMirrorPanel(props: {
         ? problem.action === "retry" && props.canRetry
         : props.error !== null || props.closedReason !== null));
   // Every state that can outlast a glance keeps an exit: a wait (loading, an
-  // opening, a native retry, a stalled start) or a terminal line. The plain
-  // connected wait has the chrome's own controls and stays quiet.
+  // opening, a native retry, a stalled start), a terminal line, or a link no
+  // chrome can act on (a stalled connect or retry behind iOS's disabled
+  // swipe-back). The plain connected wait has the chrome's own controls and
+  // stays quiet.
   const exit =
     props.loading ||
     opening !== null ||
@@ -2533,7 +2541,8 @@ export function InactiveMirrorPanel(props: {
     props.error !== null ||
     props.closedReason !== null ||
     problem !== null ||
-    props.waitRetry !== undefined;
+    props.waitRetry !== undefined ||
+    !props.actionable;
   const openingLine = opening !== null ? gt`Opening ${{ name: opening }}` : null;
   return (
     <ScrollView

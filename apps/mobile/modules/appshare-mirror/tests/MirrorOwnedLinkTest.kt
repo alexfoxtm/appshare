@@ -1006,4 +1006,171 @@ class MirrorOwnedLinkTest {
       Dispatchers.resetMain()
     }
   }
+
+  @Test
+  fun wifiLossThenRecoveryKeepsOneLiveSessionAndTheSameTarget() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      val preflights = mutableListOf<Pair<String, String?>>()
+      session.canReconnect = { macId, revision ->
+        preflights += macId to revision
+        true
+      }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      // Input submitted while reconnecting is never inherited by the replacement.
+      session.sendInput(byteArrayOf(1))
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      // A second Wi-Fi drop inside the stable window continues the attempt sequence.
+      transport.links[1].goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 2), session.connection)
+      advanceTimeBy(2_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      // A full stable window resets the budget, so the third flap starts at 1 again.
+      advanceTimeBy(30_000)
+      runCurrent()
+      transport.links[2].goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+
+      assertEquals(4, transport.links.size)
+      // At every open every earlier link had already completed its close:
+      // there is never a second live session.
+      assertEquals(
+        listOf(emptyList<Int>(), listOf(1), listOf(1, 1), listOf(1, 1, 1)),
+        transport.closesAtOpen,
+      )
+      assertEquals(listOf(1, 1, 1, 0), transport.links.map { it.closes })
+      // No replacement inherits a write or even an attempt from the retired link.
+      transport.links.drop(1).forEach { assertTrue(it.writes.isEmpty() && it.attempts.isEmpty()) }
+      // The retry never drifts to another target: the preflight is asked at the
+      // drop and again at the fire, always for A with the same revision.
+      assertEquals(List(6) { "A" to null }, preflights)
+      val live = events.filterIsInstance<MirrorSession.Connection.Live>()
+      assertEquals(setOf("A"), live.map { it.macId }.toSet())
+      session.disconnect()
+      advanceUntilIdle()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun repeatedStopDuringBackoffNeverRetries() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      val first = transport.links.single()
+      first.goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      // Two Stops back to back: the second must not start another close or epoch.
+      val stop = launch { session.disconnect() }
+      val again = launch { session.disconnect() }
+      runCurrent()
+      stop.join()
+      again.join()
+      // A third Stop after the terminal close is a no-op too.
+      session.disconnect()
+      runCurrent()
+
+      advanceTimeBy(120_000)
+      runCurrent()
+
+      assertEquals(1, transport.openCount)
+      assertEquals(1, transport.links.size)
+      assertEquals(1, first.closeStarts)
+      assertEquals(1, first.closes)
+      val terminal = MirrorSession.Connection.Closed("A", "userDisconnected", null, false)
+      assertEquals(terminal, session.connection)
+      assertEquals(listOf(terminal), events.filterIsInstance<MirrorSession.Connection.Closed>())
+      assertEquals(terminal, events.last())
+      assertTrue(events.none { it is MirrorSession.Connection.Reconnecting && it.attempt > 1 })
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aSecondStopWhileTheLateRetryLinkUnwindsClosesItOnce() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.canReconnect = { _, _ -> true }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      val openHold = CompletableDeferred<Unit>()
+      transport.openHold = openHold
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(2, transport.openCount)
+      val late = transport.links[1]
+      val closeHold = CompletableDeferred<Unit>()
+      late.closeHold = closeHold
+      val stop = launch { session.disconnect() }
+      val again = launch { session.disconnect() }
+      runCurrent()
+      openHold.complete(Unit)
+      runCurrent()
+      assertEquals(1, late.closeStarts)
+      assertEquals(0, late.closes)
+      closeHold.complete(Unit)
+      runCurrent()
+      stop.join()
+      again.join()
+      assertEquals(1, late.closeStarts)
+      assertEquals(1, late.closes)
+      assertEquals(2, transport.openCount)
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(2, transport.openCount)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(1, events.count { it is MirrorSession.Connection.Closed })
+      assertEquals(session.connection, events.last())
+      assertTrue(events.dropWhile { it !is MirrorSession.Connection.Reconnecting }
+        .none { it is MirrorSession.Connection.Connected })
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aManualTargetDuringReconnectSupersedesThePendingRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.canReconnect = { _, _ -> true }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      // The user manually selects another target while A's backoff is pending.
+      session.connect("B", "B")
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("B", "B", "nearby"), session.connection)
+      assertEquals(2, transport.links.size)
+      assertEquals(listOf(1), transport.closesAtOpen[1])
+      // A's cancelled retry never dials and never publishes over the new selection.
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(2, transport.openCount)
+      assertEquals(MirrorSession.Connection.Connected("B", "B", "nearby"), session.connection)
+      assertTrue(events.none { it is MirrorSession.Connection.Reconnecting && it.attempt > 1 })
+      assertEquals("B", events.filterIsInstance<MirrorSession.Connection.Connected>().last().macId)
+      assertTrue(transport.links[1].writes.isEmpty() && transport.links[1].attempts.isEmpty())
+      session.disconnect()
+      advanceUntilIdle()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
 }
