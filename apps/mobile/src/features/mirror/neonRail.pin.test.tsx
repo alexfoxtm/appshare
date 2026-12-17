@@ -757,11 +757,11 @@ test("the Duo rail stays flush right and full height in every posture", () => {
   const safeArea = { top: 32, bottom: 20, left: 0, right: 0 };
   const cases = [
     {
-      posture: "duo portrait",
-      window: { width: 900, height: 1350 },
-      hingeX: 446,
+      posture: "duo landscape, narrow",
+      window: { width: 1200, height: 800 },
+      hingeX: 600,
       keyboardReservedHeight: 0,
-      rail: { x: 844, y: 0, width: 56, height: 1350 },
+      rail: { x: 1144, y: 0, width: 56, height: 800 },
     },
     {
       posture: "duo landscape",
@@ -772,17 +772,17 @@ test("the Duo rail stays flush right and full height in every posture", () => {
     },
     {
       posture: "duo small window",
-      window: { width: 673, height: 841 },
-      hingeX: 336,
+      window: { width: 841, height: 673 },
+      hingeX: 420,
       keyboardReservedHeight: 0,
-      rail: { x: 617, y: 0, width: 56, height: 841 },
+      rail: { x: 785, y: 0, width: 56, height: 673 },
     },
     {
       posture: "duo with the software keyboard up",
-      window: { width: 900, height: 1350 },
-      hingeX: 446,
+      window: { width: 1350, height: 900 },
+      hingeX: 671,
       keyboardReservedHeight: 400,
-      rail: { x: 844, y: 0, width: 56, height: 1350 },
+      rail: { x: 1294, y: 0, width: 56, height: 900 },
     },
   ];
   for (const entry of cases) {
@@ -796,6 +796,13 @@ test("the Duo rail stays flush right and full height in every posture", () => {
         rect: { x: entry.hingeX, y: 0, width: 8, height: entry.window.height },
       },
       keyboardReservedHeight: entry.keyboardReservedHeight,
+      metrics: {
+        ...entry.window,
+        safeArea,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "right",
+      },
     });
     expect(chrome.device, entry.posture).toBe("duo");
     expect(chrome.duoRail, entry.posture).toEqual(entry.rail);
@@ -821,16 +828,24 @@ test("the Duo rail stays flush right and full height in every posture", () => {
 
 test("MirrorDuoRail draws the flush rect it is given", async () => {
   const chrome = deriveMirrorChrome({
-    window: { width: 900, height: 1350 },
+    window: { width: 1350, height: 900 },
     safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
     platform: "ios",
     hinge: {
       orientation: "vertical",
       bent: true,
-      rect: { x: 446, y: 0, width: 8, height: 1350 },
+      rect: { x: 671, y: 0, width: 8, height: 900 },
     },
     keyboardReservedHeight: 0,
     footerSize: 44,
+    metrics: {
+      width: 1350,
+      height: 900,
+      safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+      hasHinge: true,
+      horizontalSizeClass: "regular",
+      verticalBarEdge: "right",
+    },
   });
   const view = await render(
     <MirrorDuoRail {...railActions} layout={chrome.duoRailLayout!} keyboard={fullKeyboard} />,
@@ -839,10 +854,10 @@ test("MirrorDuoRail draws the flush rect it is given", async () => {
     const rail = view.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(JSON.parse(rail.getAttribute("data-style") ?? "{}")).toMatchObject({
       position: "absolute",
-      left: 844,
+      left: 1294,
       top: 0,
       width: 56,
-      height: 1350,
+      height: 900,
       borderRadius: 0,
       paddingTop: 31,
       paddingBottom: 19,

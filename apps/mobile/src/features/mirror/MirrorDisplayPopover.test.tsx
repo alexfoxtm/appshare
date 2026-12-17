@@ -1725,8 +1725,9 @@ it("holds one session and one picture across a Fold cover -> inner -> cover swit
   environment.posture = crease;
   await ui.rerender();
   const innerRect = expectGeometry(inner);
-  // Galaxy keeps the full-width picture; the iOS Duo rail takes its edge.
-  expect(innerRect.width).toBe(isAndroid ? inner.width : chromeRect(ui.controls()!).x);
+  // An upright inner display keeps the horizontal strip on iOS too, so the
+  // picture spans the window exactly as it does on Galaxy.
+  expect(innerRect.width).toBe(inner.width);
   expectOneLiveView();
   expect(captured.viewAttaches).toBe(1);
   expect(connectCalls).toBe(1);
@@ -2571,14 +2572,24 @@ it("keeps the bar docked while typing, past the idle timeout and a blur", async 
   }
 });
 
-it("fills the Duo screen up to the right rail", async () => {
+it("fills the Duo inner display beside the right rail", async () => {
+  const window = { width: 1350, height: 900 };
+  const insets = { top: 32, bottom: 20, left: 0, right: 0 };
   await using ui = await openPopover({
-    window: { width: 900, height: 1350 },
-    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    window,
+    insets,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "regular",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [],
+    },
     posture: {
       orientation: "vertical",
       bent: true,
-      rect: { x: 446, y: 0, width: 8, height: 1350 },
+      rect: { x: 671, y: 0, width: 8, height: 900 },
     },
   });
   await act(async () => ui.emit(screens));
@@ -2598,22 +2609,23 @@ it("fills the Duo screen up to the right rail", async () => {
   if (isAndroid) {
     // The Duo grammar is iOS-only (spec §2.1): the same window under the
     // Android transform is the Galaxy grammar - one top bar, full-width picture.
-    expect(controlsRect).toEqual({ x: 0, y: 32, width: 900, height: 56 });
-    expect(pictureRect).toEqual({ x: 0, y: 92, width: 900, height: 1178 });
+    expect(controlsRect).toEqual({ x: 0, y: 32, width: 1350, height: 56 });
+    expect(pictureRect).toEqual({ x: 0, y: 92, width: 1350, height: 728 });
   } else {
     // The flush edge rail: right edge, top to bottom, no gap beside it.
-    expect(controlsRect).toEqual({ x: 844, y: 0, width: 56, height: 1350 });
-    expect(controlsRect.x).toBeGreaterThanOrEqual(454);
+    expect(controlsRect).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
+    expect(controlsRect.x).toBeGreaterThanOrEqual(679);
     // The picture fills the screen up to the rail, never under it.
-    expect(pictureRect).toEqual({ x: 0, y: 32, width: 844, height: 1298 });
+    expect(pictureRect).toEqual({ x: 0, y: 32, width: 1294, height: 848 });
     expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
   }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
 });
 
-it("keeps the book rail on the right screen and the Display card on its side", async () => {
+it("keeps the Display card on its side of a book fold", async () => {
   // A realistic book fold on iOS: 673 wide, the crease at 336-343, 32/20 insets.
-  // Per spec §2.1 an iOS vertical division is the Duo grammar.
+  // An upright Duo keeps the horizontal strip, so the card's side comes from
+  // the layout's book posture, not from a rail.
   await using ui = await openPopover({
     window: { width: 673, height: 841 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
@@ -2629,14 +2641,9 @@ it("keeps the book rail on the right screen and the Display card on its side", a
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
   const controlsRect = chromeRect(controls!);
-  if (isAndroid) {
-    // Android is always the Galaxy grammar: the vertical division keeps the
-    // top bar instead of the iOS Duo rail.
-    expect(controlsRect).toEqual({ x: 0, y: 32, width: 673, height: 56 });
-  } else {
-    // The flush 56 pt edge rail on the right, full height, never a wide card.
-    expect(controlsRect).toEqual({ x: 617, y: 0, width: 56, height: 841 });
-  }
+  // The top bar in both platform grammars: no right rail upright.
+  expect(controlsRect.width).toBe(673);
+  expect(controlsRect.x).toBe(0);
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
   const x = Number.parseFloat(card!.style.left || "0");
@@ -2987,7 +2994,7 @@ it("keeps the key strip and the Display card above the software keyboard", async
   }
 });
 
-it("keeps one item set on the Duo rail in book posture", async () => {
+it("keeps one item set in the Duo's strip in book posture", async () => {
   await using ui = await openPopover({
     openDisplay: false,
     window: { width: 673, height: 841 },
@@ -3000,27 +3007,16 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   });
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-  // On Android the same window is the Galaxy top bar: help is wide enough to
-  // stay and Keyboard is the bottom-corner button, not a bar item. The input
-  // mode switch follows Display on both, so Trackpad is one press either way.
-  expect(labels).toEqual(
-    isAndroid
-      ? [
-          "Disconnect",
-          "Open display options",
-          "Switch to Trackpad",
-          "Gestures and help",
-          "More options",
-        ]
-      : [
-          "Disconnect",
-          "Open display options",
-          "Switch to Trackpad",
-          "Gestures and help",
-          "More options",
-          "Show keyboard",
-        ],
-  );
+  // Upright, the Duo uses the same top strip as the Galaxy grammar: help is
+  // wide enough to stay and Keyboard is the bottom-corner button, not a bar
+  // item. The input mode switch follows Display, so Trackpad is one press.
+  expect(labels).toEqual([
+    "Disconnect",
+    "Open display options",
+    "Switch to Trackpad",
+    "Gestures and help",
+    "More options",
+  ]);
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
   expect(ui.button("Fill")).toBeNull();
@@ -3054,14 +3050,14 @@ it("draws one keyboard control and keeps it reachable while the IME is open", as
     expect(keyboardButtons(duo)).toHaveLength(1);
     expect(keyboardButtons(duo)[0]!.getAttribute("aria-label")).toBe("Hide keyboard");
     if (!isAndroid) {
-      // Every control stays on the Duo rail: its own Hide keyboard is the one
-      // control, and the key strip draws none while the IME is up.
-      const rail = duo.controls()!;
-      const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+      // Upright, the Duo draws the horizontal strip: the key strip owns the one
+      // Hide action, and the bar has no second Keyboard item.
+      const bar = duo.controls()!;
+      const labels = [...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
       expect(labels).toContain("Switch to Trackpad");
-      expect(labels).toContain("Hide keyboard");
+      expect(labels).not.toContain("Hide keyboard");
       const strip = duo.container.querySelector('[aria-label="Key row"]')!;
-      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).toBeNull();
+      expect(strip.querySelector('button[aria-label="Hide keyboard"]')).not.toBeNull();
     }
   } finally {
     keyboard.visible = false;
@@ -3383,7 +3379,7 @@ it("makes Split at fold move the live picture and the Display card, and hides it
   }
 });
 
-it("moves every control between the Duo rail and the bar as the posture changes", async () => {
+it("keeps one control surface through the Duo posture changes", async () => {
   await using ui = await openPopover({
     openDisplay: false,
     window: { width: 673, height: 841 },
@@ -3409,14 +3405,10 @@ it("moves every control between the Duo rail and the bar as the posture changes"
       expect(surfaces()).toHaveLength(1);
       const controls = ui.controls()!;
       const rect = chromeRect(controls);
-      if (!isAndroid && posture !== null) {
-        // The flush edge rail on the right, top to bottom.
-        expect(rect).toEqual({ x: 617, y: 0, width: 56, height: 841 });
-      } else {
-        // The bar across the top on a flat iPhone or any Galaxy.
-        expect(rect).toEqual({ x: 0, y: rect.y, width: 673, height: rect.height });
-        expect(rect.y).toBeGreaterThanOrEqual(32);
-      }
+      // Upright, every posture stays in the top strip: the Duo rail is for a
+      // sideways surface with the system's side bar, not for the fold alone.
+      expect(rect).toEqual({ x: 0, y: rect.y, width: 673, height: rect.height });
+      expect(rect.y).toBeGreaterThanOrEqual(32);
       // The overflow menu opens from wherever More options now sits, inside
       // the window and clear of the chrome.
       await ui.press("More options");
@@ -3424,9 +3416,6 @@ it("moves every control between the Duo rail and the bar as the posture changes"
       const menuRect = rectOf(menu);
       expect(menuRect.x).toBeGreaterThanOrEqual(0);
       expect(menuRect.x + menuRect.width).toBeLessThanOrEqual(673);
-      if (!isAndroid && posture !== null) {
-        expect(menuRect.x + menuRect.width).toBeLessThanOrEqual(rect.x + rect.width);
-      }
       await act(async () =>
         ui.container.querySelector<HTMLElement>('[data-testid="mirror-menu-scrim"]')!.click(),
       );
@@ -3816,16 +3805,27 @@ it("shows Help on a tall bar and folds it when the keyboard is cramped", async (
 });
 
 it("shows Help on a tall Duo rail and folds it into More when the IME cramps the rail", async () => {
+  const window = { width: 1350, height: 900 };
+  const insets = { top: 32, bottom: 20, left: 0, right: 0 };
+  const metrics = {
+    ...window,
+    hasHinge: true,
+    horizontalSizeClass: "regular" as const,
+    verticalBarEdge: "right" as const,
+    safeArea: insets,
+    reservedRegions: [],
+  };
   const duoPosture = {
     orientation: "vertical" as const,
     bent: true,
-    rect: { x: 336, y: 0, width: 8, height: 841 },
+    rect: { x: 671, y: 0, width: 8, height: 900 },
   };
   {
     await using tall = await openPopover({
       openDisplay: false,
-      window: { width: 673, height: 841 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      window,
+      insets,
+      metrics,
       posture: duoPosture,
     });
     expect(tall.button("Gestures and help")).not.toBeNull();
@@ -3837,8 +3837,9 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
   try {
     await using cramped = await openPopover({
       openDisplay: false,
-      window: { width: 673, height: 841 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+      window,
+      insets,
+      metrics,
       posture: duoPosture,
     });
     if (isAndroid) {
@@ -3846,10 +3847,10 @@ it("shows Help on a tall Duo rail and folds it into More when the IME cramps the
       expect(cramped.button("Gestures and help")).not.toBeNull();
       return;
     }
-    // The IME starts at 241 pt, leaving a 161 pt button column: too
-    // short for Disconnect, Display, Trackpad, Help, More and Keyboard.
+    // The IME leaves a 268 pt button column: too short for Disconnect,
+    // Display, Trackpad, Help, More and Keyboard.
     const rail = cramped.controls()!;
-    expect(chromeRect(rail)).toEqual({ x: 617, y: 0, width: 56, height: 841 });
+    expect(chromeRect(rail)).toEqual({ x: 1294, y: 0, width: 56, height: 900 });
     expect(rail.style.paddingBottom).toBe("599px");
     expect(cramped.button("Gestures and help")).toBeNull();
     await cramped.press("More options");
@@ -4161,25 +4162,35 @@ it("closes the help sheet on the assistive escape gesture", async () => {
 });
 
 it("draws one item set in every chrome grammar", async () => {
-  // The grammar is measured from platform + hinge, never passed in. A flat
-  // window is the top bar everywhere; a vertical division is the Duo right
-  // rail on iOS only. Android must never dock the right rail.
+  // The grammar is measured from platform + hinge + the system's side bar,
+  // never passed in. A flat window is the top bar everywhere; a sideways Duo
+  // with a vertical bar edge is the right rail on iOS only. Android must never
+  // dock the right rail.
   const insets = { top: 32, bottom: 20, left: 0, right: 0 };
+  const window = { width: 1350, height: 900 };
   let flatRect = { x: 0, y: 0, width: 0, height: 0 };
   {
-    await using flat = await openPopover({ window: { width: 900, height: 1350 }, insets });
+    await using flat = await openPopover({ window, insets });
     flatRect = chromeRect(flat.controls()!);
     for (const label of ["Disconnect", "Open display options", "More options"]) {
       expect(flat.button(label), `flat ${label}`).not.toBeNull();
     }
   }
   await using vertical = await openPopover({
-    window: { width: 900, height: 1350 },
+    window,
     insets,
+    metrics: {
+      ...window,
+      hasHinge: true,
+      horizontalSizeClass: "regular",
+      verticalBarEdge: "right",
+      safeArea: insets,
+      reservedRegions: [],
+    },
     posture: {
       orientation: "vertical",
       bent: true,
-      rect: { x: 446, y: 0, width: 8, height: 1350 },
+      rect: { x: 671, y: 0, width: 8, height: 900 },
     },
   });
   const verticalRect = chromeRect(vertical.controls()!);
@@ -4187,7 +4198,7 @@ it("draws one item set in every chrome grammar", async () => {
     // Android is always the Galaxy grammar: the crease never docks a rail.
     expect(verticalRect).toEqual(flatRect);
   } else {
-    // iOS with a vertical division is the Duo: a 56 pt rail on the right.
+    // iOS on the open Duo: a 56 pt rail on the right.
     expect(verticalRect).not.toEqual(flatRect);
     expect(verticalRect.width).toBe(56);
     expect(verticalRect.x).toBeGreaterThan(flatRect.x);
@@ -4989,7 +5000,6 @@ it("announces Display disabled when the pane has no room for its card", async ()
   expect(ui.card()).toBeNull();
 });
 
-
 /**
  * The iPad grammar's exact geometry: the 52 pt top bar at max(safeTop, 24) + 4
  * and the Display card the title opens, anchored 8 pt under it and cut at the
@@ -5026,22 +5036,25 @@ const ipadPanes = [
   },
 ] as const;
 
-duoOnly.each(ipadPanes)("anchors the Display picker exactly in the iPad pane $name", async (pane) => {
-  await using ui = await openPopover({ window: pane.window, insets: pane.insets });
-  expect(ui.card()).not.toBeNull();
-  const bar = chromeRect(ui.controls()!);
-  const card = anchoredRect(ui.card()!);
-  expect(bar).toEqual(pane.bar);
-  expect(card).toEqual(pane.card);
-  // The dropdown anchors under the bar with one 8 pt gap, never over it.
-  expect(card.y).toBe(bar.y + bar.height + 8);
-  expect(overlaps(card, bar)).toBe(false);
-  // Inside the safe area on every side.
-  expect(card.x).toBeGreaterThanOrEqual(pane.insets.left);
-  expect(card.x + card.width).toBeLessThanOrEqual(pane.window.width - pane.insets.right);
-  expect(card.y).toBeGreaterThanOrEqual(pane.insets.top);
-  expect(card.y + card.height).toBeLessThanOrEqual(pane.window.height - pane.insets.bottom);
-});
+duoOnly.each(ipadPanes)(
+  "anchors the Display picker exactly in the iPad pane $name",
+  async (pane) => {
+    await using ui = await openPopover({ window: pane.window, insets: pane.insets });
+    expect(ui.card()).not.toBeNull();
+    const bar = chromeRect(ui.controls()!);
+    const card = anchoredRect(ui.card()!);
+    expect(bar).toEqual(pane.bar);
+    expect(card).toEqual(pane.card);
+    // The dropdown anchors under the bar with one 8 pt gap, never over it.
+    expect(card.y).toBe(bar.y + bar.height + 8);
+    expect(overlaps(card, bar)).toBe(false);
+    // Inside the safe area on every side.
+    expect(card.x).toBeGreaterThanOrEqual(pane.insets.left);
+    expect(card.x + card.width).toBeLessThanOrEqual(pane.window.width - pane.insets.right);
+    expect(card.y).toBeGreaterThanOrEqual(pane.insets.top);
+    expect(card.y + card.height).toBeLessThanOrEqual(pane.window.height - pane.insets.bottom);
+  },
+);
 
 it("grows the More sheet over the whole phone pane instead of stopping at Resolution", async () => {
   // The folded cover and the unfolded inner screen: the fixed 440/536 cap

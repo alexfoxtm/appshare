@@ -755,8 +755,11 @@ export function MirrorStage(props: {
           }
         : null;
     const barWidth = side !== null ? dockLength : floatingDuoWidth(duoButtons);
+    // The floating toolbar is the side bar's movable form: with the controls
+    // in the top strip it would be a second control set over the picture.
     const bottom =
       duoPhone &&
+      chrome.duoRailLayout !== null &&
       moment.sharing &&
       MirrorView !== null &&
       Math.min(width, height) >= 600 &&

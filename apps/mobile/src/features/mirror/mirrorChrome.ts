@@ -37,6 +37,12 @@ export type MirrorRailMetrics = {
   readonly safeArea: MirrorInsets;
   readonly rightBarInsets?: MirrorInsets;
   readonly reservedRegions?: ReadonlyArray<DuoRailRegion>;
+  /** This window is on a hinged device (the Duo's inner display or cover). */
+  readonly hasHinge?: boolean;
+  /** UIKit's width class, carried with the report even when nothing reads it. */
+  readonly horizontalSizeClass?: "compact" | "regular";
+  /** The system's vertical navigation bar edge, when it reports one. */
+  readonly verticalBarEdge?: MirrorVerticalBarEdge;
 };
 
 export type MirrorChromeInput = {
@@ -143,6 +149,55 @@ export function mirrorChromeDevice(input: {
   return input.iphone === true ? "iphone" : "ipad";
 }
 
+/** Where the system reports its vertical navigation bar, if anywhere. */
+export type MirrorVerticalBarEdge = "none" | "left" | "right";
+
+/**
+ * The Duo hinge as the bar decision reads it: open (fully or partly), flat
+ * (folded shut), or not known yet.
+ */
+export type MirrorHingeOpening = "open" | "flat" | "unknown";
+
+/** Which grammar draws the session controls: the top strip or the side bar. */
+export type MirrorBarPlacement = "topStrip" | "verticalBar";
+
+/**
+ * Where the Mirror session controls go. They stay in the horizontal strip
+ * unless the system reports a vertical bar edge, the Duo hinge is open
+ * (fully or partly, never flat or unknown) and the mirror surface is wider
+ * than it is tall. Then the same controls move into the side bar and the
+ * picture keeps the height the top strip would have used. The cover, an
+ * upright inner display, an iPad, another iPhone and a missing edge all stay
+ * horizontal.
+ */
+export function mirrorBarPlacement(input: {
+  readonly verticalBarEdge: MirrorVerticalBarEdge;
+  readonly hinge: MirrorHingeOpening;
+  readonly surface: { readonly width: number; readonly height: number };
+}): MirrorBarPlacement {
+  const sideways = input.surface.width > input.surface.height;
+  return input.verticalBarEdge !== "none" && input.hinge === "open" && sideways
+    ? "verticalBar"
+    : "topStrip";
+}
+
+/**
+ * Folds the stage's hinge signals into the three states the bar decision
+ * needs. An active division is the hinge partly open (book or laptop); a
+ * reported angle can only make that flat. With no hinge at all nothing is
+ * known. Without a division, the system's side bar proves the inner display
+ * is open flat; with none, the closed cover (or no report yet) is flat.
+ */
+export function mirrorHingeOpening(input: {
+  readonly hinge: MirrorHinge | null;
+  readonly hasHinge: boolean;
+  readonly verticalBarEdge?: MirrorVerticalBarEdge;
+}): MirrorHingeOpening {
+  if (input.hinge !== null) return input.hinge.bent === false ? "flat" : "open";
+  if (!input.hasHinge) return "unknown";
+  return (input.verticalBarEdge ?? "none") === "none" ? "flat" : "open";
+}
+
 /**
  * The reserved bands and the picture slot: top bar, bottom reservation (IME
  * row, keys strip or corner band), tabletop hinge, then the rest. The Duo
@@ -157,8 +212,22 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   const android = input.platform === "android";
   const keyboard = clampNonNegative(input.keyboardReservedHeight);
   const keyboardTop = h - Math.max(keyboard, safe.bottom);
+  // The Duo's controls live in the side bar only while the system has one, the
+  // hinge is open and the surface is sideways. Every other form keeps the
+  // horizontal strip, so the Duo reads exactly like the phone or tablet it is
+  // being held as.
+  const verticalBarEdge = input.metrics?.verticalBarEdge ?? "none";
+  const barPlacement = mirrorBarPlacement({
+    verticalBarEdge,
+    hinge: mirrorHingeOpening({
+      hinge,
+      hasHinge: input.duo === true || input.metrics?.hasHinge === true,
+      verticalBarEdge,
+    }),
+    surface: { width: w, height: h },
+  });
 
-  if (device === "duo") {
+  if (device === "duo" && barPlacement === "verticalBar") {
     // One resolution for the panel, the control viewport, the content
     // reservation and the anchor frames: the shared Duo rail geometry, fed
     // with this stage's own metrics. A frame whose bounds are not this window
