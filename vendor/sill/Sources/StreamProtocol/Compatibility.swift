@@ -230,6 +230,19 @@ public struct Hello: Codable, Sendable, Equatable {
     }
 }
 
+/// The Mirror focus quartet a marked Home Hello may carry, the one extension
+/// `Hello.isExactMirrorControlHome` admits, and its exact values.
+private enum MirrorFocusHello {
+    static let keys: Set<String> = ["scopedWindowSwitch", "scopedFieldFocus", "mirrorFieldFocus", "mirrorFieldTap"]
+    static let scopedWindowSwitch = ScopedWindowSwitch.generation
+    // ScopedFieldFocus.generation and ScopedFieldTap.mirrorGeneration live in files the pure
+    // checks that compile this one do not all carry; the compatibility check builds its
+    // extended Hello from the owners, so a drift here fails it.
+    static let scopedFieldFocus = 2
+    static let mirrorFieldFocus = 1
+    static let mirrorFieldTap = 1
+}
+
 /// Kind 23's dedicated Terminal Hello, judged on the raw JSON before `JSONDecoder` loses what the
 /// typed `Hello` cannot show: `Hello`'s fields are all optional and decoding drops unknown keys and
 /// reads a null as absent, so `{"terminalConsent":null}` would look exactly like a Hello that never
@@ -268,13 +281,24 @@ public enum TerminalHello {
         if entries.contains(where: { $0.key == "mirrorControlConsent" }) {
             let keys: Set<String> = ["appVersion", "build", "protocol", "device", "viewerModes",
                                      "singleWindow", "mirrorControlConsent"]
-            guard entries.count == keys.count, Set(entries.map { $0.key }) == keys else { return .invalid }
+            // A marked Mirror-control Hello may also carry the Mirror focus quartet,
+            // the one extension `Hello.isExactMirrorControlHome` admits. Any other
+            // extra key is still a mixed Hello.
+            let present = Set(entries.map { $0.key })
+            guard entries.count == present.count, keys.isSubset(of: present),
+                  present.subtracting(keys).isSubset(of: MirrorFocusHello.keys) else { return .invalid }
             let values = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.value) })
             guard isString(values["appVersion"]), isString(values["build"]), isString(values["device"]),
                   isInteger(values["protocol"], SillProtocol.current),
                   isInteger(values["viewerModes"], ViewerModeState.version),
                   isInteger(values["singleWindow"], 1) || isInteger(values["singleWindow"], 2),
                   isInteger(values["mirrorControlConsent"], MirrorControl.generation) else { return .invalid }
+            if !present.subtracting(keys).isEmpty {
+                guard isInteger(values["scopedWindowSwitch"], MirrorFocusHello.scopedWindowSwitch),
+                      isInteger(values["scopedFieldFocus"], MirrorFocusHello.scopedFieldFocus),
+                      isInteger(values["mirrorFieldFocus"], MirrorFocusHello.mirrorFieldFocus),
+                      isInteger(values["mirrorFieldTap"], MirrorFocusHello.mirrorFieldTap) else { return .invalid }
+            }
             return .absent
         }
         // No marker at all is the legacy client: its other keys are not this channel's business.
@@ -548,7 +572,19 @@ extension Hello {
               let device, !device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let data = try? JSONEncoder().encode(self),
               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return Set(fields.keys) == ["appVersion", "build", "protocol", "device", "viewerModes",
-                                    "singleWindow", "mirrorControlConsent"]
+        let required: Set<String> = ["appVersion", "build", "protocol", "device", "viewerModes",
+                                     "singleWindow", "mirrorControlConsent"]
+        // The Mirror focus quartet is the one extension a marked Hello may carry:
+        // without it the Mac never offers `ViewerMirrorState.fieldTap`.
+        let present = Set(fields.keys)
+        guard required.isSubset(of: present),
+              present.subtracting(required).isSubset(of: MirrorFocusHello.keys) else { return false }
+        if !present.subtracting(required).isEmpty {
+            guard scopedWindowSwitch == MirrorFocusHello.scopedWindowSwitch,
+                  scopedFieldFocus == MirrorFocusHello.scopedFieldFocus,
+                  mirrorFieldFocus == MirrorFocusHello.mirrorFieldFocus,
+                  mirrorFieldTap == MirrorFocusHello.mirrorFieldTap else { return false }
+        }
+        return true
     }
 }
