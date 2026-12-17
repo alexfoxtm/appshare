@@ -4,6 +4,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/mac-signing.sh"
 # shellcheck source=scripts/build-output.sh
 source "$here/build-output.sh"
+# shellcheck source=scripts/deploy-mac-launch.sh
+source "$here/deploy-mac-launch.sh"
 dest=/Applications
 app=
 quit=1
@@ -52,6 +54,8 @@ fi
 
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd -P)"
+# The real install destination always reopens AppShare, whatever the caller passed.
+launch="$(deploy_launch_flag "$dest" "$launch")"
 installed="$dest/AppShare.app"
 lock_path="$dest/.AppShare-deploy"
 mkdir "$lock_path" || fail "Could not lock $dest for deployment."
@@ -163,5 +167,9 @@ if ! "$here/check-mac-signature.sh" "$installed"; then
     fail 'Installed signature check failed. Deployment was rolled back.'
 fi
 discard=1
-if [[ "$launch" == 1 ]]; then /usr/bin/open "$installed"; fi
+if [[ "$launch" == 1 ]]; then
+    # A plain open never starts a second instance, so the retry is safe when the first is slow.
+    deploy_launch_app "$installed" "$mac_bundle_id" || deploy_launch_app "$installed" "$mac_bundle_id" ||
+        fail "The new app is installed but AppShare is not running; open $installed by hand."
+fi
 printf '%s\n' "$installed"
