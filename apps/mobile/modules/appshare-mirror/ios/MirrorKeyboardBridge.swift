@@ -112,8 +112,17 @@ final class MirrorKeyboardBridge: NSObject, UITextFieldDelegate {
   /// keeps the field as context but writes nothing back to it.
   private func deliverChange() {
     guard !isDiscarding else { return }
-    let plan = MirrorKeyboardText.delivery(
-      fieldText: field.text ?? "", marked: field.markedTextRange != nil, tail: sentTail)
+    let fieldText = field.text ?? ""
+    let marked = field.markedTextRange != nil
+    // A commit over the phone's own event bound cannot travel at all; say so
+    // instead of dropping the paste in silence. Anything under it is cut at
+    // the Mac's bound by MirrorCommittedText, not dropped.
+    if !marked, fieldText.hasPrefix(sentTail),
+      fieldText.dropFirst(sentTail.count).utf8.count > MirrorCommittedText.maxEventBytes
+    {
+      onNotice?("That paste is too long to send.")
+    }
+    let plan = MirrorKeyboardText.delivery(fieldText: fieldText, marked: marked, tail: sentTail)
     sentTail = plan.tail
     if let text = plan.fieldText, field.text != text { field.text = text }
     sendCommitted(plan.events)
