@@ -49,6 +49,16 @@ constexpr AudioObjectPropertySelector Routable = 'slmd';
 // The reader pids that may hear the feed (host-only write). Every other client renders silence, even while an
 // authorized one reads. Empty at load: nothing is heard until the host names a reader.
 constexpr AudioObjectPropertySelector Allowed = 'slma';
+// The Mac's previous physical input, forwarded while the phone's mic is off. Same payload as Feed (host-only).
+constexpr AudioObjectPropertySelector MacFeed = 'slmm';
+// That physical input's device UID (host-only). A valid UID other than this device turns the pass-through on;
+// this device's own UID is refused, so the microphone can never feed itself.
+constexpr AudioObjectPropertySelector MacSource = 'slmi';
+constexpr char DeviceUID[] = "net.waypair.appshare.microphone";
+// The handoff between the Mac's input and the phone's voice: one 10 ms packet, so no gap is longer than that.
+constexpr UInt64 FadeFrames = SampleRate / 100;
+// A short underrun between two packets is held at the last sample; a longer one is a real gap and stays silent.
+constexpr UInt64 MaxHoldFrames = SampleRate / 10;
 
 bool IsFeedWriter(pid_t pid)
 {
@@ -111,6 +121,8 @@ public:
         RegisterCustomProperty(Readers, *this, &Microphone::ReaderList);
         RegisterCustomProperty(Routable, *this, &Microphone::RoutableValue, &Microphone::SetRoutable);
         RegisterCustomProperty(Allowed, *this, &Microphone::AllowedList, &Microphone::SetAllowed);
+        RegisterCustomProperty(MacFeed, *this, &Microphone::Status, &Microphone::WriteMac);
+        RegisterCustomProperty(MacSource, *this, &Microphone::MacSourceValue, &Microphone::SetMacSource);
     }
 
     void Setup()
@@ -169,7 +181,7 @@ protected:
         if (!input_ || stream != input_->GetID() || !out || frames > RingFrames) return kAudioHardwareIllegalOperationError;
         auto dest = static_cast<Float32*>(out);
         std::fill(dest, dest + frames, 0.f);
-        if (operation == kAudioServerPlugInIOOperationProcessInput && cycle && Hears(client)) Fill(dest, frames, *cycle);
+        if (operation == kAudioServerPlugInIOOperationProcessInput && cycle) Fill(dest, frames, *cycle, client);
         return noErr;
     }
 
@@ -204,7 +216,7 @@ protected:
                 readers_.clear();
             }
             reading_ = false;
-            Clear();
+            ClearAll();
             NotifyPropertyChanged(Feed);
         }
         return result;
@@ -212,18 +224,38 @@ protected:
 
 private:
     // Real-time thread: a busy lock or a cycle time outside the ring leaves the silence in place.
-    void Fill(Float32* dest, UInt32 frames, const AudioServerPlugInIOCycleInfo& cycle)
+    void Fill(Float32* dest, UInt32 frames, const AudioServerPlugInIOCycleInfo& cycle, UInt32 client)
     {
         if (!(cycle.mInputTime.mFlags & kAudioTimeStampHostTimeValid)) return;
         const UInt64 start = ClockFrame(cycle.mInputTime.mHostTime);
         const UInt64 now = ClockFrame(mach_absolute_time());
         if (start + RingFrames <= now || start > now + RingFrames) return;
+        bool reader = false;
+        bool allowed = false;
+        {
+            std::unique_lock<std::mutex> readers(readersMutex_, std::try_to_lock);
+            if (!readers || client == 0) return;
+            const auto found = readers_.find(client);
+            reader = found != readers_.end() && found->second.pid > 0;
+            allowed = reader && allowed_.count(found->second.pid);
+        }
+        if (!reader) return;
+        const bool passthrough = passthrough_.load(std::memory_order_acquire);
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (!lock) return;
         for (UInt32 i = 0; i < frames; ++i) {
             const UInt64 tag = start + i;
-            const auto& slot = ring_[tag % RingFrames];
-            if (slot.tag == tag && tag) dest[i] = slot.sample;
+            if (!passthrough) {
+                if (allowed) dest[i] = SampleAt(ring_, tag);
+                continue;
+            }
+            const Float32 gain = Gain(tag);
+            // While the phone carries the input only a granted reader hears anything; the Mac's input never
+            // reaches a process that was not granted the phone.
+            if (gain > 0 && !allowed) continue;
+            const Float32 mac = SampleAt(macRing_, tag);
+            const Float32 phone = SampleAt(ring_, tag);
+            dest[i] = mac + (phone - mac) * gain;
         }
     }
 
@@ -231,6 +263,37 @@ private:
         UInt64 tag = 0;
         Float32 sample = 0;
     };
+
+    struct Ring {
+        std::array<Sample, RingFrames> samples{};
+        UInt64 lastTag = 0;
+        Float32 lastSample = 0;
+        bool haveLast = false;
+    };
+
+    static Float32 SampleAt(const Ring& ring, UInt64 tag)
+    {
+        const auto& slot = ring.samples[tag % RingFrames];
+        return slot.tag == tag ? slot.sample : 0;
+    }
+
+    // 0 while the phone is off, 1 while it carries the input, and a one-packet ramp at each handoff.
+    // Derived from the tags alone, so every concurrent reader computes the same envelope.
+    Float32 Gain(UInt64 tag) const
+    {
+        const UInt64 on = phoneOnTag_.load(std::memory_order_acquire);
+        if (!on) return 0;
+        const UInt64 off = phoneOffTag_.load(std::memory_order_acquire);
+        if (off > on && tag >= off) {
+            const UInt64 age = tag - off;
+            return age >= FadeFrames ? 0.f : 1.f - Float32(age + 1) / Float32(FadeFrames);
+        }
+        if (tag >= on) {
+            const UInt64 age = tag - on;
+            return age >= FadeFrames ? 1.f : Float32(age + 1) / Float32(FadeFrames);
+        }
+        return 0.f;
+    }
 
     struct Reader {
         int count = 0;
@@ -240,7 +303,8 @@ private:
 
     static bool IsPrivate(AudioObjectPropertySelector selector)
     {
-        return selector == Feed || selector == Readers || selector == Routable || selector == Allowed;
+        return selector == Feed || selector == Readers || selector == Routable || selector == Allowed
+            || selector == MacFeed || selector == MacSource;
     }
 
     // [{"pid": Int, "bundle": String}] for each client with IO running. Only the host reads it.
@@ -262,15 +326,6 @@ private:
             if (entry) { CFArrayAppendValue(list, entry); CFRelease(entry); }
         }
         return list;
-    }
-
-    // Real-time thread: never blocks; an unknown client, a busy lock or no grant all mean silence.
-    bool Hears(UInt32 client) const
-    {
-        std::unique_lock<std::mutex> lock(readersMutex_, std::try_to_lock);
-        if (!lock || client == 0) return false;
-        const auto found = readers_.find(client);
-        return found != readers_.end() && found->second.pid > 0 && allowed_.count(found->second.pid);
     }
 
     CFPropertyListRef AllowedList() const
@@ -311,7 +366,8 @@ private:
             allowed_ = std::move(next);
         }
         // A reader taken off the list never hears a sample queued while it was on it, even if allowed again.
-        if (revoked) Clear();
+        // The Mac's own input is not the phone's voice, so only the phone ring is dropped.
+        if (revoked) ClearPhone();
     }
 
     CFPropertyListRef RoutableValue() const
@@ -334,7 +390,7 @@ private:
         aspl::DeviceParameters params;
         params.Name = "AppShare Microphone";
         params.Manufacturer = "AppShare";
-        params.DeviceUID = "net.waypair.appshare.microphone";
+        params.DeviceUID = DeviceUID;
         params.ModelUID = "net.waypair.appshare.microphone.model";
         params.SampleRate = SampleRate;
         params.ChannelCount = 1;
@@ -354,14 +410,31 @@ private:
         return CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &status);
     }
 
-    // UInt64 little-endian absolute host-clock frame, followed by mono Float32 samples.
-    // An empty payload synchronously clears every in-flight sample.
-    void Write(CFPropertyListRef value)
+    // The phone's voice. UInt64 little-endian absolute host-clock frame, followed by mono Float32 samples.
+    // An empty payload ends the phone's turn: the handoff keeps its last packet for the crossfade.
+    void Write(CFPropertyListRef value) { WriteRing(ring_, value, true); }
+
+    // The Mac's previous physical input, in the same shape. An empty payload clears it.
+    void WriteMac(CFPropertyListRef value) { WriteRing(macRing_, value, false); }
+
+    void WriteRing(Ring& ring, CFPropertyListRef value, bool phone)
     {
         if (!value || CFGetTypeID(value) != CFDataGetTypeID()) return;
         const auto data = static_cast<CFDataRef>(value);
         const auto length = size_t(CFDataGetLength(data));
-        if (length == 0) { Clear(); return; }
+        if (length == 0) {
+            std::lock_guard lock(mutex_);
+            if (phone && passthrough_.load(std::memory_order_acquire) && phoneLive_) {
+                // Keep the last packet ringing through the fade instead of cutting to the Mac's input.
+                phoneOffTag_.store(phoneEnd_, std::memory_order_release);
+                phoneLive_ = false;
+                Hold(ring, phoneEnd_, FadeFrames);
+            } else {
+                ring = {};
+                if (phone) EndPhone();
+            }
+            return;
+        }
         if (!reading_ || length <= sizeof(UInt64) || length > sizeof(UInt64) + MaxPacketFrames * sizeof(Float32)
             || (length - sizeof(UInt64)) % sizeof(Float32)) return;
         UInt64 start;
@@ -372,25 +445,113 @@ private:
         if (start < now - std::min<UInt64>(now, RingFrames) || start > now + RingFrames - count) return;
         std::lock_guard lock(mutex_);
         if (!reading_) return;
+        // A short underrun between packets holds the last sample; the join itself is never a hole.
+        if (ring.haveLast && start > ring.lastTag + 1) {
+            const UInt64 gap = std::min<UInt64>(start - (ring.lastTag + 1), MaxHoldFrames);
+            for (UInt64 tag = ring.lastTag + 1; tag < ring.lastTag + 1 + gap; ++tag) {
+                ring.samples[tag % RingFrames] = {tag, ring.lastSample};
+            }
+        }
         for (size_t i = 0; i < count; ++i) {
             Float32 sample;
             std::memcpy(&sample, bytes + sizeof(start) + i * sizeof(Float32), sizeof(sample));
             const UInt64 tag = start + i;
-            ring_[tag % RingFrames] = {tag, std::isfinite(sample) ? std::clamp(sample, -1.f, 1.f) : 0};
+            ring.samples[tag % RingFrames] = {tag, std::isfinite(sample) ? std::clamp(sample, -1.f, 1.f) : 0};
+        }
+        if (!ring.haveLast || start + count - 1 >= ring.lastTag) {
+            ring.lastTag = start + count - 1;
+            Float32 last;
+            std::memcpy(&last, bytes + length - sizeof(Float32), sizeof(last));
+            ring.lastSample = std::isfinite(last) ? std::clamp(last, -1.f, 1.f) : 0;
+            ring.haveLast = true;
+        }
+        if (phone) {
+            if (!phoneLive_) {
+                phoneOnTag_.store(start, std::memory_order_release);
+                phoneLive_ = true;
+            }
+            phoneEnd_ = start + count;
         }
     }
 
-    void Clear()
+    void Hold(Ring& ring, UInt64 from, UInt64 count)
+    {
+        if (!ring.haveLast) return;
+        for (UInt64 tag = from; tag < from + count; ++tag) ring.samples[tag % RingFrames] = {tag, ring.lastSample};
+        ring.lastTag = std::max(ring.lastTag, from + count - 1);
+    }
+
+    void EndPhone()
+    {
+        phoneLive_ = false;
+        phoneOnTag_.store(0, std::memory_order_release);
+        phoneOffTag_.store(0, std::memory_order_release);
+        phoneEnd_ = 0;
+    }
+
+    // Drops the phone's voice, and its envelope with it. The Mac's input ring is untouched.
+    void ClearPhone()
     {
         std::lock_guard lock(mutex_);
-        ring_.fill({});
+        ring_ = {};
+        EndPhone();
+    }
+
+    void ClearAll()
+    {
+        std::lock_guard lock(mutex_);
+        ring_ = {};
+        macRing_ = {};
+        EndPhone();
+    }
+
+    CFPropertyListRef MacSourceValue() const
+    {
+        std::lock_guard lock(sourceMutex_);
+        return CFStringCreateWithCString(kCFAllocatorDefault, macSourceUID_.c_str(), kCFStringEncodingUTF8);
+    }
+
+    // A CFString device UID. Anything else, the empty string, or this device's own UID turns the
+    // pass-through off (fail closed), so the microphone can never feed itself.
+    void SetMacSource(CFPropertyListRef value)
+    {
+        std::string uid;
+        std::array<char, 512> buffer{};
+        if (value && CFGetTypeID(value) == CFStringGetTypeID()
+            && CFStringGetCString(static_cast<CFStringRef>(value), buffer.data(), buffer.size(), kCFStringEncodingUTF8)) {
+            uid = buffer.data();
+        }
+        const bool on = !uid.empty() && uid != DeviceUID;
+        {
+            std::lock_guard lock(sourceMutex_);
+            macSourceUID_ = uid;
+        }
+        passthrough_.store(on, std::memory_order_release);
+        {
+            std::lock_guard lock(mutex_);
+            if (!on) {
+                macRing_ = {};
+            } else if (phoneLive_) {
+                // Turning it on mid-call fades in from the Mac's input instead of jumping.
+                phoneOnTag_.store(ClockFrame(mach_absolute_time()), std::memory_order_release);
+            }
+        }
+        NotifyPropertyChanged(MacSource);
     }
 
     std::shared_ptr<aspl::Stream> input_;
     double framesPerTick_ = 0;
     std::atomic<bool> reading_ = false;
     std::mutex mutex_;
-    std::array<Sample, RingFrames> ring_{};
+    Ring ring_;
+    Ring macRing_;
+    std::atomic<UInt64> phoneOnTag_{0};
+    std::atomic<UInt64> phoneOffTag_{0};
+    bool phoneLive_ = false; // under mutex_
+    UInt64 phoneEnd_ = 0;    // under mutex_
+    std::atomic<bool> passthrough_{false};
+    mutable std::mutex sourceMutex_;
+    std::string macSourceUID_;
     mutable std::mutex readersMutex_;
     std::map<UInt32, Reader> readers_;
     std::set<pid_t> allowed_;

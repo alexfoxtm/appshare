@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -264,6 +265,104 @@ int main(int argc, char** argv)
         CHECK(write(payload.data(), payload.size()) == noErr);
         run = pipeline({1});
         CHECK(run.ok && run.client[1] == signal);
+    }
+
+    // Pass-through: while the phone's mic is off the same device forwards the Mac's previous input; while
+    // it is on the same device carries the phone. The device is never removed, renamed or restarted, and
+    // the handoff is a one-packet crossfade on the same sample clock.
+    {
+        constexpr UInt32 Span = 2880;     // six 10 ms packets, across both handoffs
+        constexpr UInt32 Fade = 480;      // one 10 ms packet
+        constexpr UInt32 PhoneStart = 960;
+        constexpr UInt32 PhoneEnd = PhoneStart + 960;
+        constexpr UInt32 Packet = 1024;
+        const Float32 macLevel = 0.75f;
+        const Float32 phoneLevel = 0.25f;
+        const auto close = [](Float32 a, Float32 b) { return std::abs(a - b) < 1e-4f; };
+        const double framesPerTick = double(info.numer) / double(info.denom) * 48000 / 1e9;
+        const auto ticksFor = [&](UInt64 frame) { return UInt64(std::llround(double(frame) / framesPerTick)); };
+        const auto writeAt = [&](AudioObjectPropertySelector selector, UInt64 at, UInt32 frames, Float32 level) {
+            std::array<UInt8, sizeof(UInt64) + Packet * sizeof(Float32)> payload{};
+            if (frames > Packet) return OSStatus(kAudioHardwareBadPropertySizeError);
+            std::memcpy(payload.data(), &at, sizeof(at));
+            for (UInt32 i = 0; i < frames; ++i) {
+                std::memcpy(payload.data() + sizeof(at) + i * sizeof(Float32), &level, sizeof(level));
+            }
+            CFDataRef data = CFDataCreate(kCFAllocatorDefault, payload.data(), CFIndex(sizeof(at) + frames * sizeof(Float32)));
+            const OSStatus status = setPlist(selector, data);
+            CFRelease(data);
+            return status;
+        };
+        const auto io = [&](UInt32 client, Float32* data, UInt32 frames) {
+            return methods->DoIOOperation(driver, device, stream, client,
+                kAudioServerPlugInIOOperationProcessInput, frames, &cycle, data, nullptr);
+        };
+        const auto ioAt = [&](UInt32 client, Float32* data, UInt32 frames, UInt64 frame) {
+            AudioServerPlugInIOCycleInfo at = cycle;
+            at.mInputTime.mHostTime = ticksFor(frame);
+            return methods->DoIOOperation(driver, device, stream, client,
+                kAudioServerPlugInIOOperationProcessInput, frames, &at, data, nullptr);
+        };
+
+        // A clean phone state: nothing queued, no envelope left from the tests above.
+        CHECK(write(nullptr, 0) == noErr);
+        CFStringRef uidBefore = nullptr;
+        CHECK(get(device, address(kAudioDevicePropertyDeviceUID), uidBefore));
+        const AudioObjectID streamBefore = stream;
+
+        // A physical input other than this device turns the pass-through on.
+        CHECK(setPlist('slmi', CFSTR("net.waypair.test.mac-input")) == noErr);
+        for (UInt32 done = 0; done < Span; done += Packet) {
+            CHECK(writeAt('slmm', start + done, std::min(Packet, Span - done), macLevel) == noErr);
+        }
+        CHECK(writeAt('slmf', start + PhoneStart, PhoneEnd - PhoneStart, phoneLevel) == noErr);
+        // The phone's turn ends here; the last packet rings through the fade.
+        CHECK(write(nullptr, 0) == noErr);
+
+        std::array<Float32, Span> heard{};
+        CHECK(io(1, heard.data(), Span) == noErr);
+        // Phone off: the Mac's input is what the device carries.
+        for (UInt32 i : {0u, 500u, PhoneStart - 1}) CHECK(close(heard[i], macLevel));
+        // Every sample is present through both handoffs: no hole, and never outside the two sources.
+        for (UInt32 i = 0; i < Span; ++i) {
+            CHECK(heard[i] >= phoneLevel - 1e-4f && heard[i] <= macLevel + 1e-4f);
+        }
+        // Phone on: one packet from the Mac's input to the phone, then the phone.
+        CHECK(heard[PhoneStart] < macLevel && heard[PhoneStart] > phoneLevel);
+        for (UInt32 i = PhoneStart; i + 1 < PhoneStart + Fade; ++i) CHECK(heard[i + 1] <= heard[i] + 1e-6f);
+        for (UInt32 i : {PhoneStart + Fade, PhoneStart + 800, PhoneEnd - 1}) CHECK(close(heard[i], phoneLevel));
+        // Phone off: one packet back to the Mac's input.
+        CHECK(heard[PhoneEnd] < macLevel && heard[PhoneEnd] > phoneLevel);
+        for (UInt32 i = PhoneEnd; i + 1 < PhoneEnd + Fade; ++i) CHECK(heard[i + 1] >= heard[i] - 1e-6f);
+        for (UInt32 i : {PhoneEnd + Fade, Span - 1}) CHECK(close(heard[i], macLevel));
+
+        // A reader that was not granted the phone hears the Mac's input while the phone is off,
+        // and nothing while the phone carries it: the Mac's room sound never leaks into the call.
+        std::array<Float32, Span> denied{};
+        CHECK(io(2, denied.data(), Span) == noErr);
+        CHECK(close(denied[0], macLevel) && close(denied[Span - 1], macLevel));
+        for (UInt32 i = PhoneStart; i < PhoneEnd + Fade - 1; ++i) CHECK(denied[i] == 0.f);
+
+        // The device kept its identity and its running clients across the switch.
+        CFStringRef uidAfter = nullptr;
+        CHECK(get(device, address(kAudioDevicePropertyDeviceUID), uidAfter));
+        CHECK(CFEqual(uidBefore, uidAfter) && streamBefore == stream);
+        CFRelease(uidBefore);
+        CFRelease(uidAfter);
+        auto readersNow = static_cast<CFArrayRef>(getPlist('slmr'));
+        CHECK(readersNow && CFArrayGetCount(readersNow) == 2);
+        CFRelease(readersNow);
+
+        // This device's own UID is refused: the microphone can never feed itself.
+        CHECK(setPlist('slmi', CFSTR("net.waypair.appshare.microphone")) == noErr);
+        const UInt64 feedbackAt = start + Span + 512;
+        CHECK(writeAt('slmm', feedbackAt, 256, macLevel) == noErr);
+        std::array<Float32, 256> loop{};
+        CHECK(ioAt(1, loop.data(), 256, feedbackAt) == noErr);
+        for (Float32 sample : loop) CHECK(sample == 0.f);
+
+        // Back to the ordinary device for the rest of the fixture.
+        CHECK(setPlist('slmi', CFSTR("")) == noErr);
     }
 
     CHECK(write(nullptr, 0) == noErr);
