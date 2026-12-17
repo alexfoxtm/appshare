@@ -9,3 +9,7 @@ Use design/tokens.json for shared colors, spacing, button targets, field insets 
 Use the root README for build commands and `docs/QUALIFICATION.md` for source revisions and qualification scope. The historical WebRTC architecture is not the active transport contract. Use disposable synthetic windows, audio, identities and clipboard data for tests. Keep official installations, system permissions and real device sessions separate from the test fixture.
 
 Keep AppShare’s release version in `VERSION` aligned with the chosen Sill release. Use the AppShare build entry points to reserve a higher build number for every new Mac, iPad, and Android package. Check the number inside the artifact before handing it off or installing it. Reinstalling an existing package or renewing its signing profile keeps the package’s original build number.
+
+## Worktrees
+
+One worktree per writing lane (2026-12-16). Never put two writers in one worktree. Read-only helpers (review, tracking, research, design) get no worktree; they read the lane worktree or the main checkout. A restarted or retried helper reuses that lane's worktree and its partial work, and never gets a second worktree for the same lane, branch, or issue. When a lane lands or is abandoned, and the worktree is clean and its commits are pushed, run `git worktree remove` without `--force`, keep the branch, and delete that lane's build output and scratch. Bulk worktree cleanup needs approval through Mac Studio Tooling.

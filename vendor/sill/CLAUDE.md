@@ -11,6 +11,12 @@ pointers only. What a file, folder or type does goes in docs/LAYOUT.md; a comman
 harness argument in docs/BUILD-AND-RUN.md; a rule of the wire in docs/COMPATIBILITY.md; what a piece
 of work did in its step file. `Tests/checks/repo-rules` fails it past 12,000 bytes.
 
+Worktrees (2026-12-16): one per writing lane, never two writers in one. Review, tracking, research
+and design get none. A retry reuses the lane worktree and its partial work. After a lane lands or
+is abandoned, `git worktree remove` with no `--force` once it is clean and pushed; keep the branch;
+delete that lane's build output and scratch. Bulk cleanup needs approval through Mac Studio Tooling.
+The same rule is in the repository root `AGENTS.md`.
+
 ## Steps
 
 What each piece of work did (a branch, a release, a finding) is in `docs/steps/`, one file each,
