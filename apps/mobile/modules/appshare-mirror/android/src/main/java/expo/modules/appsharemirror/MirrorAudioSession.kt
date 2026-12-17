@@ -31,7 +31,8 @@ internal class MirrorAudioSession(
   private val dispatch: (() -> Unit) -> Unit,
   private val write: (MirrorAudioWrite) -> Unit,
 ) {
-  private class Request(val feature: String) {
+  /** `feature` is the string this request sent; `direction` is the state it drives. */
+  private class Request(val feature: String, val off: String, val direction: String) {
     val id = UUID.randomUUID().toString()
     var confirmed = false
     var pendingSeen = false
@@ -68,10 +69,20 @@ internal class MirrorAudioSession(
     else -> "off"
   }
 
+  /** The state a wire feature drives: the session button's commands are the one microphone. */
+  private fun direction(feature: String) = when (feature) {
+    "mic", "microphone.arm", "microphone.disarm" -> "mic"
+    "sound" -> "sound"
+    else -> null
+  }
+
+  /** Whether arming this feature needs the phone microphone permission. */
+  fun needsPermission(feature: String) = direction(feature) == "mic"
+
   fun accepts(feature: String, enabled: Boolean): Boolean {
-    if (feature != "sound" && feature != "mic") return false
-    if (feature == "mic" && permissionTicket != null) return !enabled
-    return if (enabled) feature !in requests && state(feature) != "unavailable" else feature in requests
+    val driven = direction(feature) ?: return false
+    if (driven == "mic" && permissionTicket != null) return !enabled
+    return if (enabled) driven !in requests && state(driven) != "unavailable" else driven in requests
   }
 
   fun awaitPermission(ticket: Any) {
@@ -86,26 +97,34 @@ internal class MirrorAudioSession(
   }
 
   fun set(feature: String, enabled: Boolean) {
-    if (!enabled) {
-      if (feature == "mic") permissionTicket = null
-      requests[feature]?.let { stop(it, tellMac = true) }
+    val driven = direction(feature) ?: return
+    // A disarm is a stop of the one microphone, named by the button's own command.
+    if (!enabled || feature == "microphone.disarm") {
+      if (driven == "mic") permissionTicket = null
+      requests[driven]?.let {
+        stop(it, tellMac = true, off = if (feature == "microphone.arm") "microphone.disarm" else feature)
+      }
       return
     }
-    denied.remove(feature)
-    val request = Request(feature)
-    requests[feature] = request
+    denied.remove(driven)
+    val request = Request(
+      feature = feature,
+      off = if (feature == "microphone.arm") "microphone.disarm" else feature,
+      direction = driven,
+    )
+    requests[driven] = request
     request.timeout = jobs.launch {
       delay(65_000)
       dispatch {
         if (request.active && !request.confirmed) {
           stop(request, tellMac = true)
-          denied.add(feature)
+          denied.add(driven)
         }
       }
     }
     write(MirrorAudioWrite(
       MirrorWireKind.MIRROR_AUDIO, MirrorAudioWire.permission(scope, request.id, feature, true),
-      allowed = { request.active && (feature != "mic" || device.permitted()) },
+      allowed = { request.active && (driven != "mic" || device.permitted()) },
       commit = { request.sent = true }, failed = { stop(request, tellMac = true) },
     ))
   }
@@ -120,7 +139,7 @@ internal class MirrorAudioSession(
     if (offer.mic == "denied" && "mic" !in requests) denied.add("mic")
     for (request in requests.values.toList()) {
       if (!request.active) continue
-      val mic = request.feature == "mic"
+      val mic = request.direction == "mic"
       val state = if (mic) offer.mic else offer.sound
       val id = if (mic) offer.micRequest else offer.soundRequest
       if (state == "unavailable" || mic && !device.permitted()) {
@@ -140,7 +159,7 @@ internal class MirrorAudioSession(
         "pending" -> if (request.confirmed) stop(request, tellMac = true) else request.pendingSeen = true
         else -> {
           stop(request, tellMac = false)
-          if (state == "denied") denied.add(request.feature)
+          if (state == "denied") denied.add(request.direction)
         }
       }
     }
@@ -162,7 +181,7 @@ internal class MirrorAudioSession(
       }
     }
     request.confirmed = true
-    val mic = request.feature == "mic"
+    val mic = request.direction == "mic"
     if (!mic) {
       val channel = Channel<ByteArray>(16)
       request.packets = channel
@@ -257,17 +276,17 @@ internal class MirrorAudioSession(
     }
   }
 
-  private fun stop(request: Request, tellMac: Boolean) {
+  private fun stop(request: Request, tellMac: Boolean, off: String = request.off) {
     if (!request.active) return
     request.active = false
-    requests.remove(request.feature)
+    requests.remove(request.direction)
     request.timeout?.cancel()
     request.worker?.cancel()
     request.worker = null
     request.packets?.cancel()
     if (tellMac && request.sent) {
       if (request.subscribed) {
-        val mic = request.feature == "mic"
+        val mic = request.direction == "mic"
         write(MirrorAudioWrite(
           if (mic) MirrorWireKind.MICROPHONE else MirrorWireKind.AUDIO_LISTEN,
           if (mic) MirrorAudioWire.end(request.id) else MirrorAudioWire.listen(scope, request.id, false),
@@ -275,7 +294,7 @@ internal class MirrorAudioSession(
         ))
       }
       write(MirrorAudioWrite(
-        MirrorWireKind.MIRROR_AUDIO, MirrorAudioWire.permission(scope, request.id, request.feature, false),
+        MirrorWireKind.MIRROR_AUDIO, MirrorAudioWire.permission(scope, request.id, off, false),
         stop = true,
       ))
     }

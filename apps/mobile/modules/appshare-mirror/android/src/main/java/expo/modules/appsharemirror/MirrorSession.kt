@@ -3058,7 +3058,7 @@ class MirrorSession internal constructor(
     val requesting = shareMutex.withLock {
       coroutineContext.ensureActive()
       val audio = current()
-      if (!enabled || feature != "mic" || audioDevice?.permitted() == true) {
+      if (!enabled || !audio.needsPermission(feature) || audioDevice?.permitted() == true) {
         audio.set(feature, enabled)
         publishSourcesLocked()
         return

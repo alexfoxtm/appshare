@@ -16,7 +16,21 @@ protocol MirrorAudioDevice: AnyObject {
 /// presentation starts with both directions off, even on a replayed "on" list.
 @MainActor
 final class MirrorAudio {
-  enum Feature: String, Codable { case sound, mic }
+  enum Feature: String, Codable {
+    case sound, mic
+    /// The session button's exact commands, carried by the same control.
+    case microphoneArm = "microphone.arm"
+    case microphoneDisarm = "microphone.disarm"
+
+    /// The direction a wire feature drives. The session button still arms and
+    /// stops the one microphone, so capture and state stay on `mic`.
+    var direction: Feature {
+      switch self {
+      case .microphoneArm, .microphoneDisarm: return .mic
+      default: return self
+      }
+    }
+  }
   typealias State = MirrorWindowList.Audio.State
   struct Snapshot: Equatable {
     let revision: String
@@ -25,8 +39,12 @@ final class MirrorAudio {
   }
 
   private final class Request {
+    /// The feature this request withdraws with: a session arm disarms.
+    let off: Feature
     let id = UUID().uuidString.lowercased()
     var sent = false
+
+    init(off: Feature) { self.off = off }
     var acknowledged = false
     var approved = false
     var subscribed = false
@@ -79,13 +97,20 @@ final class MirrorAudio {
   private var soundCurrent: Bool { session?.audioSoundCurrent(self) == true }
 
   func set(_ feature: Feature, enabled: Bool) async throws {
+    let direction = feature.direction
     guard current else { throw MirrorModuleError.superseded }
-    guard enabled else {
-      stop(feature)
+    // A disarm is a stop of the one microphone, named by the button's own
+    // command even when the older toggle started the request.
+    if feature == .microphoneDisarm {
+      stop(.mic, wire: .microphoneDisarm)
       return
     }
-    guard requests[feature] == nil else { return }
-    if feature == .mic {
+    guard enabled else {
+      stop(direction, wire: feature == .microphoneArm ? .microphoneDisarm : feature)
+      return
+    }
+    guard requests[direction] == nil else { return }
+    if direction == .mic {
       guard snapshot.mic != .unavailable, permissionRequest == nil else { throw MirrorModuleError.notOffered }
       if !device.permitted {
         let attempt = UUID()
@@ -102,20 +127,20 @@ final class MirrorAudio {
     } else if snapshot.sound == .unavailable {
       throw MirrorModuleError.notOffered
     }
-    let request = Request()
-    requests[feature] = request
-    update(feature, .pending)
+    let request = Request(off: feature == .microphoneArm ? .microphoneDisarm : feature)
+    requests[direction] = request
+    update(direction, .pending)
     // The session button is the arm: capture starts with it, not with the
     // Mac's first format, so the input is already warm when a reader opens.
-    if feature == .mic { startCapture() }
+    if direction == .mic { startCapture() }
     request.timeout = Task { [weak self, weak request] in
       do { try await Task.sleep(for: .seconds(60)) } catch { return }
-      guard let self, let request, requests[feature] === request, !request.approved else { return }
-      stop(feature, state: .denied)
+      guard let self, let request, requests[direction] === request, !request.approved else { return }
+      stop(direction, state: .denied)
     }
     send(.mirrorAudio, try JSONEncoder().encode(Ask(
       scope: picture.scope, request: request.id, feature: feature, enabled: true)),
-      feature, request, committed: { request.sent = true })
+      direction, request, committed: { request.sent = true })
   }
 
   private func update(_ feature: Feature, _ state: State) {
@@ -190,7 +215,7 @@ final class MirrorAudio {
     if requests[.mic] != nil { stop(.mic) }
   }
 
-  private func stop(_ feature: Feature, state: State = .off) {
+  private func stop(_ feature: Feature, state: State = .off, wire: Feature? = nil) {
     if feature == .mic { permissionRequest = nil }
     guard let request = requests.removeValue(forKey: feature) else { return }
     request.timeout?.cancel()
@@ -209,7 +234,7 @@ final class MirrorAudio {
       }
     }
     if request.sent, let data = try? JSONEncoder().encode(Ask(
-      scope: picture.scope, request: request.id, feature: feature, enabled: false)) {
+      scope: picture.scope, request: request.id, feature: wire ?? request.off, enabled: false)) {
       session?.endAudio(self, kind: .mirrorAudio, payload: data)
     }
     update(feature, state)

@@ -415,7 +415,7 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   expect(ui.button("Microphone on")).not.toBeNull();
   expect(harness.announce).not.toHaveBeenCalled();
   await ui.press("Microphone on");
-  expect(setMirrorAudio).toHaveBeenCalledWith("mic", false);
+  expect(setMirrorAudio).toHaveBeenCalledWith("microphone.disarm", false);
 
   // The Mac stops it: the plain icon returns, and the fallback is announced
   // once rather than drawn as chrome text.
@@ -441,6 +441,10 @@ it("mounts the session microphone from the Mac's publication and sends its comma
   // The same off publication again is not a second stop.
   await ui.rerender();
   expect(harness.announce).toHaveBeenCalledOnce();
+
+  // The button's on command is the arm string, not the older mic feature.
+  await ui.press("Microphone");
+  expect(setMirrorAudio).toHaveBeenLastCalledWith("microphone.arm", true);
 
   // The same control in the Duo rail: a hinged, wide phone keeps it too.
   harness.width = 844;

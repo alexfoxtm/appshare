@@ -57,7 +57,7 @@ export type {
 export { windowArtworkUri, windowStillUri } from "./windowArtwork.ts";
 
 export type ShareTarget = "screen" | "window";
-export type MirrorAudioFeature = "sound" | "mic";
+export type MirrorAudioFeature = "sound" | "mic" | "microphone.arm" | "microphone.disarm";
 
 /** One Spaces switch's answer: sent is dispatch only; a switch is a later host offer. */
 export type MirrorSpaceSelectOutcome = "sent" | "stale" | "unavailable";

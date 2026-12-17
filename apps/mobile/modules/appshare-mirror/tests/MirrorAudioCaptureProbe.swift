@@ -115,12 +115,19 @@ struct MirrorAudioCaptureProbe {
       print("\(ok ? "PASS" : "FAIL") \(line)")
       if !ok { failures += 1 }
     }
-    func requestID() -> String? {
-      guard let ask = session.writes.last(where: { $0.kind == .mirrorAudio }),
-        let json = try? JSONSerialization.jsonObject(with: ask.payload) as? [String: Any]
+    func ask() -> [String: Any]? {
+      guard let write = session.writes.last(where: { $0.kind == .mirrorAudio }),
+        let json = try? JSONSerialization.jsonObject(with: write.payload) as? [String: Any]
       else { return nil }
-      return json["request"] as? String
+      return json
     }
+    func end() -> [String: Any]? {
+      guard let write = session.ends.last(where: { $0.kind == .mirrorAudio }),
+        let json = try? JSONSerialization.jsonObject(with: write.payload) as? [String: Any]
+      else { return nil }
+      return json
+    }
+    func requestID() -> String? { ask()?["request"] as? String }
     func settings(_ id: String, _ state: String) {
       let json: [String: Any] = [
         "scopedMic": id, "microphone": ["state": state, "codecs": ["pcm-s16le"]],
@@ -133,11 +140,13 @@ struct MirrorAudioCaptureProbe {
       }.count
     }
 
-    // Arm: capture starts with the button, before any Mac format.
-    do { try await audio.set(.mic, enabled: true) } catch {
-      print("FAIL set(.mic, true): \(error)")
+    // Arm: the session button's exact string starts capture before any Mac format.
+    do { try await audio.set(.microphoneArm, enabled: true) } catch {
+      print("FAIL set(.microphoneArm, true): \(error)")
       exit(1)
     }
+    check(ask()?["feature"] as? String == "microphone.arm", "the session button arms with microphone.arm")
+    check(ask()?["enabled"] as? Bool == true, "the arm is enabled")
     check(device.recordCalls == 1, "the arm starts capture once")
     guard let id = requestID() else {
       print("FAIL no microphone ask")
@@ -176,16 +185,31 @@ struct MirrorAudioCaptureProbe {
     check(device.recordCalls == 1, "the second format does not restart capture")
 
     // Disarm stops capture and withdraws both subscriptions.
-    do { try await audio.set(.mic, enabled: false) } catch {
-      print("FAIL set(.mic, false): \(error)")
+    do { try await audio.set(.microphoneDisarm, enabled: false) } catch {
+      print("FAIL set(.microphoneDisarm, false): \(error)")
       exit(1)
     }
+    check(end()?["feature"] as? String == "microphone.disarm", "the session button disarms with microphone.disarm")
+    check(end()?["enabled"] as? Bool == false, "the disarm is disabled")
     check(device.stopRecordingCalls == 1, "the disarm stops capture")
     check(audio.snapshot.mic == .off, "the disarm shows off")
     check(session.ends.contains { $0.kind == .microphone }, "the claim is withdrawn")
     check(session.ends.contains { $0.kind == .mirrorAudio }, "the ask is withdrawn")
     device.deliver?(Data(repeating: 0, count: 960))
     check(micWrites(2) == 2, "nothing is sent after the disarm")
+
+    // The older overflow toggle keeps its own published string.
+    do { try await audio.set(.mic, enabled: true) } catch {
+      print("FAIL set(.mic, true): \(error)")
+      exit(1)
+    }
+    check(ask()?["feature"] as? String == "mic", "the older mic toggle still sends mic")
+    check(device.recordCalls == 2, "the older mic toggle still starts capture")
+    do { try await audio.set(.mic, enabled: false) } catch {
+      print("FAIL set(.mic, false): \(error)")
+      exit(1)
+    }
+    check(end()?["feature"] as? String == "mic", "the older mic toggle withdraws with mic")
 
     print("MIRROR AUDIO CAPTURE PROBE: arm, format, idle, re-arm and disarm passed")
     exit(failures == 0 ? 0 : 1)

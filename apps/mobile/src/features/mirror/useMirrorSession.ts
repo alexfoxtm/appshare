@@ -2949,14 +2949,16 @@ export function useMirrorSession(
     enabled: boolean,
   ): Promise<string | null> => {
     const audio = shownSources?.screen.mirrorAudio;
+    // The session button's arm and disarm drive the one microphone direction;
+    // the overflow toggles keep naming their own published feature.
+    const direction = feature === "sound" ? "sound" : "mic";
     if (
       !pictureEligible ||
       snapshot.share.target !== "screen" ||
       !audio ||
-      (feature !== "sound" && feature !== "mic") ||
       typeof enabled !== "boolean" ||
-      audio[feature] === "unavailable" ||
-      (audio[feature] === "pending" && enabled)
+      audio[direction] === "unavailable" ||
+      (audio[direction] === "pending" && enabled)
     )
       return null;
     const current = () => {
@@ -2974,11 +2976,11 @@ export function useMirrorSession(
         isConnectionActionable(connection, macId) &&
         shareKeyOf(shareStateRef.current) === shareKeyOf(snapshot.share) &&
         live?.revision === audio.revision &&
-        live[feature] === audio[feature]
+        live[direction] === audio[direction]
       );
     };
     if (!current()) return null;
-    const op = ++audioOps.current[feature];
+    const op = ++audioOps.current[direction];
     try {
       await getAppShareMirror().setMirrorAudio(
         renderedOwner,
@@ -2989,7 +2991,7 @@ export function useMirrorSession(
       );
       return null;
     } catch (value) {
-      return op === audioOps.current[feature] && current() ? toMessage(value) : null;
+      return op === audioOps.current[direction] && current() ? toMessage(value) : null;
     }
   };
 

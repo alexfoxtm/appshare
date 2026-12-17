@@ -621,7 +621,7 @@ export function MirrorStage(props: {
     inSession: microphoneOffered && mountPicture,
     mic: micAudio?.mic ?? "unavailable",
     onCommand: (command) => {
-      void session.setMirrorAudio("mic", command === MICROPHONE_ARM).then((message) => {
+      void session.setMirrorAudio(command, command === MICROPHONE_ARM).then((message) => {
         if (message !== null) setNotice(message);
       });
     },
