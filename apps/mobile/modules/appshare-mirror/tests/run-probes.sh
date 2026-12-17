@@ -196,6 +196,9 @@ probe_sources() {
     HomeTerminalReplyProbe)
       printf '%s\n' HomeTerminalWire.swift
       ;;
+    HomeTerminalPasteProbe)
+      printf '%s\n' HomeTerminalWire.swift HomeTerminalPaste.swift
+      ;;
     HomeTerminalHardwareKeysProbe)
       printf '%s\n' HomeTerminalHardwareKeys.swift
       ;;

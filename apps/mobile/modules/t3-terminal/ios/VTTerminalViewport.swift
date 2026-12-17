@@ -184,6 +184,35 @@ final class VTTerminalViewport: UIView {
     return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config) == GHOSTTY_SUCCESS && config.value
   }
 
+  /// Whether the running program asked for bracketed paste (mode 2004). Read at
+  /// the paste only: the program can turn it on or off at any prompt.
+  var isBracketedPasteEnabled: Bool { terminal != nil && modeEnabled(2004) }
+
+  /// Encodes clipboard text exactly as Ghostty pastes it: the bracketed framing
+  /// the program asked for, otherwise the library's own unsafe-C0/DEL strip and
+  /// CR line endings. The text is only an input; nothing is retained here.
+  func encodePaste(_ text: String) -> Data? {
+    guard terminal != nil, !text.isEmpty else { return nil }
+    var input = text.utf8.map { CChar(bitPattern: $0) }
+    let bracketed = modeEnabled(2004)
+    var needed = 0
+    var result = input.withUnsafeMutableBufferPointer {
+      ghostty_paste_encode($0.baseAddress, $0.count, bracketed, nil, 0, &needed)
+    }
+    if result == GHOSTTY_SUCCESS { return needed == 0 ? Data() : nil }
+    guard result == GHOSTTY_OUT_OF_SPACE, needed > 0 else { return nil }
+    var output = [UInt8](repeating: 0, count: needed)
+    result = input.withUnsafeMutableBufferPointer { source in
+      output.withUnsafeMutableBufferPointer { destination in
+        ghostty_paste_encode(
+          source.baseAddress, source.count, bracketed, destination.baseAddress,
+          destination.count, &needed)
+      }
+    }
+    guard result == GHOSTTY_SUCCESS else { return nil }
+    return Data(output.prefix(needed))
+  }
+
   private func wheelReport(up: Bool, at point: CGPoint) -> String? {
     guard let terminal, let mouseEncoder, let mouseEvent, grid.width > 0, grid.height > 0 else { return nil }
     let scale = max(gridScale, 1)

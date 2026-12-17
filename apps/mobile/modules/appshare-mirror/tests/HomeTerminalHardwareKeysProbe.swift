@@ -83,9 +83,18 @@ private struct HomeTerminalHardwareKeysProbe {
     expect(
       view.contains("commands.append(command(\"v\", .command))"),
       "only the paste chord is captured beyond the table")
+    let pasteBranch = "if input == \"v\", command.modifierFlags.contains(.command)"
+    let commandGuard = "guard !command.modifierFlags.contains(.command) else { return }"
+    expect(view.contains(pasteBranch), "Cmd+V must be claimed explicitly")
     expect(
-      view.contains("guard !command.modifierFlags.contains(.command) else { return }"),
+      view.contains(commandGuard),
       "a delivered Cmd chord must be refused, not encoded as its bare key")
+    if let pasteRange = view.range(of: pasteBranch), let guardRange = view.range(of: commandGuard) {
+      expect(pasteRange.lowerBound < guardRange.lowerBound, "paste runs before the Cmd refusal")
+      expect(
+        view[pasteRange.upperBound..<guardRange.lowerBound].contains("onPaste?()"),
+        "Cmd+V reaches the native paste instead of being dropped")
+    }
     print(
       "PASS home terminal hardware keys: ctrl letters and symbols, modified arrows, no dead row")
   }

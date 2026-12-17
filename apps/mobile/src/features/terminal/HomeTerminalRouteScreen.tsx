@@ -1393,6 +1393,7 @@ function HomeTerminalSession({
             onPress={({ key }) => {
               if (key !== "alt") sendKey(key);
             }}
+            onPaste={() => sendKey("paste")}
             keyLabel={keyLabel}
             insets={{
               left: accessoryLeft,

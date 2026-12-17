@@ -14,7 +14,7 @@ enum HomeTerminalKeys {
   /// actions are here too because they share the same ordered sequence.
   static let keys: Set<String> = [
     "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-    "slash", "dash", "keyboard",
+    "slash", "dash", "keyboard", "paste",
   ]
 
   private static let arrowFinal: [String: Character] = [

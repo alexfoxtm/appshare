@@ -12,7 +12,7 @@ internal object HomeTerminalKeys {
   /** Every fixed key the module admits, including the local actions. */
   val KEYS: Set<String> = setOf(
     "up", "down", "left", "right", "esc", "cmd", "ctrl", "tab", "clear", "tilde", "pipe",
-    "slash", "dash", "keyboard",
+    "slash", "dash", "keyboard", "paste",
   )
 
   /** The unmodified bytes for one key, or null for a local action. */

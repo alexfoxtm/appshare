@@ -23,6 +23,13 @@ internal object GhosttyBridge {
 
   @JvmStatic external fun nativeFeed(handle: Long, data: ByteArray): ByteArray
 
+  /**
+   * Encodes UTF-8 paste text with the renderer's own paste rules for the
+   * modes the remote program set (bracketed paste included). Empty when the
+   * handle is gone.
+   */
+  @JvmStatic external fun nativeEncodePaste(handle: Long, data: ByteArray): ByteArray
+
   @JvmStatic
   external fun nativeResize(
     handle: Long,
