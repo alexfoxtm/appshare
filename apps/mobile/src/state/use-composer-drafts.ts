@@ -650,9 +650,21 @@ export const composerCloudDraftsAtom = Atom.make<ComposerCloudDraftState>({
 }).pipe(Atom.keepAlive);
 
 let loadPromise: Promise<void> | null = null;
+let incomingShareRefusalsShown: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistRetryNeeded = false;
 const persistenceQueue = new SerializedAsyncQueue();
+
+/** Shows a stored share the phone refused; each share is reported once per launch. */
+function showStoredIncomingShareRefusals(): void {
+  incomingShareRefusalsShown ??= import("../features/sharing/incoming-share-receive")
+    .then(({ receiveStoredIncomingShares }) => receiveStoredIncomingShares())
+    .then(() => undefined)
+    .catch((error) => {
+      incomingShareRefusalsShown = null;
+      console.warn("[incoming-share] could not read stored shares", error);
+    });
+}
 
 export function resetComposerDraftsLoadState(): void {
   loadPromise = null;
@@ -1209,6 +1221,7 @@ export function ensureComposerDraftsLoaded(): void {
     appAtomRegistry.set(composerDraftsLoadedAtom, true);
   });
   loadPromise = loading;
+  void loading.then(showStoredIncomingShareRefusals, () => {});
   void loading.catch((cause) => {
     if (loadPromise === loading) loadPromise = null;
     console.warn(

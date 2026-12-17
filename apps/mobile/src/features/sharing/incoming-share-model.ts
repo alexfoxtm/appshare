@@ -535,10 +535,11 @@ export function receiveIncomingShare(
   share: IncomingShareDraft,
 ): IncomingShareReceipt {
   if (!hasIncomingShareContent(share)) {
+    // A blank warning is still no words to show, so fall back to the generic sentence.
+    const warning = share.warnings.find((candidate) => candidate.trim().length > 0);
     return {
       session,
-      refusalReason:
-        share.warnings[0] ?? m(msg("The shared content is not supported by the composer.")),
+      refusalReason: warning ?? m(msg("The shared content is not supported by the composer.")),
     };
   }
   return {

@@ -81,6 +81,23 @@ describe("receiving an incoming share", () => {
     expect(receipt.session).toBe(session);
   });
 
+  it("does not show a blank warning as the reason", () => {
+    const session = { shares: [draft({ id: "share-previous", text: "Still here" })] };
+
+    const receipt = receiveIncomingShare(session, draft({ warnings: ["  "] }));
+
+    expect(receipt.refusalReason).toBe("The shared content is not supported by the composer.");
+    expect(receipt.session).toBe(session);
+  });
+
+  it("uses the first warning that has words", () => {
+    const session = { shares: [] };
+
+    const receipt = receiveIncomingShare(session, draft({ warnings: ["", "The file is empty."] }));
+
+    expect(receipt.refusalReason).toBe("The file is empty.");
+  });
+
   it("accepts a share that kept usable text even when one attachment was skipped", async () => {
     const share = await build([
       { shareType: "text", value: "Read this" },
