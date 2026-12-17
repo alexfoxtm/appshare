@@ -1,0 +1,95 @@
+diff --git a/vendor/sill/Sources/SillHost/StreamCoordinator.swift b/vendor/sill/Sources/SillHost/StreamCoordinator.swift
+index a7550758..ffe667ee 100644
+--- a/vendor/sill/Sources/SillHost/StreamCoordinator.swift
++++ b/vendor/sill/Sources/SillHost/StreamCoordinator.swift
+@@ -13765,9 +13765,17 @@ extension StreamCoordinator {
+         guard message.kind != .gesture else { return }
+         guard !mirrorInputPaused, message.kind == .input, let event = Wire.decode(InputEvent.self, from: message.payload) else { return }
+         if injector.releasesWhatItHolds(event, from: id) {
+-            // The release always goes through, so a held button never sticks. Field hints are an
+-            // auxiliary feature outside this grant, so no hint is sent from a Control release.
++            // The release always goes through, so a held button never sticks.
+             injector.apply(event, in: .null, from: id)
++            // A tagged Mirror release that landed on an editable field answers with its kind 207
++            // hint; the viewer opens its keyboard only for the text hint echoing this token.
++            if case .pointer(.leftUp, let x, let y, _) = event, mirrorFieldTaps(id, connection),
++               case .accepted(let token) = ScopedFieldTap.decision(in: message.payload, expectedScope: scope),
++               let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds),
++               mirror.bounds.contains(point) {
++                refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
++                                        fieldTap: token, authorized: authorized)
++            }
+             return
+         }
+         let pointerAllowed: (CGPoint) -> Bool = { point in
+diff --git a/vendor/sill/Sources/SillHost/StreamServer.swift b/vendor/sill/Sources/SillHost/StreamServer.swift
+index 63e00035..5e13fb91 100644
+--- a/vendor/sill/Sources/SillHost/StreamServer.swift
++++ b/vendor/sill/Sources/SillHost/StreamServer.swift
+@@ -1827,8 +1827,11 @@ final class StreamServer {
+                                                        || (exactPairedMirror
+                                                            && client.route.admitsNewViewerProfile)) {
+             // A mixed legacy Hello cannot silently turn a view-only request into a picker,
+-            // automatic control, terminal, file or sign-in session.
+-            let mixed = hello.scopedSiblingFollow == 1 || hello.scopedWindowSwitch == 1
++            // automatic control, terminal, file or sign-in session. The Mirror focus
++            // quartet is part of the exact marked shape above, not a mixed feature.
++            let focusExtension = exactPairedMirror && hello.mirrorFieldFocus == 1
++            let mixed = hello.scopedSiblingFollow == 1
++                || (hello.scopedWindowSwitch == 1 && !focusExtension)
+                 || hello.mirrorAutomaticControl == 1 || hello.fileSend == 1 || hello.fileReceive == 1
+                 || hello.macTerminal == 1 || hello.virtualDesktop == 1 || hello.approval == 1
+                 || hello.screenSignIn == 1 || hello.scopedAudio == 1
+diff --git a/vendor/sill/Sources/StreamProtocol/Compatibility.swift b/vendor/sill/Sources/StreamProtocol/Compatibility.swift
+index 8e0a366d..f5234aa7 100644
+--- a/vendor/sill/Sources/StreamProtocol/Compatibility.swift
++++ b/vendor/sill/Sources/StreamProtocol/Compatibility.swift
+@@ -255,13 +255,25 @@ public enum TerminalHello {
+         if entries.contains(where: { $0.key == "mirrorControlConsent" }) {
+             let keys: Set<String> = ["appVersion", "build", "protocol", "device", "viewerModes",
+                                      "singleWindow", "mirrorControlConsent"]
+-            guard entries.count == keys.count, Set(entries.map { $0.key }) == keys else { return .invalid }
++            // A marked Mirror-control Hello may also carry the Mirror focus quartet,
++            // the one extension `Hello.isExactMirrorControlHome` admits. Any other
++            // extra key is still a mixed Hello.
++            let focus: Set<String> = ["scopedWindowSwitch", "scopedFieldFocus", "mirrorFieldFocus", "mirrorFieldTap"]
++            let present = Set(entries.map { $0.key })
++            guard entries.count == present.count, keys.isSubset(of: present),
++                  present.subtracting(keys).isSubset(of: focus) else { return .invalid }
+             let values = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.value) })
+             guard isString(values["appVersion"]), isString(values["build"]), isString(values["device"]),
+                   isInteger(values["protocol"], SillProtocol.current),
+                   isInteger(values["viewerModes"], ViewerModeState.version),
+                   isInteger(values["singleWindow"], 1) || isInteger(values["singleWindow"], 2),
+                   isInteger(values["mirrorControlConsent"], MirrorControl.generation) else { return .invalid }
++            if !present.subtracting(keys).isEmpty {
++                guard isInteger(values["scopedWindowSwitch"], ScopedWindowSwitch.generation),
++                      isInteger(values["scopedFieldFocus"], ScopedFieldFocus.generation),
++                      isInteger(values["mirrorFieldFocus"], 1),
++                      isInteger(values["mirrorFieldTap"], ScopedFieldTap.mirrorGeneration) else { return .invalid }
++            }
+             return .absent
+         }
+         // No marker at all is the legacy client: its other keys are not this channel's business.
+@@ -523,7 +535,19 @@ extension Hello {
+               let device, !device.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let data = try? JSONEncoder().encode(self),
+               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+-        return Set(fields.keys) == ["appVersion", "build", "protocol", "device", "viewerModes",
+-                                    "singleWindow", "mirrorControlConsent"]
++        let required: Set<String> = ["appVersion", "build", "protocol", "device", "viewerModes",
++                                     "singleWindow", "mirrorControlConsent"]
++        // The Mirror focus quartet is the one extension a marked Hello may carry:
++        // without it the Mac never offers `ViewerMirrorState.fieldTap`.
++        let focus: Set<String> = ["scopedWindowSwitch", "scopedFieldFocus", "mirrorFieldFocus", "mirrorFieldTap"]
++        let present = Set(fields.keys)
++        guard required.isSubset(of: present), present.subtracting(required).isSubset(of: focus) else { return false }
++        if !present.subtracting(required).isEmpty {
++            guard scopedWindowSwitch == ScopedWindowSwitch.generation,
++                  scopedFieldFocus == ScopedFieldFocus.generation,
++                  mirrorFieldFocus == 1,
++                  mirrorFieldTap == ScopedFieldTap.mirrorGeneration else { return false }
++        }
++        return true
+     }
+ }
