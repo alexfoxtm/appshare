@@ -1463,6 +1463,7 @@ export function MirrorStage(props: {
           keyboardHeight,
           trigger: pickerAnchor,
           rail: railChrome.duoRail,
+          edge: railSide,
           fallback: layout.popoverBounds,
         })
       : layout.popoverBounds;
