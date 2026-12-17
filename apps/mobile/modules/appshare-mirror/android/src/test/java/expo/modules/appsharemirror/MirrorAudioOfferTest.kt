@@ -1,5 +1,6 @@
 package expo.modules.appsharemirror
 
+import android.media.MediaRecorder
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,17 @@ class MirrorAudioOfferTest {
   @Test
   fun anUnavailableSoundNeedsNoOutstandingRequest() {
     assertNotNull(MirrorAudioOffer.parse(catalog("unavailable", "off", soundRequest = request)))
+  }
+
+  @Test
+  fun theVoiceEffectsChooseTheVoicePathAndTheirAbsenceKeepsThePlainMic() {
+    assertEquals(
+      MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+      captureSource(echoCancel = true, noiseSuppress = true),
+    )
+    assertEquals(MediaRecorder.AudioSource.MIC, captureSource(echoCancel = false, noiseSuppress = true))
+    assertEquals(MediaRecorder.AudioSource.MIC, captureSource(echoCancel = true, noiseSuppress = false))
+    assertEquals(MediaRecorder.AudioSource.MIC, captureSource(echoCancel = false, noiseSuppress = false))
   }
 
   private fun session(device: MirrorAudioDevice = object : MirrorAudioDevice {

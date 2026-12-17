@@ -17,6 +17,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import java.nio.ByteBuffer
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,6 +33,14 @@ internal interface MirrorAudioDevice {
   )
   suspend fun record(current: () -> Boolean, send: suspend (ByteArray, Double) -> Unit)
 }
+
+/**
+ * The voice path for a call, with echo and noise suppression when the device
+ * offers them. A device that offers neither gets the plain microphone.
+ */
+internal fun captureSource(echoCancel: Boolean, noiseSuppress: Boolean): Int =
+  if (echoCancel && noiseSuppress) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+  else MediaRecorder.AudioSource.MIC
 
 /** App-local audio only. No changes to device mode, volume, routing or default input. */
 internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDevice {
@@ -58,13 +68,26 @@ internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDev
     val chunk = ByteArray(2 * MirrorAudioWire.PACKET_BYTES)
     val minimum = AudioRecord.getMinBufferSize(rate, mono, encoding)
     check(minimum > 0 && current() && permitted())
-    val recorder = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+    val source = captureSource(AcousticEchoCanceler.isAvailable(), NoiseSuppressor.isAvailable())
+    val recorder = AudioRecord.Builder().setAudioSource(source)
       .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(encoding).setChannelMask(mono).build())
       .setBufferSizeInBytes(maxOf(minimum, 4 * chunk.size)).build()
+    var echoCancel: AcousticEchoCanceler? = null
+    var noiseSuppress: NoiseSuppressor? = null
     try {
       check(recorder.state == AudioRecord.STATE_INITIALIZED && current() && permitted())
       recorder.startRecording()
       check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+      // The effects belong to the voice path; the plain mic fallback is left
+      // unprocessed rather than filtered behind the device's back.
+      if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+        echoCancel = runCatching {
+          AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { setEnabled(true) }
+        }.getOrNull()
+        noiseSuppress = runCatching {
+          NoiseSuppressor.create(recorder.audioSessionId)?.apply { setEnabled(true) }
+        }.getOrNull()
+      }
       var read = 0
       while (currentCoroutineContext().isActive && current()) {
         check(permitted() && recorder.activeRecordingConfiguration?.isClientSilenced != true)
@@ -78,6 +101,8 @@ internal class AndroidMirrorAudio(private val context: Context) : MirrorAudioDev
         } else delay(5)
       }
     } finally {
+      runCatching { echoCancel?.release() }
+      runCatching { noiseSuppress?.release() }
       runCatching { recorder.stop() }
       recorder.release()
     }
