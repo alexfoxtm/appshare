@@ -321,6 +321,49 @@ do { // A failed restore keeps the journal, is retried in this launch, and a lat
           "a later arm starts a fresh record, not the old one")
     check(u.disarm() == .restored("BuiltInMic") && n.record == nil, "and restores that choice")
 }
+do { // A failed restore is finished by a second end or disarm, in this launch, once nobody holds the input.
+    let (a, j, r) = fresh()
+    _ = r.begin()
+    a.failSet = true
+    check(r.end() == .failed && a.current == appShare && j.record?.previousUID == "USBMic",
+          "a refused restore keeps the journal")
+    a.failSet = false
+    check(r.end() == .restored("USBMic") && a.current == "USBMic" && !a.routable && j.record == nil,
+          "a second end finishes the journalled restore")
+
+    let (b, k, s) = fresh()
+    _ = s.begin()
+    b.failSet = true
+    check(s.end() == .failed && k.record != nil, "the share's failed restore leaves the journal")
+    b.failSet = false
+    check(s.disarm() == .restored("USBMic") && b.current == "USBMic" && !b.routable && k.record == nil,
+          "a second disarm finishes the journalled restore")
+
+    let (c, m, t) = fresh()
+    _ = t.arm()
+    c.failSet = true
+    check(t.disarm() == .failed && m.record != nil, "the button's failed restore keeps the journal")
+    c.failSet = false
+    check(t.disarm() == .restored("USBMic") && c.current == "USBMic" && !c.routable && m.record == nil,
+          "a second disarm after the button's failure finishes it")
+
+    // While an owner still holds the input, a second end leaves the journalled restore to it.
+    let (d, n, u) = fresh()
+    _ = u.begin()
+    d.failSet = true
+    _ = u.end()
+    d.failSet = false
+    check(u.arm() == .kept && n.record != nil, "arm adopts the failed restore's journal")
+    check(u.end() == .nothing && d.current == appShare && n.record != nil,
+          "an end while the button holds the input does not take it")
+    check(u.disarm() == .restored("USBMic") && d.current == "USBMic" && n.record == nil,
+          "the button's off finishes it")
+
+    let (e, o, v) = fresh()
+    _ = v.begin()
+    check(v.disarm() == .nothing && e.current == appShare && o.record != nil,
+          "disarm with no button leaves the older route's input")
+}
 do { // A Core Audio call that blocks holds its queue, never the main actor.
     let queue = DispatchQueue(label: "check.mic-route.off-main")
     let audio = BlockingAudio()

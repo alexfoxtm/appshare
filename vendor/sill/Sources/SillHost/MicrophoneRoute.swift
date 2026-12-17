@@ -266,7 +266,7 @@ final class MicrophoneRoute {
     /// (`microphone.disarm`). Restores the default from before the switch, unless the older route holds it.
     func disarm() -> DisarmResult {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard sessionArmed else { return .nothing }
+        guard sessionArmed else { return retryJournalledRestore() }
         sessionArmed = false
         if case .routed = state {
             // The older single-window route still wants it and restores on its own rules.
@@ -276,6 +276,20 @@ final class MicrophoneRoute {
         guard let previous = sessionPrevious else { return .nothing }
         sessionPrevious = nil
         switch restore(previous: previous) {
+        case .nothing: return .nothing
+        case .restored(let uid): return .restored(uid)
+        case .keptUserChoice: return .keptUserChoice
+        case .noTarget: return .noTarget
+        case .failed: return .failed
+        }
+    }
+
+    /// Nothing of its own left to end: finish a restore an earlier call could not, when no owner holds
+    /// the input and its journal remains. A failure keeps the journal for the next attempt.
+    private func retryJournalledRestore() -> DisarmResult {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard case .idle = state, let record = journal.load() else { return .nothing }
+        switch restore(previous: record.previousUID) {
         case .nothing: return .nothing
         case .restored(let uid): return .restored(uid)
         case .keptUserChoice: return .keptUserChoice
@@ -308,7 +322,12 @@ final class MicrophoneRoute {
     @discardableResult
     func end() -> EndResult {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard case .routed(let previous) = state else { return .nothing }
+        guard case .routed(let previous) = state else {
+            // Nothing of this route's own to end: finish a restore an earlier call could not, when no
+            // owner holds the input and its journal remains.
+            guard !sessionArmed, let record = journal.load() else { return .nothing }
+            return restore(previous: record.previousUID)
+        }
         state = .idle
         defer { onChange?(state) }
         if sessionArmed {
