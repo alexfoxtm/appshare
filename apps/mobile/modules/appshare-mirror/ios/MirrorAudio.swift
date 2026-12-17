@@ -1,11 +1,5 @@
 import Foundation
 
-/// A transport that can say an off microphone was taken, not stopped. The real
-/// Audio conforms in MirrorTransport; a stub without the field forwards nothing.
-protocol MirrorMicNoticeSource {
-  var micNotice: String? { get }
-}
-
 @MainActor
 protocol MirrorAudioDevice: AnyObject {
   var interrupted: (() -> Void)? { get set }
@@ -171,8 +165,7 @@ final class MirrorAudio {
       let state = feature == .sound ? audio.sound : audio.mic
       let echo = feature == .sound ? audio.soundRequest : audio.micRequest
       // Only an off microphone has a notice, and it must land with the off state.
-      let notice = feature == .mic && state == .off
-        ? (audio as? MirrorMicNoticeSource)?.micNotice : nil
+      let notice = feature == .mic && state == .off ? audio.micNotice : nil
       guard let request = requests[feature] else {
         if state == .unavailable || state == .denied { update(feature, state) }
         else if shown(feature) == .unavailable { update(feature, .off, notice: notice) }

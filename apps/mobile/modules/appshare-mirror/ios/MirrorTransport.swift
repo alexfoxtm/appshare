@@ -242,8 +242,6 @@ struct MirrorWindowList: Decodable {
   }
 }
 
-extension MirrorWindowList.Audio: MirrorMicNoticeSource {}
-
 /// The host's `ViewerModeState`: one offer generation, the modes it offers,
 /// which one is active, and the Mirror grant while Mirror is active.
 struct MirrorViewerModeState: Decodable, Equatable {

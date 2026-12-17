@@ -36,6 +36,7 @@ struct MirrorWindowList {
     var mic: State = .off
     var soundRequest: String?
     var micRequest: String?
+    var micNotice: String?
   }
   var mirrorAudio: Audio?
   var scopedAudio: String?
