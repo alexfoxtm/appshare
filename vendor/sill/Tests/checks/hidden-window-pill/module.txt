@@ -1,0 +1,4 @@
+# Compiled as one module by ../module.py with HIDDEN_PILL_CHECK, so only HiddenWindowMarker compiles; the
+# SwiftUI capsule stays behind the define. Switcher.swift is read by main.swift at run time, not compiled.
+flags: -D HIDDEN_PILL_CHECK
+iOSClient/HiddenWindowPill.swift
