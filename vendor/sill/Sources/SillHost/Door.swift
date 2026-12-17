@@ -20,7 +20,9 @@ import StreamProtocol
 /// line; 5 failures within 60 s refuse the address for 300 s, 12 within 300 s its /64 (an address
 /// counting 6 at most; never the /64's known addresses), and a paired key clears its address's
 /// count. Sources the door does not admit are cancelled before the connection starts, so they get
-/// no byte, and judged again at `.preparing`, `.ready` and at kind 19. The verify block decides
+/// no byte, and judged again at `.preparing`, `.ready` and at kind 19. A connection refused once TLS
+/// is up (`.ready`) is told why with a goodbye and closed by itself (`refuseAndClose`), never with
+/// another session of the device. The verify block decides
 /// trust from the lock-protected TrustSnapshot and the negotiated ALPN (DoorPolicy.trusts).
 /// Refusals, backoffs and handshakes that never finished are counted and reported at most once a
 /// minute, one line each per door.
@@ -366,10 +368,10 @@ final class Door {
         let t = trust.snapshot
         switch DoorPolicy.atReady(kind, alpn: RemoteTLS.negotiatedALPN(c), trustFor(fp, t), remoteSessions: server.remoteSessionCount) {
         case .session:
-            guard let fp else { refuse(id, "unpaired"); c.cancel(); return }
+            guard let fp else { refuseAndClose(id, "unpaired", c); return }
             admitSession(id, c, fp, t)
         case .pairing:
-            guard let fp else { refuse(id, "unpaired"); c.cancel(); return }
+            guard let fp else { refuseAndClose(id, "unpaired", c); return }
             armDeadline(id, now: Self.clock())       // now the kind 19's: 4 s
             readPairRequest(id, c, fp)
         case .goodbye(let reason):
@@ -381,8 +383,7 @@ final class Door {
             if reason == Goodbye.busy { refusals.count("limit") }
             StreamServer.closeWithGoodbye(Goodbye(reason: reason), on: c, queue: queue)
         case .refuse(let word):
-            refuse(id, word)
-            c.cancel()
+            refuseAndClose(id, word, c)
         }
     }
 
@@ -587,6 +588,35 @@ final class Door {
         p.refused = true
         pending[id] = p
         refusals.count(category)
+    }
+
+    /// The goodbye a connection the door refuses once TLS is up hears: the door's own word for
+    /// why, as the reason, and never a reconnect, so a device that was refused stays on its screen
+    /// instead of dialling again (GoodbyePolicy reads a reason it does not know as a notice, shown
+    /// by its message). Only used after `.ready`: before it the door gives no byte at all.
+    private static func refusalGoodbye(_ word: String, alpn: String?) -> Goodbye {
+        let message: String?
+        switch word {
+        case "unpaired" where alpn == RemoteTLS.pairingALPN:
+            message = "Pairing isn’t open on this Mac. Open its pairing window and try again."
+        case "unpaired":
+            message = "This device isn’t paired with this Mac. Pair it again to connect."
+        default:
+            message = nil
+        }
+        return Goodbye(reason: word, message: message, reconnect: false)
+    }
+
+    /// The door refuses a connection TLS admitted: the minute's count (`refuse`), its place
+    /// released as a refusal (exactly what cancelling it cost its source), then a goodbye naming
+    /// the reason and this connection's close alone (`closeWithGoodbye`: this side's end, then
+    /// what the device still sends read and dropped, so it reads the goodbye instead of a reset).
+    /// No other connection, and so no previous session of the device, is touched. On `queue`.
+    private func refuseAndClose(_ id: ObjectIdentifier, _ word: String, _ c: NWConnection) {
+        refuse(id, word)
+        guard take(id, .refused) != nil else { return }
+        let goodbye = Self.refusalGoodbye(word, alpn: RemoteTLS.negotiatedALPN(c))
+        StreamServer.closeWithGoodbye(goodbye, on: c, queue: queue)
     }
 
     /// Its deadline (DoorPolicy.deadline) passed while it waited: the handshake's, or once ready the
