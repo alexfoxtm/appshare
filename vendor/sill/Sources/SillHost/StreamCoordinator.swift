@@ -13738,16 +13738,18 @@ extension StreamCoordinator {
         let ordered = content.windows.sorted {
             let a = $0.owningApplication?.applicationName ?? "", b = $1.owningApplication?.applicationName ?? ""
             if a != b { return a.localizedStandardCompare(b) == .orderedAscending }
+            if $0.isOnScreen != $1.isOnScreen { return $0.isOnScreen }
             let t = $0.title ?? "", u = $1.title ?? ""
             if t != u { return t.localizedStandardCompare(u) == .orderedAscending }
             return $0.windowID < $1.windowID
         }
         for window in ordered {
-            guard wire.count < ViewerSingleWindow.maxChoices, window.isOnScreen, window.windowID != 0,
+            guard wire.count < ViewerSingleWindow.maxChoices, window.windowID != 0,
                   seenWindows.insert(window.windowID).inserted,
                   let ownerInfo = window.owningApplication, ownerInfo.processID > 0,
                   ownerInfo.processID != WindowCatalog.ownPID,
-                  CatalogWindows.lists(WindowCatalog.plain(window), ownPID: WindowCatalog.ownPID),
+                  CatalogWindows.listsForSingleWindow(WindowCatalog.plain(window), ownPID: WindowCatalog.ownPID,
+                                                      onScreen: window.isOnScreen),
                   let owner = NSRunningApplication(processIdentifier: ownerInfo.processID), !owner.isTerminated,
                   let launched = WindowOwnerLaunch(app: owner) else { continue }
             var opaque = UUID().uuidString.lowercased()
@@ -13952,7 +13954,8 @@ extension StreamCoordinator {
                 choice, requiredTitle: choice.info.title, in: content.windows, recipient: recipient,
                 clipboard: false, microphone: false, control: control, appAudio: false, audioDisplay: nil,
                 refreshPickedInfo: true, singleWindowScope: selection.id,
-                singleWindowVersion: v2 ? ViewerSingleWindow.exactChoiceGeneration : nil) else { return false }
+                singleWindowVersion: v2 ? ViewerSingleWindow.exactChoiceGeneration : nil,
+                allowsOffScreen: true) else { return false }
 
         // One capture epoch. No staging, resizing, recovery, following or window replacement.
         scopedStarting = selection.id
@@ -14002,7 +14005,7 @@ extension StreamCoordinator {
             }
         }
         guard current(), !Task.isCancelled, scopedShare === share, active == share.source,
-              captureAllowed(), share.liveBounds() == share.frame, let epoch = share.captureEpoch,
+              captureAllowed(), share.boundsMatchForGrant(), let epoch = share.captureEpoch,
               session.approve(selection, windowID: choice.id, at: lockGate.snapshot.revision,
                               control: control, sourceCurrent: sourceCurrent),
               publication.activateCapture(epoch, generation: selection.id) else { return false }
@@ -16923,9 +16926,12 @@ extension StreamCoordinator {
                                         recipient: ScopedRecipientChoice, clipboard: Bool, microphone: Bool,
                                         control: Bool, appAudio: Bool, audioDisplay: SCDisplay?,
                                         refreshPickedInfo: Bool, singleWindowScope: UUID? = nil,
-                                        singleWindowVersion: Int? = nil) -> ExactWindowProof {
+                                        singleWindowVersion: Int? = nil,
+                                        allowsOffScreen: Bool = false) -> ExactWindowProof {
         guard let found = exactPickerWindow(in: windows, id: choice.id, pid: choice.owner.processIdentifier,
-                                            title: requiredTitle) else { return .reject(.vanished) }
+                                            title: requiredTitle, requireOnScreen: !allowsOffScreen) else {
+            return .reject(.vanished)
+        }
         let current = refreshPickedInfo
             ? ScopedWindowChoice(info: WindowCatalog.info(found), owner: choice.owner, launched: choice.launched)
             : choice
@@ -16934,7 +16940,9 @@ extension StreamCoordinator {
                                            appAudio: appAudio, audioDisplay: audioDisplay,
                                            singleWindowScope: singleWindowScope,
                                            singleWindowVersion: singleWindowVersion) else { return .reject(.vanished) }
-        guard let bounds = made.liveBounds(), bounds == found.frame else { return .reject(.bounds) }
+        guard allowsOffScreen ? made.boundsMatchForGrant() : made.liveBounds() == found.frame else {
+            return .reject(.bounds)
+        }
         return .proved(found, made)
     }
 

@@ -99,6 +99,10 @@ check(!lists(win("Pair iPad", app: "Sill", bundle: "me.saffer.sill.mac", pid: ow
       "Sill's own windows (the pairing window with its code) are not")
 check(lists(win("Pair iPad", app: "Sill", bundle: "me.saffer.sill.mac", pid: own + 1)),
       "another process's window of the same name is")
+check(CatalogWindows.listsForSingleWindow(win("", app: "Notes", bundle: "com.apple.Notes"), ownPID: own, onScreen: true)
+      && CatalogWindows.listsForSingleWindow(win("Other desktop", app: "Notes", bundle: "com.apple.Notes"), ownPID: own, onScreen: false)
+      && !CatalogWindows.listsForSingleWindow(win("", app: "Notes", bundle: "com.apple.Notes"), ownPID: own, onScreen: false),
+      "the single-window chooser lists an on-screen window, and an off-screen one only when it has a title")
 
 // MARK: LayerProbeParent (left out before #114 too)
 

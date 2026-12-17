@@ -141,9 +141,17 @@ let offscreenChoices = RunningApps.sources(apps: [notes],
     windowStates: { _ in ["Minimized note": true, "Other desktop": false, "Detached": false] })
 check(offscreenChoices.map(\.windowID) == [19, 14] && offscreenChoices.map(\.kind) == [.offscreen, .minimized],
       "enumerates exact open off-screen windows and omits a detached window")
-let retained = RunningApps.sources(apps: [notes], windows: [otherSpace], ownPID: ownPID)
+let retained = RunningApps.sources(apps: [notes], windows: [otherSpace], ownPID: ownPID,
+                                   windowStates: { _ in ["Another window": false] })
 check(retained.count == 1 && retained.first?.kind == .app(hidden: false),
-      "an unverified retained surface cannot replace the app row or gain a window preview")
+      "a retained surface cannot replace the app row when Accessibility answers for the app")
+let unverified = RunningApps.Window(windowID: 20, pid: notes.pid, bundleID: notes.bundleID,
+                                    appName: notes.name, title: "Unverified", isOnScreen: false,
+                                    launched: launch, intersectsDisplay: true)
+let untitled = window(22, pid: notes.pid, bundle: notes.bundleID, title: "", onScreen: false)
+let unverifiedSources = RunningApps.sources(apps: [notes], windows: [unverified, untitled], ownPID: ownPID)
+check(unverifiedSources.map(\.windowID) == [20] && unverifiedSources.first?.kind == .offscreen,
+      "with no Accessibility answer, a titled off-screen window is still listed, and an untitled surface is not")
 
 let ended = RunningApps.sources(apps: [notes], windows: [notesMinimized], ownPID: ownPID,
                                windowStates: { _ in nil })

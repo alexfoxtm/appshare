@@ -118,18 +118,19 @@ class PickerCardBoardTest {
         val missingApps = expectedApps - board.openNow.map { it.title }.toSet()
         assertTrue("Missing running apps: $missingApps", missingApps.isEmpty())
         assertEquals(expectedApps.size, board.openNow.size)
-        assertEquals(11, board.windows.size)
+        assertEquals(17, board.windows.size)
 
         val rowsByName = board.openNow.associateBy { it.title }
         val choicesById = offer.choices.associateBy { it.id }
-        for (name in listOf("Calendar", "Finder", "Google Chrome", "Orca", "Wake", "Mail")) {
+        for (name in listOf("Astropad Workbench", "Finder", "Google Chrome", "Orca", "Tailscale", "Mail")) {
             val row = rowsByName.getValue(name)
             assertEquals(WindowPicker.APP_KIND, choicesById.getValue(row.id).kind)
             assertEquals(0, row.windowCount)
             assertEquals(if (name == "Mail") "Hidden" else "", row.subtitle)
             assertEquals(name == "Mail", row.hidden)
         }
-        for ((name, count) in mapOf("Grok Bot" to 1, "Obsidian" to 3, "T3 Code (Nightly)" to 1)) {
+        for ((name, count) in mapOf("Grok Bot" to 1, "Obsidian" to 3, "T3 Code (Nightly)" to 1,
+                                    "Calendar" to 1, "Favro" to 2, "Slack" to 1, "iTerm2" to 1)) {
             val row = rowsByName.getValue(name)
             assertEquals(count, row.windowCount)
             assertEquals("Off-screen", choicesById.getValue(row.id).detail)

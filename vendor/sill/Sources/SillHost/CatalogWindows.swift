@@ -83,6 +83,16 @@ enum CatalogWindows {
         isAppWindow(w, ownPID: ownPID) && helper(w) == nil
     }
 
+    /// Whether the single-window chooser lists this window: an app's window, and either on screen
+    /// or named by a title. A window on another Space, minimized or in a hidden app is off screen
+    /// but still open; its title is what a pick and a reveal name it by. An untitled surface that
+    /// is off screen names nothing, so it is left out.
+    static func listsForSingleWindow(_ w: Window, ownPID: Int32, onScreen: Bool) -> Bool {
+        guard lists(w, ownPID: ownPID) else { return false }
+        if onScreen { return true }
+        return !(w.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// The ScreenCaptureKit snapshot uses global coordinates, including displays left of or above the main one.
     static func pickerVisible(_ frame: CGRect, onScreen: Bool, displays: [CGRect]) -> Bool {
         onScreen && (displays.isEmpty || pickerIntersectsDisplay(frame, displays: displays))

@@ -164,6 +164,7 @@ package enum RunningApps {
     /// and would otherwise unminimize the wrong window. An empty result leaves unverified surfaces out.
     /// Nil means the process's launch identity no longer matches, and that app is left out.
     /// Off-screen helpers and windows stranded on a detached display are excluded. Untitled windows stay out.
+    /// A titled off-screen window without an Accessibility answer is still listed as off-screen.
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
                                 windowStates: (App) -> [String: Bool]? = { _ in [:] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
@@ -218,7 +219,7 @@ package enum RunningApps {
         return out
     }
 
-    /// The kind of one titled off-screen row, or nil when it is not a live standard window we can name.
+    /// The kind of one titled off-screen row, or nil when Accessibility proves it is not a live window.
     ///
     /// `states[title]` is the minimized flag. When Accessibility counts are present they override that flag:
     /// on-screen rows consume the not-minimized windows first, and the off-screen rows that remain are
@@ -226,6 +227,10 @@ package enum RunningApps {
     /// windows is a retained surface sharing the title, so none of them is offered. A Boolean without counts
     /// is the flag the checks inject: true lists every off-screen row as minimized, false lists rows that
     /// meet a display as on another Space.
+    ///
+    /// No answer at all for the app (no Accessibility permission, or nothing standard of it): the window
+    /// server still lists the titled window, so it is offered as off-screen rather than dropped. A pick can
+    /// bring its app forward; without a title there is nothing to name or match it by.
     private static func offScreenKind(title: String, intersectsDisplay: Bool, states: [String: Bool],
                                       onScreen: Int, offScreen: Int) -> WindowPickerBroker.Source.Kind? {
         let minimizedCount: Int
@@ -239,6 +244,8 @@ package enum RunningApps {
         } else if states[title] == false {
             minimizedCount = 0
             openCount = onScreen + offScreen
+        } else if states.isEmpty {
+            return intersectsDisplay ? .offscreen : nil
         } else {
             return nil
         }

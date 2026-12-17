@@ -35,9 +35,10 @@ func writeRecordedPickerOffer(to output: URL) throws {
     precondition(apps.count == 19 && windows.count == 36, "Keep the recorded app and filtered window counts")
     let sources = RunningApps.sources(apps: apps, windows: windows, ownPID: ownPID,
                                       windowStates: { windowStates[$0.pid] ?? [:] })
-    let expectedWindows: Set<UInt32> = [45, 161, 162, 2892, 13029, 13416, 13773, 19543, 19566, 19589, 19704]
+    let expectedWindows: Set<UInt32> = [45, 148, 156, 159, 161, 162, 2863, 2892, 5515, 5516,
+                                       13029, 13416, 13773, 19543, 19566, 19589, 19704]
     precondition(Set(sources.filter(\.isExactWindow).map(\.windowID)) == expectedWindows,
-                 "Only the on-screen or AX-confirmed choices belong in Windows")
+                 "Every titled open window is a choice, with or without an AX answer")
 
     let session = ObjectIdentifier(NSObject.self)
     let key = Data([1])

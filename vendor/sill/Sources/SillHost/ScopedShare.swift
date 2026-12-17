@@ -120,6 +120,17 @@ final class ScopedWindowShare {
         return Self.liveBounds(windowID: window.windowID, pid: process.processIdentifier, launch: launched)
     }
 
+    /// Whether the window server still has this exact window at the frame the grant was made from:
+    /// on screen at its live bounds, or off it (minimized, another Space, a hidden app) at the
+    /// bounds it still reports, when it reports any. A closed window or a failed read does not match.
+    func boundsMatchForGrant() -> Bool {
+        switch windowPresence() {
+        case .live(let bounds): return bounds == frame
+        case .offscreen(let bounds): return bounds == nil || bounds == frame
+        case .closed, .unknown: return false
+        }
+    }
+
     nonisolated static func liveBounds(windowID: UInt32, pid: pid_t, launch: WindowOwnerLaunch) -> CGRect? {
         presence(windowID: windowID, pid: pid, launch: launch).liveBounds
     }
