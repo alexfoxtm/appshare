@@ -13,9 +13,14 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
-import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
+import { type AppPackageJson, readOptionalAppJson } from "./lib/app-manifests.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
+
+const serverPackageJson = readOptionalAppJson<AppPackageJson>(
+  new URL("../apps/server/package.json", import.meta.url),
+  {},
+);
 
 export const NPM_LAUNCHER_PACKAGE_NAME = "t3";
 
@@ -53,7 +58,10 @@ const latestServerMigrationId = Effect.fn("latestServerMigrationId")(function* (
   const dir = yield* path.fromFileUrl(
     new URL("../apps/server/src/persistence/Migrations/", import.meta.url),
   );
-  const ids = (yield* fs.readDirectory(dir)).flatMap((name) => {
+  const entries = yield* fs
+    .readDirectory(dir)
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const ids = entries.flatMap((name) => {
     const id = /^(\d+)_\w+\.ts$/.exec(name)?.[1];
     return id === undefined ? [] : [Number(id)];
   });

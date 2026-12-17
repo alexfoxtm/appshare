@@ -20,10 +20,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
-import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
-import gnomeCaptureBundle from "../apps/desktop/gnome-extension/bundle.json" with { type: "json" };
-import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
+import {
+  type AppPackageJson,
+  type GnomeExtensionBundle,
+  readOptionalAppJson,
+} from "./lib/app-manifests.ts";
 import {
   ReleasePackageManifestError,
   releasePackageFiles,
@@ -61,6 +63,19 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+const desktopPackageJson = readOptionalAppJson<AppPackageJson>(
+  new URL("../apps/desktop/package.json", import.meta.url),
+  {},
+);
+const serverPackageJson = readOptionalAppJson<AppPackageJson>(
+  new URL("../apps/server/package.json", import.meta.url),
+  {},
+);
+const gnomeCaptureBundle = readOptionalAppJson<GnomeExtensionBundle>(
+  new URL("../apps/desktop/gnome-extension/bundle.json", import.meta.url),
+  { files: [] },
+);
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = "com.t3tools.t3code";
@@ -3824,7 +3839,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  const electronVersion = desktopPackageJson.dependencies.electron;
+  const electronVersion = desktopPackageJson.dependencies?.electron ?? "";
 
   const serverDependencies = serverPackageJson.dependencies;
   if (!serverDependencies || Object.keys(serverDependencies).length === 0) {
@@ -3856,7 +3871,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     resolvedServerDependencies,
   );
   const resolvedDesktopRuntimeDependencies = yield* Effect.try({
-    try: () => resolveDesktopRuntimeDependencies(desktopPackageJson.dependencies, workspaceCatalog),
+    try: () =>
+      resolveDesktopRuntimeDependencies(desktopPackageJson.dependencies ?? {}, workspaceCatalog),
     catch: (cause) =>
       new DesktopBuildDependencyResolutionError({
         kind: "desktop-runtime",
@@ -3866,7 +3882,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   });
 
   const appVersion =
-    options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
+    options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version ?? "0.0.0");
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
@@ -4084,7 +4100,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
           serverDependencies: resolvedServerDependencies,
           desktopDependencies: resolvedDesktopRuntimeDependencies,
           arch: options.arch,
-          fffNodeVersion: serverPackageJson.dependencies["@ff-labs/fff-node"],
+          fffNodeVersion: serverPackageJson.dependencies?.["@ff-labs/fff-node"] ?? "",
         });
   const stagePatchedDependencies = createStagePatchedDependencies(
     workspacePatchedDependencies,
@@ -4170,7 +4186,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       arch: options.arch,
       appVersion,
       runtimeExternalDependencies: resolvedServerRuntimeExternalDependencies,
-      fffNodeVersion: serverPackageJson.dependencies["@ff-labs/fff-node"],
+      fffNodeVersion: serverPackageJson.dependencies?.["@ff-labs/fff-node"] ?? "",
       allowBuilds: workspaceAllowBuilds,
       patchedDependencies: workspacePatchedDependencies,
       overrides: resolvedOverrides,

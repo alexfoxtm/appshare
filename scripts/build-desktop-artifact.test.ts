@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -233,8 +234,12 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
   },
 );
 
+const t3DesktopAppsPresent =
+  NodeFS.existsSync(new URL("../apps/desktop/package.json", import.meta.url)) &&
+  NodeFS.existsSync(new URL("../apps/server/package.json", import.meta.url));
+
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
-  it.effect(
+  it.effect.skipIf(!t3DesktopAppsPresent)(
     "builds web, server and desktop with the resolved version, restores changed manifests and preserves edits to matching ones",
     () =>
       Effect.gen(function* () {

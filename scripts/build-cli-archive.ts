@@ -19,8 +19,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
-import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
+import { type AppPackageJson, readOptionalAppJson } from "./lib/app-manifests.ts";
 import {
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
@@ -58,6 +58,11 @@ const StageWorkspaceConfig = Schema.Struct({
   nodeLinker: Schema.optional(Schema.Literals(["hoisted"])),
 });
 const encodeStageWorkspaceConfig = Schema.encodeEffect(fromYaml(StageWorkspaceConfig));
+
+const serverPackageJson = readOptionalAppJson<AppPackageJson>(
+  new URL("../apps/server/package.json", import.meta.url),
+  {},
+);
 
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("..", import.meta.url))),
@@ -146,7 +151,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   );
   const catalog = workspace.catalog ?? {};
   const serverDependencies = resolveCatalogDependencies(
-    serverPackageJson.dependencies,
+    serverPackageJson.dependencies ?? {},
     catalog,
     "apps/server",
   );
